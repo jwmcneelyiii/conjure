@@ -1,0 +1,422 @@
+# CONJURE — AI Context Document
+# Version 0.1 — Project Genesis
+# Created: March 2026
+
+---
+
+## WHAT IS CONJURE?
+
+Conjure is a next-generation organizational interface platform. It replaces static, 
+canned software with dynamic, personalized interfaces that adapt to each user's needs 
+in real time — generated from natural language descriptions against live data sources.
+
+The core interaction is simple:
+  - A user describes what they need in plain language
+  - Conjure conducts an investigative dialog to clarify intent
+  - A live functional interface materializes in the browser
+  - That interface can be saved, shared, or discarded
+  - Tomorrow the user describes something different — the interface adapts
+
+Conjure is not a dashboard builder. It is not a query tool. It is not a low-code 
+platform. It is the first platform where the interface itself is the response to 
+a conversation about data.
+
+Tagline: "Describe it. Conjure it."
+
+---
+
+## THE PROBLEM CONJURE SOLVES
+
+Organizational software has always forced people to adapt to it:
+- Too broad (Excel, Word) — everyone uses the same blunt instrument
+- Too narrow (vertical market apps) — rigid, purpose-built, inflexible
+- Too complex (Jira, SAP) — requires training, fights workflow, never quite right
+- Too slow — by the time IT builds what you asked for, you need something different
+
+The result: people email spreadsheets. Data fragments. Versions multiply. Nobody 
+knows which copy is true. Decisions get made on stale data.
+
+Conjure solves all of this:
+- One source of truth — data stays in registered sources, never copied
+- Personal dynamic interfaces — each user sees data their way
+- Real time adaptation — the interface changes as needs change
+- Zero development cost — no developers, no waiting, no wrong version
+
+The deepest insight: software has always told people how to work. 
+Conjure is the first platform that asks people what they need and adapts accordingly.
+
+---
+
+## ORIGIN STORY
+
+Conjure was conceived by Jim McNeely, a DevOps engineer managing AWS infrastructure 
+for a fleet of 123 WordPress sites. Jim built SentinelWAF — an AI-assisted WAF 
+management system using AWS Bedrock/Claude — the hard way: custom Python scripts, 
+custom queries, custom interfaces, months of work.
+
+Halfway through he realized: every piece of SentinelWAF should have assembled itself 
+from a description of what was needed and the available data. The platform that should 
+have existed — didn't. So he built it.
+
+SentinelWAF is Conjure's proof of concept, built before the platform existed.
+
+Jim is also a Lutheran theologian, author, trained musician, composer, and former 
+professional magician. The name Conjure comes from his magician background — the 
+product makes interfaces appear from nothing, exactly as a conjurer makes things 
+appear for an audience.
+
+---
+
+## ARCHITECTURE — FIVE LAYERS
+
+### Layer 1: Data Sources
+Registered connections to organizational data. Three scope types:
+
+  FULL SCHEMA
+  - Connect to entire MySQL/PostgreSQL database
+  - AI introspects full DDL on registration
+  - AI generates queries freely within read-only constraint
+
+  TABLE LIST
+  - Connect to specific whitelisted tables only
+  - AI introspects DDL for whitelisted tables only
+  - Admin creates restricted DB login with limited GRANT permissions
+
+  FIXED QUERY
+  - Admin pastes a pre-built SQL query
+  - AI executes query and generates interface around results
+  - No AI query generation — safest option
+
+  MVP data sources: MySQL, PostgreSQL
+  Future: AWS IAM roles (CloudWatch, S3, RDS, ACM, Route53, EC2, ECS),
+          CSV/spreadsheet files, REST APIs, S3 logs
+
+### Layer 2: Auth / Permissions
+  - Users belong to an organization
+  - Roles are named bundles of data sources (nothing more)
+  - Users are assigned one or more roles
+  - Available data sources = union of all assigned roles
+  - No row-level or column-level restrictions in MVP
+  - Credentials stored in AWS Secrets Manager, never in DB
+  - JWT authentication for MVP, SSO/SAML in v2
+
+### Layer 3: API Generation
+  - User intent + schema context sent to AWS Bedrock (Claude Sonnet)
+  - AI conducts investigative dialog to clarify intent
+  - AI generates safe read-only SQL query
+  - Human review step: show query, plain English explanation, approve/edit/regenerate
+  - Approved query executed against registered data source
+  - Returns clean JSON result object
+  - MVP: SELECT only, no write operations
+
+### Layer 4: GUI Generation
+  - JSON result object sent to Bedrock with component vocabulary
+  - AI generates Streamlit Python code (MVP) using constrained component set
+  - Code executed via exec() within sandboxed context
+  - Interface renders in browser
+  - User can refine prompt, continuing the investigative dialog
+  - Interface can be saved, named, pinned
+
+  Approved Streamlit components (MVP):
+  st.dataframe, st.metric, st.line_chart, st.bar_chart, st.form,
+  st.columns, st.tabs, st.expander, st.button, st.selectbox,
+  st.date_input, st.download_button
+
+  Future: JSON interface definition → React component rendering
+
+### Layer 5: Output
+  - Save as live HTML link (shareable URL, always current data)
+  - Download as PDF snapshot
+  - Schedule as email digest
+  - MVP: HTML share links only
+
+### Layer 6: Social / Sharing (post-MVP)
+  - Share with specific people (no Conjure account required)
+  - Share with team / role
+  - Share with organization
+  - Share publicly
+  - Comments and annotations on shared interfaces
+  - Fork a public interface and connect your own data sources
+  - Community template marketplace
+
+---
+
+## THE INVESTIGATIVE DIALOG
+
+The core interaction pattern. Not a prompt box — a conversation.
+
+When a user describes a need, Conjure does not immediately generate an interface.
+It conducts a dialog using its knowledge of the user's available schemas:
+
+  User: "Show me site performance"
+
+  Conjure: "I found several things related to site performance in your data.
+  Which would be most useful?
+  - SSL certificate expiry across all sites
+  - Last deployment date per site  
+  - Error rates from WAF logs
+  - Uptime records from monitoring table
+  Or did you have something else in mind?"
+
+  User: "SSL expiry"
+
+  Conjure: "For SSL expiry — all sites or just ones expiring within a timeframe?
+  I can see cert_expiry in site_config and domain in wp_sites — I can join those."
+
+The dialog continues until intent is precise. Then the interface materializes.
+
+SQL is visible on request, invisible by default. No explicit "modes" — the dialog 
+adapts to how deep the user wants to go.
+
+---
+
+## DATABASE SCHEMA — CONJURE METADATA STORE
+
+Conjure's own PostgreSQL RDS instance. Completely separate from customer data sources.
+
+  organizations         — multi-tenant from day one
+  data_sources          — registered connections, schema snapshots, capability maps
+  roles                 — named bundles of data sources
+  role_data_sources     — junction: which sources belong to which role
+  users                 — org members, admins flagged
+  user_roles            — junction: which roles a user has
+  apps                  — saved interfaces, dialog history, generated queries
+  output_links          — share tokens, expiry, access tracking
+  ai_context_cache      — pre-built schema context per user, cached on login
+  landing_page_suggestions — AI generated first-login suggestions, tracking
+  query_audit_log       — every query ever executed, who, when, rows affected
+
+---
+
+## AI INTEGRATION
+
+Provider: AWS Bedrock — Claude Sonnet
+Used for:
+  1. Schema introspection summary — human readable description of what's in a DB
+  2. Investigative dialog — clarifying questions based on schema knowledge
+  3. SQL query generation — safe read-only queries from natural language
+  4. Interface generation — Streamlit Python code from query results
+  5. Landing page generation — personalized first-login suggestions from role/schema
+  6. Capability map analysis — for AWS IAM role data sources
+
+Safety layers:
+  - Read-only enforcement in query executor regardless of credentials
+  - Forbidden keyword detection (DROP, DELETE, UPDATE, INSERT, ALTER, TRUNCATE)
+  - Human review and approval before any query executes
+  - Constrained component vocabulary for interface generation
+  - Sandboxed exec() context with no system access
+  - Full audit log of every query executed
+
+---
+
+## TECH STACK
+
+  Backend:      Python / FastAPI / Uvicorn
+  Frontend:     Streamlit (MVP) → React / shadcn (v1)
+  AI:           AWS Bedrock / Claude Sonnet
+  Database:     PostgreSQL RDS (Conjure metadata)
+  Credentials:  AWS Secrets Manager
+  Auth:         JWT (MVP) → Cognito / SSO (v1)
+  Deployment:   ECS Fargate / ECR / CloudFront
+  Storage:      S3 (generated HTML output)
+  Package mgr:  Poetry
+  Version ctrl: Git
+
+---
+
+## ADMIN AREA
+
+For technical users — DevOps engineers, DBAs, IT administrators.
+Assumes expertise. Full power, not dumbed down.
+
+Screens:
+  Data Sources  — register, test connection, schema preview, refresh schedule
+  Roles         — name, description, data source checklist (multi-select)
+  Users         — name, email, role assignment (multi-select), active toggle
+  Settings      — org name, branding, SSO (later), API keys, billing (later)
+  Audit Log     — every query, every user, every action
+
+---
+
+## USER AREA
+
+For everyone else. Hides all complexity.
+
+Screens:
+  Landing Page      — AI generated on first login from role + available sources
+                      Shows prompt suggestions based on what AI knows you can see
+                      Editable — pin, remove, rearrange
+  Conjure           — the investigative dialog screen, core of the product
+  My Apps           — saved interfaces, recently used, pinned favorites
+  Shared With Me    — interfaces others have shared
+  Output Center     — active share links, scheduled reports, download history
+
+---
+
+## PERMISSION MODEL
+
+Data source → registered by admin
+Role → named bundle of data sources
+User → assigned one or more roles
+Available sources = UNION of all assigned roles
+
+Example:
+  Role: DevOps = [RDS Production, CloudWatch, WAF Logs]
+  Role: Finance = [Financial DB, Billing DB]
+  User Jim = DevOps + Finance
+  Jim sees = [RDS Production, CloudWatch, WAF Logs, Financial DB, Billing DB]
+
+Database-level enforcement:
+  Admin creates restricted MySQL/PostgreSQL logins with appropriate GRANTs.
+  Conjure connects with those credentials — inheriting DB-level permissions.
+  Two layers of enforcement: database AND Conjure. Defense in depth.
+
+---
+
+## MVP SCOPE (12 WEEKS)
+
+IN SCOPE:
+  - MySQL and PostgreSQL data source registration
+  - Full schema, table list, and fixed query scope types
+  - JWT authentication
+  - Role and user management
+  - Investigative dialog with Bedrock/Claude
+  - SQL generation with human review/approval
+  - Streamlit interface generation via constrained exec()
+  - Save and name generated interfaces
+  - HTML share links (live, always current)
+  - Query audit log
+  - AI generated landing page on first login
+  - Dogfood: Jetty site launcher rebuilt through Conjure
+
+OUT OF SCOPE (v2+):
+  - AWS IAM role data sources
+  - CSV / API / S3 data sources
+  - Write operations (INSERT, UPDATE)
+  - SSO / SAML
+  - PDF output
+  - Email digest scheduling
+  - Social features / forking / marketplace
+  - React frontend
+  - Multi-tenant billing
+  - Row-level security
+
+---
+
+## PROOF OF CONCEPT — SITE LAUNCHER
+
+The first thing built through Conjure is Jetty's WordPress site launcher.
+
+Currently: Python script with dialog boxes. Ugly. Technical users only.
+
+Through Conjure:
+  - Register AWS RDS and relevant config DBs as data sources
+  - Define DevOps role with access to those sources
+  - Describe: "I need a site launch manager — non-technical staff enter a domain
+    and client name, walk through provisioning steps, see status"
+  - Interface materializes
+  - Non-technical Jetty staff can now run site launches without Jim
+
+This demo is the pitch. Not a slide deck — a live session showing intent
+becoming interface in real time, wired to real data, usable by non-technical people.
+
+---
+
+## COMPETITIVE POSITIONING
+
+Not Retool       — Retool builds static apps you configure upfront
+Not Appsmith     — same static mental model, open source
+Not Streamlit    — Streamlit is a component library, not a platform
+Not PowerBI      — read-only analytics, no operational interface
+Not Notion       — documents and wikis, not live data interfaces
+Not Excel        — the thing Conjure replaces, not competes with
+Not Salesforce   — vertical CRM, fixed interface, not adaptive
+
+Conjure is:
+  The first platform where the interface is generated from intent
+  against live organizational data, personalized per user,
+  adaptive in real time, with no development required.
+
+---
+
+## THE SPREADSHEET REPLACEMENT STORY
+
+For thirty years the answer to spreadsheet chaos has been "use a database."
+But the barrier was always too high — FileMaker, Access, custom development.
+So everyone kept emailing spreadsheets. Data fragmented. Versions multiplied.
+
+Conjure solves this:
+  - Data stays in one registered source — never copied, never fragmented
+  - Zero barrier to entry — describe what you need, interface appears
+  - Personal dynamic views — each person sees data their way
+  - Live sharing — share a URL, recipient sees current data, not a snapshot
+
+"Stop emailing spreadsheets. Your data deserves better."
+
+---
+
+## MARKET
+
+Beachhead:    DevOps engineers with working scripts and non-technical stakeholders
+Secondary:    Business analysts replacing spreadsheet workflows  
+Mass market:  Every person in every organization who works with data
+Vision:       The next generation office platform — Microsoft's successor
+
+---
+
+## FUNDING PATH
+
+Target: Pre-seed / Seed round
+Amount: $1-3M
+Use: Small team (3-4 people), 18 months runway, MVP to market
+
+Path:
+  1. Co-founder conversation (business / BD / investor network)
+  2. Demo build — site launcher through Conjure (2-3 weeks)
+  3. YC application or angel/seed fund outreach
+  4. Close round
+  5. Hire 2-3 smart people
+  6. Build fast, get to market
+
+YC application answers:
+  What:  Software that adapts to people instead of people adapting to software
+  Why us: DevOps depth + integration experience + UX sensibility + proof of concept
+           already built (SentinelWAF)
+  Why now: LLMs just crossed the capability threshold. This couldn't exist 18 months ago.
+
+---
+
+## FOUNDER
+
+Jim McNeely
+- DevOps / AWS infrastructure engineer (CloudFront, WAF, ECS, IAM, RDS)
+- Python developer
+- Medical integration background (HL7, Corepoint, FHIR)
+- UX design sensibility
+- Lutheran theologian and author (The Romance of Grace, Grace in Community)
+- Former professional magician
+- Trained musician and composer
+- Located: Bellingham, Washington
+- Currently: Managing AWS infrastructure for Jetty (123 WordPress sites)
+- Previously built: SentinelWAF (Conjure's accidental proof of concept)
+
+---
+
+## CONJURE MANIFESTO
+
+"Organizational apps are never right. They are too slow to adapt to workflow 
+as needs arise. Canned apps are either too broad, too narrow, or too complex. 
+Users want the power to access the data they need in an interface that adapts 
+directly to their needs in real time — that can be shared with others across 
+the organization or with the world. Those needs change day to day. We all need 
+interfaces that change and adapt to the way we want to work."
+
+Software has always told you how to work.
+Conjure asks you what you need.
+
+Describe it. Conjure it.
+
+---
+
+END OF CONTEXT DOCUMENT
+Last updated: March 2026
