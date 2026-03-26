@@ -218,34 +218,104 @@ function DeleteModal({ page, onConfirm, onCancel }) {
 }
 
 // ── Context Menu ──────────────────────────────────────────────────────────────
-function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onDelete, onClose }) {
+function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onPublish, onDelete, onClose, canPublish, isOwner }) {
   useEffect(() => {
     const handler = () => onClose();
     window.addEventListener('click', handler);
     return () => window.removeEventListener('click', handler);
   }, []);
 
+  const isPublishedNotMine = page.role_id && !isOwner;
+  const items = [];
+  if (!isPublishedNotMine) {
+    items.push({ label: 'Rename', action: onRename });
+  }
+  items.push({ label: 'Move', action: onMove });
+  items.push({ label: 'Set as Landing Page', action: onSetLanding });
+  if (canPublish && !page.role_id) {
+    items.push({ label: 'Publish to Role…', action: onPublish, highlight: true });
+  }
+  if (page.role_id) {
+    items.push({ label: 'Published', action: () => {}, disabled: true });
+  }
+  if (!isPublishedNotMine) {
+    items.push({ label: 'Delete', action: onDelete, danger: true });
+  }
+
   return (
     <div style={{ position: 'fixed', top: y, left: x, background: '#1e293b',
                   border: '1px solid #334155', borderRadius: 8, padding: '4px 0',
-                  zIndex: 999, minWidth: 140, boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}
+                  zIndex: 999, minWidth: 160, boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}
          onClick={e => e.stopPropagation()}>
-      {[
-        { label: 'Rename',            action: onRename      },
-        { label: 'Move',              action: onMove        },
-        { label: 'Set as Landing Page', action: onSetLanding },
-        { label: 'Delete',            action: onDelete, danger: true },
-      ].map(({ label, action, danger }) => (
+      {items.map(({ label, action, danger, highlight, disabled }) => (
         <div key={label}
-          onClick={() => { action(); onClose(); }}
-          style={{ padding: '8px 16px', fontSize: 13, cursor: 'pointer',
-                   color: danger ? '#f87171' : '#e2e8f0' }}
+          onClick={() => { if (!disabled) { action(); onClose(); } }}
+          style={{ padding: '8px 16px', fontSize: 13, cursor: disabled ? 'default' : 'pointer',
+                   color: danger ? '#f87171' : highlight ? '#60a5fa' : disabled ? '#475569' : '#e2e8f0',
+                   opacity: disabled ? 0.5 : 1 }}
           onMouseEnter={e => e.currentTarget.style.background = '#334155'}
           onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
         >
           {label}
         </div>
       ))}
+    </div>
+  );
+}
+
+// ── Publish Modal ────────────────────────────────────────────────────────────
+function PublishModal({ page, publishableRoles, onPublish, onCancel }) {
+  const [selectedRole, setSelectedRole] = useState('');
+  const [groupAnnotations, setSharedAnnotations] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+
+  async function handlePublish() {
+    if (!selectedRole) return;
+    setPublishing(true);
+    await onPublish(page, selectedRole, groupAnnotations);
+    setPublishing(false);
+  }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+                    padding: 24, width: 380, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+        <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 8 }}>
+          Publish Page
+        </div>
+        <div style={{ fontSize: 14, color: '#94a3b8', marginBottom: 16 }}>
+          Publish "<span style={{ color: '#f1f5f9' }}>{page.title}</span>" to a role. Everyone with that role will see this page.
+        </div>
+        <select value={selectedRole} onChange={e => setSelectedRole(e.target.value)}
+          className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 mb-3">
+          <option value="">Select a role…</option>
+          {publishableRoles.map(r => (
+            <option key={r.id} value={r.id}>{r.name}</option>
+          ))}
+        </select>
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', marginBottom: 16 }}>
+          <input type="checkbox" checked={groupAnnotations}
+            onChange={e => setSharedAnnotations(e.target.checked)}
+            className="w-4 h-4 accent-blue-500 mt-0.5" />
+          <div>
+            <div style={{ fontSize: 13, color: '#e2e8f0' }}>Group annotations</div>
+            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+              When enabled, all users in the role see and edit the same annotations as a group. When disabled, each user has their own private annotations.
+            </div>
+          </div>
+        </label>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onCancel}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors">
+            Cancel
+          </button>
+          <button onClick={handlePublish} disabled={!selectedRole || publishing}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition-colors">
+            {publishing ? 'Publishing…' : 'Publish'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -268,6 +338,8 @@ function App() {
   const [moveMode, setMoveMode]       = useState(false);
   const [dragOver, setDragOver]       = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [publishTarget, setPublishTarget] = useState(null);
+  const [publishableRoles, setPublishableRoles] = useState([]);
 
   async function loadPages(userId, landingPageId, navigate = false) {
     const res = await fetch(`/conjure/users/${userId}/pages`);
@@ -287,6 +359,18 @@ function App() {
   function handleLogin(u) {
     setUser(u);
     loadPages(u.id, u.landing_page_id, true);
+    // Build list of roles this user can publish to
+    const canPubTo = new Set();
+    for (const r of (u.roles || [])) {
+      const cpt = typeof r.can_publish_to === 'string' ? JSON.parse(r.can_publish_to) : (r.can_publish_to || []);
+      cpt.forEach(id => canPubTo.add(id));
+    }
+    // Resolve role IDs to role objects
+    const allRoles = u.roles || [];
+    // We need all roles, not just user's — fetch them
+    fetch('/admin/roles').then(r => r.json()).then(roles => {
+      setPublishableRoles(roles.filter(r => canPubTo.has(r.id)));
+    });
   }
 
   async function handleSetLandingPage(page) {
@@ -324,6 +408,26 @@ function App() {
     setDeleteTarget(null);
     if (activePage?.id === page.id) { setActive(null); setWelcome(true); }
     await loadPages(user.id);
+  }
+
+  async function handlePublish(page, roleId, groupAnnotations) {
+    const res = await fetch(`/conjure/pages/${page.id}/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role_id: roleId, user_id: user.id, group_annotations: groupAnnotations })
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      alert(err.detail || 'Publish failed');
+    }
+    setPublishTarget(null);
+    await loadPages(user.id);
+    // Re-select by nav_path since the published page has a different ID
+    setPages(prev => {
+      const match = prev.find(p => p.nav_path === page.nav_path);
+      if (match) setActive(match);
+      return prev;
+    });
   }
 
   async function handleDrop(draggedPage, targetPage) {
@@ -434,6 +538,8 @@ function App() {
 <body>
   <div id="app"></div>
   <script>
+    window.__CONJURE_USER_ID__ = '${user.id}';
+    window.__CONJURE_GROUP_ANNOTATIONS__ = ${activePage?.group_annotations ? 'true' : 'false'};
     ${code}
     const root = ReactDOM.createRoot(document.getElementById('app'));
     root.render(React.createElement(App));
@@ -543,22 +649,24 @@ function App() {
           )}
         </div>
 
-        <div style={{ padding: '8px', borderTop: '1px solid #1e293b' }}>
-          {moveMode ? (
-            <button onClick={() => setMoveMode(false)}
-              className="w-full text-center bg-slate-600 hover:bg-slate-500 text-white text-xs
-                         font-medium py-2 rounded-lg transition-colors">
-              Done Moving
-            </button>
-          ) : (
-            <button onClick={() => { if (!generating) { setActive(null); setWelcome(true); setPrompt(''); if (iframeRef.current) iframeRef.current.src = 'about:blank'; } }}
-              disabled={generating}
-              className="w-full text-center bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs
-                         font-medium py-2 rounded-lg transition-colors">
-              + New Page
-            </button>
-          )}
-        </div>
+        {user.can_build && (
+          <div style={{ padding: '8px', borderTop: '1px solid #1e293b' }}>
+            {moveMode ? (
+              <button onClick={() => setMoveMode(false)}
+                className="w-full text-center bg-slate-600 hover:bg-slate-500 text-white text-xs
+                           font-medium py-2 rounded-lg transition-colors">
+                Done Moving
+              </button>
+            ) : (
+              <button onClick={() => { if (!generating) { setActive(null); setWelcome(true); setPrompt(''); if (iframeRef.current) iframeRef.current.src = 'about:blank'; } }}
+                disabled={generating}
+                className="w-full text-center bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs
+                           font-medium py-2 rounded-lg transition-colors">
+                + New Page
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Main area */}
@@ -586,45 +694,50 @@ function App() {
           )}
         </div>
 
-        {/* Prompt bar */}
-        <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
-          {activePage && (
-            <div style={{ fontSize: 11, color: '#64748b', paddingLeft: 2 }}>
-              Modifying: <span style={{ color: '#94a3b8' }}>{activePage.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</span>
+        {/* Prompt bar — only for builders */}
+        {user.can_build && (
+          <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
+            {activePage && (
+              <div style={{ fontSize: 11, color: '#64748b', paddingLeft: 2 }}>
+                Modifying: <span style={{ color: '#94a3b8' }}>{activePage.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</span>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <textarea
+                value={prompt} onChange={e => setPrompt(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    if (prompt.trim() && !generating) handlePrompt(prompt);
+                  }
+                }}
+                placeholder={activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'}
+                rows={2}
+                disabled={generating}
+                className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                           text-sm focus:outline-none focus:border-blue-500 resize-none"
+              />
+              <button
+                onClick={() => { if (prompt.trim() && !generating) handlePrompt(prompt); }}
+                disabled={generating || !prompt.trim()}
+                className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
+                           font-medium px-4 py-2 rounded-lg text-sm transition-colors"
+              >
+                {generating ? '…' : activePage ? 'Update' : 'Build'}
+              </button>
             </div>
-          )}
-          <div style={{ display: 'flex', gap: 8 }}>
-            <textarea
-              value={prompt} onChange={e => setPrompt(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  if (prompt.trim() && !generating) handlePrompt(prompt);
-                }
-              }}
-              placeholder={activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'}
-              rows={2}
-              disabled={generating}
-              className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
-                         text-sm focus:outline-none focus:border-blue-500 resize-none"
-            />
-            <button
-              onClick={() => { if (prompt.trim() && !generating) handlePrompt(prompt); }}
-              disabled={generating || !prompt.trim()}
-              className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
-                         font-medium px-4 py-2 rounded-lg text-sm transition-colors"
-            >
-              {generating ? '…' : activePage ? 'Update' : 'Build'}
-            </button>
           </div>
-        </div>
+        )}
       </div>
       {contextMenu && (
         <ContextMenu
           x={contextMenu.x} y={contextMenu.y} page={contextMenu.page}
+          canPublish={publishableRoles.length > 0}
+          isOwner={contextMenu.page.user_id === user.id}
           onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())); }}
           onMove={() => setMoveMode(true)}
           onSetLanding={() => handleSetLandingPage(contextMenu.page)}
+          onPublish={() => setPublishTarget(contextMenu.page)}
           onDelete={() => setDeleteTarget(contextMenu.page)}
           onClose={() => setContextMenu(null)}
         />
@@ -634,6 +747,14 @@ function App() {
           page={deleteTarget}
           onConfirm={() => handleDelete(deleteTarget)}
           onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+      {publishTarget && (
+        <PublishModal
+          page={publishTarget}
+          publishableRoles={publishableRoles}
+          onPublish={handlePublish}
+          onCancel={() => setPublishTarget(null)}
         />
       )}
     </div>

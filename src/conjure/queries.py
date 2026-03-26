@@ -37,11 +37,54 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
     )
 
 
-async def get_pages_for_user(pool: Pool, user_id: str):
+async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = None):
+    """Get personal pages + published pages for the user's roles, deduplicated by nav_path."""
+    if role_ids:
+        return await pool.fetch(
+            """
+            SELECT DISTINCT ON (nav_path) * FROM (
+                SELECT * FROM pages WHERE user_id = $1
+                UNION
+                SELECT * FROM pages WHERE role_id = ANY($2)
+            ) combined
+            ORDER BY nav_path, role_id NULLS LAST
+            """,
+            user_id, role_ids
+        )
     return await pool.fetch(
         "SELECT * FROM pages WHERE user_id = $1 ORDER BY nav_path",
         user_id
     )
+
+
+async def publish_page(pool: Pool, page_id: str, role_id: str, group_annotations: bool = False):
+    """Publish a page to a role. Creates a copy with role_id set."""
+    source = await pool.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
+    if not source:
+        return None
+    # Check if already published to this role at this nav_path
+    existing = await pool.fetchrow(
+        "SELECT id FROM pages WHERE role_id = $1 AND nav_path = $2",
+        role_id, source["nav_path"]
+    )
+    if existing:
+        return await pool.fetchrow(
+            """
+            UPDATE pages SET code = $1, title = $2, group_annotations = $3, updated_at = now()
+            WHERE id = $4
+            RETURNING *
+            """,
+            source["code"], source["title"], group_annotations, existing["id"]
+        )
+    else:
+        return await pool.fetchrow(
+            """
+            INSERT INTO pages (user_id, title, nav_path, code, role_id, group_annotations)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING *
+            """,
+            source["user_id"], source["title"], source["nav_path"], source["code"], role_id, group_annotations
+        )
 
 
 async def get_page_by_id(pool: Pool, page_id: str):

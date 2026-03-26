@@ -81,7 +81,8 @@ async def _resolve_request(connection_id: str, schema: str, table: str,
 
 
 async def _merge_annotations(rows: list[dict], connection_id: str, schema: str,
-                             table: str, table_meta: dict, annotation_fields: list[str]) -> list[dict]:
+                             table: str, table_meta: dict, annotation_fields: list[str],
+                             user_id: str = None, shared: bool = False) -> list[dict]:
     """Merge annotation data into source rows."""
     row_key = table_meta.get("row_key")
     if not row_key or not annotation_fields:
@@ -91,7 +92,8 @@ async def _merge_annotations(rows: list[dict], connection_id: str, schema: str,
     if not row_ids:
         return rows
 
-    annots = await get_annotations(connection_id, schema, table, row_ids)
+    annots = await get_annotations(connection_id, schema, table, row_ids,
+                                   user_id=user_id, shared=shared)
 
     for row in rows:
         rid = str(row.get(row_key, ""))
@@ -107,6 +109,7 @@ async def _merge_annotations(rows: list[dict], connection_id: str, schema: str,
 async def read_rows(
     connection_id: str, schema: str, table: str,
     x_user_id: str = Header(..., alias="x-user-id"),
+    x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     order_by: Optional[str] = Query(None),
@@ -114,14 +117,14 @@ async def read_rows(
 ):
     handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
+    shared = x_group_annotations == 'true'
 
-    # Only pass source fields to the handler
     visible_source = [f for f in visible if f not in annotation_fields]
     rows = await handler.read_rows(connection_id, config, schema, table, visible_source, limit, offset, order_by, order_dir)
 
-    # Merge annotations
     visible_annotations = [f for f in annotation_fields if f in visible]
-    rows = await _merge_annotations(rows, connection_id, schema, table, table_meta, visible_annotations)
+    rows = await _merge_annotations(rows, connection_id, schema, table, table_meta, visible_annotations,
+                                    user_id=x_user_id, shared=shared)
 
     return rows
 
@@ -131,20 +134,22 @@ async def read_rows(
 async def read_row(
     connection_id: str, schema: str, table: str, row_id: str,
     x_user_id: str = Header(..., alias="x-user-id"),
+    x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
 ):
     handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
+    shared = x_group_annotations == 'true'
 
     visible_source = [f for f in visible if f not in annotation_fields]
     row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
     if not row:
         raise HTTPException(status_code=404, detail="Row not found")
 
-    # Merge annotation for single row
     visible_annotations = [f for f in annotation_fields if f in visible]
     row_key = table_meta.get("row_key")
     if row_key and visible_annotations:
-        ann = await get_annotation(connection_id, schema, table, str(row.get(row_key, row_id)))
+        ann = await get_annotation(connection_id, schema, table, str(row.get(row_key, row_id)),
+                                   user_id=x_user_id, shared=shared)
         for field in visible_annotations:
             row[field] = ann.get(field, None)
 
@@ -190,6 +195,7 @@ async def update_row(
     connection_id: str, schema: str, table: str, row_id: str,
     request: Request,
     x_user_id: str = Header(..., alias="x-user-id"),
+    x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
 ):
     body = await request.json()
 
@@ -246,9 +252,11 @@ async def update_row(
             pass
 
     # Annotations — anyone who can read can write these
+    shared = x_group_annotations == 'true'
     row_key = table_meta.get("row_key")
     if row_key and ann_data:
-        merged = await upsert_annotation(connection_id, schema, table, row_id, ann_data)
+        merged = await upsert_annotation(connection_id, schema, table, row_id, ann_data,
+                                         user_id=x_user_id, shared=shared)
         if row is None:
             visible_source = [f for f in visible if f not in annotation_fields]
             row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
@@ -261,7 +269,6 @@ async def update_row(
     if not row and not ann_data:
         raise HTTPException(status_code=404, detail="Row not found or no valid fields")
     if not row:
-        # Re-read the full row with annotations merged
         visible_source = [f for f in visible if f not in annotation_fields]
         row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
         if not row:
@@ -269,7 +276,8 @@ async def update_row(
         visible_annotations = [f for f in annotation_fields if f in visible]
         row_key = table_meta.get("row_key")
         if row_key and visible_annotations:
-            ann = await get_annotation(connection_id, schema, table, row_id)
+            ann = await get_annotation(connection_id, schema, table, row_id,
+                                       user_id=x_user_id, shared=shared)
             for field in visible_annotations:
                 row[field] = ann.get(field, None)
     return row

@@ -70,7 +70,15 @@ async def login(body: LoginRequest):
     user = await q.get_user_by_username(pool, body.username)
     if not user or user["password"] != body.password:
         raise HTTPException(status_code=401, detail="Invalid username or password")
-    return dict(user)
+    # Include roles so frontend knows can_build and can_publish_to
+    from src.data.permissions import get_user_roles
+    roles = await get_user_roles(str(user["id"]))
+    user_dict = dict(user)
+    user_dict["roles"] = roles
+    user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
+    # Collect all role IDs and publishable role IDs
+    user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
+    return user_dict
 
 
 @router.post("/suggest")
@@ -154,7 +162,10 @@ CRITICAL RULES:
 - Use React.useState, React.useEffect, etc.
 - Use Tailwind CSS classes for all styling
 - Fetch data from the data proxy URLs listed above
-- EVERY fetch request MUST include the header: {{'x-user-id': '{body.user_id}'}}
+- EVERY fetch request MUST include these headers:
+  {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}
+- window.__CONJURE_USER_ID__ and window.__CONJURE_GROUP_ANNOTATIONS__ are global variables injected at runtime — NEVER hardcode values
+- Example: fetch(url, {{ headers: {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }})
 - Only use API endpoints and operations that the user's role permits (listed above)
 - Only display fields that are visible to the user's role
 - Handle loading and error states
@@ -221,7 +232,11 @@ async def create_page(body: CreatePageRequest):
 @router.get("/users/{user_id}/pages")
 async def get_pages(user_id: str):
     pool = await get_conjure_pool()
-    pages = await q.get_pages_for_user(pool, user_id)
+    # Get user's role IDs for published page lookup
+    from src.data.permissions import get_user_roles
+    roles = await get_user_roles(user_id)
+    role_ids = [r["id"] for r in roles if r.get("id")]
+    pages = await q.get_pages_for_user(pool, user_id, role_ids if role_ids else None)
     return [dict(p) for p in pages]
 
 
@@ -261,6 +276,50 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
     page = await q.update_page_meta(pool, page_id, body.title, body.nav_path)
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
+    return dict(page)
+
+
+class PublishPageRequest(BaseModel):
+    role_id: str
+    user_id: str
+    group_annotations: bool = False
+
+
+@router.post("/pages/{page_id}/publish")
+async def publish_page(page_id: str, body: PublishPageRequest):
+    pool = await get_conjure_pool()
+    # Verify user has permission to publish to this role
+    from src.data.permissions import get_user_roles
+    import json as _json
+    roles = await get_user_roles(body.user_id)
+    can_publish = set()
+    for r in roles:
+        cpt = r.get("can_publish_to", [])
+        if isinstance(cpt, str):
+            cpt = _json.loads(cpt)
+        can_publish.update(cpt)
+    if body.role_id not in can_publish:
+        raise HTTPException(status_code=403, detail="You cannot publish to this role")
+    page = await q.publish_page(pool, page_id, body.role_id, body.group_annotations)
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+
+    # If group annotations, promote the author's personal annotations to shared
+    if body.group_annotations:
+        from src.data.annotations import promote_annotations_to_shared
+        # Get all connections to promote annotations for each one
+        connections = await pool.fetch("SELECT id, catalog FROM connections")
+        for conn in connections:
+            catalog = conn["catalog"]
+            if isinstance(catalog, str):
+                catalog = _json.loads(catalog)
+            for s in catalog.get("schemas", []):
+                for t in s.get("tables", []):
+                    if t.get("row_key"):
+                        await promote_annotations_to_shared(
+                            str(conn["id"]), s["name"], t["name"], body.user_id
+                        )
+
     return dict(page)
 
 

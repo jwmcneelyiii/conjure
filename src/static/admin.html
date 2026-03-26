@@ -693,7 +693,7 @@ function RolesPanel() {
   const [editing, setEditing] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [creating, setCreating] = useState(false);
-  const [newRole, setNewRole] = useState({ name: '', description: '' });
+  const [newRole, setNewRole] = useState({ name: '', description: '', can_build: false, can_publish_to: [] });
 
   async function load() {
     const res = await fetch(`${API}/admin/roles`);
@@ -704,12 +704,14 @@ function RolesPanel() {
   useEffect(() => { load(); }, []);
 
   async function handleSave() {
-    await fetch(`${API}/admin/roles/${editing.id}`, {
+    const res = await fetch(`${API}/admin/roles/${editing.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: editing.name, description: editing.description })
+      body: JSON.stringify({ name: editing.name, description: editing.description, can_build: editing.can_build || false, can_publish_to: editing.can_publish_to || [] })
     });
+    const saved = await res.json();
     setEditing(null);
+    setSelected(saved);
     await load();
   }
 
@@ -720,6 +722,12 @@ function RolesPanel() {
     await load();
   }
 
+  function parseCanPublishTo(val) {
+    if (Array.isArray(val)) return val;
+    if (typeof val === 'string') try { return JSON.parse(val); } catch { return []; }
+    return [];
+  }
+
   async function handleCreate() {
     await fetch(`${API}/admin/roles`, {
       method: 'POST',
@@ -727,7 +735,7 @@ function RolesPanel() {
       body: JSON.stringify(newRole)
     });
     setCreating(false);
-    setNewRole({ name: '', description: '' });
+    setNewRole({ name: '', description: '', can_build: false, can_publish_to: [] });
     await load();
   }
 
@@ -785,6 +793,32 @@ function RolesPanel() {
                   rows={4}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
               </label>
+              <label style={{ fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={newRole.can_build || false}
+                  onChange={e => setNewRole({ ...newRole, can_build: e.target.checked })}
+                  className="w-4 h-4 accent-blue-500" />
+                Can Build Pages
+                <span style={{ fontSize: 11, color: '#475569' }}>— allows this role to use the prompt and create pages</span>
+              </label>
+              <div style={{ fontSize: 12, color: '#94a3b8' }}>Can Publish To
+                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                  Which roles this role can publish pages to.
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {roles.filter(r => r.id !== newRole.id).map(r => (
+                    <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: 'pointer' }}>
+                      <input type="checkbox"
+                        checked={(newRole.can_publish_to || []).includes(r.id)}
+                        onChange={e => {
+                          const current = newRole.can_publish_to || [];
+                          setNewRole({ ...newRole, can_publish_to: e.target.checked ? [...current, r.id] : current.filter(x => x !== r.id) });
+                        }}
+                        className="w-4 h-4 accent-blue-500" />
+                      {r.name}
+                    </label>
+                  ))}
+                </div>
+              </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                 <button onClick={handleCreate} disabled={!newRole.name.trim()}
                   className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
@@ -813,6 +847,35 @@ function RolesPanel() {
                   rows={4}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
               </label>
+              <label style={{ fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={editing.can_build || false}
+                  onChange={e => setEditing({ ...editing, can_build: e.target.checked })}
+                  className="w-4 h-4 accent-blue-500" />
+                Can Build Pages
+                <span style={{ fontSize: 11, color: '#475569' }}>— allows this role to use the prompt and create pages</span>
+              </label>
+              <div style={{ fontSize: 12, color: '#94a3b8' }}>Can Publish To
+                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                  Which roles this role can publish pages to.
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {roles.filter(r => r.id !== editing.id).map(r => {
+                    const cpt = parseCanPublishTo(editing.can_publish_to);
+                    return (
+                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: 'pointer' }}>
+                        <input type="checkbox"
+                          checked={cpt.includes(r.id)}
+                          onChange={e => {
+                            const updated = e.target.checked ? [...cpt, r.id] : cpt.filter(x => x !== r.id);
+                            setEditing({ ...editing, can_publish_to: updated });
+                          }}
+                          className="w-4 h-4 accent-blue-500" />
+                        {r.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                 <button onClick={handleSave}
                   className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
@@ -837,7 +900,10 @@ function RolesPanel() {
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button onClick={() => setEditing({ ...selected })}
+                <button onClick={() => {
+                    const cpt = parseCanPublishTo(selected.can_publish_to);
+                    setEditing({ ...selected, can_publish_to: cpt });
+                  }}
                   disabled={selected.is_system}
                   className="text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
                   Edit
@@ -850,12 +916,37 @@ function RolesPanel() {
               </div>
             </div>
 
-            <div style={{ background: '#1e293b', borderRadius: 8, padding: 16 }}>
+            <div style={{ background: '#1e293b', borderRadius: 8, padding: 16, marginBottom: 16 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
                 Description (used in AI prompts)
               </div>
               <div style={{ fontSize: 14, color: '#e2e8f0', lineHeight: 1.6 }}>
                 {selected.description || <span style={{ color: '#475569', fontStyle: 'italic' }}>No description set. Click Edit to add one.</span>}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 16 }}>
+              <div style={{ background: '#1e293b', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+                  Capabilities
+                </div>
+                <div style={{ fontSize: 13, color: '#e2e8f0' }}>
+                  {selected.can_build ? '✓ Can build pages' : '✗ Cannot build pages (consumer only)'}
+                </div>
+              </div>
+              <div style={{ background: '#1e293b', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+                  Can Publish To
+                </div>
+                {(() => {
+                  const cpt = parseCanPublishTo(selected.can_publish_to);
+                  const targetRoles = roles.filter(r => cpt.includes(r.id));
+                  return targetRoles.length > 0
+                    ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{targetRoles.map(r => (
+                        <span key={r.id} style={{ fontSize: 11, background: '#0f172a', color: '#94a3b8', padding: '2px 8px', borderRadius: 4 }}>{r.name}</span>
+                      ))}</div>
+                    : <div style={{ fontSize: 13, color: '#475569', fontStyle: 'italic' }}>None</div>;
+                })()}
               </div>
             </div>
           </div>

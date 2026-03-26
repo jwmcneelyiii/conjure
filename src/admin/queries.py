@@ -3,14 +3,15 @@ from asyncpg import Pool
 
 # ── Roles ────────────────────────────────────────────────────────────────────
 
-async def create_role(pool: Pool, name: str, description: str = None):
+async def create_role(pool: Pool, name: str, description: str = None,
+                     can_build: bool = False, can_publish_to: str = '[]'):
     return await pool.fetchrow(
         """
-        INSERT INTO roles (name, description)
-        VALUES ($1, $2)
+        INSERT INTO roles (name, description, can_build, can_publish_to)
+        VALUES ($1, $2, $3, $4::jsonb)
         RETURNING *
         """,
-        name, description
+        name, description, can_build, can_publish_to
     )
 
 
@@ -22,14 +23,15 @@ async def get_role_by_id(pool: Pool, role_id: str):
     return await pool.fetchrow("SELECT * FROM roles WHERE id = $1", role_id)
 
 
-async def update_role(pool: Pool, role_id: str, name: str, description: str = None):
+async def update_role(pool: Pool, role_id: str, name: str, description: str = None,
+                     can_build: bool = False, can_publish_to: str = '[]'):
     return await pool.fetchrow(
         """
-        UPDATE roles SET name = $1, description = $2
-        WHERE id = $3 AND is_system = false
+        UPDATE roles SET name = $1, description = $2, can_build = $3, can_publish_to = $4::jsonb
+        WHERE id = $5 AND is_system = false
         RETURNING *
         """,
-        name, description, role_id
+        name, description, can_build, can_publish_to, role_id
     )
 
 

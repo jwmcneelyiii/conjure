@@ -18,9 +18,13 @@ CREATE TABLE pages (
   title      text NOT NULL,
   nav_path   text NOT NULL,  -- e.g. 'reports/performance', 'intake/new-inquiry'
   code       text NOT NULL,
+  role_id              uuid REFERENCES roles(id),  -- null = personal/draft, set = published to role
+  group_annotations    boolean NOT NULL DEFAULT false,
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
 );
+
+CREATE UNIQUE INDEX pages_role_nav_unique ON pages (role_id, nav_path) WHERE role_id IS NOT NULL;
 
 CREATE TABLE page_versions (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -34,11 +38,13 @@ CREATE TABLE page_versions (
 
 
 CREATE TABLE roles (
-  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  name        varchar(100) NOT NULL UNIQUE,
-  description text,
-  is_system   boolean NOT NULL DEFAULT false,
-  created_at  timestamptz DEFAULT now()
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name            varchar(100) NOT NULL UNIQUE,
+  description     text,
+  is_system       boolean NOT NULL DEFAULT false,
+  can_build       boolean NOT NULL DEFAULT false,
+  can_publish_to  jsonb NOT NULL DEFAULT '[]',
+  created_at      timestamptz DEFAULT now()
 );
 
 CREATE TABLE user_roles (
@@ -61,14 +67,23 @@ CREATE TABLE connections (
 
 
 CREATE TABLE annotations (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   connection_id  uuid NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
   schema_name    text NOT NULL,
   table_name     text NOT NULL,
   row_id         text NOT NULL,
+  user_id        uuid REFERENCES users(id) ON DELETE CASCADE,  -- null = shared, set = personal
   data           jsonb NOT NULL DEFAULT '{}',
-  updated_at     timestamptz DEFAULT now(),
-  PRIMARY KEY (connection_id, schema_name, table_name, row_id)
+  updated_at     timestamptz DEFAULT now()
 );
+
+CREATE UNIQUE INDEX annotations_shared_unique
+  ON annotations (connection_id, schema_name, table_name, row_id)
+  WHERE user_id IS NULL;
+
+CREATE UNIQUE INDEX annotations_personal_unique
+  ON annotations (connection_id, schema_name, table_name, row_id, user_id)
+  WHERE user_id IS NOT NULL;
 
 
 -- ============================================================

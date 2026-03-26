@@ -20,11 +20,15 @@ async def get_connection_templates():
 class CreateRoleRequest(BaseModel):
     name: str
     description: Optional[str] = None
+    can_build: bool = False
+    can_publish_to: list[str] = []
 
 
 class UpdateRoleRequest(BaseModel):
     name: str
     description: Optional[str] = None
+    can_build: bool = False
+    can_publish_to: list[str] = []
 
 
 class CreateUserRequest(BaseModel):
@@ -71,14 +75,16 @@ async def get_roles():
 @router.post("/roles")
 async def create_role(body: CreateRoleRequest):
     pool = await get_conjure_pool()
-    role = await q.create_role(pool, body.name, body.description)
+    role = await q.create_role(pool, body.name, body.description,
+                               body.can_build, json.dumps(body.can_publish_to))
     return dict(role)
 
 
 @router.put("/roles/{role_id}")
 async def update_role(role_id: str, body: UpdateRoleRequest):
     pool = await get_conjure_pool()
-    role = await q.update_role(pool, role_id, body.name, body.description)
+    role = await q.update_role(pool, role_id, body.name, body.description,
+                               body.can_build, json.dumps(body.can_publish_to))
     if not role:
         raise HTTPException(status_code=400, detail="Role not found or is a system role")
     return dict(role)

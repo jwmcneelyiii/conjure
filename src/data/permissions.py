@@ -7,7 +7,7 @@ async def get_user_roles(user_id: str) -> list[dict]:
     pool = await get_conjure_pool()
     rows = await pool.fetch(
         """
-        SELECT r.name, r.description FROM roles r
+        SELECT r.id, r.name, r.description, r.can_build, r.can_publish_to FROM roles r
         JOIN user_roles ur ON ur.role_id = r.id
         WHERE ur.user_id = $1
         """,
