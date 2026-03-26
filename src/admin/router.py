@@ -152,6 +152,52 @@ async def remove_role(user_id: str, role_id: str):
     return {"status": "removed"}
 
 
+# ── Annotation Field Creation ─────────────────────────────────────────────────
+
+class CreateAnnotationFieldRequest(BaseModel):
+    connection_id: str
+    schema: str
+    table: str
+    name: str
+    data_type: str
+    description: Optional[str] = ""
+
+
+@router.post("/annotation-fields")
+async def create_annotation_field(body: CreateAnnotationFieldRequest):
+    """Add an annotation field to a connection's catalog. Idempotent — skips if field already exists."""
+    pool = await get_conjure_pool()
+    conn = await q.get_connection_by_id(pool, body.connection_id)
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+
+    catalog = conn["catalog"]
+    if isinstance(catalog, str):
+        catalog = json.loads(catalog)
+
+    for s in catalog.get("schemas", []):
+        if s["name"] != body.schema:
+            continue
+        for t in s.get("tables", []):
+            if t["name"] != body.table:
+                continue
+            # Check if field already exists
+            existing = [f["name"] for f in t.get("fields", [])]
+            if body.name in existing:
+                return {"status": "already_exists"}
+            t.setdefault("fields", []).append({
+                "name": body.name,
+                "data_type": body.data_type,
+                "description": body.description or "",
+                "visibility": {},
+                "source": "annotation",
+            })
+            await q.update_catalog(pool, body.connection_id, json.dumps(catalog))
+            return {"status": "created", "field": body.name}
+
+    raise HTTPException(status_code=404, detail=f"Table {body.schema}.{body.table} not found in catalog")
+
+
 # ── Connections ──────────────────────────────────────────────────────────────
 
 @router.get("/connections")

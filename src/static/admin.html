@@ -137,6 +137,33 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
     updateCatalog(c);
   }
 
+  function updateTableRowKey(si, ti, rowKey) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    c.schemas[si].tables[ti].row_key = rowKey;
+    updateCatalog(c);
+  }
+
+  function addAnnotationField(si, ti, name, dataType) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    c.schemas[si].tables[ti].fields.push({
+      name, data_type: dataType, description: '', visibility: {}, source: 'annotation'
+    });
+    updateCatalog(c);
+  }
+
+  function removeField(si, ti, fi) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    c.schemas[si].tables[ti].fields.splice(fi, 1);
+    updateCatalog(c);
+    setSelectedNode({ type: 'table', schemaIdx: si, tableIdx: ti });
+  }
+
+  function updateFieldSource(si, ti, fi, source) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    c.schemas[si].tables[ti].fields[fi].source = source;
+    updateCatalog(c);
+  }
+
   async function saveCatalog() {
     setSaving(true);
     await fetch(`${API}/admin/connections/${connection.id}/catalog`, {
@@ -208,8 +235,9 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
                           style={{ padding: '2px 12px 2px 48px', fontSize: 11, cursor: 'pointer',
                                    background: isSelField ? '#1e3a5f' : 'transparent', borderRadius: 4, margin: '0 4px',
                                    display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ color: '#cbd5e1' }}>{field.name}</span>
+                          <span style={{ color: field.source === 'annotation' ? '#10b981' : '#cbd5e1' }}>{field.name}</span>
                           <span style={{ color: '#475569', fontSize: 10 }}>{field.data_type}</span>
+                          {field.source === 'annotation' && <span style={{ color: '#064e3b', fontSize: 9 }}>✎</span>}
                         </div>
                       );
                     })}
@@ -236,6 +264,50 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
                 onChange={e => updateTableDesc(sel.schemaIdx, sel.tableIdx, e.target.value)}
                 className={inputCls + ' resize-none'} />
             </label>
+
+            <label style={{ fontSize: 12, color: '#94a3b8', marginTop: 12, display: 'block' }}>Row Key
+              <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                Which field uniquely identifies each row. Required for annotations.
+              </div>
+              <select value={selTable.row_key || ''}
+                onChange={e => updateTableRowKey(sel.schemaIdx, sel.tableIdx, e.target.value)}
+                className={inputCls}>
+                <option value="">None</option>
+                {selTable.fields.filter(f => f.source !== 'annotation').map(f => (
+                  <option key={f.name} value={f.name}>{f.name}</option>
+                ))}
+              </select>
+            </label>
+
+            {selTable.row_key && (
+              <div style={{ marginTop: 16 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8' }}>Annotation Fields</div>
+                  <button onClick={() => {
+                    const name = prompt('Field name:');
+                    if (!name || !name.trim()) return;
+                    const type = prompt('Data type (text, boolean, integer):', 'text');
+                    addAnnotationField(sel.schemaIdx, sel.tableIdx, name.trim(), type || 'text');
+                  }}
+                    className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-1 rounded transition-colors">
+                    + Add
+                  </button>
+                </div>
+                {selTable.fields.filter(f => f.source === 'annotation').length === 0 ? (
+                  <div style={{ fontSize: 12, color: '#475569', fontStyle: 'italic' }}>No annotation fields. Add custom writable columns.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {selTable.fields.map((f, fi) => f.source === 'annotation' ? (
+                      <span key={f.name} style={{ fontSize: 11, background: '#1e3a5f', color: '#60a5fa', padding: '3px 8px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {f.name} <span style={{ color: '#475569' }}>({f.data_type})</span>
+                        <span onClick={() => removeField(sel.schemaIdx, sel.tableIdx, fi)}
+                          style={{ cursor: 'pointer', color: '#f87171', marginLeft: 2 }}>×</span>
+                      </span>
+                    ) : null)}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div style={{ marginTop: 20 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 8 }}>CRUD Permissions by Role</div>
@@ -273,12 +345,18 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
           </div>
         ) : sel?.type === 'field' && selField ? (
           <div>
-            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>{selField.name}</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              <span style={{ fontSize: 15, fontWeight: 600 }}>{selField.name}</span>
+              {selField.source === 'annotation' && (
+                <span style={{ fontSize: 10, color: '#10b981', background: '#064e3b', padding: '2px 6px', borderRadius: 4 }}>annotation</span>
+              )}
+            </div>
             <div style={{ fontSize: 11, color: '#475569', marginBottom: 2 }}>
               Field on <span style={{ color: '#94a3b8' }}>{selTable.name}</span>
             </div>
             <div style={{ fontSize: 11, color: '#475569', marginBottom: 16 }}>
               {selField.data_type}{selField.nullable ? ' · nullable' : ''}{selField.default ? ` · default: ${selField.default}` : ''}
+              {selField.source === 'annotation' ? ' · writable (stored in Conjure)' : ' · read from source'}
             </div>
 
             <label style={{ fontSize: 12, color: '#94a3b8' }}>AI Description

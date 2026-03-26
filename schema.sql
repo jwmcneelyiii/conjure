@@ -60,6 +60,17 @@ CREATE TABLE connections (
 );
 
 
+CREATE TABLE annotations (
+  connection_id  uuid NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  schema_name    text NOT NULL,
+  table_name     text NOT NULL,
+  row_id         text NOT NULL,
+  data           jsonb NOT NULL DEFAULT '{}',
+  updated_at     timestamptz DEFAULT now(),
+  PRIMARY KEY (connection_id, schema_name, table_name, row_id)
+);
+
+
 -- ============================================================
 -- DATABASE: callcenter_demo
 -- Call center domain data -- a connected data source in Conjure

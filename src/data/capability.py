@@ -94,12 +94,22 @@ async def build_capability_context(user_id: str) -> str:
                             visible.append(field)
                             break
 
+                row_key = table.get("row_key")
+                if row_key:
+                    conn_section.append(f"    Row key: {row_key}")
+
                 field_lines = []
                 for f in visible:
                     desc = f" — {f['description']}" if f.get("description") else ""
-                    field_lines.append(f"      {f['name']} ({f['data_type']}){desc}")
+                    ann = " [ANNOTATION - writable]" if f.get("source") == "annotation" else ""
+                    field_lines.append(f"      {f['name']} ({f['data_type']}){desc}{ann}")
                 if field_lines:
                     conn_section.append("    Visible fields:\n" + "\n".join(field_lines))
+
+                ann_fields = [f for f in visible if f.get("source") == "annotation"]
+                if ann_fields:
+                    conn_section.append(f"    NOTE: Annotation fields are always writable for any user who can read the table. "
+                                        f"Send a PUT with annotation fields to update them — no update permission required.")
 
         if has_any_access:
             sections.append("\n".join(conn_section))

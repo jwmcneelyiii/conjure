@@ -1,9 +1,11 @@
+import json
 from fastapi import APIRouter, HTTPException, Header, Query, Request
 from typing import Optional
 from src.data.permissions import (
     get_user_roles, get_connection_catalog,
     check_table_permission, get_visible_fields,
 )
+from src.data.annotations import get_annotations, get_annotation, upsert_annotation
 from src.data.handlers import postgres as pg_handler
 from src.data.handlers import api as api_handler
 from src.data.handlers import aws as aws_handler
@@ -20,9 +22,32 @@ HANDLERS = {
 }
 
 
+def _get_table_meta(catalog: dict, schema: str, table: str) -> dict:
+    """Get table metadata from catalog (row_key, fields with source info)."""
+    for s in catalog.get("schemas", []):
+        if s["name"] != schema:
+            continue
+        for t in s.get("tables", []):
+            if t["name"] == table:
+                return t
+    return {}
+
+
+def _split_fields(table_meta: dict) -> tuple[list[str], list[str]]:
+    """Split field names into (source_fields, annotation_fields)."""
+    source = []
+    annotation = []
+    for f in table_meta.get("fields", []):
+        if f.get("source") == "annotation":
+            annotation.append(f["name"])
+        else:
+            source.append(f["name"])
+    return source, annotation
+
+
 async def _resolve_request(connection_id: str, schema: str, table: str,
                            user_id: str, operation: str):
-    """Common setup: load roles, catalog, check permission, return handler + config + visible fields."""
+    """Common setup: load roles, catalog, check permission, return handler + config + visible fields + table meta."""
     if not user_id:
         raise HTTPException(status_code=401, detail="Missing x-user-id header")
 
@@ -50,7 +75,31 @@ async def _resolve_request(connection_id: str, schema: str, table: str,
     if visible is None:
         raise HTTPException(status_code=404, detail=f"Table {schema}.{table} not found in catalog")
 
-    return handler, config, visible
+    table_meta = _get_table_meta(catalog, schema, table)
+
+    return handler, config, visible, table_meta
+
+
+async def _merge_annotations(rows: list[dict], connection_id: str, schema: str,
+                             table: str, table_meta: dict, annotation_fields: list[str]) -> list[dict]:
+    """Merge annotation data into source rows."""
+    row_key = table_meta.get("row_key")
+    if not row_key or not annotation_fields:
+        return rows
+
+    row_ids = [str(r.get(row_key, "")) for r in rows if r.get(row_key) is not None]
+    if not row_ids:
+        return rows
+
+    annots = await get_annotations(connection_id, schema, table, row_ids)
+
+    for row in rows:
+        rid = str(row.get(row_key, ""))
+        ann = annots.get(rid, {})
+        for field in annotation_fields:
+            row[field] = ann.get(field, None)
+
+    return rows
 
 
 # ── READ ─────────────────────────────────────────────────────────────────────
@@ -63,8 +112,18 @@ async def read_rows(
     order_by: Optional[str] = Query(None),
     order_dir: Optional[str] = Query("asc"),
 ):
-    handler, config, visible = await _resolve_request(connection_id, schema, table, x_user_id, "read")
-    return await handler.read_rows(connection_id, config, schema, table, visible, limit, offset, order_by, order_dir)
+    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
+    source_fields, annotation_fields = _split_fields(table_meta)
+
+    # Only pass source fields to the handler
+    visible_source = [f for f in visible if f not in annotation_fields]
+    rows = await handler.read_rows(connection_id, config, schema, table, visible_source, limit, offset, order_by, order_dir)
+
+    # Merge annotations
+    visible_annotations = [f for f in annotation_fields if f in visible]
+    rows = await _merge_annotations(rows, connection_id, schema, table, table_meta, visible_annotations)
+
+    return rows
 
 
 # ── READ SINGLE ──────────────────────────────────────────────────────────────
@@ -73,10 +132,22 @@ async def read_row(
     connection_id: str, schema: str, table: str, row_id: str,
     x_user_id: str = Header(..., alias="x-user-id"),
 ):
-    handler, config, visible = await _resolve_request(connection_id, schema, table, x_user_id, "read")
-    row = await handler.read_row(connection_id, config, schema, table, visible, row_id)
+    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
+    source_fields, annotation_fields = _split_fields(table_meta)
+
+    visible_source = [f for f in visible if f not in annotation_fields]
+    row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
     if not row:
         raise HTTPException(status_code=404, detail="Row not found")
+
+    # Merge annotation for single row
+    visible_annotations = [f for f in annotation_fields if f in visible]
+    row_key = table_meta.get("row_key")
+    if row_key and visible_annotations:
+        ann = await get_annotation(connection_id, schema, table, str(row.get(row_key, row_id)))
+        for field in visible_annotations:
+            row[field] = ann.get(field, None)
+
     return row
 
 
@@ -87,11 +158,29 @@ async def create_row(
     request: Request,
     x_user_id: str = Header(..., alias="x-user-id"),
 ):
-    handler, config, visible = await _resolve_request(connection_id, schema, table, x_user_id, "create")
+    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "create")
+    source_fields, annotation_fields = _split_fields(table_meta)
     body = await request.json()
-    row = await handler.create_row(connection_id, config, schema, table, visible, body)
+
+    # Split body into source and annotation data
+    source_data = {k: v for k, v in body.items() if k not in annotation_fields}
+    ann_data = {k: v for k, v in body.items() if k in annotation_fields}
+
+    visible_source = [f for f in visible if f not in annotation_fields]
+    row = await handler.create_row(connection_id, config, schema, table, visible_source, source_data)
     if not row:
         raise HTTPException(status_code=400, detail="No valid fields provided")
+
+    # Save annotations if we have any and a row key
+    row_key = table_meta.get("row_key")
+    if row_key and ann_data:
+        rid = str(row.get(row_key, ""))
+        if rid:
+            merged = await upsert_annotation(connection_id, schema, table, rid, ann_data)
+            for field in annotation_fields:
+                if field in visible:
+                    row[field] = merged.get(field, None)
+
     return row
 
 
@@ -102,11 +191,87 @@ async def update_row(
     request: Request,
     x_user_id: str = Header(..., alias="x-user-id"),
 ):
-    handler, config, visible = await _resolve_request(connection_id, schema, table, x_user_id, "update")
     body = await request.json()
-    row = await handler.update_row(connection_id, config, schema, table, visible, row_id, body)
-    if not row:
+
+    # Determine if this request touches source fields, annotation fields, or both
+    # Annotations only require "read" permission — they're the user's own notes
+    # Source field updates require "update" permission
+
+    # First resolve with "read" — minimum needed for annotations
+    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
+    source_fields, annotation_fields = _split_fields(table_meta)
+
+    source_data = {k: v for k, v in body.items() if k not in annotation_fields and k in source_fields}
+    ann_data = {k: v for k, v in body.items() if k in annotation_fields}
+
+    # Unknown fields (not in source or annotation) — treat as annotations if table has a row_key
+    unknown_data = {k: v for k, v in body.items() if k not in source_fields and k not in annotation_fields}
+    if unknown_data and table_meta.get("row_key"):
+        ann_data.update(unknown_data)
+        # Auto-create annotation fields in the catalog
+        import json as _json
+        config_raw, catalog_raw, conn_type = await get_connection_catalog(connection_id)
+        for s in catalog_raw.get("schemas", []):
+            if s["name"] != schema:
+                continue
+            for t in s.get("tables", []):
+                if t["name"] != table:
+                    continue
+                existing = [f["name"] for f in t.get("fields", [])]
+                for fname in unknown_data:
+                    if fname not in existing:
+                        val = unknown_data[fname]
+                        dtype = "boolean" if isinstance(val, bool) else "integer" if isinstance(val, int) else "text"
+                        t["fields"].append({"name": fname, "data_type": dtype, "description": "", "visibility": {}, "source": "annotation"})
+                from src.db import get_conjure_pool as _get_pool
+                _pool = await _get_pool()
+                await _pool.execute(
+                    "UPDATE connections SET catalog = $1::jsonb, updated_at = now() WHERE id = $2",
+                    _json.dumps(catalog_raw), connection_id
+                )
+                break
+
+    # If touching source fields, check update permission — but don't fail if we also have annotations
+    row = None
+    if source_data:
+        try:
+            handler2, config2, visible2, _ = await _resolve_request(connection_id, schema, table, x_user_id, "update")
+            visible_source = [f for f in visible2 if f not in annotation_fields]
+            try:
+                row = await handler2.update_row(connection_id, config2, schema, table, visible_source, row_id, source_data)
+            except (ValueError, NotImplementedError):
+                pass  # Read-only source, fall through to annotations
+        except HTTPException:
+            # No update permission — silently ignore source fields, proceed with annotations
+            pass
+
+    # Annotations — anyone who can read can write these
+    row_key = table_meta.get("row_key")
+    if row_key and ann_data:
+        merged = await upsert_annotation(connection_id, schema, table, row_id, ann_data)
+        if row is None:
+            visible_source = [f for f in visible if f not in annotation_fields]
+            row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
+            if not row:
+                row = {}
+        for field in annotation_fields:
+            if field in visible:
+                row[field] = merged.get(field, None)
+
+    if not row and not ann_data:
         raise HTTPException(status_code=404, detail="Row not found or no valid fields")
+    if not row:
+        # Re-read the full row with annotations merged
+        visible_source = [f for f in visible if f not in annotation_fields]
+        row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
+        if not row:
+            row = {}
+        visible_annotations = [f for f in annotation_fields if f in visible]
+        row_key = table_meta.get("row_key")
+        if row_key and visible_annotations:
+            ann = await get_annotation(connection_id, schema, table, row_id)
+            for field in visible_annotations:
+                row[field] = ann.get(field, None)
     return row
 
 
@@ -116,7 +281,7 @@ async def delete_row(
     connection_id: str, schema: str, table: str, row_id: str,
     x_user_id: str = Header(..., alias="x-user-id"),
 ):
-    handler, config, visible = await _resolve_request(connection_id, schema, table, x_user_id, "delete")
+    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "delete")
     result = await handler.delete_row(connection_id, config, schema, table, row_id)
     if not result:
         raise HTTPException(status_code=404, detail="Row not found")

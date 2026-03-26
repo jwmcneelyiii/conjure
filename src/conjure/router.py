@@ -141,7 +141,9 @@ Your job is to generate a complete React component that the user has requested.
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
 - Your entire response must start with {{ and end with }} — nothing else
-- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>"}}
+- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "new_annotations": [...]}}
+- new_annotations is OPTIONAL — include it only when you need annotation fields that don't exist yet
+- Each entry: {{"connection_id": "<id>", "schema": "<schema>", "table": "<table>", "name": "<field_name>", "data_type": "<text|boolean|integer>", "description": "<what this field is for>"}}
 - nav_path uses slash notation e.g. "inquiries/my-queue" or "reports/sla"
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
@@ -161,6 +163,10 @@ CRITICAL RULES:
 - The main heading of the page (h1 or equivalent) MUST exactly match the title value in the JSON response
 - Keep code concise — avoid over-engineering, do not add unnecessary features
 - Avoid deeply nested helper functions; keep the component focused on the requested feature
+- If the user requests editable fields (checkboxes, dropdowns, notes, etc.) on a read-only data source,
+  check if a matching annotation field already exists. If not, declare it in new_annotations.
+  Your code should use PUT to the data proxy with those field names — they will work as annotations.
+- Annotation fields are always writable by any user who can read the table.
 """
 
     messages = []

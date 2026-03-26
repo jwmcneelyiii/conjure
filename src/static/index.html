@@ -383,7 +383,18 @@ function App() {
       return;
     }
 
-    const { code, nav_path, title } = parsed;
+    const { code, nav_path, title, new_annotations } = parsed;
+
+    // Create any new annotation fields Claude declared
+    if (new_annotations && new_annotations.length > 0) {
+      await Promise.all(new_annotations.map(ann =>
+        fetch('/admin/annotation-fields', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(ann)
+        })
+      ));
+    }
 
     // Save or update the page
     let savedPage;
