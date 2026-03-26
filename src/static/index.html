@@ -540,7 +540,7 @@ function App() {
               Done Moving
             </button>
           ) : (
-            <button onClick={() => { if (!generating) { setActive(null); setWelcome(false); setPrompt(''); if (iframeRef.current) iframeRef.current.src = 'about:blank'; } }}
+            <button onClick={() => { if (!generating) { setActive(null); setWelcome(true); setPrompt(''); if (iframeRef.current) iframeRef.current.src = 'about:blank'; } }}
               disabled={generating}
               className="w-full text-center bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs
                          font-medium py-2 rounded-lg transition-colors">

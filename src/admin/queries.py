@@ -42,6 +42,40 @@ async def delete_role(pool: Pool, role_id: str):
 
 # ── User Roles ───────────────────────────────────────────────────────────────
 
+async def get_users(pool: Pool):
+    return await pool.fetch("SELECT id, username, email, created_at FROM users ORDER BY username")
+
+
+async def create_user(pool: Pool, username: str, password: str, email: str = None):
+    return await pool.fetchrow(
+        """
+        INSERT INTO users (username, password, email)
+        VALUES ($1, $2, $3)
+        RETURNING id, username, email, created_at
+        """,
+        username, password, email
+    )
+
+
+async def update_user(pool: Pool, user_id: str, email: str = None, password: str = None):
+    if password:
+        return await pool.fetchrow(
+            "UPDATE users SET email = $1, password = $2 WHERE id = $3 RETURNING id, username, email, created_at",
+            email, password, user_id
+        )
+    return await pool.fetchrow(
+        "UPDATE users SET email = $1 WHERE id = $2 RETURNING id, username, email, created_at",
+        email, user_id
+    )
+
+
+async def delete_user(pool: Pool, user_id: str):
+    # user_roles cascade automatically
+    await pool.execute("DELETE FROM page_versions WHERE page_id IN (SELECT id FROM pages WHERE user_id = $1)", user_id)
+    await pool.execute("DELETE FROM pages WHERE user_id = $1", user_id)
+    return await pool.fetchval("DELETE FROM users WHERE id = $1 RETURNING id", user_id)
+
+
 async def get_roles_for_user(pool: Pool, user_id: str):
     return await pool.fetch(
         """

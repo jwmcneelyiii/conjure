@@ -5,8 +5,14 @@ from typing import Optional
 from src.db import get_conjure_pool
 import src.admin.queries as q
 from src.admin.introspect import introspect_connection
+from src.admin.conn_templates import TEMPLATES
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/connection-templates")
+async def get_connection_templates():
+    return TEMPLATES
 
 
 # ── Request Models ───────────────────────────────────────────────────────────
@@ -19,6 +25,17 @@ class CreateRoleRequest(BaseModel):
 class UpdateRoleRequest(BaseModel):
     name: str
     description: Optional[str] = None
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    password: str
+    email: Optional[str] = None
+
+
+class UpdateUserRequest(BaseModel):
+    email: Optional[str] = None
+    password: Optional[str] = None
 
 
 class AssignRoleRequest(BaseModel):
@@ -76,7 +93,39 @@ async def delete_role(role_id: str):
     return {"deleted": str(deleted)}
 
 
-# ── User Roles ───────────────────────────────────────────────────────────────
+# ── Users & Roles ────────────────────────────────────────────────────────────
+
+@router.get("/users")
+async def get_users():
+    pool = await get_conjure_pool()
+    users = await q.get_users(pool)
+    return [dict(u) for u in users]
+
+
+@router.post("/users")
+async def create_user(body: CreateUserRequest):
+    pool = await get_conjure_pool()
+    user = await q.create_user(pool, body.username, body.password, body.email)
+    return dict(user)
+
+
+@router.put("/users/{user_id}")
+async def update_user(user_id: str, body: UpdateUserRequest):
+    pool = await get_conjure_pool()
+    user = await q.update_user(pool, user_id, body.email, body.password)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return dict(user)
+
+
+@router.delete("/users/{user_id}")
+async def delete_user(user_id: str):
+    pool = await get_conjure_pool()
+    deleted = await q.delete_user(pool, user_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"deleted": str(deleted)}
+
 
 @router.get("/users/{user_id}/roles")
 async def get_user_roles(user_id: str):

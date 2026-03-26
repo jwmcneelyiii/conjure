@@ -6,6 +6,8 @@ from src.data.permissions import (
 )
 from src.data.handlers import postgres as pg_handler
 from src.data.handlers import api as api_handler
+from src.data.handlers import aws as aws_handler
+from src.data.handlers import script as script_handler
 
 router = APIRouter(prefix="/data", tags=["data"])
 
@@ -13,6 +15,8 @@ router = APIRouter(prefix="/data", tags=["data"])
 HANDLERS = {
     "postgres": pg_handler,
     "api": api_handler,
+    "aws": aws_handler,
+    "script": script_handler,
 }
 
 

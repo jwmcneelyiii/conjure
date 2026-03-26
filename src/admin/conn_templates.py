@@ -1,0 +1,47 @@
+"""Config templates for each connection type.
+Defines what fields the admin UI should render when creating/editing a connection.
+"""
+
+TEMPLATES = {
+    "postgres": {
+        "label": "PostgreSQL",
+        "fields": [
+            {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "localhost"},
+            {"key": "port", "label": "Port", "type": "number", "default": 5432},
+            {"key": "database", "label": "Database", "type": "text", "required": True},
+            {"key": "username", "label": "Username", "type": "text", "required": True},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+        ],
+    },
+    "api": {
+        "label": "REST API",
+        "fields": [
+            {"key": "base_url", "label": "Base URL", "type": "text", "required": True, "placeholder": "https://api.example.com"},
+            {"key": "path_template", "label": "Path Template", "type": "text", "default": "/{table}", "help": "Use {schema} and {table} as placeholders"},
+            {"key": "bearer_token", "label": "Bearer Token", "type": "password"},
+            {"key": "api_key_header", "label": "API Key Header", "type": "text", "placeholder": "X-API-Key"},
+            {"key": "api_key", "label": "API Key", "type": "password"},
+        ],
+    },
+    "aws": {
+        "label": "AWS Service",
+        "fields": [
+            {"key": "region", "label": "Region", "type": "text", "default": "us-west-2"},
+            {"key": "profile", "label": "AWS Profile", "type": "text", "placeholder": "default"},
+            {"key": "service", "label": "Service", "type": "select", "required": True, "options": [
+                {"value": "bedrock", "label": "Bedrock (Foundation Models)"},
+                {"value": "s3", "label": "S3 (Object Storage)"},
+                {"value": "dynamodb", "label": "DynamoDB"},
+            ]},
+        ],
+    },
+    "script": {
+        "label": "Python Script",
+        "fields": [
+            {"key": "module", "label": "Module Path", "type": "text", "required": True,
+             "placeholder": "src.scripts.my_script", "help": "Python module path (dot notation)"},
+            {"key": "function", "label": "Function Name", "type": "text", "default": "list_all",
+             "help": "Function that returns a list of dicts"},
+        ],
+    },
+}
