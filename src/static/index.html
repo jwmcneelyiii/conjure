@@ -300,7 +300,8 @@ function App() {
   }
 
   async function handleRenameSubmit(page) {
-    if (!renameVal.trim() || renameVal === page.title) { setRenamingId(null); return; }
+    const currentLabel = page.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    if (!renameVal.trim() || renameVal === currentLabel) { setRenamingId(null); return; }
     const parts = page.nav_path.split('/');
     parts[parts.length - 1] = renameVal.trim().toLowerCase().replace(/\s+/g, '-');
     const newNavPath = parts.join('/');
@@ -310,7 +311,12 @@ function App() {
       body: JSON.stringify({ title: renameVal.trim(), nav_path: newNavPath })
     });
     setRenamingId(null);
-    await loadPages(user.id);
+    const res = await fetch(`/conjure/users/${user.id}/pages`);
+    const loaded = await res.json();
+    setPages(loaded);
+    if (activePage?.id === page.id) {
+      setActive(loaded.find(p => p.id === page.id) || null);
+    }
   }
 
   async function handleDelete(page) {
@@ -573,7 +579,7 @@ function App() {
         <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
           {activePage && (
             <div style={{ fontSize: 11, color: '#64748b', paddingLeft: 2 }}>
-              Modifying: <span style={{ color: '#94a3b8' }}>{activePage.title}</span>
+              Modifying: <span style={{ color: '#94a3b8' }}>{activePage.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</span>
             </div>
           )}
           <div style={{ display: 'flex', gap: 8 }}>
@@ -605,7 +611,7 @@ function App() {
       {contextMenu && (
         <ContextMenu
           x={contextMenu.x} y={contextMenu.y} page={contextMenu.page}
-          onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.title); }}
+          onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())); }}
           onMove={() => setMoveMode(true)}
           onSetLanding={() => handleSetLandingPage(contextMenu.page)}
           onDelete={() => setDeleteTarget(contextMenu.page)}

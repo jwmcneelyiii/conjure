@@ -1,0 +1,177 @@
+import json
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from typing import Optional
+from src.db import get_conjure_pool
+import src.admin.queries as q
+from src.admin.introspect import introspect_connection
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+# ── Request Models ───────────────────────────────────────────────────────────
+
+class CreateRoleRequest(BaseModel):
+    name: str
+    description: Optional[str] = None
+
+
+class UpdateRoleRequest(BaseModel):
+    name: str
+    description: Optional[str] = None
+
+
+class AssignRoleRequest(BaseModel):
+    user_id: str
+    role_id: str
+
+
+class CreateConnectionRequest(BaseModel):
+    name: str
+    conn_type: str
+    config: dict
+
+
+class UpdateConnectionRequest(BaseModel):
+    name: str
+    conn_type: str
+    config: dict
+
+
+class UpdateCatalogRequest(BaseModel):
+    catalog: dict
+
+
+# ── Roles ────────────────────────────────────────────────────────────────────
+
+@router.get("/roles")
+async def get_roles():
+    pool = await get_conjure_pool()
+    roles = await q.get_roles(pool)
+    return [dict(r) for r in roles]
+
+
+@router.post("/roles")
+async def create_role(body: CreateRoleRequest):
+    pool = await get_conjure_pool()
+    role = await q.create_role(pool, body.name, body.description)
+    return dict(role)
+
+
+@router.put("/roles/{role_id}")
+async def update_role(role_id: str, body: UpdateRoleRequest):
+    pool = await get_conjure_pool()
+    role = await q.update_role(pool, role_id, body.name, body.description)
+    if not role:
+        raise HTTPException(status_code=400, detail="Role not found or is a system role")
+    return dict(role)
+
+
+@router.delete("/roles/{role_id}")
+async def delete_role(role_id: str):
+    pool = await get_conjure_pool()
+    deleted = await q.delete_role(pool, role_id)
+    if not deleted:
+        raise HTTPException(status_code=400, detail="Role not found or is a system role")
+    return {"deleted": str(deleted)}
+
+
+# ── User Roles ───────────────────────────────────────────────────────────────
+
+@router.get("/users/{user_id}/roles")
+async def get_user_roles(user_id: str):
+    pool = await get_conjure_pool()
+    roles = await q.get_roles_for_user(pool, user_id)
+    return [dict(r) for r in roles]
+
+
+@router.post("/users/{user_id}/roles")
+async def assign_role(user_id: str, body: AssignRoleRequest):
+    pool = await get_conjure_pool()
+    result = await q.assign_role(pool, body.user_id, body.role_id)
+    if not result:
+        return {"status": "already_assigned"}
+    return {"status": "assigned"}
+
+
+@router.delete("/users/{user_id}/roles/{role_id}")
+async def remove_role(user_id: str, role_id: str):
+    pool = await get_conjure_pool()
+    removed = await q.remove_role(pool, user_id, role_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Role assignment not found")
+    return {"status": "removed"}
+
+
+# ── Connections ──────────────────────────────────────────────────────────────
+
+@router.get("/connections")
+async def get_connections():
+    pool = await get_conjure_pool()
+    conns = await q.get_connections(pool)
+    return [dict(c) for c in conns]
+
+
+@router.get("/connections/{connection_id}")
+async def get_connection(connection_id: str):
+    pool = await get_conjure_pool()
+    conn = await q.get_connection_by_id(pool, connection_id)
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    return dict(conn)
+
+
+@router.post("/connections")
+async def create_connection(body: CreateConnectionRequest):
+    pool = await get_conjure_pool()
+    conn = await q.create_connection(pool, body.name, body.conn_type, json.dumps(body.config))
+    return dict(conn)
+
+
+@router.put("/connections/{connection_id}")
+async def update_connection(connection_id: str, body: UpdateConnectionRequest):
+    pool = await get_conjure_pool()
+    conn = await q.update_connection(
+        pool, connection_id, body.name, body.conn_type, json.dumps(body.config)
+    )
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    return dict(conn)
+
+
+@router.put("/connections/{connection_id}/catalog")
+async def update_catalog(connection_id: str, body: UpdateCatalogRequest):
+    pool = await get_conjure_pool()
+    conn = await q.update_catalog(pool, connection_id, json.dumps(body.catalog))
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    return dict(conn)
+
+
+@router.post("/connections/{connection_id}/introspect")
+async def introspect(connection_id: str):
+    """Connect to the target database, read its schema, and save as the catalog."""
+    pool = await get_conjure_pool()
+    conn = await q.get_connection_by_id(pool, connection_id)
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    config = conn["config"]
+    if isinstance(config, str):
+        config = json.loads(config)
+    try:
+        catalog = await introspect_connection(conn["conn_type"], config)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to connect: {e}")
+    updated = await q.update_catalog(pool, connection_id, json.dumps(catalog))
+    return dict(updated)
+
+
+@router.delete("/connections/{connection_id}")
+async def delete_connection(connection_id: str):
+    pool = await get_conjure_pool()
+    deleted = await q.delete_connection(pool, connection_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    return {"deleted": str(deleted)}

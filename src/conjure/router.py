@@ -3,6 +3,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from src.db import get_conjure_pool
 import src.conjure.queries as q
+from src.data.capability import build_capability_context
 import anthropic
 import os
 
@@ -79,20 +80,34 @@ async def suggest(body: SuggestRequest):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    capability_context = await build_capability_context(body.user_id)
+
+    # Get existing pages so suggestions are fresh
+    existing_pages = await q.get_pages_for_user(pool, body.user_id)
+    pages_summary = ""
+    if existing_pages:
+        page_list = "\n".join(f"- {p['title']} ({p['nav_path']})" for p in existing_pages)
+        pages_summary = f"\n\nThe user has already built these pages:\n{page_list}\n\nDo NOT suggest things they've already built. Suggest complementary pages that would add value alongside what they already have."
+    else:
+        pages_summary = "\n\nThis user has no pages yet — suggest foundational things they'd want to build first."
+
     async def stream():
         async with _claude.messages.stream(
             model="us.anthropic.claude-opus-4-6-v1",
             max_tokens=1024,
-            system=CALLCENTER_CONTEXT,
+            system=capability_context,
             messages=[{
                 "role": "user",
                 "content": (
-                    f"The user '{user['username']}' has just logged in for the first time. "
-                    "Greet them briefly by name, then suggest exactly 4 things they might want to build "
-                    "as a call center agent — one sentence each, phrased as actions "
-                    "(e.g. 'View my open inquiries and their current status'). "
+                    f"The user '{user['username']}' has just logged in. "
+                    "Review all the data sources and tables available to their role, including descriptions. "
+                    "Greet them briefly by name, then suggest exactly 4 things they might want to build — "
+                    "one sentence each, phrased as actions. "
+                    "Draw suggestions from ALL available data sources, not just one. "
+                    "Tailor suggestions to their role's capabilities and permissions. "
                     "Format as a short greeting paragraph followed by a numbered list. "
                     "Keep the whole response under 150 words."
+                    + pages_summary
                 )
             }]
         ) as stream:
@@ -115,28 +130,35 @@ async def generate(body: GenerateRequest):
         if page:
             existing_code = page["code"]
 
-    context = CALLCENTER_CONTEXT + """
+    capability_context = await build_capability_context(body.user_id)
 
-Your job is to generate a complete React component as JSX that the user has requested.
+    context = capability_context + f"""
+
+The current user's ID is: {body.user_id}
+
+Your job is to generate a complete React component that the user has requested.
 
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
-- Your entire response must start with { and end with } — nothing else
-- JSON shape: {"code": "<jsx string>", "nav_path": "<path>", "title": "<title>"}
+- Your entire response must start with {{ and end with }} — nothing else
+- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>"}}
 - nav_path uses slash notation e.g. "inquiries/my-queue" or "reports/sla"
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
 - DO NOT use `export default`, `import`, `require`, or `exports`
 - Use React.createElement() for all rendering
-- Define the component as: function App() { ... }
+- Define the component as: function App() {{ ... }}
 - React and ReactDOM are available as globals — do not import them
 - Use React.useState, React.useEffect, etc.
 - Use Tailwind CSS classes for all styling
-- Fetch data from the API using fetch() with absolute URLs: http://127.0.0.1:8000/callcenter/*
-- Example: fetch('http://127.0.0.1:8000/callcenter/inquiries')
+- Fetch data from the data proxy URLs listed above
+- EVERY fetch request MUST include the header: {{'x-user-id': '{body.user_id}'}}
+- Only use API endpoints and operations that the user's role permits (listed above)
+- Only display fields that are visible to the user's role
 - Handle loading and error states
 - Make it look professional and production-quality
 - The component MUST be named App
+- The main heading of the page (h1 or equivalent) MUST exactly match the title value in the JSON response
 - Keep code concise — avoid over-engineering, do not add unnecessary features
 - Avoid deeply nested helper functions; keep the component focused on the requested feature
 """

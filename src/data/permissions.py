@@ -1,0 +1,78 @@
+import json
+from src.db import get_conjure_pool
+
+
+async def get_user_roles(user_id: str) -> list[dict]:
+    """Get all roles for a user."""
+    pool = await get_conjure_pool()
+    rows = await pool.fetch(
+        """
+        SELECT r.name, r.description FROM roles r
+        JOIN user_roles ur ON ur.role_id = r.id
+        WHERE ur.user_id = $1
+        """,
+        user_id
+    )
+    return [dict(r) for r in rows]
+
+
+async def get_connection_catalog(connection_id: str) -> tuple[dict, dict]:
+    """Return (config, catalog) for a connection, both as dicts."""
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "SELECT config, catalog, conn_type FROM connections WHERE id = $1",
+        connection_id
+    )
+    if not row:
+        return None, None, None
+    config = row["config"] if isinstance(row["config"], dict) else json.loads(row["config"])
+    catalog = row["catalog"] if isinstance(row["catalog"], dict) else json.loads(row["catalog"])
+    return config, catalog, row["conn_type"]
+
+
+def check_table_permission(catalog: dict, schema_name: str, table_name: str,
+                           role_names: list[str], operation: str) -> bool:
+    """Check if any of the given roles has the specified operation on a table.
+    operation is one of: read, create, update, delete
+    """
+    for schema in catalog.get("schemas", []):
+        if schema["name"] != schema_name:
+            continue
+        for table in schema.get("tables", []):
+            if table["name"] != table_name:
+                continue
+            perms = table.get("permissions", {})
+            for role_name in role_names:
+                role_perms = perms.get(role_name, {})
+                if role_perms.get(operation, False):
+                    return True
+            return False
+    return False
+
+
+def get_visible_fields(catalog: dict, schema_name: str, table_name: str,
+                       role_names: list[str]) -> list[str] | None:
+    """Return list of field names visible to any of the given roles.
+    Returns None if table not found. Returns all fields if no visibility restrictions are set.
+    """
+    for schema in catalog.get("schemas", []):
+        if schema["name"] != schema_name:
+            continue
+        for table in schema.get("tables", []):
+            if table["name"] != table_name:
+                continue
+            fields = table.get("fields", [])
+            visible = []
+            for field in fields:
+                vis = field.get("visibility", {})
+                # If no visibility rules set at all, field is visible by default
+                if not vis:
+                    visible.append(field["name"])
+                    continue
+                # Visible if any of the user's roles has visibility
+                for role_name in role_names:
+                    if vis.get(role_name, True):  # default visible if role not listed
+                        visible.append(field["name"])
+                        break
+            return visible
+    return None

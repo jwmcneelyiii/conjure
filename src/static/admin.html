@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Conjure Admin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f1f5f9; }
+    #root { height: 100vh; display: flex; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+const API = '';
+
+// ── Sidebar ──────────────────────────────────────────────────────────────────
+function Sidebar({ active, onNavigate }) {
+  const items = [
+    { key: 'connections', label: 'Connections' },
+    { key: 'roles', label: 'Roles' },
+  ];
+  return (
+    <div style={{ width: 200, flexShrink: 0, background: '#0f172a',
+                  borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid #1e293b' }}>
+        <div style={{ fontSize: 16, fontWeight: 700, color: '#f1f5f9' }}>Conjure</div>
+        <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>Admin</div>
+      </div>
+      <div style={{ flex: 1, padding: '8px 0' }}>
+        {items.map(({ key, label }) => (
+          <div key={key}
+            onClick={() => onNavigate(key)}
+            style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
+                     cursor: 'pointer',
+                     background: active === key ? '#1e40af' : 'transparent',
+                     color: active === key ? 'white' : '#cbd5e1' }}
+            onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = '#1e293b'; }}
+            onMouseLeave={e => { if (active !== key) e.currentTarget.style.background = 'transparent'; }}
+          >
+            {label}
+          </div>
+        ))}
+      </div>
+      <div style={{ padding: '12px', borderTop: '1px solid #1e293b' }}>
+        <a href="/" style={{ fontSize: 12, color: '#64748b', textDecoration: 'none' }}>
+          ← Back to Conjure
+        </a>
+      </div>
+    </div>
+  );
+}
+
+// ── Confirm Modal ────────────────────────────────────────────────────────────
+function ConfirmModal({ title, message, onConfirm, onCancel }) {
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+                    padding: 24, width: 360, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+        <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 8 }}>{title}</div>
+        <div style={{ fontSize: 14, color: '#94a3b8', marginBottom: 24 }}>{message}</div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onCancel}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors">
+            Cancel
+          </button>
+          <button onClick={onConfirm}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-red-600 hover:bg-red-500 text-white transition-colors">
+            Delete
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Catalog Editor ───────────────────────────────────────────────────────────
+function CatalogEditor({ connection, roles, onCatalogSaved }) {
+  const [catalog, setCatalog] = useState(null);
+  const [expanded, setExpanded] = useState({});    // keyed by "schema" or "schema.table"
+  const [selectedNode, setSelectedNode] = useState(null); // { type: 'table'|'field', schemaIdx, tableIdx, fieldIdx? }
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    const raw = connection.catalog;
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    setCatalog(parsed && parsed.schemas ? parsed : { schemas: [] });
+    setSelectedNode(null);
+    setDirty(false);
+  }, [connection.id, connection.updated_at]);
+
+  function toggle(key) {
+    setExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  function updateCatalog(newCatalog) {
+    setCatalog(newCatalog);
+    setDirty(true);
+  }
+
+  function updateTableDesc(si, ti, desc) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    c.schemas[si].tables[ti].description = desc;
+    updateCatalog(c);
+  }
+
+  function updateTablePerm(si, ti, roleName, perm, val) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    const perms = c.schemas[si].tables[ti].permissions || {};
+    if (!perms[roleName]) perms[roleName] = { read: false, create: false, update: false, delete: false };
+    perms[roleName][perm] = val;
+    c.schemas[si].tables[ti].permissions = perms;
+    updateCatalog(c);
+  }
+
+  function updateFieldDesc(si, ti, fi, desc) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    c.schemas[si].tables[ti].fields[fi].description = desc;
+    updateCatalog(c);
+  }
+
+  function updateFieldVisibility(si, ti, fi, roleName, val) {
+    const c = JSON.parse(JSON.stringify(catalog));
+    const vis = c.schemas[si].tables[ti].fields[fi].visibility || {};
+    vis[roleName] = val;
+    c.schemas[si].tables[ti].fields[fi].visibility = vis;
+    updateCatalog(c);
+  }
+
+  async function saveCatalog() {
+    setSaving(true);
+    await fetch(`${API}/admin/connections/${connection.id}/catalog`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ catalog })
+    });
+    setSaving(false);
+    setDirty(false);
+    if (onCatalogSaved) onCatalogSaved();
+  }
+
+  if (!catalog) return null;
+
+  const sel = selectedNode;
+  const selTable = sel ? catalog.schemas[sel.schemaIdx]?.tables[sel.tableIdx] : null;
+  const selField = sel?.type === 'field' && selTable ? selTable.fields[sel.fieldIdx] : null;
+
+  const inputCls = "w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500";
+  const checkCls = "w-4 h-4 rounded bg-slate-900 border-slate-600 text-blue-500 focus:ring-0 focus:ring-offset-0 accent-blue-500";
+
+  return (
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden', borderTop: '1px solid #1e293b', marginTop: 16 }}>
+      {/* Tree */}
+      <div style={{ width: 280, overflowY: 'auto', borderRight: '1px solid #1e293b', paddingTop: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 12px 8px' }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            Catalog
+          </div>
+          {dirty && (
+            <button onClick={saveCatalog} disabled={saving}
+              className="text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-2 py-1 rounded transition-colors">
+              {saving ? 'Saving…' : 'Save'}
+            </button>
+          )}
+        </div>
+        {catalog.schemas.length === 0 && (
+          <div style={{ padding: '8px 12px', fontSize: 12, color: '#475569' }}>No catalog data. Click Introspect.</div>
+        )}
+        {catalog.schemas.map((schema, si) => {
+          const schemaKey = schema.name;
+          const schemaOpen = expanded[schemaKey] !== false; // default open
+          return (
+            <div key={schemaKey}>
+              <div onClick={() => toggle(schemaKey)}
+                style={{ padding: '4px 12px', fontSize: 12, fontWeight: 600, color: '#94a3b8', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ fontSize: 10, color: '#475569' }}>{schemaOpen ? '▼' : '▶'}</span>
+                {schema.name}
+              </div>
+              {schemaOpen && schema.tables.map((table, ti) => {
+                const tableKey = `${schema.name}.${table.name}`;
+                const tableOpen = expanded[tableKey];
+                const isSelTable = sel?.type === 'table' && sel.schemaIdx === si && sel.tableIdx === ti;
+                return (
+                  <div key={tableKey}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '3px 12px 3px 24px', cursor: 'pointer',
+                                  background: isSelTable ? '#1e3a5f' : 'transparent', borderRadius: 4, margin: '0 4px' }}
+                      onClick={() => { setSelectedNode({ type: 'table', schemaIdx: si, tableIdx: ti }); if (!tableOpen) toggle(tableKey); }}>
+                      <span onClick={e => { e.stopPropagation(); toggle(tableKey); }}
+                        style={{ fontSize: 10, color: '#475569', width: 12 }}>{tableOpen ? '▼' : '▶'}</span>
+                      <span style={{ fontSize: 12, color: '#e2e8f0', fontWeight: 500 }}>{table.name}</span>
+                      {table.description && <span style={{ fontSize: 10, color: '#475569', marginLeft: 'auto' }}>✎</span>}
+                    </div>
+                    {tableOpen && table.fields.map((field, fi) => {
+                      const isSelField = sel?.type === 'field' && sel.schemaIdx === si && sel.tableIdx === ti && sel.fieldIdx === fi;
+                      return (
+                        <div key={field.name}
+                          onClick={() => setSelectedNode({ type: 'field', schemaIdx: si, tableIdx: ti, fieldIdx: fi })}
+                          style={{ padding: '2px 12px 2px 48px', fontSize: 11, cursor: 'pointer',
+                                   background: isSelField ? '#1e3a5f' : 'transparent', borderRadius: 4, margin: '0 4px',
+                                   display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ color: '#cbd5e1' }}>{field.name}</span>
+                          <span style={{ color: '#475569', fontSize: 10 }}>{field.data_type}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Editor panel */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
+        {sel?.type === 'table' && selTable ? (
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>{selTable.name}</div>
+            <div style={{ fontSize: 11, color: '#475569', marginBottom: 16 }}>Table — {selTable.fields.length} fields</div>
+
+            <label style={{ fontSize: 12, color: '#94a3b8' }}>AI Description
+              <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                Helps Claude understand what this table represents when generating pages.
+              </div>
+              <textarea value={selTable.description || ''} rows={3}
+                onChange={e => updateTableDesc(sel.schemaIdx, sel.tableIdx, e.target.value)}
+                className={inputCls + ' resize-none'} />
+            </label>
+
+            <div style={{ marginTop: 20 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 8 }}>CRUD Permissions by Role</div>
+              <div style={{ background: '#0f172a', borderRadius: 8, overflow: 'hidden' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #1e293b' }}>
+                      <th style={{ textAlign: 'left', padding: '8px 12px', color: '#64748b', fontWeight: 500 }}>Role</th>
+                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Read</th>
+                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Create</th>
+                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Update</th>
+                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Delete</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {roles.map(role => {
+                      const perms = (selTable.permissions || {})[role.name] || {};
+                      return (
+                        <tr key={role.id} style={{ borderBottom: '1px solid #1e293b' }}>
+                          <td style={{ padding: '8px 12px', color: '#e2e8f0' }}>{role.name}</td>
+                          {['read', 'create', 'update', 'delete'].map(p => (
+                            <td key={p} style={{ padding: '8px 8px', textAlign: 'center' }}>
+                              <input type="checkbox" checked={!!perms[p]}
+                                onChange={e => updateTablePerm(sel.schemaIdx, sel.tableIdx, role.name, p, e.target.checked)}
+                                className={checkCls} />
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : sel?.type === 'field' && selField ? (
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>{selField.name}</div>
+            <div style={{ fontSize: 11, color: '#475569', marginBottom: 2 }}>
+              Field on <span style={{ color: '#94a3b8' }}>{selTable.name}</span>
+            </div>
+            <div style={{ fontSize: 11, color: '#475569', marginBottom: 16 }}>
+              {selField.data_type}{selField.nullable ? ' · nullable' : ''}{selField.default ? ` · default: ${selField.default}` : ''}
+            </div>
+
+            <label style={{ fontSize: 12, color: '#94a3b8' }}>AI Description
+              <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                Helps Claude understand what this field represents.
+              </div>
+              <textarea value={selField.description || ''} rows={2}
+                onChange={e => updateFieldDesc(sel.schemaIdx, sel.tableIdx, sel.fieldIdx, e.target.value)}
+                className={inputCls + ' resize-none'} />
+            </label>
+
+            <div style={{ marginTop: 20 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 8 }}>Visibility by Role</div>
+              <div style={{ background: '#0f172a', borderRadius: 8, overflow: 'hidden' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #1e293b' }}>
+                      <th style={{ textAlign: 'left', padding: '8px 12px', color: '#64748b', fontWeight: 500 }}>Role</th>
+                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Visible</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {roles.map(role => {
+                      const vis = (selField.visibility || {})[role.name];
+                      return (
+                        <tr key={role.id} style={{ borderBottom: '1px solid #1e293b' }}>
+                          <td style={{ padding: '8px 12px', color: '#e2e8f0' }}>{role.name}</td>
+                          <td style={{ padding: '8px 8px', textAlign: 'center' }}>
+                            <input type="checkbox" checked={vis !== false}
+                              onChange={e => updateFieldVisibility(sel.schemaIdx, sel.tableIdx, sel.fieldIdx, role.name, e.target.checked)}
+                              className={checkCls} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 13 }}>
+            Select a table or field to edit descriptions and permissions
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Connections Panel ────────────────────────────────────────────────────────
+function ConnectionsPanel() {
+  const [connections, setConnections] = useState([]);
+  const [roles, setRoles] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [introspecting, setIntrospecting] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newConn, setNewConn] = useState({ name: '', conn_type: 'postgres', config: { host: '', port: 5432, database: '', username: '', password: '' } });
+
+  async function load() {
+    const [connRes, roleRes] = await Promise.all([
+      fetch(`${API}/admin/connections`),
+      fetch(`${API}/admin/roles`),
+    ]);
+    setConnections(await connRes.json());
+    setRoles(await roleRes.json());
+  }
+
+  useEffect(() => { load(); }, []);
+
+  async function handleIntrospect(id) {
+    setIntrospecting(true);
+    await fetch(`${API}/admin/connections/${id}/introspect`, { method: 'POST' });
+    await load();
+    const res = await fetch(`${API}/admin/connections/${id}`);
+    const refreshed = await res.json();
+    handleSelect(refreshed);
+    setIntrospecting(false);
+  }
+
+  async function handleSave() {
+    const config = typeof editing.config === 'string' ? JSON.parse(editing.config) : editing.config;
+    await fetch(`${API}/admin/connections/${editing.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: editing.name, conn_type: editing.conn_type, config })
+    });
+    setEditing(null);
+    await load();
+  }
+
+  async function handleDelete(conn) {
+    await fetch(`${API}/admin/connections/${conn.id}`, { method: 'DELETE' });
+    setDeleteTarget(null);
+    if (selected?.id === conn.id) setSelected(null);
+    await load();
+  }
+
+  async function handleCreate() {
+    await fetch(`${API}/admin/connections`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newConn)
+    });
+    setCreating(false);
+    setNewConn({ name: '', conn_type: 'postgres', config: { host: '', port: 5432, database: '', username: '', password: '' } });
+    await load();
+  }
+
+  function handleSelect(conn) {
+    const config = typeof conn.config === 'string' ? JSON.parse(conn.config) : conn.config;
+    const catalog = typeof conn.catalog === 'string' ? JSON.parse(conn.catalog) : conn.catalog;
+    setSelected({ ...conn, config, catalog });
+    setEditing(null);
+    setCreating(false);
+  }
+
+  function startEdit(conn) {
+    const config = typeof conn.config === 'string' ? JSON.parse(conn.config) : conn.config;
+    setEditing({ ...conn, config });
+  }
+
+  async function handleCatalogSaved() {
+    const res = await fetch(`${API}/admin/connections/${selected.id}`);
+    const refreshed = await res.json();
+    handleSelect(refreshed);
+    await load();
+  }
+
+  return (
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      {/* Connection list */}
+      <div style={{ width: 220, borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Connections</div>
+          <button onClick={() => { setCreating(true); setSelected(null); setEditing(null); }}
+            className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded-lg transition-colors">
+            + New
+          </button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto' }}>
+          {connections.map(c => (
+            <div key={c.id}
+              onClick={() => handleSelect(c)}
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid #1e293b',
+                       background: selected?.id === c.id ? '#1e293b' : 'transparent' }}
+              onMouseEnter={e => { if (selected?.id !== c.id) e.currentTarget.style.background = '#0f1a2e'; }}
+              onMouseLeave={e => { if (selected?.id !== c.id) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0' }}>{c.name}</div>
+              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{c.conn_type}</div>
+            </div>
+          ))}
+          {connections.length === 0 && (
+            <div style={{ padding: 16, fontSize: 13, color: '#475569' }}>No connections yet.</div>
+          )}
+        </div>
+      </div>
+
+      {/* Detail area */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {creating ? (
+          <div style={{ padding: 24, overflowY: 'auto' }}>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Connection</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+                <input value={newConn.name} onChange={e => setNewConn({ ...newConn, name: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
+                <select value={newConn.conn_type} onChange={e => setNewConn({ ...newConn, conn_type: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                  <option value="postgres">PostgreSQL</option>
+                  <option value="mysql">MySQL</option>
+                  <option value="api">API</option>
+                  <option value="aws">AWS</option>
+                </select>
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Host
+                <input value={newConn.config.host} onChange={e => setNewConn({ ...newConn, config: { ...newConn.config, host: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Port
+                <input type="number" value={newConn.config.port} onChange={e => setNewConn({ ...newConn, config: { ...newConn.config, port: parseInt(e.target.value) || 0 } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Database
+                <input value={newConn.config.database} onChange={e => setNewConn({ ...newConn, config: { ...newConn.config, database: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Username
+                <input value={newConn.config.username} onChange={e => setNewConn({ ...newConn, config: { ...newConn.config, username: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Password
+                <input type="password" value={newConn.config.password} onChange={e => setNewConn({ ...newConn, config: { ...newConn.config, password: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={handleCreate}
+                  className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Create
+                </button>
+                <button onClick={() => setCreating(false)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : editing ? (
+          <div style={{ padding: 24, overflowY: 'auto' }}>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Edit Connection</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+                <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
+                <select value={editing.conn_type} onChange={e => setEditing({ ...editing, conn_type: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                  <option value="postgres">PostgreSQL</option>
+                  <option value="mysql">MySQL</option>
+                  <option value="api">API</option>
+                  <option value="aws">AWS</option>
+                </select>
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Host
+                <input value={editing.config.host || ''} onChange={e => setEditing({ ...editing, config: { ...editing.config, host: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Port
+                <input type="number" value={editing.config.port || ''} onChange={e => setEditing({ ...editing, config: { ...editing.config, port: parseInt(e.target.value) || 0 } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Database
+                <input value={editing.config.database || ''} onChange={e => setEditing({ ...editing, config: { ...editing.config, database: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Username
+                <input value={editing.config.username || ''} onChange={e => setEditing({ ...editing, config: { ...editing.config, username: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Password
+                <input type="password" value={editing.config.password || ''} onChange={e => setEditing({ ...editing, config: { ...editing.config, password: e.target.value } })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={handleSave}
+                  className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Save
+                </button>
+                <button onClick={() => setEditing(null)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : selected ? (
+          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
+            {/* Header */}
+            <div style={{ padding: '16px 24px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 600 }}>{selected.name}</div>
+                <div style={{ fontSize: 12, color: '#64748b' }}>
+                  {selected.conn_type} · {selected.config.host}:{selected.config.port}/{selected.config.database}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button onClick={() => handleIntrospect(selected.id)} disabled={introspecting}
+                  className="text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg transition-colors">
+                  {introspecting ? 'Scanning…' : 'Introspect'}
+                </button>
+                <button onClick={() => startEdit(selected)}
+                  className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                  Edit
+                </button>
+                <button onClick={() => setDeleteTarget(selected)}
+                  className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                  Delete
+                </button>
+              </div>
+            </div>
+            {/* Catalog editor */}
+            <CatalogEditor connection={selected} roles={roles} onCatalogSaved={handleCatalogSaved} />
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>
+            Select a connection to view details
+          </div>
+        )}
+      </div>
+
+      {deleteTarget && (
+        <ConfirmModal
+          title="Delete connection?"
+          message={`"${deleteTarget.name}" and its catalog will be permanently deleted.`}
+          onConfirm={() => handleDelete(deleteTarget)}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Roles Panel ──────────────────────────────────────────────────────────────
+function RolesPanel() {
+  const [roles, setRoles] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [newRole, setNewRole] = useState({ name: '', description: '' });
+
+  async function load() {
+    const res = await fetch(`${API}/admin/roles`);
+    const loaded = await res.json();
+    setRoles(loaded);
+  }
+
+  useEffect(() => { load(); }, []);
+
+  async function handleSave() {
+    await fetch(`${API}/admin/roles/${editing.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: editing.name, description: editing.description })
+    });
+    setEditing(null);
+    await load();
+  }
+
+  async function handleDelete(role) {
+    await fetch(`${API}/admin/roles/${role.id}`, { method: 'DELETE' });
+    setDeleteTarget(null);
+    if (selected?.id === role.id) setSelected(null);
+    await load();
+  }
+
+  async function handleCreate() {
+    await fetch(`${API}/admin/roles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newRole)
+    });
+    setCreating(false);
+    setNewRole({ name: '', description: '' });
+    await load();
+  }
+
+  return (
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      {/* Role list */}
+      <div style={{ width: 280, borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Roles</div>
+          <button onClick={() => setCreating(true)}
+            className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded-lg transition-colors">
+            + New
+          </button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto' }}>
+          {roles.map(r => (
+            <div key={r.id}
+              onClick={() => { setSelected(r); setEditing(null); }}
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid #1e293b',
+                       background: selected?.id === r.id ? '#1e293b' : 'transparent' }}
+              onMouseEnter={e => { if (selected?.id !== r.id) e.currentTarget.style.background = '#0f1a2e'; }}
+              onMouseLeave={e => { if (selected?.id !== r.id) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0' }}>{r.name}</span>
+                {r.is_system && (
+                  <span style={{ fontSize: 10, color: '#60a5fa', background: '#1e3a5f', padding: '1px 6px', borderRadius: 4 }}>system</span>
+                )}
+              </div>
+              {r.description && (
+                <div style={{ fontSize: 11, color: '#64748b', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {r.description}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Detail / Edit */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
+        {creating ? (
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Role</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+                <input value={newRole.name} onChange={e => setNewRole({ ...newRole, name: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Description
+                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                  This description is included in the AI prompt to help Claude understand what this role does and generate appropriate interfaces.
+                </div>
+                <textarea value={newRole.description} onChange={e => setNewRole({ ...newRole, description: e.target.value })}
+                  rows={4}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
+              </label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={handleCreate} disabled={!newRole.name.trim()}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Create
+                </button>
+                <button onClick={() => setCreating(false)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : editing ? (
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Edit Role</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+                <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Description
+                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                  This description is included in the AI prompt to help Claude understand what this role does and generate appropriate interfaces.
+                </div>
+                <textarea value={editing.description || ''} onChange={e => setEditing({ ...editing, description: e.target.value })}
+                  rows={4}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
+              </label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={handleSave}
+                  className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Save
+                </button>
+                <button onClick={() => setEditing(null)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : selected ? (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</span>
+                  {selected.is_system && (
+                    <span style={{ fontSize: 11, color: '#60a5fa', background: '#1e3a5f', padding: '2px 8px', borderRadius: 4 }}>system</span>
+                  )}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button onClick={() => setEditing({ ...selected })}
+                  disabled={selected.is_system}
+                  className="text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                  Edit
+                </button>
+                <button onClick={() => setDeleteTarget(selected)}
+                  disabled={selected.is_system}
+                  className="text-sm bg-red-600/20 hover:bg-red-600/40 disabled:opacity-40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                  Delete
+                </button>
+              </div>
+            </div>
+
+            <div style={{ background: '#1e293b', borderRadius: 8, padding: 16 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                Description (used in AI prompts)
+              </div>
+              <div style={{ fontSize: 14, color: '#e2e8f0', lineHeight: 1.6 }}>
+                {selected.description || <span style={{ color: '#475569', fontStyle: 'italic' }}>No description set. Click Edit to add one.</span>}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>
+            Select a role to view details
+          </div>
+        )}
+      </div>
+
+      {deleteTarget && (
+        <ConfirmModal
+          title="Delete role?"
+          message={`"${deleteTarget.name}" will be permanently deleted and removed from all users.`}
+          onConfirm={() => handleDelete(deleteTarget)}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── App Shell ────────────────────────────────────────────────────────────────
+function App() {
+  const [page, setPage] = useState('connections');
+
+  return (
+    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+      <Sidebar active={page} onNavigate={setPage} />
+      <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
+        {page === 'connections' && <ConnectionsPanel />}
+        {page === 'roles' && <RolesPanel />}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

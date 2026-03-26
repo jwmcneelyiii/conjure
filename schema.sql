@@ -33,6 +33,33 @@ CREATE TABLE page_versions (
 );
 
 
+CREATE TABLE roles (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name        varchar(100) NOT NULL UNIQUE,
+  description text,
+  is_system   boolean NOT NULL DEFAULT false,
+  created_at  timestamptz DEFAULT now()
+);
+
+CREATE TABLE user_roles (
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role_id     uuid NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, role_id)
+);
+
+-- Seed: INSERT INTO roles (name, description, is_system) VALUES ('Public', 'Unauthenticated access — default role for all users', true);
+
+CREATE TABLE connections (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name        varchar(200) NOT NULL,
+  conn_type   varchar(50) NOT NULL,   -- postgres, mysql, aws, api, etc.
+  config      jsonb NOT NULL,          -- host, port, database, credentials — shape varies by conn_type
+  catalog     jsonb NOT NULL DEFAULT '{}',  -- introspected hierarchy: schemas/tables/fields, descriptions, permissions per role
+  created_at  timestamptz DEFAULT now(),
+  updated_at  timestamptz DEFAULT now()
+);
+
+
 -- ============================================================
 -- DATABASE: callcenter_demo
 -- Call center domain data -- a connected data source in Conjure

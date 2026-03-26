@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from src.db import close_pools
 from src.conjure.router import router as conjure_router
-from src.callcenter.router import router as callcenter_router
+from src.admin.router import router as admin_router
+from src.data.router import router as data_router
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -19,7 +20,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Conjure", lifespan=lifespan)
 
 app.include_router(conjure_router)
-app.include_router(callcenter_router)
+app.include_router(admin_router)
+app.include_router(data_router)
 
 
 @app.get("/health")
@@ -30,3 +32,8 @@ async def health():
 @app.get("/")
 async def root():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/admin")
+async def admin():
+    return FileResponse(STATIC_DIR / "admin.html")
