@@ -38,14 +38,20 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
 
 
 async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = None):
-    """Get personal pages + published pages for the user's roles, deduplicated by nav_path."""
+    """Get personal pages + published pages for the user's roles, deduplicated.
+    Author sees their personal draft (for editing). Consumers see published pages.
+    If a published page exists at the same nav_path as a personal page by a DIFFERENT user, show published.
+    """
     if role_ids:
         return await pool.fetch(
             """
             SELECT DISTINCT ON (nav_path) * FROM (
+                -- Personal pages (author's drafts)
                 SELECT * FROM pages WHERE user_id = $1
-                UNION
-                SELECT * FROM pages WHERE role_id = ANY($2)
+                UNION ALL
+                -- Published pages for user's roles, excluding ones authored by this user
+                -- (they see their own draft instead)
+                SELECT * FROM pages WHERE role_id = ANY($2) AND user_id != $1
             ) combined
             ORDER BY nav_path, role_id NULLS LAST
             """,
@@ -67,6 +73,12 @@ async def publish_page(pool: Pool, page_id: str, role_id: str, group_annotations
         "SELECT id FROM pages WHERE role_id = $1 AND nav_path = $2",
         role_id, source["nav_path"]
     )
+    # Sync group_annotations flag to ALL copies of this page (draft + published)
+    await pool.execute(
+        "UPDATE pages SET group_annotations = $1 WHERE user_id = $2 AND nav_path = $3",
+        group_annotations, source["user_id"], source["nav_path"]
+    )
+
     if existing:
         return await pool.fetchrow(
             """

@@ -198,6 +198,13 @@ async def create_annotation_field(body: CreateAnnotationFieldRequest):
                 "visibility": {},
                 "source": "annotation",
             })
+            # Auto-set row_key if not set
+            if not t.get("row_key"):
+                existing_names = [f["name"] for f in t.get("fields", [])]
+                for candidate in ["id", "Id", "ID", "modelId", "arn"]:
+                    if candidate in existing_names:
+                        t["row_key"] = candidate
+                        break
             await q.update_catalog(pool, body.connection_id, json.dumps(catalog))
             return {"status": "created", "field": body.name}
 

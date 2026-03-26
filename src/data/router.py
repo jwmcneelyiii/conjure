@@ -229,6 +229,12 @@ async def update_row(
                         val = unknown_data[fname]
                         dtype = "boolean" if isinstance(val, bool) else "integer" if isinstance(val, int) else "text"
                         t["fields"].append({"name": fname, "data_type": dtype, "description": "", "visibility": {}, "source": "annotation"})
+                # Auto-set row_key if not set — guess from common ID field names
+                if not t.get("row_key"):
+                    for candidate in ["id", "Id", "ID", "modelId", "arn"]:
+                        if candidate in existing:
+                            t["row_key"] = candidate
+                            break
                 from src.db import get_conjure_pool as _get_pool
                 _pool = await _get_pool()
                 await _pool.execute(

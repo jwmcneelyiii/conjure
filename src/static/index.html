@@ -235,8 +235,8 @@ function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onPublish, on
   if (canPublish && !page.role_id) {
     items.push({ label: 'Publish to Role…', action: onPublish, highlight: true });
   }
-  if (page.role_id) {
-    items.push({ label: 'Published', action: () => {}, disabled: true });
+  if (canPublish && page.role_id && isOwner) {
+    items.push({ label: 'Re-publish', action: onPublish, highlight: true });
   }
   if (!isPublishedNotMine) {
     items.push({ label: 'Delete', action: onDelete, danger: true });
@@ -422,12 +422,6 @@ function App() {
     }
     setPublishTarget(null);
     await loadPages(user.id);
-    // Re-select by nav_path since the published page has a different ID
-    setPages(prev => {
-      const match = prev.find(p => p.nav_path === page.nav_path);
-      if (match) setActive(match);
-      return prev;
-    });
   }
 
   async function handleDrop(draggedPage, targetPage) {
