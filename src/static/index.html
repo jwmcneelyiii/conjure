@@ -688,8 +688,8 @@ function App() {
           )}
         </div>
 
-        {/* Prompt bar — only for builders */}
-        {user.can_build && (
+        {/* Prompt bar — only for builders, and only if they own the active page (or no page selected) */}
+        {user.can_build && (!activePage || !activePage.role_id || activePage.user_id === user.id) && (
           <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
             {activePage && (
               <div style={{ fontSize: 11, color: '#64748b', paddingLeft: 2 }}>
