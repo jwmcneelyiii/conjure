@@ -1,0 +1,73 @@
+-- ============================================================
+-- DATABASE: conjure_demo
+-- Conjure platform tables -- clean, app-agnostic
+-- ============================================================
+
+CREATE TABLE users (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  username        text NOT NULL UNIQUE,
+  password        text NOT NULL,
+  email           text,
+  landing_page_id uuid,
+  created_at      timestamptz DEFAULT now()
+);
+
+CREATE TABLE pages (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    uuid NOT NULL REFERENCES users(id),
+  title      text NOT NULL,
+  nav_path   text NOT NULL,  -- e.g. 'reports/performance', 'intake/new-inquiry'
+  code       text NOT NULL,
+  created_at timestamptz DEFAULT now(),
+  updated_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE page_versions (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  page_id     uuid NOT NULL REFERENCES pages(id),
+  version_num integer NOT NULL,
+  code        text NOT NULL,
+  prompt      text,
+  label       text,
+  created_at  timestamptz DEFAULT now()
+);
+
+
+-- ============================================================
+-- DATABASE: callcenter_demo
+-- Call center domain data -- a connected data source in Conjure
+-- Run these in the callcenter_demo database, not conjure_demo
+-- ============================================================
+
+CREATE TABLE agents (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    uuid,  -- references conjure_demo.users(id) -- cross-db, enforced at app level
+  name       text NOT NULL,
+  email      text NOT NULL UNIQUE,
+  phone      text,
+  active     boolean NOT NULL DEFAULT true,
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE customers (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       text NOT NULL,
+  email      text,
+  phone      text,
+  company    text,
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE inquiries (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  customer_id  uuid NOT NULL REFERENCES customers(id),
+  agent_id     uuid REFERENCES agents(id),
+  subject      text NOT NULL,
+  description  text,
+  status       text NOT NULL DEFAULT 'open',   -- open, in_progress, resolved, closed
+  priority     text NOT NULL DEFAULT 'normal', -- low, normal, high, urgent
+  sla_due_at   timestamptz,
+  opened_at    timestamptz DEFAULT now(),
+  resolved_at  timestamptz,
+  updated_at   timestamptz DEFAULT now()
+);

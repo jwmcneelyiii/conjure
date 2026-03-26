@@ -1,0 +1,107 @@
+from asyncpg import Pool
+
+
+async def create_user(pool: Pool, username: str, password: str, email: str = None):
+    return await pool.fetchrow(
+        """
+        INSERT INTO users (username, password, email)
+        VALUES ($1, $2, $3)
+        RETURNING *
+        """,
+        username, password, email
+    )
+
+
+async def get_user_by_username(pool: Pool, username: str):
+    return await pool.fetchrow(
+        "SELECT * FROM users WHERE username = $1",
+        username
+    )
+
+
+async def get_user_by_id(pool: Pool, user_id: str):
+    return await pool.fetchrow(
+        "SELECT * FROM users WHERE id = $1",
+        user_id
+    )
+
+
+async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str):
+    return await pool.fetchrow(
+        """
+        INSERT INTO pages (user_id, title, nav_path, code)
+        VALUES ($1, $2, $3, $4)
+        RETURNING *
+        """,
+        user_id, title, nav_path, code
+    )
+
+
+async def get_pages_for_user(pool: Pool, user_id: str):
+    return await pool.fetch(
+        "SELECT * FROM pages WHERE user_id = $1 ORDER BY nav_path",
+        user_id
+    )
+
+
+async def get_page_by_id(pool: Pool, page_id: str):
+    return await pool.fetchrow(
+        "SELECT * FROM pages WHERE id = $1",
+        page_id
+    )
+
+
+async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # snapshot current code to page_versions before overwriting
+            current = await conn.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
+            next_version = await conn.fetchval(
+                "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
+                page_id
+            )
+            await conn.execute(
+                """
+                INSERT INTO page_versions (page_id, version_num, code, prompt)
+                VALUES ($1, $2, $3, $4)
+                """,
+                page_id, next_version, current["code"], prompt
+            )
+            return await conn.fetchrow(
+                """
+                UPDATE pages SET code = $1, updated_at = now()
+                WHERE id = $2
+                RETURNING *
+                """,
+                code, page_id
+            )
+
+
+async def set_landing_page(pool: Pool, user_id: str, page_id: str):
+    return await pool.fetchrow(
+        "UPDATE users SET landing_page_id = $1 WHERE id = $2 RETURNING *",
+        page_id, user_id
+    )
+
+
+async def update_page_meta(pool: Pool, page_id: str, title: str, nav_path: str):
+    return await pool.fetchrow(
+        """
+        UPDATE pages SET title = $1, nav_path = $2, updated_at = now()
+        WHERE id = $3
+        RETURNING *
+        """,
+        title, nav_path, page_id
+    )
+
+
+async def delete_page(pool: Pool, page_id: str):
+    await pool.execute("DELETE FROM page_versions WHERE page_id = $1", page_id)
+    await pool.execute("DELETE FROM pages WHERE id = $1", page_id)
+
+
+async def get_page_versions(pool: Pool, page_id: str):
+    return await pool.fetch(
+        "SELECT * FROM page_versions WHERE page_id = $1 ORDER BY version_num DESC",
+        page_id
+    )

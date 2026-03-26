@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Conjure</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f1f5f9; }
+    #root { height: 100vh; display: flex; flex-direction: column; }
+    .nav-item { cursor: pointer; padding: 6px 12px; border-radius: 6px; font-size: 14px; }
+    .nav-item:hover { background: #1e293b; }
+    .nav-item.active { background: #1e40af; color: white; }
+    .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase;
+                        letter-spacing: 0.08em; color: #64748b; padding: 12px 12px 4px; }
+    .prompt-bar { display: flex; gap: 8px; padding: 12px 16px; background: #1e293b;
+                  border-top: 1px solid #334155; }
+    textarea { resize: none; }
+    .suggestions-text { white-space: pre-wrap; line-height: 1.7; }
+    @keyframes pulse-dot { 0%,80%,100% { opacity:0 } 40% { opacity:1 } }
+    .typing-dot { display:inline-block; width:6px; height:6px; border-radius:50%;
+                  background:#60a5fa; animation: pulse-dot 1.4s infinite; }
+    .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+    .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ── Login Screen ──────────────────────────────────────────────────────────────
+function LoginScreen({ onLogin }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError]       = useState('');
+  const [loading, setLoading]   = useState(false);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setLoading(true); setError('');
+    try {
+      const res = await fetch('/conjure/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      if (!res.ok) { setError('Invalid username or password'); setLoading(false); return; }
+      const user = await res.json();
+      onLogin(user);
+    } catch {
+      setError('Connection error'); setLoading(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-center h-screen">
+      <div className="w-full max-w-sm">
+        <div className="text-center mb-8">
+          <h1 className="text-3xl font-bold text-white tracking-tight">Conjure</h1>
+          <p className="text-slate-400 mt-1 text-sm">Your personal enterprise interface</p>
+        </div>
+        <form onSubmit={handleSubmit} className="bg-slate-800 rounded-xl p-8 shadow-2xl border border-slate-700">
+          <div className="mb-4">
+            <label className="block text-sm font-medium text-slate-300 mb-1">Username</label>
+            <input
+              type="text" value={username} onChange={e => setUsername(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                         focus:outline-none focus:border-blue-500"
+              autoFocus required
+            />
+          </div>
+          <div className="mb-6">
+            <label className="block text-sm font-medium text-slate-300 mb-1">Password</label>
+            <input
+              type="password" value={password} onChange={e => setPassword(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                         focus:outline-none focus:border-blue-500"
+              required
+            />
+          </div>
+          {error && <p className="text-red-400 text-sm mb-4">{error}</p>}
+          <button
+            type="submit" disabled={loading}
+            className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium
+                       py-2 rounded-lg transition-colors"
+          >
+            {loading ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ── Welcome / Suggestions Screen ──────────────────────────────────────────────
+function WelcomeScreen({ user, onPrompt }) {
+  const [text, setText]         = useState('');
+  const [done, setDone]         = useState(false);
+  const [prompt, setPrompt]     = useState('');
+  const [submitting, setSubmit] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchSuggestions() {
+      const res = await fetch('/conjure/suggest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id })
+      });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done: d, value } = await reader.read();
+        if (d || cancelled) break;
+        setText(t => t + decoder.decode(value));
+      }
+      if (!cancelled) setDone(true);
+    }
+    fetchSuggestions();
+    return () => { cancelled = true; };
+  }, [user.id]);
+
+  function handleSuggestionClick(line) {
+    const cleaned = line.replace(/^\d+\.\s*/, '').trim();
+    setPrompt(cleaned);
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (!prompt.trim()) return;
+    setSubmit(true);
+    onPrompt(prompt);
+  }
+
+  // Parse numbered suggestions for clickable buttons
+  const lines = text.split('\n');
+  const suggestions = lines.filter(l => /^\d+\./.test(l.trim()));
+
+  return (
+    <div className="flex flex-col h-full px-6 py-12 max-w-2xl mx-auto w-full overflow-y-auto">
+      <div className="w-full bg-slate-800 rounded-xl p-8 border border-slate-700 mb-6">
+        {text ? (
+          <div className="suggestions-text text-slate-200 text-sm">{text}</div>
+        ) : (
+          <div className="flex gap-1 items-center text-slate-400 text-sm">
+            <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
+            <span className="ml-2">Conjure is thinking…</span>
+          </div>
+        )}
+      </div>
+
+      {done && suggestions.length > 0 && (
+        <div className="w-full grid grid-cols-1 gap-2 mb-6">
+          {suggestions.map((s, i) => (
+            <button key={i}
+              onClick={() => handleSuggestionClick(s)}
+              className="text-left bg-slate-700 hover:bg-slate-600 border border-slate-600
+                         rounded-lg px-4 py-3 text-sm text-slate-200 transition-colors"
+            >
+              {s.replace(/^\d+\.\s*/, '')}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="w-full flex gap-3">
+        <textarea
+          value={prompt} onChange={e => setPrompt(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(e); }}}
+          placeholder="Or describe what you'd like to build…"
+          rows={2}
+          className="flex-1 bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-white
+                     text-sm focus:outline-none focus:border-blue-500 resize-none"
+          disabled={submitting}
+        />
+        <button type="submit" disabled={submitting || !prompt.trim()}
+          className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
+                     font-medium px-4 py-2 rounded-lg text-sm transition-colors"
+        >
+          Build
+        </button>
+      </form>
+    </div>
+  );
+}
+
+// ── Delete Confirm Modal ──────────────────────────────────────────────────────
+function DeleteModal({ page, onConfirm, onCancel }) {
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+                    padding: 24, width: 360, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+        <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 8 }}>
+          Delete page?
+        </div>
+        <div style={{ fontSize: 14, color: '#94a3b8', marginBottom: 24 }}>
+          "<span style={{ color: '#f1f5f9' }}>{page.title}</span>" will be permanently deleted.
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onCancel}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors">
+            Cancel
+          </button>
+          <button onClick={onConfirm}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-red-600 hover:bg-red-500 text-white transition-colors">
+            Delete
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Context Menu ──────────────────────────────────────────────────────────────
+function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onDelete, onClose }) {
+  useEffect(() => {
+    const handler = () => onClose();
+    window.addEventListener('click', handler);
+    return () => window.removeEventListener('click', handler);
+  }, []);
+
+  return (
+    <div style={{ position: 'fixed', top: y, left: x, background: '#1e293b',
+                  border: '1px solid #334155', borderRadius: 8, padding: '4px 0',
+                  zIndex: 999, minWidth: 140, boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}
+         onClick={e => e.stopPropagation()}>
+      {[
+        { label: 'Rename',            action: onRename      },
+        { label: 'Move',              action: onMove        },
+        { label: 'Set as Landing Page', action: onSetLanding },
+        { label: 'Delete',            action: onDelete, danger: true },
+      ].map(({ label, action, danger }) => (
+        <div key={label}
+          onClick={() => { action(); onClose(); }}
+          style={{ padding: '8px 16px', fontSize: 13, cursor: 'pointer',
+                   color: danger ? '#f87171' : '#e2e8f0' }}
+          onMouseEnter={e => e.currentTarget.style.background = '#334155'}
+          onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+        >
+          {label}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── Main App Shell ─────────────────────────────────────────────────────────────
+function App() {
+  const [user, setUser]           = useState(null);
+  const [pages, setPages]         = useState([]);
+  const [activePage, setActive]   = useState(null);
+  const [welcome, setWelcome]     = useState(false);
+  const [appReady, setAppReady]   = useState(false);
+  const [prompt, setPrompt]       = useState('');
+  const [generating, setGen]      = useState(false);
+  const iframeRef                 = useRef(null);
+
+  // Nav management state
+  const [contextMenu, setContextMenu] = useState(null); // {x, y, page}
+  const [renamingId, setRenamingId]   = useState(null);
+  const [renameVal, setRenameVal]     = useState('');
+  const [moveMode, setMoveMode]       = useState(false);
+  const [dragOver, setDragOver]       = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  async function loadPages(userId, landingPageId, navigate = false) {
+    const res = await fetch(`/conjure/users/${userId}/pages`);
+    if (!res.ok) return;
+    const loaded = await res.json();
+    setPages(loaded);
+    if (navigate) {
+      const landing = (landingPageId && loaded.find(p => p.id === landingPageId))
+                   || loaded[0]
+                   || null;
+      if (landing) { setActive(landing); setWelcome(false); }
+      else { setActive(null); setWelcome(true); }
+      setAppReady(true);
+    }
+  }
+
+  function handleLogin(u) {
+    setUser(u);
+    loadPages(u.id, u.landing_page_id, true);
+  }
+
+  async function handleSetLandingPage(page) {
+    const res = await fetch(`/conjure/pages/${page.id}/landing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: user.id })
+    });
+    const updated = await res.json();
+    setUser(updated);
+  }
+
+  async function handleRenameSubmit(page) {
+    if (!renameVal.trim() || renameVal === page.title) { setRenamingId(null); return; }
+    const parts = page.nav_path.split('/');
+    parts[parts.length - 1] = renameVal.trim().toLowerCase().replace(/\s+/g, '-');
+    const newNavPath = parts.join('/');
+    await fetch(`/conjure/pages/${page.id}/meta`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: renameVal.trim(), nav_path: newNavPath })
+    });
+    setRenamingId(null);
+    await loadPages(user.id);
+  }
+
+  async function handleDelete(page) {
+    await fetch(`/conjure/pages/${page.id}`, { method: 'DELETE' });
+    setDeleteTarget(null);
+    if (activePage?.id === page.id) { setActive(null); setWelcome(true); }
+    await loadPages(user.id);
+  }
+
+  async function handleDrop(draggedPage, targetPage) {
+    if (draggedPage.id === targetPage.id) return;
+    const parts = targetPage.nav_path.split('/');
+    const group = parts.length > 1 ? parts[0] : null;
+    const newNavPath = group
+      ? group + '/' + draggedPage.nav_path.split('/').pop()
+      : draggedPage.nav_path.split('/').pop();
+    await fetch(`/conjure/pages/${draggedPage.id}/meta`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: draggedPage.title, nav_path: newNavPath })
+    });
+    await loadPages(user.id);
+  }
+
+  async function handlePrompt(text) {
+    setWelcome(false);
+    setGen(true);
+    setPrompt('');
+
+    const userId = user.id;
+    const pageId = activePage ? activePage.id : null;
+
+    const res = await fetch('/conjure/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: userId, page_id: pageId, prompt: text })
+    });
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let raw = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      raw += decoder.decode(value);
+    }
+
+    // Parse JSON response from Claude
+    // Extract the JSON object by finding the outermost { ... }
+    let cleaned = raw.trim();
+    const jsonStart = cleaned.indexOf('{');
+    const jsonEnd = cleaned.lastIndexOf('}');
+    if (jsonStart !== -1 && jsonEnd !== -1 && jsonEnd > jsonStart) {
+      cleaned = cleaned.slice(jsonStart, jsonEnd + 1);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch {
+      console.error('Failed to parse Claude response:', cleaned.slice(0, 500));
+      setPrompt(text);  // restore prompt so user can retry
+      setGen(false);
+      return;
+    }
+
+    const { code, nav_path, title } = parsed;
+
+    // Save or update the page
+    let savedPage;
+    if (pageId) {
+      const r = await fetch(`/conjure/pages/${pageId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, prompt: text })
+      });
+      savedPage = await r.json();
+    } else {
+      const r = await fetch('/conjure/pages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: userId, title, nav_path, code })
+      });
+      savedPage = await r.json();
+    }
+
+    await loadPages(userId);
+    setActive(savedPage);
+    renderPage(code);
+    setGen(false);
+  }
+
+  function renderPage(code) {
+    if (!iframeRef.current) return;
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8"/>
+  <script src="https://cdn.tailwindcss.com"><\/script>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"><\/script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>
+  <style>body{margin:0;font-family:system-ui,sans-serif;}</style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>
+    ${code}
+    const root = ReactDOM.createRoot(document.getElementById('app'));
+    root.render(React.createElement(App));
+  <\/script>
+</body>
+</html>`;
+    const blob = new Blob([html], { type: 'text/html' });
+    iframeRef.current.src = URL.createObjectURL(blob);
+  }
+
+  useEffect(() => {
+    if (activePage) renderPage(activePage.code);
+  }, [activePage]);
+
+  // Build nav tree from pages
+  function buildNavTree(pages) {
+    const tree = {};
+    for (const p of pages) {
+      const parts = (p.nav_path || 'Other').split('/');
+      const group = parts.length > 1 ? parts[0] : 'General';
+      const label = parts[parts.length - 1].replace(/-/g, ' ')
+        .replace(/\b\w/g, c => c.toUpperCase());
+      if (!tree[group]) tree[group] = [];
+      tree[group].push({ ...p, label });
+    }
+    return tree;
+  }
+
+  if (!user) return <LoginScreen onLogin={handleLogin} />;
+
+  const navTree = buildNavTree(pages);
+
+  return (
+    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+      {/* Sidebar */}
+      <div style={{ width: 220, flexShrink: 0, background: '#0f172a',
+                    borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column',
+                    overflowY: 'auto' }}>
+        <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid #1e293b' }}>
+          <div style={{ fontSize: 16, fontWeight: 700, color: '#f1f5f9' }}>Conjure</div>
+          <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>{user.username}</div>
+        </div>
+
+        <div style={{ flex: 1, padding: '8px 0' }}>
+          {moveMode && (
+            <div style={{ padding: '6px 12px', fontSize: 11, color: '#60a5fa' }}>
+              Drag items to reorganize
+            </div>
+          )}
+          {pages.length === 0 ? (
+            <div style={{ padding: '12px', fontSize: 12, color: '#475569' }}>
+              Your pages will appear here as you build them.
+            </div>
+          ) : (
+            Object.entries(navTree).map(([group, items]) => (
+              <div key={group}>
+                <div className="nav-group-label">{group}</div>
+                {items.map(p => (
+                  <div key={p.id}
+                    draggable={moveMode}
+                    onDragStart={e => e.dataTransfer.setData('pageId', p.id)}
+                    onDragOver={e => { e.preventDefault(); setDragOver(p.id); }}
+                    onDragLeave={() => setDragOver(null)}
+                    onDrop={e => {
+                      e.preventDefault();
+                      setDragOver(null);
+                      const draggedId = e.dataTransfer.getData('pageId');
+                      const dragged = pages.find(x => x.id === draggedId);
+                      if (dragged) handleDrop(dragged, p);
+                    }}
+                    onContextMenu={e => {
+                      e.preventDefault();
+                      if (!generating) setContextMenu({ x: e.clientX, y: e.clientY, page: p });
+                    }}
+                    className={`nav-item ${activePage?.id === p.id ? 'active' : 'text-slate-300'}
+                      ${generating ? 'opacity-40 pointer-events-none' : ''}
+                      ${dragOver === p.id ? 'border border-blue-500' : ''}
+                      ${moveMode ? 'cursor-grab' : ''}`}
+                    onClick={() => { if (!generating && !moveMode) { setActive(p); setWelcome(false); } }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                  >
+                    {moveMode && <span style={{ color: '#475569', fontSize: 12 }}>⠿</span>}
+                    {renamingId === p.id ? (
+                      <input
+                        autoFocus
+                        value={renameVal}
+                        onChange={e => setRenameVal(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') handleRenameSubmit(p);
+                          if (e.key === 'Escape') setRenamingId(null);
+                        }}
+                        onBlur={() => handleRenameSubmit(p)}
+                        onClick={e => e.stopPropagation()}
+                        style={{ background: '#0f172a', border: '1px solid #3b82f6', borderRadius: 4,
+                                 color: '#f1f5f9', fontSize: 13, padding: '1px 6px', width: '100%' }}
+                      />
+                    ) : (
+                      <span style={{ flex: 1 }}>{p.label}</span>
+                    )}
+                    {user.landing_page_id === p.id && (
+                      <span style={{ fontSize: 11, color: '#60a5fa', marginLeft: 'auto' }} title="Landing page">⌂</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+
+        <div style={{ padding: '8px', borderTop: '1px solid #1e293b' }}>
+          {moveMode ? (
+            <button onClick={() => setMoveMode(false)}
+              className="w-full text-center bg-slate-600 hover:bg-slate-500 text-white text-xs
+                         font-medium py-2 rounded-lg transition-colors">
+              Done Moving
+            </button>
+          ) : (
+            <button onClick={() => { if (!generating) { setActive(null); setWelcome(false); setPrompt(''); if (iframeRef.current) iframeRef.current.src = 'about:blank'; } }}
+              disabled={generating}
+              className="w-full text-center bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs
+                         font-medium py-2 rounded-lg transition-colors">
+              + New Page
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main area */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {/* Content */}
+        <div style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
+          {generating && (
+            <div style={{ position: 'absolute', inset: 0, background: 'rgba(15,23,42,0.85)',
+                          display: 'flex', flexDirection: 'column', alignItems: 'center',
+                          justifyContent: 'center', zIndex: 10 }}>
+              <div className="flex gap-2 mb-3">
+                <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
+              </div>
+              <div style={{ color: '#94a3b8', fontSize: 14 }}>Conjure is building your page…</div>
+            </div>
+          )}
+
+          {welcome && !generating ? (
+            <WelcomeScreen user={user} onPrompt={(t) => { setWelcome(false); handlePrompt(t); }} />
+          ) : (
+            <iframe ref={iframeRef}
+              style={{ width: '100%', height: '100%', border: 'none', background: 'white' }}
+              sandbox="allow-scripts allow-same-origin"
+            />
+          )}
+        </div>
+
+        {/* Prompt bar */}
+        <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
+          {activePage && (
+            <div style={{ fontSize: 11, color: '#64748b', paddingLeft: 2 }}>
+              Modifying: <span style={{ color: '#94a3b8' }}>{activePage.title}</span>
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <textarea
+              value={prompt} onChange={e => setPrompt(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (prompt.trim() && !generating) handlePrompt(prompt);
+                }
+              }}
+              placeholder={activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'}
+              rows={2}
+              disabled={generating}
+              className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                         text-sm focus:outline-none focus:border-blue-500 resize-none"
+            />
+            <button
+              onClick={() => { if (prompt.trim() && !generating) handlePrompt(prompt); }}
+              disabled={generating || !prompt.trim()}
+              className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
+                         font-medium px-4 py-2 rounded-lg text-sm transition-colors"
+            >
+              {generating ? '…' : activePage ? 'Update' : 'Build'}
+            </button>
+          </div>
+        </div>
+      </div>
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x} y={contextMenu.y} page={contextMenu.page}
+          onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.title); }}
+          onMove={() => setMoveMode(true)}
+          onSetLanding={() => handleSetLandingPage(contextMenu.page)}
+          onDelete={() => setDeleteTarget(contextMenu.page)}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+      {deleteTarget && (
+        <DeleteModal
+          page={deleteTarget}
+          onConfirm={() => handleDelete(deleteTarget)}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
