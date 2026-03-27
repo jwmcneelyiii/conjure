@@ -7,6 +7,7 @@ from src.db import close_pools
 from src.conjure.router import router as conjure_router
 from src.admin.router import router as admin_router
 from src.data.router import router as data_router
+from src.sso import router as sso_router
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -22,6 +23,7 @@ app = FastAPI(title="Conjure", lifespan=lifespan)
 app.include_router(conjure_router)
 app.include_router(admin_router)
 app.include_router(data_router)
+app.include_router(sso_router)
 
 
 @app.get("/health")

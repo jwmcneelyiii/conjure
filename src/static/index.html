@@ -92,6 +92,17 @@ function LoginScreen({ onLogin }) {
           >
             {loading ? 'Signing in…' : 'Sign in'}
           </button>
+          <div className="flex items-center gap-3 mt-4">
+            <div className="flex-1 h-px bg-slate-600" />
+            <span className="text-xs text-slate-500">or</span>
+            <div className="flex-1 h-px bg-slate-600" />
+          </div>
+          <a href="/sso/login"
+            className="block w-full text-center bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium
+                       py-2 rounded-lg transition-colors mt-4 text-sm no-underline"
+          >
+            Sign in with SSO
+          </a>
         </form>
       </div>
     </div>
@@ -343,9 +354,17 @@ function App() {
   const [publishTarget, setPublishTarget] = useState(null);
   const [publishableRoles, setPublishableRoles] = useState([]);
 
-  // Restore session from JWT on mount
+  // Restore session from JWT on mount (or from SSO redirect token)
   useEffect(() => {
-    const token = localStorage.getItem('conjure_token');
+    // Check for SSO token in URL
+    const params = new URLSearchParams(window.location.search);
+    const ssoToken = params.get('sso_token');
+    if (ssoToken) {
+      localStorage.setItem('conjure_token', ssoToken);
+      // Clean the URL
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    const token = ssoToken || localStorage.getItem('conjure_token');
     if (!token) { setRestoring(false); return; }
     fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
