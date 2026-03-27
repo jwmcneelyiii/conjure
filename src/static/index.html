@@ -689,7 +689,7 @@ function App() {
         </div>
 
         {/* Prompt bar — only for builders, and only if they own the active page (or no page selected) */}
-        {user.can_build && (!activePage || !activePage.role_id || activePage.user_id === user.id) && (
+        {user.can_build && (!activePage || !activePage.role_id || String(activePage.user_id) === String(user.id)) && (
           <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
             {activePage && (
               <div style={{ fontSize: 11, color: '#64748b', paddingLeft: 2 }}>
@@ -727,7 +727,7 @@ function App() {
         <ContextMenu
           x={contextMenu.x} y={contextMenu.y} page={contextMenu.page}
           canPublish={publishableRoles.length > 0}
-          isOwner={contextMenu.page.user_id === user.id}
+          isOwner={String(contextMenu.page.user_id) === String(user.id)}
           onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())); }}
           onMove={() => setMoveMode(true)}
           onSetLanding={() => handleSetLandingPage(contextMenu.page)}
