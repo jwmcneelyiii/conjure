@@ -1,8 +1,10 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from src.db import get_conjure_pool
 import src.conjure.queries as q
+import bcrypt
+from src.auth import create_token, require_user
 from src.data.capability import build_capability_context
 import anthropic
 import os
@@ -68,7 +70,7 @@ class UpdatePageRequest(BaseModel):
 async def login(body: LoginRequest):
     pool = await get_conjure_pool()
     user = await q.get_user_by_username(pool, body.username)
-    if not user or user["password"] != body.password:
+    if not user or not bcrypt.checkpw(body.password.encode(), user["password"].encode()):
         raise HTTPException(status_code=401, detail="Invalid username or password")
     # Include roles so frontend knows can_build and can_publish_to
     from src.data.permissions import get_user_roles
@@ -77,6 +79,22 @@ async def login(body: LoginRequest):
     user_dict["roles"] = roles
     user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
     # Collect all role IDs and publishable role IDs
+    user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
+    user_dict["token"] = create_token(str(user["id"]))
+    return user_dict
+
+
+@router.get("/me")
+async def me(user_id: str = Depends(require_user)):
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    from src.data.permissions import get_user_roles
+    roles = await get_user_roles(user_id)
+    user_dict = dict(user)
+    user_dict["roles"] = roles
+    user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
     user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
     return user_dict
 
@@ -209,8 +227,70 @@ CRITICAL RULES:
 @router.post("/users")
 async def create_user(body: CreateUserRequest):
     pool = await get_conjure_pool()
-    user = await q.create_user(pool, body.username, body.password, body.email)
+    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    user = await q.create_user(pool, body.username, hashed, body.email)
     return dict(user)
+
+
+@router.get("/roles")
+async def get_roles():
+    pool = await get_conjure_pool()
+    import src.admin.queries as aq
+    roles = await aq.get_roles(pool)
+    return [dict(r) for r in roles]
+
+
+class CreateAnnotationFieldRequest(BaseModel):
+    connection_id: str
+    schema_: str = None
+    table: str
+    name: str
+    data_type: str
+    description: str = ""
+
+    model_config = {"populate_by_name": True}
+
+    def __init__(self, **data):
+        # Accept "schema" from JSON (reserved word in Pydantic)
+        if "schema" in data:
+            data["schema_"] = data.pop("schema")
+        super().__init__(**data)
+
+
+@router.post("/annotation-fields")
+async def create_annotation_field(body: CreateAnnotationFieldRequest):
+    """Add an annotation field to a connection's catalog. Idempotent."""
+    import json as _json
+    import src.admin.queries as aq
+    pool = await get_conjure_pool()
+    conn = await aq.get_connection_by_id(pool, body.connection_id)
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    catalog = conn["catalog"]
+    if isinstance(catalog, str):
+        catalog = _json.loads(catalog)
+    for s in catalog.get("schemas", []):
+        if s["name"] != body.schema_:
+            continue
+        for t in s.get("tables", []):
+            if t["name"] != body.table:
+                continue
+            existing = [f["name"] for f in t.get("fields", [])]
+            if body.name in existing:
+                return {"status": "already_exists"}
+            t.setdefault("fields", []).append({
+                "name": body.name, "data_type": body.data_type,
+                "description": body.description or "", "visibility": {}, "source": "annotation",
+            })
+            if not t.get("row_key"):
+                existing_names = [f["name"] for f in t.get("fields", [])]
+                for candidate in ["id", "Id", "ID", "modelId", "arn"]:
+                    if candidate in existing_names:
+                        t["row_key"] = candidate
+                        break
+            await aq.update_catalog(pool, body.connection_id, _json.dumps(catalog))
+            return {"status": "created", "field": body.name}
+    raise HTTPException(status_code=404, detail=f"Table not found in catalog")
 
 
 @router.get("/users/{user_id}")

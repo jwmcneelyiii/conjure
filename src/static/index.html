@@ -51,6 +51,7 @@ function LoginScreen({ onLogin }) {
       });
       if (!res.ok) { setError('Invalid username or password'); setLoading(false); return; }
       const user = await res.json();
+      localStorage.setItem('conjure_token', user.token);
       onLogin(user);
     } catch {
       setError('Connection error'); setLoading(false);
@@ -329,6 +330,7 @@ function App() {
   const [appReady, setAppReady]   = useState(false);
   const [prompt, setPrompt]       = useState('');
   const [generating, setGen]      = useState(false);
+  const [restoring, setRestoring] = useState(true);
   const iframeRef                 = useRef(null);
 
   // Nav management state
@@ -341,13 +343,61 @@ function App() {
   const [publishTarget, setPublishTarget] = useState(null);
   const [publishableRoles, setPublishableRoles] = useState([]);
 
+  // Restore session from JWT on mount
+  useEffect(() => {
+    const token = localStorage.getItem('conjure_token');
+    if (!token) { setRestoring(false); return; }
+    fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+      .then(u => handleLogin(u))
+      .catch(() => localStorage.removeItem('conjure_token'))
+      .finally(() => setRestoring(false));
+  }, []);
+
+  // Sync URL with active page
+  useEffect(() => {
+    if (!appReady) return;
+    const target = activePage ? `/internal/${activePage.nav_path}` : '/internal';
+    if (window.location.pathname !== target) {
+      history.pushState({ nav_path: activePage?.nav_path || null }, '', target);
+    }
+  }, [activePage, appReady]);
+
+  // Handle browser back/forward
+  useEffect(() => {
+    function onPopState(e) {
+      const navPath = e.state?.nav_path;
+      if (navPath) {
+        const page = pages.find(p => p.nav_path === navPath);
+        if (page) { setActive(page); setWelcome(false); return; }
+      }
+      setActive(null); setWelcome(true);
+    }
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [pages]);
+
+  function handleLogout() {
+    localStorage.removeItem('conjure_token');
+    setUser(null);
+    setPages([]);
+    setActive(null);
+    setWelcome(false);
+    setAppReady(false);
+    history.pushState(null, '', '/internal');
+  }
+
   async function loadPages(userId, landingPageId, navigate = false) {
     const res = await fetch(`/conjure/users/${userId}/pages`);
     if (!res.ok) return;
     const loaded = await res.json();
     setPages(loaded);
     if (navigate) {
-      const landing = (landingPageId && loaded.find(p => p.id === landingPageId))
+      // Check URL path for a nav_path to restore
+      const urlPath = window.location.pathname.replace(/^\/internal\/?/, '');
+      const fromUrl = urlPath && loaded.find(p => p.nav_path === urlPath);
+      const landing = fromUrl
+                   || (landingPageId && loaded.find(p => p.id === landingPageId))
                    || loaded[0]
                    || null;
       if (landing) { setActive(landing); setWelcome(false); }
@@ -368,7 +418,7 @@ function App() {
     // Resolve role IDs to role objects
     const allRoles = u.roles || [];
     // We need all roles, not just user's — fetch them
-    fetch('/admin/roles').then(r => r.json()).then(roles => {
+    fetch('/conjure/roles').then(r => r.json()).then(roles => {
       setPublishableRoles(roles.filter(r => canPubTo.has(r.id)));
     });
   }
@@ -486,7 +536,7 @@ function App() {
     // Create any new annotation fields Claude declared
     if (new_annotations && new_annotations.length > 0) {
       await Promise.all(new_annotations.map(ann =>
-        fetch('/admin/annotation-fields', {
+        fetch('/conjure/annotation-fields', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(ann)
@@ -562,6 +612,7 @@ function App() {
     return tree;
   }
 
+  if (restoring) return <div className="flex items-center justify-center h-screen text-slate-400">Loading...</div>;
   if (!user) return <LoginScreen onLogin={handleLogin} />;
 
   const navTree = buildNavTree(pages);
@@ -661,6 +712,15 @@ function App() {
             )}
           </div>
         )}
+        <div style={{ padding: '8px', borderTop: '1px solid #1e293b' }}>
+          <button onClick={handleLogout}
+            style={{ width: '100%', padding: '6px 0', background: 'transparent', border: 'none',
+                     color: '#64748b', fontSize: 12, cursor: 'pointer', textAlign: 'center' }}
+            onMouseEnter={e => e.currentTarget.style.color = '#f1f5f9'}
+            onMouseLeave={e => e.currentTarget.style.color = '#64748b'}>
+            Sign Out
+          </button>
+        </div>
       </div>
 
       {/* Main area */}

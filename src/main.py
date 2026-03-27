@@ -31,9 +31,16 @@ async def health():
 
 @app.get("/")
 async def root():
-    return FileResponse(STATIC_DIR / "index.html")
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/internal")
 
 
 @app.get("/admin")
 async def admin():
     return FileResponse(STATIC_DIR / "admin.html")
+
+
+@app.get("/internal/{_path:path}")
+async def internal(_path: str = ""):
+    """Serve index.html for any /internal path — enables client-side routing."""
+    return FileResponse(STATIC_DIR / "index.html")

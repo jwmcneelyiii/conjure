@@ -1,13 +1,25 @@
 import json
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 from src.db import get_conjure_pool
 import src.admin.queries as q
+import bcrypt
+from src.auth import require_user
+
+
+async def require_admin(user_id: str = Depends(require_user)):
+    pool = await get_conjure_pool()
+    roles = await q.get_roles_for_user(pool, user_id)
+    if not any(r["name"] == "Administrator" for r in roles):
+        raise HTTPException(status_code=403, detail="Administrator role required")
+    return user_id
+
+
 from src.admin.introspect import introspect_connection
 from src.admin.conn_templates import TEMPLATES
 
-router = APIRouter(prefix="/admin", tags=["admin"])
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
 
 @router.get("/connection-templates")
@@ -111,14 +123,16 @@ async def get_users():
 @router.post("/users")
 async def create_user(body: CreateUserRequest):
     pool = await get_conjure_pool()
-    user = await q.create_user(pool, body.username, body.password, body.email)
+    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    user = await q.create_user(pool, body.username, hashed, body.email)
     return dict(user)
 
 
 @router.put("/users/{user_id}")
 async def update_user(user_id: str, body: UpdateUserRequest):
     pool = await get_conjure_pool()
-    user = await q.update_user(pool, user_id, body.email, body.password)
+    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode() if body.password else None
+    user = await q.update_user(pool, user_id, body.email, hashed)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return dict(user)

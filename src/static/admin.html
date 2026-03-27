@@ -21,8 +21,85 @@ const { useState, useEffect } = React;
 
 const API = '';
 
+// Authenticated fetch — injects Authorization header on all admin API calls
+function adminFetch(url, opts = {}) {
+  const token = localStorage.getItem('conjure_admin_token');
+  if (token) opts.headers = { ...opts.headers, Authorization: `Bearer ${token}` };
+  return fetch(url, opts);
+}
+
+// ── Login Screen ─────────────────────────────────────────────────────────────
+function LoginScreen({ onLogin }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/conjure/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      if (!res.ok) {
+        setError('Invalid username or password');
+        setLoading(false);
+        return;
+      }
+      const user = await res.json();
+      const isAdmin = (user.roles || []).some(r => r.name === 'Administrator');
+      if (!isAdmin) {
+        setError('You do not have Administrator access');
+        setLoading(false);
+        return;
+      }
+      localStorage.setItem('conjure_admin_token', user.token);
+      onLogin(user);
+    } catch {
+      setError('Login failed');
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  height: '100vh', background: '#0f172a' }}>
+      <form onSubmit={handleSubmit}
+        style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+                 padding: 32, width: 340, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9', marginBottom: 4 }}>Conjure Admin</div>
+        <div style={{ fontSize: 13, color: '#64748b', marginBottom: 24 }}>Sign in to continue</div>
+        {error && <div style={{ background: '#7f1d1d', color: '#fca5a5', padding: '8px 12px',
+                                borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
+        <label style={{ display: 'block', marginBottom: 16 }}>
+          <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 4 }}>Username</div>
+          <input value={username} onChange={e => setUsername(e.target.value)}
+            autoFocus
+            style={{ width: '100%', padding: '8px 12px', background: '#0f172a', border: '1px solid #334155',
+                     borderRadius: 8, color: '#f1f5f9', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
+        </label>
+        <label style={{ display: 'block', marginBottom: 24 }}>
+          <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 4 }}>Password</div>
+          <input type="password" value={password} onChange={e => setPassword(e.target.value)}
+            style={{ width: '100%', padding: '8px 12px', background: '#0f172a', border: '1px solid #334155',
+                     borderRadius: 8, color: '#f1f5f9', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
+        </label>
+        <button type="submit" disabled={loading}
+          style={{ width: '100%', padding: '10px 0', background: '#1e40af', color: 'white',
+                   border: 'none', borderRadius: 8, fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
+          {loading ? 'Signing in...' : 'Sign In'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 // ── Sidebar ──────────────────────────────────────────────────────────────────
-function Sidebar({ active, onNavigate }) {
+function Sidebar({ active, onNavigate, onLogout }) {
   const items = [
     { key: 'connections', label: 'Connections' },
     { key: 'roles', label: 'Roles' },
@@ -50,10 +127,17 @@ function Sidebar({ active, onNavigate }) {
           </div>
         ))}
       </div>
-      <div style={{ padding: '12px', borderTop: '1px solid #1e293b' }}>
-        <a href="/" style={{ fontSize: 12, color: '#64748b', textDecoration: 'none' }}>
+      <div style={{ padding: '12px', borderTop: '1px solid #1e293b', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <a href="/internal" style={{ fontSize: 12, color: '#64748b', textDecoration: 'none' }}>
           ← Back to Conjure
         </a>
+        <button onClick={onLogout}
+          style={{ background: 'transparent', border: 'none', color: '#64748b', fontSize: 12,
+                   cursor: 'pointer', textAlign: 'left', padding: 0 }}
+          onMouseEnter={e => e.currentTarget.style.color = '#f1f5f9'}
+          onMouseLeave={e => e.currentTarget.style.color = '#64748b'}>
+          Sign Out
+        </button>
       </div>
     </div>
   );
@@ -166,7 +250,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
 
   async function saveCatalog() {
     setSaving(true);
-    await fetch(`${API}/admin/connections/${connection.id}/catalog`, {
+    await adminFetch(`${API}/admin/connections/${connection.id}/catalog`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ catalog })
@@ -458,9 +542,9 @@ function ConnectionsPanel() {
 
   async function load() {
     const [connRes, roleRes, tplRes] = await Promise.all([
-      fetch(`${API}/admin/connections`),
-      fetch(`${API}/admin/roles`),
-      fetch(`${API}/admin/connection-templates`),
+      adminFetch(`${API}/admin/connections`),
+      adminFetch(`${API}/admin/roles`),
+      adminFetch(`${API}/admin/connection-templates`),
     ]);
     setConnections(await connRes.json());
     setRoles(await roleRes.json());
@@ -486,9 +570,9 @@ function ConnectionsPanel() {
 
   async function handleIntrospect(id) {
     setIntrospecting(true);
-    await fetch(`${API}/admin/connections/${id}/introspect`, { method: 'POST' });
+    await adminFetch(`${API}/admin/connections/${id}/introspect`, { method: 'POST' });
     await load();
-    const res = await fetch(`${API}/admin/connections/${id}`);
+    const res = await adminFetch(`${API}/admin/connections/${id}`);
     const refreshed = await res.json();
     handleSelect(refreshed);
     setIntrospecting(false);
@@ -496,7 +580,7 @@ function ConnectionsPanel() {
 
   async function handleSave() {
     const config = typeof editing.config === 'string' ? JSON.parse(editing.config) : editing.config;
-    await fetch(`${API}/admin/connections/${editing.id}`, {
+    await adminFetch(`${API}/admin/connections/${editing.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: editing.name, conn_type: editing.conn_type, config })
@@ -506,14 +590,14 @@ function ConnectionsPanel() {
   }
 
   async function handleDelete(conn) {
-    await fetch(`${API}/admin/connections/${conn.id}`, { method: 'DELETE' });
+    await adminFetch(`${API}/admin/connections/${conn.id}`, { method: 'DELETE' });
     setDeleteTarget(null);
     if (selected?.id === conn.id) setSelected(null);
     await load();
   }
 
   async function handleCreate() {
-    await fetch(`${API}/admin/connections`, {
+    await adminFetch(`${API}/admin/connections`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newConn)
@@ -537,7 +621,7 @@ function ConnectionsPanel() {
   }
 
   async function handleCatalogSaved() {
-    const res = await fetch(`${API}/admin/connections/${selected.id}`);
+    const res = await adminFetch(`${API}/admin/connections/${selected.id}`);
     const refreshed = await res.json();
     handleSelect(refreshed);
     await load();
@@ -696,7 +780,7 @@ function RolesPanel() {
   const [newRole, setNewRole] = useState({ name: '', description: '', can_build: false, can_publish_to: [] });
 
   async function load() {
-    const res = await fetch(`${API}/admin/roles`);
+    const res = await adminFetch(`${API}/admin/roles`);
     const loaded = await res.json();
     setRoles(loaded);
   }
@@ -704,7 +788,7 @@ function RolesPanel() {
   useEffect(() => { load(); }, []);
 
   async function handleSave() {
-    const res = await fetch(`${API}/admin/roles/${editing.id}`, {
+    const res = await adminFetch(`${API}/admin/roles/${editing.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: editing.name, description: editing.description, can_build: editing.can_build || false, can_publish_to: editing.can_publish_to || [] })
@@ -716,7 +800,7 @@ function RolesPanel() {
   }
 
   async function handleDelete(role) {
-    await fetch(`${API}/admin/roles/${role.id}`, { method: 'DELETE' });
+    await adminFetch(`${API}/admin/roles/${role.id}`, { method: 'DELETE' });
     setDeleteTarget(null);
     if (selected?.id === role.id) setSelected(null);
     await load();
@@ -729,7 +813,7 @@ function RolesPanel() {
   }
 
   async function handleCreate() {
-    await fetch(`${API}/admin/roles`, {
+    await adminFetch(`${API}/admin/roles`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newRole)
@@ -984,8 +1068,8 @@ function UsersPanel() {
 
   async function load() {
     const [uRes, rRes] = await Promise.all([
-      fetch(`${API}/admin/users`),
-      fetch(`${API}/admin/roles`),
+      adminFetch(`${API}/admin/users`),
+      adminFetch(`${API}/admin/roles`),
     ]);
     setUsers(await uRes.json());
     setRoles(await rRes.json());
@@ -998,13 +1082,13 @@ function UsersPanel() {
     setCreating(false);
     setEditEmail(user.email || '');
     setEditPassword('');
-    const res = await fetch(`${API}/admin/users/${user.id}/roles`);
+    const res = await adminFetch(`${API}/admin/users/${user.id}/roles`);
     setUserRoles(await res.json());
     setAssigning(false);
   }
 
   async function assignRole(roleId) {
-    await fetch(`${API}/admin/users/${selected.id}/roles`, {
+    await adminFetch(`${API}/admin/users/${selected.id}/roles`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: selected.id, role_id: roleId })
@@ -1014,12 +1098,12 @@ function UsersPanel() {
   }
 
   async function removeRole(roleId) {
-    await fetch(`${API}/admin/users/${selected.id}/roles/${roleId}`, { method: 'DELETE' });
+    await adminFetch(`${API}/admin/users/${selected.id}/roles/${roleId}`, { method: 'DELETE' });
     await selectUser(selected);
   }
 
   async function handleCreate() {
-    const res = await fetch(`${API}/admin/users`, {
+    const res = await adminFetch(`${API}/admin/users`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newUser)
@@ -1034,7 +1118,7 @@ function UsersPanel() {
   async function handleSave() {
     const body = { email: editEmail };
     if (editPassword.trim()) body.password = editPassword;
-    await fetch(`${API}/admin/users/${selected.id}`, {
+    await adminFetch(`${API}/admin/users/${selected.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -1042,14 +1126,14 @@ function UsersPanel() {
     setEditPassword('');
     await load();
     // Refresh selected
-    const res = await fetch(`${API}/admin/users`);
+    const res = await adminFetch(`${API}/admin/users`);
     const allUsers = await res.json();
     const refreshed = allUsers.find(u => u.id === selected.id);
     if (refreshed) setSelected(refreshed);
   }
 
   async function handleDelete(user) {
-    await fetch(`${API}/admin/users/${user.id}`, { method: 'DELETE' });
+    await adminFetch(`${API}/admin/users/${user.id}`, { method: 'DELETE' });
     setDeleteTarget(null);
     if (selected?.id === user.id) { setSelected(null); setUserRoles([]); }
     await load();
@@ -1236,11 +1320,40 @@ function UsersPanel() {
 
 // ── App Shell ────────────────────────────────────────────────────────────────
 function App() {
+  const [user, setUser] = useState(null);
   const [page, setPage] = useState('connections');
+  const [restoring, setRestoring] = useState(true);
+
+  useEffect(() => {
+    const token = localStorage.getItem('conjure_admin_token');
+    if (!token) { setRestoring(false); return; }
+    fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+      .then(u => {
+        const isAdmin = (u.roles || []).some(r => r.name === 'Administrator');
+        if (!isAdmin) throw new Error();
+        setUser(u);
+      })
+      .catch(() => localStorage.removeItem('conjure_admin_token'))
+      .finally(() => setRestoring(false));
+  }, []);
+
+  function handleLogin(u) {
+    setUser(u);
+  }
+
+  function handleLogout() {
+    localStorage.removeItem('conjure_admin_token');
+    setUser(null);
+  }
+
+  if (restoring) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
+    height: '100vh', color: '#94a3b8' }}>Loading...</div>;
+  if (!user) return <LoginScreen onLogin={handleLogin} />;
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
-      <Sidebar active={page} onNavigate={setPage} />
+      <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} />
       <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
         {page === 'connections' && <ConnectionsPanel />}
         {page === 'roles' && <RolesPanel />}
