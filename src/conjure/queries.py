@@ -26,14 +26,15 @@ async def get_user_by_id(pool: Pool, user_id: str):
     )
 
 
-async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str):
+async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str,
+                      target_type: str = "self", target_role_id: str = None):
     return await pool.fetchrow(
         """
-        INSERT INTO pages (user_id, title, nav_path, code)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING *
         """,
-        user_id, title, nav_path, code
+        user_id, title, nav_path, code, target_type, target_role_id
     )
 
 

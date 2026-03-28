@@ -98,7 +98,7 @@ async def update_role(role_id: str, body: UpdateRoleRequest):
     role = await q.update_role(pool, role_id, body.name, body.description,
                                body.can_build, json.dumps(body.can_publish_to))
     if not role:
-        raise HTTPException(status_code=400, detail="Role not found or is a system role")
+        raise HTTPException(status_code=404, detail="Role not found")
     return dict(role)
 
 

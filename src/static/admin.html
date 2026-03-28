@@ -892,19 +892,24 @@ function RolesPanel() {
               </label>
               <label style={{ fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                 <input type="checkbox" checked={newRole.can_build || false}
-                  onChange={e => setNewRole({ ...newRole, can_build: e.target.checked })}
+                  onChange={e => {
+                    const updates = { ...newRole, can_build: e.target.checked };
+                    if (!e.target.checked) updates.can_publish_to = [];
+                    setNewRole(updates);
+                  }}
                   className="w-4 h-4 accent-blue-500" />
                 Can Build Pages
                 <span style={{ fontSize: 11, color: '#475569' }}>— allows this role to use the prompt and create pages</span>
               </label>
-              <div style={{ fontSize: 12, color: '#94a3b8' }}>Can Publish To
+              <div style={{ fontSize: 12, color: newRole.can_build ? '#94a3b8' : '#475569', opacity: newRole.can_build ? 1 : 0.5 }}>Can Publish To
                 <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
-                  Which roles this role can publish pages to.
+                  {newRole.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {roles.filter(r => r.id !== newRole.id).map(r => (
-                    <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: 'pointer' }}>
+                    <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: newRole.can_build ? 'pointer' : 'default', opacity: newRole.can_build ? 1 : 0.4 }}>
                       <input type="checkbox"
+                        disabled={!newRole.can_build}
                         checked={(newRole.can_publish_to || []).includes(r.id)}
                         onChange={e => {
                           const current = newRole.can_publish_to || [];
@@ -946,21 +951,26 @@ function RolesPanel() {
               </label>
               <label style={{ fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                 <input type="checkbox" checked={editing.can_build || false}
-                  onChange={e => setEditing({ ...editing, can_build: e.target.checked })}
+                  onChange={e => {
+                    const updates = { ...editing, can_build: e.target.checked };
+                    if (!e.target.checked) updates.can_publish_to = [];
+                    setEditing(updates);
+                  }}
                   className="w-4 h-4 accent-blue-500" />
                 Can Build Pages
                 <span style={{ fontSize: 11, color: '#475569' }}>— allows this role to use the prompt and create pages</span>
               </label>
-              <div style={{ fontSize: 12, color: '#94a3b8' }}>Can Publish To
+              <div style={{ fontSize: 12, color: editing.can_build ? '#94a3b8' : '#475569', opacity: editing.can_build ? 1 : 0.5 }}>Can Publish To
                 <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
-                  Which roles this role can publish pages to.
+                  {editing.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {roles.filter(r => r.id !== editing.id).map(r => {
                     const cpt = parseCanPublishTo(editing.can_publish_to);
                     return (
-                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: 'pointer' }}>
+                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: editing.can_build ? 'pointer' : 'default', opacity: editing.can_build ? 1 : 0.4 }}>
                         <input type="checkbox"
+                          disabled={!editing.can_build}
                           checked={cpt.includes(r.id)}
                           onChange={e => {
                             const updated = e.target.checked ? [...cpt, r.id] : cpt.filter(x => x !== r.id);
@@ -1001,8 +1011,7 @@ function RolesPanel() {
                     const cpt = parseCanPublishTo(selected.can_publish_to);
                     setEditing({ ...selected, can_publish_to: cpt });
                   }}
-                  disabled={selected.is_system}
-                  className="text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                  className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
                   Edit
                 </button>
                 <button onClick={() => setDeleteTarget(selected)}

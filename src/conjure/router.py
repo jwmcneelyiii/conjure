@@ -40,12 +40,16 @@ class LoginRequest(BaseModel):
 
 class SuggestRequest(BaseModel):
     user_id: str
+    target_type: str = "self"
+    target_role_id: str | None = None
 
 
 class GenerateRequest(BaseModel):
     user_id: str
     page_id: str | None = None
     prompt: str
+    target_type: str = "self"        # 'self', 'role', 'everyone'
+    target_role_id: str | None = None
 
 
 class CreateUserRequest(BaseModel):
@@ -59,6 +63,8 @@ class CreatePageRequest(BaseModel):
     title: str
     nav_path: str
     code: str
+    target_type: str = "self"
+    target_role_id: str | None = None
 
 
 class UpdatePageRequest(BaseModel):
@@ -99,6 +105,14 @@ async def me(user_id: str = Depends(require_user)):
     return user_dict
 
 
+@router.get("/debug/capability-context")
+async def debug_capability_context(user_id: str, target_type: str = "self", target_role_id: str = None):
+    """Debug endpoint — returns the raw capability context string."""
+    from fastapi.responses import PlainTextResponse
+    ctx = await build_capability_context(user_id, target_type, target_role_id)
+    return PlainTextResponse(ctx)
+
+
 @router.post("/suggest")
 async def suggest(body: SuggestRequest):
     pool = await get_conjure_pool()
@@ -106,7 +120,19 @@ async def suggest(body: SuggestRequest):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    capability_context = await build_capability_context(body.user_id)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
+
+    # If no data sources are available for this target, short-circuit — don't ask Claude
+    has_data_sources = "--- Data Source:" in capability_context
+    if not has_data_sources:
+        no_data_msg = (
+            f"Welcome back, {user['username']}! "
+            "No data sources are configured for this target audience yet. "
+            "An admin needs to set up permissions for this role before you can build pages for it."
+        )
+        async def no_data_stream():
+            yield no_data_msg
+        return StreamingResponse(no_data_stream(), media_type="text/plain")
 
     # Get existing pages so suggestions are fresh
     existing_pages = await q.get_pages_for_user(pool, body.user_id)
@@ -126,12 +152,15 @@ async def suggest(body: SuggestRequest):
                 "role": "user",
                 "content": (
                     f"The user '{user['username']}' has just logged in. "
-                    "Review all the data sources and tables available to their role, including descriptions. "
+                    "Review all the data sources and tables listed in the system context above. "
+                    "CRITICAL: Only suggest pages that use data sources and tables EXPLICITLY listed above. "
+                    "Do NOT invent or assume any data sources or tables that are not listed. "
                     "Greet them briefly by name, then suggest exactly 4 things they might want to build — "
                     "one sentence each, phrased as actions. "
                     "Draw suggestions from ALL available data sources, not just one. "
-                    "Tailor suggestions to their role's capabilities and permissions. "
+                    "Tailor suggestions to the target audience's capabilities and permissions. "
                     "Format as a short greeting paragraph followed by a numbered list. "
+                    "Respond in PLAIN TEXT only — no HTML, no markdown, no formatting tags. "
                     "Keep the whole response under 150 words."
                     + pages_summary
                 )
@@ -156,7 +185,7 @@ async def generate(body: GenerateRequest):
         if page:
             existing_code = page["code"]
 
-    capability_context = await build_capability_context(body.user_id)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
 
     context = capability_context + f"""
 
@@ -305,7 +334,8 @@ async def get_user(user_id: str):
 @router.post("/pages")
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
-    page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code)
+    page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
+                                body.target_type, body.target_role_id)
     return dict(page)
 
 
