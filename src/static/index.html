@@ -357,6 +357,8 @@ function App() {
   const [allRoles, setAllRoles]   = useState([]);
   const [targetType, setTargetType]     = useState('self');
   const [targetRoleId, setTargetRoleId] = useState(null);
+  const [showVersions, setShowVersions] = useState(false);
+  const [versions, setVersions]         = useState([]);
 
   // Nav management state
   const [contextMenu, setContextMenu] = useState(null); // {x, y, page}
@@ -492,6 +494,30 @@ function App() {
     await loadPages(user.id);
   }
 
+  async function handleShowVersions() {
+    if (!activePage) return;
+    const res = await fetch(`/conjure/pages/${activePage.id}/versions`);
+    if (!res.ok) return;
+    const v = await res.json();
+    setVersions(v);
+    setShowVersions(true);
+  }
+
+  async function handleRestore(versionId) {
+    if (!activePage) return;
+    const res = await fetch(`/conjure/pages/${activePage.id}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version_id: versionId })
+    });
+    if (!res.ok) return;
+    const updated = await res.json();
+    await loadPages(user.id);
+    setActive(updated);
+    setShowVersions(false);
+    renderPage(updated.code);
+  }
+
   async function handlePublish(page, roleId, groupAnnotations) {
     const res = await fetch(`/conjure/pages/${page.id}/publish`, {
       method: 'POST',
@@ -568,7 +594,7 @@ function App() {
       return;
     }
 
-    const { code, nav_path, title, new_annotations } = parsed;
+    const { code, nav_path, title, version_label, new_annotations } = parsed;
 
     // Create any new annotation fields Claude declared
     if (new_annotations && new_annotations.length > 0) {
@@ -587,7 +613,7 @@ function App() {
       const r = await fetch(`/conjure/pages/${pageId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, prompt: text })
+        body: JSON.stringify({ code, prompt: text, version_label: version_label || null })
       });
       savedPage = await r.json();
     } else {
@@ -595,7 +621,8 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ user_id: userId, title, nav_path, code,
-                               target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId })
+                               target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
+                               version_label: version_label || null })
       });
       savedPage = await r.json();
     }
@@ -633,6 +660,7 @@ function App() {
   }
 
   useEffect(() => {
+    setShowVersions(false);
     if (activePage) renderPage(activePage.code);
   }, [activePage]);
 
@@ -779,6 +807,53 @@ function App() {
           {welcome && !generating ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId} />
+          ) : showVersions ? (
+            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: '#0f172a' }}>
+              <div style={{ maxWidth: 700, margin: '0 auto' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                  <h2 style={{ fontSize: 18, fontWeight: 600, color: '#f1f5f9' }}>
+                    Version History
+                  </h2>
+                  <button onClick={() => setShowVersions(false)}
+                    className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                    Back to Page
+                  </button>
+                </div>
+                {versions.length === 0 ? (
+                  <div style={{ color: '#64748b', fontSize: 14 }}>No versions recorded yet.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {versions.map((v, i) => (
+                      <div key={v.id} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 8,
+                                                padding: '12px 16px', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600, flexShrink: 0 }}>v{v.version_num}</span>
+                            <span style={{ fontSize: 14, color: '#f1f5f9' }}>{v.label || v.prompt || 'No label'}</span>
+                            {i === 0 && (
+                              <span style={{ fontSize: 10, color: '#60a5fa', background: '#1e3a5f', padding: '1px 6px', borderRadius: 3, flexShrink: 0 }}>current</span>
+                            )}
+                          </div>
+                          {v.prompt && v.label && (
+                            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>Prompt: {v.prompt}</div>
+                          )}
+                          <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                            {new Date(v.created_at).toLocaleString()}
+                          </div>
+                        </div>
+                        {i > 0 && (
+                          <button onClick={() => handleRestore(v.id)}
+                            style={{ flexShrink: 0 }}
+                            className="text-xs bg-slate-600 hover:bg-slate-500 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                            Restore
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           ) : (
             <iframe ref={iframeRef}
               style={{ width: '100%', height: '100%', border: 'none', background: 'white' }}
@@ -797,11 +872,17 @@ function App() {
                 </div>
                 <div style={{ fontSize: 11, color: '#475569' }}>
                   Target: <span style={{ color: '#94a3b8' }}>{
-                    activePage.target_type === 'everyone' ? 'Everyone' :
                     activePage.target_type === 'role' ? (allRoles.find(r => r.id === activePage.target_role_id)?.name || 'Role') :
                     'Myself'
                   }</span>
                 </div>
+                <span style={{ fontSize: 11, color: '#475569' }}>·</span>
+                <span onClick={handleShowVersions}
+                  style={{ fontSize: 11, color: '#60a5fa', cursor: 'pointer' }}
+                  onMouseEnter={e => e.currentTarget.style.color = '#93bbfc'}
+                  onMouseLeave={e => e.currentTarget.style.color = '#60a5fa'}>
+                  Versions
+                </span>
               </div>
             ) : (
               <TargetPicker roles={publishableRoles} targetType={targetType} targetRoleId={targetRoleId}

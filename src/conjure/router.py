@@ -65,11 +65,13 @@ class CreatePageRequest(BaseModel):
     code: str
     target_type: str = "self"
     target_role_id: str | None = None
+    version_label: str | None = None
 
 
 class UpdatePageRequest(BaseModel):
     code: str
     prompt: str = None
+    version_label: str | None = None
 
 
 @router.post("/login")
@@ -196,7 +198,8 @@ Your job is to generate a complete React component that the user has requested.
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
 - Your entire response must start with {{ and end with }} — nothing else
-- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "new_annotations": [...]}}
+- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "new_annotations": [...]}}
+- version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
 - new_annotations is OPTIONAL — include it only when you need annotation fields that don't exist yet
 - Each entry: {{"connection_id": "<id>", "schema": "<schema>", "table": "<table>", "name": "<field_name>", "data_type": "<text|boolean|integer>", "description": "<what this field is for>"}}
 - nav_path uses slash notation e.g. "inquiries/my-queue" or "reports/sla"
@@ -335,7 +338,7 @@ async def get_user(user_id: str):
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
-                                body.target_type, body.target_role_id)
+                                body.target_type, body.target_role_id, body.version_label)
     return dict(page)
 
 
@@ -353,7 +356,7 @@ async def get_pages(user_id: str):
 @router.put("/pages/{page_id}")
 async def update_page(page_id: str, body: UpdatePageRequest):
     pool = await get_conjure_pool()
-    page = await q.update_page_code(pool, page_id, body.code, body.prompt)
+    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label)
     return dict(page)
 
 
@@ -438,3 +441,17 @@ async def get_versions(page_id: str):
     pool = await get_conjure_pool()
     versions = await q.get_page_versions(pool, page_id)
     return [dict(v) for v in versions]
+
+
+class RestoreVersionRequest(BaseModel):
+    version_id: str
+
+
+
+@router.post("/pages/{page_id}/restore")
+async def restore_version(page_id: str, body: RestoreVersionRequest):
+    pool = await get_conjure_pool()
+    page = await q.restore_version(pool, page_id, body.version_id)
+    if not page:
+        raise HTTPException(status_code=404, detail="Version not found")
+    return dict(page)

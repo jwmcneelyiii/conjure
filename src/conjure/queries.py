@@ -27,15 +27,26 @@ async def get_user_by_id(pool: Pool, user_id: str):
 
 
 async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str,
-                      target_type: str = "self", target_role_id: str = None):
-    return await pool.fetchrow(
-        """
-        INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING *
-        """,
-        user_id, title, nav_path, code, target_type, target_role_id
-    )
+                      target_type: str = "self", target_role_id: str = None,
+                      version_label: str = None):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            page = await conn.fetchrow(
+                """
+                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                RETURNING *
+                """,
+                user_id, title, nav_path, code, target_type, target_role_id
+            )
+            await conn.execute(
+                """
+                INSERT INTO page_versions (page_id, version_num, code, label)
+                VALUES ($1, 1, $2, $3)
+                """,
+                page["id"], code, version_label or "Initial version"
+            )
+            return page
 
 
 async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = None):
@@ -107,21 +118,20 @@ async def get_page_by_id(pool: Pool, page_id: str):
     )
 
 
-async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None):
+async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None,
+                           label: str = None):
     async with pool.acquire() as conn:
         async with conn.transaction():
-            # snapshot current code to page_versions before overwriting
-            current = await conn.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
             next_version = await conn.fetchval(
                 "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
                 page_id
             )
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, prompt)
-                VALUES ($1, $2, $3, $4)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label)
+                VALUES ($1, $2, $3, $4, $5)
                 """,
-                page_id, next_version, current["code"], prompt
+                page_id, next_version, code, prompt, label
             )
             return await conn.fetchrow(
                 """
@@ -161,3 +171,35 @@ async def get_page_versions(pool: Pool, page_id: str):
         "SELECT * FROM page_versions WHERE page_id = $1 ORDER BY version_num DESC",
         page_id
     )
+
+
+async def restore_version(pool: Pool, page_id: str, version_id: str):
+    """Restore a page to a previous version. Creates a new version labeled as a restore."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            version = await conn.fetchrow(
+                "SELECT * FROM page_versions WHERE id = $1 AND page_id = $2",
+                version_id, page_id
+            )
+            if not version:
+                return None
+            next_version = await conn.fetchval(
+                "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
+                page_id
+            )
+            restore_label = f"Restore — {version['label'] or f'version {version['version_num']}'}"
+            await conn.execute(
+                """
+                INSERT INTO page_versions (page_id, version_num, code, label)
+                VALUES ($1, $2, $3, $4)
+                """,
+                page_id, next_version, version["code"], restore_label
+            )
+            return await conn.fetchrow(
+                """
+                UPDATE pages SET code = $1, updated_at = now()
+                WHERE id = $2
+                RETURNING *
+                """,
+                version["code"], page_id
+            )
