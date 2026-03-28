@@ -174,6 +174,30 @@ async def suggest(body: SuggestRequest):
     return StreamingResponse(stream(), media_type="text/plain")
 
 
+class DebugPromptRequest(BaseModel):
+    user_id: str
+    page_id: str | None = None
+    target_type: str = "self"
+    target_role_id: str | None = None
+
+@router.post("/debug-prompt")
+async def debug_prompt(body: DebugPromptRequest):
+    """Return the full system prompt that would be sent to Claude, without generating."""
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, body.user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    existing_code = None
+    if body.page_id:
+        page = await q.get_page_by_id(pool, body.page_id)
+        if page:
+            existing_code = page["code"]
+
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
+    return {"system_prompt": capability_context, "existing_code": existing_code}
+
+
 @router.post("/generate")
 async def generate(body: GenerateRequest):
     pool = await get_conjure_pool()

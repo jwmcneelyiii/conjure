@@ -359,6 +359,7 @@ function App() {
   const [targetRoleId, setTargetRoleId] = useState(null);
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions]         = useState([]);
+  const [debugPrompt, setDebugPrompt]   = useState(null);
 
   // Nav management state
   const [contextMenu, setContextMenu] = useState(null); // {x, y, page}
@@ -501,6 +502,20 @@ function App() {
     const v = await res.json();
     setVersions(v);
     setShowVersions(true);
+  }
+
+  async function handleShowDebugPrompt() {
+    const targetT = activePage ? (activePage.target_type || 'self') : targetType;
+    const targetR = activePage ? (activePage.target_role_id || null) : targetRoleId;
+    const res = await fetch('/conjure/debug-prompt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: user.id, page_id: activePage?.id || null,
+                             target_type: targetT, target_role_id: targetR })
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    setDebugPrompt(data.system_prompt);
   }
 
   async function handleRestore(versionId) {
@@ -807,6 +822,25 @@ function App() {
           {welcome && !generating ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId} />
+          ) : debugPrompt ? (
+            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: '#0f172a' }}>
+              <div style={{ maxWidth: 900, margin: '0 auto' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                  <h2 style={{ fontSize: 18, fontWeight: 600, color: '#f59e0b' }}>
+                    System Prompt (Debug)
+                  </h2>
+                  <button onClick={() => setDebugPrompt(null)}
+                    className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                    Back to Page
+                  </button>
+                </div>
+                <pre style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 8,
+                              padding: 16, color: '#e2e8f0', fontSize: 12, lineHeight: 1.5,
+                              whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace' }}>
+                  {debugPrompt}
+                </pre>
+              </div>
+            </div>
           ) : showVersions ? (
             <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: '#0f172a' }}>
               <div style={{ maxWidth: 700, margin: '0 auto' }}>
@@ -882,6 +916,13 @@ function App() {
                   onMouseEnter={e => e.currentTarget.style.color = '#93bbfc'}
                   onMouseLeave={e => e.currentTarget.style.color = '#60a5fa'}>
                   Versions
+                </span>
+                <span style={{ fontSize: 11, color: '#475569' }}>·</span>
+                <span onClick={handleShowDebugPrompt}
+                  style={{ fontSize: 11, color: '#f59e0b', cursor: 'pointer' }}
+                  onMouseEnter={e => e.currentTarget.style.color = '#fbbf24'}
+                  onMouseLeave={e => e.currentTarget.style.color = '#f59e0b'}>
+                  Show Prompt
                 </span>
               </div>
             ) : (

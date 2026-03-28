@@ -281,12 +281,42 @@ async def introspect(connection_id: str):
     if isinstance(config, str):
         config = json.loads(config)
     try:
-        catalog = await introspect_connection(conn["conn_type"], config)
+        new_catalog = await introspect_connection(conn["conn_type"], config)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Failed to connect: {e}")
-    updated = await q.update_catalog(pool, connection_id, json.dumps(catalog))
+
+    # Merge: preserve existing permissions and visibility from the old catalog
+    old_catalog = conn["catalog"] if conn["catalog"] else {}
+    if isinstance(old_catalog, str):
+        old_catalog = json.loads(old_catalog)
+
+    # Build lookup of old tables: (schema_name, table_name) -> table dict
+    old_tables = {}
+    for s in old_catalog.get("schemas", []):
+        for t in s.get("tables", []):
+            old_tables[(s["name"], t["name"])] = t
+
+    for s in new_catalog.get("schemas", []):
+        for t in s.get("tables", []):
+            old_t = old_tables.get((s["name"], t["name"]))
+            if old_t:
+                # Preserve permissions, description, and row_key
+                if old_t.get("permissions"):
+                    t["permissions"] = old_t["permissions"]
+                if old_t.get("description"):
+                    t["description"] = old_t["description"]
+                if old_t.get("row_key"):
+                    t["row_key"] = old_t["row_key"]
+                # Preserve field-level visibility
+                old_fields = {f["name"]: f for f in old_t.get("fields", [])}
+                for f in t.get("fields", []):
+                    old_f = old_fields.get(f["name"])
+                    if old_f and old_f.get("visibility"):
+                        f["visibility"] = old_f["visibility"]
+
+    updated = await q.update_catalog(pool, connection_id, json.dumps(new_catalog))
     return dict(updated)
 
 
