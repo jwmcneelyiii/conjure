@@ -375,6 +375,7 @@ function App() {
   const [renameVal, setRenameVal]     = useState('');
   const [moveMode, setMoveMode]       = useState(false);
   const [dragOver, setDragOver]       = useState(null);
+  const [navOrder, setNavOrder]       = useState([]);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [publishTarget, setPublishTarget] = useState(null);
   const [publishableRoles, setPublishableRoles] = useState([]);
@@ -452,6 +453,8 @@ function App() {
 
   function handleLogin(u) {
     setUser(u);
+    const rawNav = u.nav_order;
+    setNavOrder(Array.isArray(rawNav) ? rawNav : (typeof rawNav === 'string' ? JSON.parse(rawNav) : []));
     loadPages(u.id, u.landing_page_id, true);
     // Build list of roles this user can publish to
     const canPubTo = new Set();
@@ -557,15 +560,46 @@ function App() {
 
   async function handleDrop(draggedPage, targetPage) {
     if (draggedPage.id === targetPage.id) return;
-    const parts = targetPage.nav_path.split('/');
-    const group = parts.length > 1 ? parts[0] : null;
-    const newNavPath = group
-      ? group + '/' + draggedPage.nav_path.split('/').pop()
-      : draggedPage.nav_path.split('/').pop();
-    await fetch(`/conjure/pages/${draggedPage.id}/meta`, {
-      method: 'PATCH',
+
+    // If different group, move to target's group
+    const dragParts = draggedPage.nav_path.split('/');
+    const targetParts = targetPage.nav_path.split('/');
+    const dragGroup = dragParts.length > 1 ? dragParts[0] : null;
+    const targetGroup = targetParts.length > 1 ? targetParts[0] : null;
+
+    if (dragGroup !== targetGroup) {
+      const newNavPath = targetGroup
+        ? targetGroup + '/' + dragParts[dragParts.length - 1]
+        : dragParts[dragParts.length - 1];
+      await fetch(`/conjure/pages/${draggedPage.id}/meta`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: draggedPage.title, nav_path: newNavPath })
+      });
+    }
+
+    // Build new nav_order: take current flat order, move dragged item to just before target
+    const currentTree = buildNavTree(pages);
+    const flatOrder = [];
+    for (const group of Object.values(currentTree)) {
+      for (const p of group) flatOrder.push(p.id);
+    }
+    // Remove dragged from its current position
+    const filtered = flatOrder.filter(id => id !== draggedPage.id);
+    // Insert before target
+    const targetIdx = filtered.indexOf(targetPage.id);
+    if (targetIdx === -1) {
+      filtered.push(draggedPage.id);
+    } else {
+      filtered.splice(targetIdx, 0, draggedPage.id);
+    }
+
+    // Save and apply
+    setNavOrder(filtered);
+    await fetch(`/conjure/users/${user.id}/nav-order`, {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: draggedPage.title, nav_path: newNavPath })
+      body: JSON.stringify({ nav_order: filtered })
     });
     await loadPages(user.id);
   }
@@ -901,10 +935,19 @@ function App() {
     }
   }, [showVersions, debugPrompt]);
 
-  // Build nav tree from pages
+  // Build nav tree from pages, sorted by user's nav_order
   function buildNavTree(pages) {
+    // Sort pages by navOrder — pages in the array come first in that order, rest appended
+    const orderMap = {};
+    (navOrder || []).forEach((id, i) => { orderMap[id] = i; });
+    const sorted = [...pages].sort((a, b) => {
+      const ai = orderMap[a.id] !== undefined ? orderMap[a.id] : 999999;
+      const bi = orderMap[b.id] !== undefined ? orderMap[b.id] : 999999;
+      return ai - bi;
+    });
+
     const tree = {};
-    for (const p of pages) {
+    for (const p of sorted) {
       const parts = (p.nav_path || 'Other').split('/');
       const group = parts.length > 1 ? parts[0] : 'General';
       const label = parts[parts.length - 1].replace(/-/g, ' ')

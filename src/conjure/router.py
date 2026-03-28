@@ -406,6 +406,23 @@ async def get_user(user_id: str):
     return dict(user)
 
 
+class UpdateNavOrderRequest(BaseModel):
+    nav_order: list
+
+
+@router.put("/users/{user_id}/nav-order")
+async def update_nav_order(user_id: str, body: UpdateNavOrderRequest):
+    pool = await get_conjure_pool()
+    import json as _json
+    row = await pool.fetchrow(
+        "UPDATE users SET nav_order = $1::jsonb WHERE id = $2 RETURNING id, nav_order",
+        _json.dumps(body.nav_order), user_id
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found")
+    return dict(row)
+
+
 @router.post("/pages")
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()

@@ -113,11 +113,12 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Sidebar ──────────────────────────────────────────────────────────────────
-function Sidebar({ active, onNavigate, onLogout }) {
+function Sidebar({ active, onNavigate, onLogout, errorCount }) {
   const items = [
     { key: 'connections', label: 'Connections' },
     { key: 'roles', label: 'Roles' },
     { key: 'users', label: 'Users' },
+    { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
   ];
   return (
     <div style={{ width: 200, flexShrink: 0, background: '#0f172a',
@@ -127,17 +128,23 @@ function Sidebar({ active, onNavigate, onLogout }) {
         <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>Admin</div>
       </div>
       <div style={{ flex: 1, padding: '8px 0' }}>
-        {items.map(({ key, label }) => (
+        {items.map(({ key, label, badge }) => (
           <div key={key}
             onClick={() => onNavigate(key)}
             style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
-                     cursor: 'pointer',
+                     cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                      background: active === key ? '#1e40af' : 'transparent',
                      color: active === key ? 'white' : '#cbd5e1' }}
             onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = '#1e293b'; }}
             onMouseLeave={e => { if (active !== key) e.currentTarget.style.background = 'transparent'; }}
           >
-            {label}
+            <span>{label}</span>
+            {badge > 0 && (
+              <span style={{ background: '#ef4444', color: 'white', fontSize: 10, fontWeight: 700,
+                             padding: '1px 6px', borderRadius: 10, minWidth: 18, textAlign: 'center' }}>
+                {badge}
+              </span>
+            )}
           </div>
         ))}
       </div>
@@ -1371,11 +1378,208 @@ function UsersPanel() {
   );
 }
 
+// ── Page Errors Panel ─────────────────────────────────────────────────────────
+function PageErrorsPanel({ onCountChange }) {
+  const [errors, setErrors] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [filter, setFilter] = useState('unresolved'); // 'all' | 'unresolved'
+
+  async function load() {
+    const res = await adminFetch(`${API}/admin/page-errors`);
+    const data = await res.json();
+    setErrors(data);
+    const unresolved = data.filter(e => !e.resolved).length;
+    if (onCountChange) onCountChange(unresolved);
+  }
+
+  useEffect(() => { load(); }, []);
+
+  async function handleResolve(id) {
+    await adminFetch(`${API}/admin/page-errors/${id}/resolve`, { method: 'PUT' });
+    await load();
+    if (selected?.id === id) setSelected({ ...selected, resolved: true });
+  }
+
+  const filtered = filter === 'unresolved' ? errors.filter(e => !e.resolved) : errors;
+
+  return (
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      {/* Error list */}
+      <div style={{ width: 360, borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Page Errors</div>
+          <select value={filter} onChange={e => setFilter(e.target.value)}
+            style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 6, color: '#94a3b8',
+                     fontSize: 11, padding: '3px 8px' }}>
+            <option value="unresolved">Unresolved</option>
+            <option value="all">All</option>
+          </select>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto' }}>
+          {filtered.length === 0 && (
+            <div style={{ padding: 16, fontSize: 13, color: '#475569' }}>
+              {filter === 'unresolved' ? 'No unresolved errors.' : 'No errors recorded.'}
+            </div>
+          )}
+          {filtered.map(err => (
+            <div key={err.id}
+              onClick={() => setSelected(err)}
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid #1e293b',
+                       background: selected?.id === err.id ? '#1e293b' : 'transparent' }}
+              onMouseEnter={e => { if (selected?.id !== err.id) e.currentTarget.style.background = '#0f1a2e'; }}
+              onMouseLeave={e => { if (selected?.id !== err.id) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
+                               background: err.resolved ? '#475569' : err.error_type === 'admin' ? '#f59e0b' : '#ef4444' }} />
+                <span style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0', overflow: 'hidden',
+                               textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {err.page_title || 'Unknown page'}
+                </span>
+                <span style={{ fontSize: 10, color: '#475569', marginLeft: 'auto', flexShrink: 0 }}>
+                  {err.error_type}
+                </span>
+              </div>
+              <div style={{ fontSize: 11, color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis',
+                           whiteSpace: 'nowrap' }}>
+                {err.message}
+              </div>
+              <div style={{ fontSize: 10, color: '#475569', marginTop: 2, display: 'flex', gap: 8 }}>
+                <span>{err.username || 'unknown user'}</span>
+                <span>{new Date(err.created_at).toLocaleString()}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Detail panel */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
+        {selected ? (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 600, color: '#f1f5f9', marginBottom: 4 }}>
+                  {selected.page_title || 'Unknown page'}
+                </div>
+                <div style={{ fontSize: 12, color: '#64748b' }}>
+                  {selected.nav_path ? `/${selected.nav_path}` : ''} — reported by {selected.username || 'unknown'}
+                </div>
+                <div style={{ fontSize: 12, color: '#64748b' }}>
+                  {new Date(selected.created_at).toLocaleString()}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {!selected.resolved && (
+                  <button onClick={() => handleResolve(selected.id)}
+                    className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg transition-colors">
+                    Mark Resolved
+                  </button>
+                )}
+                {selected.resolved && (
+                  <span style={{ fontSize: 11, color: '#10b981', background: '#064e3b', padding: '4px 10px', borderRadius: 6 }}>
+                    Resolved
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+              <span style={{ fontSize: 11, background: selected.error_type === 'admin' ? '#78350f' : '#7f1d1d',
+                             color: selected.error_type === 'admin' ? '#fbbf24' : '#fca5a5',
+                             padding: '3px 8px', borderRadius: 4 }}>
+                {selected.error_type}
+              </span>
+              {selected.detail?.status && (
+                <span style={{ fontSize: 11, background: '#1e293b', color: '#94a3b8', padding: '3px 8px', borderRadius: 4 }}>
+                  HTTP {selected.detail.status}
+                </span>
+              )}
+              {selected.detail?.retryAttempts > 0 && (
+                <span style={{ fontSize: 11, background: '#1e293b', color: '#94a3b8', padding: '3px 8px', borderRadius: 4 }}>
+                  {selected.detail.retryAttempts} auto-fix attempts
+                </span>
+              )}
+            </div>
+
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Error Message</div>
+              <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
+                            fontSize: 13, color: '#e2e8f0' }}>
+                {selected.message}
+              </div>
+            </div>
+
+            {selected.detail?.stack && (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Stack Trace</div>
+                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                              fontFamily: 'ui-monospace, monospace', margin: 0 }}>
+                  {selected.detail.stack}
+                </pre>
+              </div>
+            )}
+
+            {selected.detail?.url && (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Failed URL</div>
+                <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
+                              fontSize: 12, color: '#60a5fa', fontFamily: 'ui-monospace, monospace', wordBreak: 'break-all' }}>
+                  {selected.detail.url}
+                </div>
+              </div>
+            )}
+
+            {selected.detail?.responseBody && (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Response Body</div>
+                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                              fontFamily: 'ui-monospace, monospace', margin: 0 }}>
+                  {selected.detail.responseBody}
+                </pre>
+              </div>
+            )}
+
+            {selected.detail?.generatedCode && (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Generated Code (first 3000 chars)</div>
+                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                              fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 300, overflowY: 'auto' }}>
+                  {selected.detail.generatedCode?.slice(0, 3000)}
+                </pre>
+              </div>
+            )}
+
+            {selected.detail && (
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Full Detail (JSON)</div>
+                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                              fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 400, overflowY: 'auto' }}>
+                  {JSON.stringify(selected.detail, null, 2)}
+                </pre>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>
+            Select an error to view details
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ── App Shell ────────────────────────────────────────────────────────────────
 function App() {
   const [user, setUser] = useState(null);
   const [page, setPage] = useState('connections');
   const [restoring, setRestoring] = useState(true);
+  const [errorCount, setErrorCount] = useState(0);
 
   useEffect(() => {
     // Check for SSO token in URL
@@ -1396,6 +1600,11 @@ function App() {
       })
       .catch(() => localStorage.removeItem('conjure_admin_token'))
       .finally(() => setRestoring(false));
+    // Fetch unresolved error count
+    adminFetch(`${API}/admin/page-errors/count`)
+      .then(r => r.json())
+      .then(d => setErrorCount(d.count || 0))
+      .catch(() => {});
   }, []);
 
   function handleLogin(u) {
@@ -1413,11 +1622,12 @@ function App() {
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
-      <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} />
+      <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} errorCount={errorCount} />
       <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
         {page === 'connections' && <ConnectionsPanel />}
         {page === 'roles' && <RolesPanel />}
         {page === 'users' && <UsersPanel />}
+        {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
       </div>
     </div>
   );

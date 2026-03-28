@@ -327,3 +327,36 @@ async def delete_connection(connection_id: str):
     if not deleted:
         raise HTTPException(status_code=404, detail="Connection not found")
     return {"deleted": str(deleted)}
+
+
+@router.get("/page-errors")
+async def list_page_errors():
+    pool = await get_conjure_pool()
+    rows = await pool.fetch("""
+        SELECT pe.*, p.title AS page_title, p.nav_path, u.username
+        FROM page_errors pe
+        LEFT JOIN pages p ON pe.page_id = p.id
+        LEFT JOIN users u ON pe.user_id = u.id
+        ORDER BY pe.created_at DESC
+        LIMIT 200
+    """)
+    return [dict(r) for r in rows]
+
+
+@router.put("/page-errors/{error_id}/resolve")
+async def resolve_page_error(error_id: str):
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "UPDATE page_errors SET resolved = true WHERE id = $1 RETURNING *",
+        error_id
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Error not found")
+    return dict(row)
+
+
+@router.get("/page-errors/count")
+async def page_error_count():
+    pool = await get_conjure_pool()
+    count = await pool.fetchval("SELECT COUNT(*) FROM page_errors WHERE resolved = false")
+    return {"count": count}
