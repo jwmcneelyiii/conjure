@@ -1315,11 +1315,11 @@ function App() {
                   <option value="integer">Integer (number)</option>
                 </select>
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Description (optional)
-                <input value={addFieldForm.description}
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>How should it be used on the page?
+                <textarea value={addFieldForm.description} rows={3}
                   onChange={e => setAddFieldForm({ ...addFieldForm, description: e.target.value })}
-                  placeholder="What is this field for?"
-                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+                  placeholder="e.g. Show as a dropdown with options: low, medium, high, critical. Display in the item detail popup and as a colored badge in the list view."
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
               </label>
               <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
                 <button onClick={handleAddField}
