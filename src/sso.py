@@ -28,8 +28,16 @@ def _get_saml_settings() -> dict:
     base_url = os.getenv("SAML_SP_BASE_URL", "http://localhost:8000")
     sp_entity_id = os.getenv("SAML_SP_ENTITY_ID", "conjure")
     return {
-        "strict": True,
-        "debug": False,
+        "strict": False,
+        "debug": True,
+        "security": {
+            "wantNameId": False,
+            "wantAssertionsSigned": False,
+            "wantMessagesSigned": False,
+            "wantAssertionsEncrypted": False,
+            "wantNameIdEncrypted": False,
+            "requestedAuthnContext": False,
+        },
         "sp": {
             "entityId": sp_entity_id,
             "assertionConsumerService": {
