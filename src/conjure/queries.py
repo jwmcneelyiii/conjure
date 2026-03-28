@@ -203,3 +203,16 @@ async def restore_version(pool: Pool, page_id: str, version_id: str):
                 """,
                 version["code"], page_id
             )
+
+
+async def create_page_error(pool: Pool, page_id: str, user_id: str,
+                            error_type: str, message: str, detail: dict):
+    import json
+    return await pool.fetchrow(
+        """
+        INSERT INTO page_errors (page_id, user_id, error_type, message, detail)
+        VALUES ($1, $2, $3, $4, $5::jsonb)
+        RETURNING *
+        """,
+        page_id, user_id, error_type, message, json.dumps(detail)
+    )

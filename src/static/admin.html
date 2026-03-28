@@ -11,6 +11,7 @@
   <style>
     body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f1f5f9; }
     #root { height: 100vh; display: flex; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   </style>
 </head>
 <body>
@@ -181,96 +182,98 @@ function ConfirmModal({ title, message, onConfirm, onCancel }) {
 }
 
 // ── Catalog Editor ───────────────────────────────────────────────────────────
-function CatalogEditor({ connection, roles, onCatalogSaved }) {
+function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshing }) {
   const [catalog, setCatalog] = useState(null);
   const [expanded, setExpanded] = useState({});    // keyed by "schema" or "schema.table"
   const [selectedNode, setSelectedNode] = useState(null); // { type: 'table'|'field', schemaIdx, tableIdx, fieldIdx? }
-  const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const catalogRef = React.useRef(null);
 
   useEffect(() => {
     const raw = connection.catalog;
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    setCatalog(parsed && parsed.schemas ? parsed : { schemas: [] });
+    const c = parsed && parsed.schemas ? parsed : { schemas: [] };
+    setCatalog(c);
+    catalogRef.current = c;
     setSelectedNode(null);
-    setDirty(false);
   }, [connection.id, connection.updated_at]);
 
   function toggle(key) {
     setExpanded(prev => ({ ...prev, [key]: !prev[key] }));
   }
 
-  function updateCatalog(newCatalog) {
+  async function persistCatalog(newCatalog) {
     setCatalog(newCatalog);
-    setDirty(true);
+    catalogRef.current = newCatalog;
+    await adminFetch(`${API}/admin/connections/${connection.id}/catalog`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ catalog: newCatalog })
+    });
   }
 
+  // For text fields: update local state only (no save)
   function updateTableDesc(si, ti, desc) {
-    const c = JSON.parse(JSON.stringify(catalog));
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
     c.schemas[si].tables[ti].description = desc;
-    updateCatalog(c);
+    setCatalog(c);
+    catalogRef.current = c;
   }
 
+  function updateFieldDesc(si, ti, fi, desc) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    c.schemas[si].tables[ti].fields[fi].description = desc;
+    setCatalog(c);
+    catalogRef.current = c;
+  }
+
+  // Flush current catalog state to server (called on blur)
+  function flushSave() {
+    persistCatalog(catalogRef.current);
+  }
+
+  // For checkboxes, dropdowns, structural changes: save immediately
   function updateTablePerm(si, ti, roleName, perm, val) {
-    const c = JSON.parse(JSON.stringify(catalog));
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
     const perms = c.schemas[si].tables[ti].permissions || {};
     if (!perms[roleName]) perms[roleName] = { read: false, create: false, update: false, delete: false };
     perms[roleName][perm] = val;
     c.schemas[si].tables[ti].permissions = perms;
-    updateCatalog(c);
-  }
-
-  function updateFieldDesc(si, ti, fi, desc) {
-    const c = JSON.parse(JSON.stringify(catalog));
-    c.schemas[si].tables[ti].fields[fi].description = desc;
-    updateCatalog(c);
+    persistCatalog(c);
   }
 
   function updateFieldVisibility(si, ti, fi, roleName, val) {
-    const c = JSON.parse(JSON.stringify(catalog));
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
     const vis = c.schemas[si].tables[ti].fields[fi].visibility || {};
     vis[roleName] = val;
     c.schemas[si].tables[ti].fields[fi].visibility = vis;
-    updateCatalog(c);
+    persistCatalog(c);
   }
 
   function updateTableRowKey(si, ti, rowKey) {
-    const c = JSON.parse(JSON.stringify(catalog));
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
     c.schemas[si].tables[ti].row_key = rowKey;
-    updateCatalog(c);
+    persistCatalog(c);
   }
 
   function addAnnotationField(si, ti, name, dataType) {
-    const c = JSON.parse(JSON.stringify(catalog));
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
     c.schemas[si].tables[ti].fields.push({
       name, data_type: dataType, description: '', visibility: {}, source: 'annotation'
     });
-    updateCatalog(c);
+    persistCatalog(c);
   }
 
   function removeField(si, ti, fi) {
-    const c = JSON.parse(JSON.stringify(catalog));
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
     c.schemas[si].tables[ti].fields.splice(fi, 1);
-    updateCatalog(c);
+    persistCatalog(c);
     setSelectedNode({ type: 'table', schemaIdx: si, tableIdx: ti });
   }
 
   function updateFieldSource(si, ti, fi, source) {
-    const c = JSON.parse(JSON.stringify(catalog));
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
     c.schemas[si].tables[ti].fields[fi].source = source;
-    updateCatalog(c);
-  }
-
-  async function saveCatalog() {
-    setSaving(true);
-    await adminFetch(`${API}/admin/connections/${connection.id}/catalog`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ catalog })
-    });
-    setSaving(false);
-    setDirty(false);
-    if (onCatalogSaved) onCatalogSaved();
+    persistCatalog(c);
   }
 
   if (!catalog) return null;
@@ -283,22 +286,24 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
   const checkCls = "w-4 h-4 rounded bg-slate-900 border-slate-600 text-blue-500 focus:ring-0 focus:ring-offset-0 accent-blue-500";
 
   return (
-    <div style={{ display: 'flex', flex: 1, overflow: 'hidden', borderTop: '1px solid #1e293b', marginTop: 16 }}>
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Tree */}
       <div style={{ width: 280, overflowY: 'auto', borderRight: '1px solid #1e293b', paddingTop: 8 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 12px 8px' }}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Catalog
-          </div>
-          {dirty && (
-            <button onClick={saveCatalog} disabled={saving}
-              className="text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-2 py-1 rounded transition-colors">
-              {saving ? 'Saving…' : 'Save'}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button onClick={onRefresh} disabled={refreshing} title="Refresh Catalog"
+              style={{ background: 'none', border: 'none', cursor: refreshing ? 'wait' : 'pointer', padding: 2, display: 'flex', alignItems: 'center',
+                       opacity: refreshing ? 0.5 : 1, transition: 'opacity 0.2s' }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10b981" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
+                style={{ animation: refreshing ? 'spin 1s linear infinite' : 'none' }}>
+                <path d="M21 2v6h-6" /><path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+                <path d="M3 22v-6h6" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+              </svg>
             </button>
-          )}
+          </div>
         </div>
         {catalog.schemas.length === 0 && (
-          <div style={{ padding: '8px 12px', fontSize: 12, color: '#475569' }}>No catalog data. Click Introspect.</div>
+          <div style={{ padding: '8px 12px', fontSize: 12, color: '#475569' }}>No catalog data. Click the refresh icon above.</div>
         )}
         {catalog.schemas.map((schema, si) => {
           const schemaKey = schema.name;
@@ -359,6 +364,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
               </div>
               <textarea value={selTable.description || ''} rows={3}
                 onChange={e => updateTableDesc(sel.schemaIdx, sel.tableIdx, e.target.value)}
+                onBlur={flushSave}
                 className={inputCls + ' resize-none'} />
             </label>
 
@@ -462,6 +468,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved }) {
               </div>
               <textarea value={selField.description || ''} rows={2}
                 onChange={e => updateFieldDesc(sel.schemaIdx, sel.tableIdx, sel.fieldIdx, e.target.value)}
+                onBlur={flushSave}
                 className={inputCls + ' resize-none'} />
             </label>
 
@@ -551,6 +558,7 @@ function ConnectionsPanel() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [introspecting, setIntrospecting] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [connTab, setConnTab] = useState('catalog');
   const [newConn, setNewConn] = useState({ name: '', conn_type: 'postgres', config: {} });
 
   async function load() {
@@ -598,8 +606,10 @@ function ConnectionsPanel() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: editing.name, conn_type: editing.conn_type, config })
     });
-    setEditing(null);
     await load();
+    const res = await adminFetch(`${API}/admin/connections/${editing.id}`);
+    const refreshed = await res.json();
+    handleSelect(refreshed);
   }
 
   async function handleDelete(conn) {
@@ -624,13 +634,11 @@ function ConnectionsPanel() {
     const config = typeof conn.config === 'string' ? JSON.parse(conn.config) : conn.config;
     const catalog = typeof conn.catalog === 'string' ? JSON.parse(conn.catalog) : conn.catalog;
     setSelected({ ...conn, config, catalog });
-    setEditing(null);
-    setCreating(false);
-  }
-
-  function startEdit(conn) {
-    const config = typeof conn.config === 'string' ? JSON.parse(conn.config) : conn.config;
     setEditing({ ...conn, config });
+    setCreating(false);
+    // Auto-select catalog tab if catalog has data, otherwise settings
+    const hasData = catalog && catalog.schemas && catalog.schemas.length > 0;
+    setConnTab(hasData ? 'catalog' : 'settings');
   }
 
   async function handleCatalogSaved() {
@@ -673,7 +681,7 @@ function ConnectionsPanel() {
       </div>
 
       {/* Detail area */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={{ flex: '1 1 0%', display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
         {creating ? (
           <div style={{ padding: 24, overflowY: 'auto' }}>
             <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Connection</div>
@@ -702,67 +710,90 @@ function ConnectionsPanel() {
               </div>
             </div>
           </div>
-        ) : editing ? (
-          <div style={{ padding: 24, overflowY: 'auto' }}>
-            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Edit Connection</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
-                <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
-                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
-              </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
-                <select value={editing.conn_type} onChange={e => handleTypeChange(e.target.value, setEditing, editing)}
-                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
-                  {connTypeOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>
-              </label>
-              <ConfigForm templates={templates} connType={editing.conn_type} config={editing.config}
-                onChange={config => setEditing({ ...editing, config })} />
-              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                <button onClick={handleSave}
-                  className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
-                  Save
-                </button>
-                <button onClick={() => setEditing(null)}
-                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
-                  Cancel
-                </button>
+        ) : selected && editing ? (
+          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden', width: '100%' }}>
+            {/* Header */}
+            <div style={{ padding: '16px 24px', borderBottom: '1px solid #1e293b', flexShrink: 0 }}>
+              <div style={{ fontSize: 16, fontWeight: 600 }}>{selected.name}</div>
+              <div style={{ fontSize: 12, color: '#64748b' }}>
+                {templates[selected.conn_type]?.label || selected.conn_type}
+                {selected.config.host ? ` · ${selected.config.host}` : ''}
+                {selected.config.port ? `:${selected.config.port}` : ''}
+                {selected.config.database ? `/${selected.config.database}` : ''}
+                {selected.config.base_url ? ` · ${selected.config.base_url}` : ''}
+                {selected.config.service ? ` · ${selected.config.service}` : ''}
+                {selected.config.region ? ` (${selected.config.region})` : ''}
               </div>
             </div>
-          </div>
-        ) : selected ? (
-          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-            {/* Header */}
-            <div style={{ padding: '16px 24px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
-              <div>
-                <div style={{ fontSize: 16, fontWeight: 600 }}>{selected.name}</div>
-                <div style={{ fontSize: 12, color: '#64748b' }}>
-                  {templates[selected.conn_type]?.label || selected.conn_type}
-                  {selected.config.host ? ` · ${selected.config.host}` : ''}
-                  {selected.config.port ? `:${selected.config.port}` : ''}
-                  {selected.config.database ? `/${selected.config.database}` : ''}
-                  {selected.config.base_url ? ` · ${selected.config.base_url}` : ''}
-                  {selected.config.service ? ` · ${selected.config.service}` : ''}
-                  {selected.config.region ? ` (${selected.config.region})` : ''}
+            {/* Tabs */}
+            <div style={{ display: 'flex', flexShrink: 0, background: '#0f172a', position: 'relative' }}>
+              {[
+                { key: 'settings', label: 'Settings', icon: React.createElement('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+                  React.createElement('path', { d: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z' }),
+                  React.createElement('circle', { cx: 12, cy: 12, r: 3 })
+                )},
+                { key: 'catalog', label: 'Catalog', icon: React.createElement('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+                  React.createElement('path', { d: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20' })
+                )},
+              ].map(tab => {
+                const active = connTab === tab.key;
+                return React.createElement('button', {
+                  key: tab.key,
+                  onClick: () => setConnTab(tab.key),
+                  style: {
+                    display: 'flex', alignItems: 'center', gap: 6,
+                    padding: '10px 24px',
+                    fontSize: 13, fontWeight: active ? 600 : 500,
+                    border: '1px solid transparent',
+                    borderBottom: 'none',
+                    borderRadius: active ? '8px 8px 0 0' : '8px 8px 0 0',
+                    cursor: 'pointer',
+                    background: active ? '#1e293b' : 'transparent',
+                    color: active ? '#f1f5f9' : '#64748b',
+                    borderColor: active ? '#334155 #334155 transparent' : 'transparent',
+                    marginBottom: active ? -1 : 0,
+                    position: 'relative',
+                    zIndex: active ? 1 : 0,
+                    transition: 'color 0.15s',
+                  }
+                }, tab.icon, tab.label);
+              })}
+              <div style={{ flex: 1, borderBottom: '1px solid #334155' }} />
+            </div>
+            {/* Tab content */}
+            {connTab === 'settings' ? (
+              <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
+                  <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+                    <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                      className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+                  </label>
+                  <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
+                    <select value={editing.conn_type} onChange={e => handleTypeChange(e.target.value, setEditing, editing)}
+                      className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                      {connTypeOptions.map(o => React.createElement('option', { key: o.value, value: o.value }, o.label))}
+                    </select>
+                  </label>
+                  <ConfigForm templates={templates} connType={editing.conn_type} config={editing.config}
+                    onChange={config => setEditing({ ...editing, config })} />
+                  <div style={{ marginTop: 8 }}>
+                    <button onClick={handleSave}
+                      className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                      Save Changes
+                    </button>
+                  </div>
+                  <div style={{ borderTop: '1px solid #1e293b', marginTop: 24, paddingTop: 24 }}>
+                    <button onClick={() => setDeleteTarget(selected)}
+                      className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                      Delete Connection
+                    </button>
+                  </div>
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button onClick={() => handleIntrospect(selected.id)} disabled={introspecting}
-                  className="text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg transition-colors">
-                  {introspecting ? 'Scanning…' : 'Introspect'}
-                </button>
-                <button onClick={() => startEdit(selected)}
-                  className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
-                  Edit
-                </button>
-                <button onClick={() => setDeleteTarget(selected)}
-                  className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
-                  Delete
-                </button>
-              </div>
-            </div>
-            {/* Catalog editor */}
-            <CatalogEditor connection={selected} roles={roles} onCatalogSaved={handleCatalogSaved} />
+            ) : (
+              <CatalogEditor connection={selected} roles={roles} onCatalogSaved={handleCatalogSaved}
+                onRefresh={() => handleIntrospect(selected.id)} refreshing={introspecting} />
+            )}
           </div>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>

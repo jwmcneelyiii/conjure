@@ -360,6 +360,14 @@ function App() {
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions]         = useState([]);
   const [debugPrompt, setDebugPrompt]   = useState(null);
+  const [pageError, setPageError]       = useState(null);   // { message, detail }
+  const [retryCount, setRetryCount]     = useState(0);
+  const [retrying, setRetrying]         = useState(false);
+  const [reportSent, setReportSent]     = useState(false);
+  const MAX_RETRIES = 3;
+  const [showAddField, setShowAddField]     = useState(false);
+  const [availTables, setAvailTables]       = useState([]);
+  const [addFieldForm, setAddFieldForm]     = useState({ table: '', name: '', data_type: 'text', description: '' });
 
   // Nav management state
   const [contextMenu, setContextMenu] = useState(null); // {x, y, page}
@@ -609,18 +617,7 @@ function App() {
       return;
     }
 
-    const { code, nav_path, title, version_label, new_annotations } = parsed;
-
-    // Create any new annotation fields Claude declared
-    if (new_annotations && new_annotations.length > 0) {
-      await Promise.all(new_annotations.map(ann =>
-        fetch('/conjure/annotation-fields', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(ann)
-        })
-      ));
-    }
+    const { code, nav_path, title, version_label } = parsed;
 
     // Save or update the page
     let savedPage;
@@ -650,6 +647,8 @@ function App() {
 
   function renderPage(code) {
     if (!iframeRef.current) return;
+    setPageError(null);
+    setReportSent(false);
     const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -662,11 +661,86 @@ function App() {
 <body>
   <div id="app"></div>
   <script>
+    // Catch runtime errors
+    window.onerror = function(msg, source, line, col, err) {
+      window.parent.postMessage({
+        type: 'conjure-page-err-794523br0',
+        errorType: 'runtime',
+        message: String(msg),
+        stack: err ? err.stack : '',
+        source: source || '',
+        line: line || 0,
+        col: col || 0
+      }, '*');
+    };
+
+    // Catch unhandled promise rejections
+    window.addEventListener('unhandledrejection', function(e) {
+      window.parent.postMessage({
+        type: 'conjure-page-err-794523br0',
+        errorType: 'runtime',
+        message: String(e.reason),
+        stack: e.reason && e.reason.stack ? e.reason.stack : '',
+        source: '', line: 0, col: 0
+      }, '*');
+    });
+
+    // Intercept fetch to catch API errors
+    const _origFetch = window.fetch;
+    window.fetch = async function(...args) {
+      try {
+        const res = await _origFetch(...args);
+        if (!res.ok) {
+          let body = '';
+          try { body = await res.clone().text(); } catch {}
+          var isAdminIssue = res.status === 403 || res.status === 404;
+          var friendlyMsg = res.status === 403
+            ? 'Access denied — your role does not have permission to access this data. An administrator needs to update your permissions.'
+            : res.status === 404
+            ? 'Data source not found — the requested table or resource is not available. An administrator may need to check the connection configuration.'
+            : 'API request failed: ' + res.status + ' ' + res.statusText;
+          window.parent.postMessage({
+            type: 'conjure-page-err-794523br0',
+            errorType: isAdminIssue ? 'admin' : 'fetch',
+            message: friendlyMsg,
+            url: typeof args[0] === 'string' ? args[0] : args[0]?.url || '',
+            status: res.status,
+            responseBody: body.slice(0, 2000)
+          }, '*');
+        }
+        return res;
+      } catch (err) {
+        window.parent.postMessage({
+          type: 'conjure-page-err-794523br0',
+          errorType: 'fetch',
+          message: 'Network error: ' + String(err),
+          url: typeof args[0] === 'string' ? args[0] : args[0]?.url || '',
+          status: 0,
+          responseBody: ''
+        }, '*');
+        throw err;
+      }
+    };
+
     window.__CONJURE_USER_ID__ = '${user.id}';
     window.__CONJURE_GROUP_ANNOTATIONS__ = ${activePage?.group_annotations ? 'true' : 'false'};
-    ${code}
-    const root = ReactDOM.createRoot(document.getElementById('app'));
-    root.render(React.createElement(App));
+  <\/script>
+  <script id="__conjure_page_code" type="text/plain">${code.replace(/<\//g, '<\\/')}<\/script>
+  <script>
+    try {
+      var _code = document.getElementById('__conjure_page_code').textContent + '\\nreturn App;';
+      var App = new Function(_code)();
+      var root = ReactDOM.createRoot(document.getElementById('app'));
+      root.render(React.createElement(App));
+    } catch (err) {
+      window.parent.postMessage({
+        type: 'conjure-page-err-794523br0',
+        errorType: 'render',
+        message: String(err),
+        stack: err.stack || '',
+        source: '', line: 0, col: 0
+      }, '*');
+    }
   <\/script>
 </body>
 </html>`;
@@ -674,10 +748,158 @@ function App() {
     iframeRef.current.src = URL.createObjectURL(blob);
   }
 
+  // Listen for errors from iframe
+  useEffect(() => {
+    function handleIframeError(e) {
+      if (!e.data || e.data.type !== 'conjure-page-err-794523br0') return;
+      const err = e.data;
+      console.warn('[Conjure page error]', err);
+      setPageError({
+        message: err.message,
+        detail: {
+          errorType: err.errorType,
+          message: err.message,
+          stack: err.stack || null,
+          source: err.source || null,
+          line: err.line || null,
+          col: err.col || null,
+          url: err.url || null,
+          status: err.status || null,
+          responseBody: err.responseBody || null,
+          pageId: activePage?.id || null,
+          pageTitle: activePage?.title || null,
+          timestamp: new Date().toISOString()
+        }
+      });
+    }
+    window.addEventListener('message', handleIframeError);
+    return () => window.removeEventListener('message', handleIframeError);
+  }, [activePage]);
+
+  async function handleAutoFix() {
+    if (!activePage || retryCount >= MAX_RETRIES) return;
+    setRetrying(true);
+    const attempt = retryCount + 1;
+    setRetryCount(attempt);
+
+    const res = await fetch('/conjure/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        user_id: user.id,
+        page_id: activePage.id,
+        prompt: `The page produced this error and needs to be fixed:\n\nError type: ${pageError.detail.errorType}\nMessage: ${pageError.detail.message}\n${pageError.detail.stack ? 'Stack: ' + pageError.detail.stack : ''}${pageError.detail.url ? '\nFailed URL: ' + pageError.detail.url : ''}${pageError.detail.status ? '\nHTTP Status: ' + pageError.detail.status : ''}${pageError.detail.responseBody ? '\nResponse: ' + pageError.detail.responseBody : ''}\n\nCRITICAL RULES FOR THIS FIX:\n- Fix the code so this error does not occur\n- Do NOT change which data sources, connection IDs, or API endpoints the page uses\n- Do NOT switch to a different table or connection as a workaround\n- Do NOT remove features or functionality to avoid the error\n- Do NOT change the overall design — only fix the specific error\n- If the error is a type mismatch (e.g. sending a string where a UUID is expected), fix the data format\n- If the error is a missing field, check the available fields listed in your context and use the correct ones`,
+        target_type: activePage.target_type || 'self',
+        target_role_id: activePage.target_role_id || null
+      })
+    });
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let raw = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      raw += decoder.decode(value);
+    }
+
+    let cleaned = raw.trim();
+    const jsonStart = cleaned.indexOf('{');
+    const jsonEnd = cleaned.lastIndexOf('}');
+    if (jsonStart !== -1 && jsonEnd !== -1 && jsonEnd > jsonStart) {
+      cleaned = cleaned.slice(jsonStart, jsonEnd + 1);
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch {
+      setRetrying(false);
+      return;
+    }
+
+    const { code, version_label } = parsed;
+    await fetch(`/conjure/pages/${activePage.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, prompt: `Auto-fix attempt ${attempt}: ${pageError.detail.message}`,
+                             version_label: version_label || `Auto-fix attempt ${attempt}` })
+    });
+
+    await loadPages(user.id);
+    setPageError(null);
+    renderPage(code);
+    setRetrying(false);
+  }
+
+  async function handleSendReport() {
+    if (!pageError) return;
+    await fetch('/conjure/page-errors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        page_id: activePage?.id || null,
+        user_id: user.id,
+        error_type: pageError.detail.errorType,
+        message: pageError.message,
+        detail: {
+          ...pageError.detail,
+          generatedCode: activePage?.code?.slice(0, 10000) || null,
+          retryAttempts: retryCount,
+          userAgent: navigator.userAgent
+        }
+      })
+    });
+    setReportSent(true);
+  }
+
+  async function handleOpenAddField() {
+    const res = await fetch(`/conjure/available-tables/${user.id}`);
+    if (!res.ok) return;
+    const tables = await res.json();
+    // Only show tables that have a row_key (required for annotations)
+    setAvailTables(tables.filter(t => t.row_key));
+    setAddFieldForm({ table: '', name: '', data_type: 'text', description: '' });
+    setShowAddField(true);
+  }
+
+  async function handleAddField() {
+    const tbl = availTables.find(t => `${t.connection_id}|${t.schema}|${t.table}` === addFieldForm.table);
+    if (!tbl || !addFieldForm.name.trim()) return;
+    await fetch('/conjure/annotation-fields', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        connection_id: tbl.connection_id,
+        schema: tbl.schema,
+        table: tbl.table,
+        name: addFieldForm.name.trim().toLowerCase().replace(/\s+/g, '_'),
+        data_type: addFieldForm.data_type,
+        description: addFieldForm.description.trim()
+      })
+    });
+    setShowAddField(false);
+    // Auto-prompt Claude to incorporate the new field
+    if (activePage) {
+      const fieldName = addFieldForm.name.trim().toLowerCase().replace(/\s+/g, '_');
+      handlePrompt(`A new writable field "${fieldName}" (${addFieldForm.data_type}) was just added to the ${tbl.table} table. ${addFieldForm.description ? 'Description: ' + addFieldForm.description + '. ' : ''}Please update the page to incorporate this field where appropriate.`);
+    }
+  }
+
   useEffect(() => {
     setShowVersions(false);
+    setPageError(null);
+    setRetryCount(0);
+    setReportSent(false);
     if (activePage) renderPage(activePage.code);
   }, [activePage]);
+
+  // Re-render page when returning from versions/debug views (iframe gets remounted)
+  useEffect(() => {
+    if (!showVersions && !debugPrompt && activePage && !generating && !welcome) {
+      renderPage(activePage.code);
+    }
+  }, [showVersions, debugPrompt]);
 
   // Build nav tree from pages
   function buildNavTree(pages) {
@@ -889,10 +1111,69 @@ function App() {
               </div>
             </div>
           ) : (
-            <iframe ref={iframeRef}
-              style={{ width: '100%', height: '100%', border: 'none', background: 'white' }}
-              sandbox="allow-scripts allow-same-origin"
-            />
+            <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+              <iframe ref={iframeRef}
+                style={{ width: '100%', height: '100%', border: 'none', background: 'white' }}
+                sandbox="allow-scripts allow-same-origin"
+              />
+              {pageError && (
+                <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0,
+                              background: 'rgba(15, 23, 42, 0.95)',
+                              borderTop: pageError.detail.errorType === 'admin' ? '2px solid #f59e0b' : '2px solid #ef4444',
+                              padding: '16px 24px', maxHeight: '40%', overflowY: 'auto' }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                        <span style={{ color: pageError.detail.errorType === 'admin' ? '#f59e0b' : '#ef4444', fontSize: 16 }}>&#9888;</span>
+                        <span style={{ color: '#f1f5f9', fontSize: 14, fontWeight: 600 }}>
+                          {pageError.detail.errorType === 'admin'
+                            ? 'This page needs administrator attention'
+                            : 'This page encountered a problem'}
+                        </span>
+                        <span style={{ color: '#64748b', fontSize: 11, background: '#1e293b', padding: '2px 8px', borderRadius: 4 }}>
+                          {pageError.detail.errorType === 'admin' ? `HTTP ${pageError.detail.status}` : pageError.detail.errorType}
+                        </span>
+                      </div>
+                      <div style={{ color: '#94a3b8', fontSize: 13, marginBottom: 12 }}>
+                        {pageError.message.length > 300 ? pageError.message.slice(0, 300) + '…' : pageError.message}
+                      </div>
+                      {pageError.detail.errorType === 'admin' && pageError.detail.url && (
+                        <div style={{ color: '#64748b', fontSize: 11, marginBottom: 12, fontFamily: 'ui-monospace, monospace' }}>
+                          {pageError.detail.url}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {pageError.detail.errorType !== 'admin' && user.can_build && retryCount < MAX_RETRIES && (
+                          <button onClick={handleAutoFix} disabled={retrying || generating}
+                            className="text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg transition-colors">
+                            {retrying ? `Fixing (attempt ${retryCount}/${MAX_RETRIES})…` : `Auto-fix (${MAX_RETRIES - retryCount} attempts left)`}
+                          </button>
+                        )}
+                        {pageError.detail.errorType !== 'admin' && retryCount >= MAX_RETRIES && !reportSent && (
+                          <span style={{ color: '#f59e0b', fontSize: 12, alignSelf: 'center' }}>
+                            Auto-fix exhausted.
+                          </span>
+                        )}
+                        {!reportSent ? (
+                          <button onClick={handleSendReport}
+                            className="text-xs bg-red-600/30 hover:bg-red-600/50 text-red-300 px-3 py-1.5 rounded-lg transition-colors">
+                            Send Report to Admin
+                          </button>
+                        ) : (
+                          <span style={{ color: '#10b981', fontSize: 12, alignSelf: 'center' }}>
+                            Report sent to admin.
+                          </span>
+                        )}
+                        <button onClick={() => setPageError(null)}
+                          className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 px-3 py-1.5 rounded-lg transition-colors">
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -923,6 +1204,13 @@ function App() {
                   onMouseEnter={e => e.currentTarget.style.color = '#fbbf24'}
                   onMouseLeave={e => e.currentTarget.style.color = '#f59e0b'}>
                   Show Prompt
+                </span>
+                <span style={{ fontSize: 11, color: '#475569' }}>·</span>
+                <span onClick={handleOpenAddField}
+                  style={{ fontSize: 11, color: '#10b981', cursor: 'pointer' }}
+                  onMouseEnter={e => e.currentTarget.style.color = '#34d399'}
+                  onMouseLeave={e => e.currentTarget.style.color = '#10b981'}>
+                  + Add Field
                 </span>
               </div>
             ) : (
@@ -984,6 +1272,69 @@ function App() {
           onPublish={handlePublish}
           onCancel={() => setPublishTarget(null)}
         />
+      )}
+      {showAddField && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex',
+                      alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
+          onClick={() => setShowAddField(false)}>
+          <div style={{ background: '#1e293b', borderRadius: 12, padding: 24, width: 400,
+                        border: '1px solid #334155' }}
+            onClick={e => e.stopPropagation()}>
+            <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 4 }}>
+              Add a Custom Field
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 16 }}>
+              Add a writable field to a data table. The page will be updated to use it.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Table
+                <select value={addFieldForm.table}
+                  onChange={e => setAddFieldForm({ ...addFieldForm, table: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                  <option value="">Select a table…</option>
+                  {availTables.map(t => (
+                    <option key={`${t.connection_id}|${t.schema}|${t.table}`}
+                      value={`${t.connection_id}|${t.schema}|${t.table}`}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Field Name
+                <input value={addFieldForm.name}
+                  onChange={e => setAddFieldForm({ ...addFieldForm, name: e.target.value })}
+                  placeholder="e.g. priority, notes, flagged"
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
+                <select value={addFieldForm.data_type}
+                  onChange={e => setAddFieldForm({ ...addFieldForm, data_type: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                  <option value="text">Text</option>
+                  <option value="boolean">Boolean (checkbox)</option>
+                  <option value="integer">Integer (number)</option>
+                </select>
+              </label>
+              <label style={{ fontSize: 12, color: '#94a3b8' }}>Description (optional)
+                <input value={addFieldForm.description}
+                  onChange={e => setAddFieldForm({ ...addFieldForm, description: e.target.value })}
+                  placeholder="What is this field for?"
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                <button onClick={handleAddField}
+                  disabled={!addFieldForm.table || !addFieldForm.name.trim()}
+                  className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Add Field
+                </button>
+                <button onClick={() => setShowAddField(false)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

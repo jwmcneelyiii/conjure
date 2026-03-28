@@ -58,6 +58,14 @@ class CreateUserRequest(BaseModel):
     email: str = None
 
 
+class PageErrorRequest(BaseModel):
+    page_id: str | None = None
+    user_id: str
+    error_type: str
+    message: str
+    detail: dict = {}
+
+
 class CreatePageRequest(BaseModel):
     user_id: str
     title: str
@@ -222,10 +230,8 @@ Your job is to generate a complete React component that the user has requested.
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
 - Your entire response must start with {{ and end with }} — nothing else
-- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "new_annotations": [...]}}
+- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>"}}
 - version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
-- new_annotations is OPTIONAL — include it only when you need annotation fields that don't exist yet
-- Each entry: {{"connection_id": "<id>", "schema": "<schema>", "table": "<table>", "name": "<field_name>", "data_type": "<text|boolean|integer>", "description": "<what this field is for>"}}
 - nav_path uses slash notation e.g. "inquiries/my-queue" or "reports/sla"
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
@@ -248,10 +254,9 @@ CRITICAL RULES:
 - The main heading of the page (h1 or equivalent) MUST exactly match the title value in the JSON response
 - Keep code concise — avoid over-engineering, do not add unnecessary features
 - Avoid deeply nested helper functions; keep the component focused on the requested feature
-- If the user requests editable fields (checkboxes, dropdowns, notes, etc.) on a read-only data source,
-  check if a matching annotation field already exists. If not, declare it in new_annotations.
-  Your code should use PUT to the data proxy with those field names — they will work as annotations.
-- Annotation fields are always writable by any user who can read the table.
+- Annotation fields (marked [ANNOTATION - writable] in the field list above) are writable by any user who can read the table. Use PUT to update them.
+- You CANNOT create new annotation fields. Only use fields that already exist in the catalog above.
+- If data doesn't exist in the available tables and fields, do not invent a workaround — only use what is listed.
 """
 
     messages = []
@@ -347,6 +352,49 @@ async def create_annotation_field(body: CreateAnnotationFieldRequest):
             await aq.update_catalog(pool, body.connection_id, _json.dumps(catalog))
             return {"status": "created", "field": body.name}
     raise HTTPException(status_code=404, detail=f"Table not found in catalog")
+
+
+@router.get("/available-tables/{user_id}")
+async def available_tables(user_id: str):
+    """Return tables the user's roles can read, for the Add Field picker."""
+    import json as _json
+    from src.data.permissions import get_user_roles
+    pool = await get_conjure_pool()
+    roles = await get_user_roles(user_id)
+    if not roles:
+        return []
+    role_names = [r["name"] for r in roles]
+    connections = await pool.fetch("SELECT id, name, conn_type, catalog FROM connections")
+    result = []
+    for conn in connections:
+        catalog = conn["catalog"]
+        if isinstance(catalog, str):
+            catalog = _json.loads(catalog)
+        if not catalog or not catalog.get("schemas"):
+            continue
+        for schema in catalog.get("schemas", []):
+            for table in schema.get("tables", []):
+                perms = table.get("permissions", {})
+                can_read = any(perms.get(rn, {}).get("read") for rn in role_names)
+                if can_read:
+                    row_key = table.get("row_key")
+                    result.append({
+                        "connection_id": str(conn["id"]),
+                        "connection_name": conn["name"],
+                        "schema": schema["name"],
+                        "table": table["name"],
+                        "row_key": row_key,
+                        "label": f"{conn['name']} / {table['name']}"
+                    })
+    return result
+
+
+@router.post("/page-errors")
+async def report_page_error(body: PageErrorRequest):
+    pool = await get_conjure_pool()
+    error = await q.create_page_error(pool, body.page_id, body.user_id,
+                                       body.error_type, body.message, body.detail)
+    return dict(error)
 
 
 @router.get("/users/{user_id}")
