@@ -1580,6 +1580,9 @@ function BrandingPanel() {
   const [branding, setBranding] = useState(null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [scrapeUrl, setScrapeUrl] = useState('');
+  const [scraping, setScraping] = useState(false);
+  const [scrapeError, setScrapeError] = useState(null);
 
   const defaults = {
     app_name: '', logo_url: '', icon_url: '',
@@ -1638,6 +1641,38 @@ function BrandingPanel() {
     setDirty(false);
   }
 
+  async function handleScrape() {
+    setScraping(true);
+    setScrapeError(null);
+    try {
+      const res = await adminFetch(`${API}/admin/branding/scrape`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: scrapeUrl.trim() }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: 'Failed to analyze site' }));
+        setScrapeError(err.detail || 'Failed to analyze site');
+        setScraping(false);
+        return;
+      }
+      const result = await res.json();
+      // Merge scraped values into branding, skipping nulls
+      const updated = { ...branding };
+      for (const [k, v] of Object.entries(result)) {
+        if (v !== null && v !== undefined && v !== '') {
+          updated[k] = v;
+        }
+      }
+      updated.scraped_from = scrapeUrl.trim();
+      setBranding(updated);
+      setDirty(true);
+    } catch (e) {
+      setScrapeError('Network error: ' + e.message);
+    }
+    setScraping(false);
+  }
+
   if (!branding) return <div style={{ padding: 24, color: '#94a3b8' }}>Loading...</div>;
 
   const inputStyle = {
@@ -1685,6 +1720,34 @@ function BrandingPanel() {
       </div>
       <div style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>
         Customize the look and feel of your Conjure instance.
+      </div>
+
+      {/* Scrape from URL */}
+      <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8,
+                    padding: 16, marginBottom: 24 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: '#e2e8f0', marginBottom: 8 }}>
+          Import from Website
+        </div>
+        <div style={{ fontSize: 12, color: '#64748b', marginBottom: 10 }}>
+          Point at any URL and we'll analyze its branding — colors, fonts, logo, and style.
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input value={scrapeUrl} onChange={e => { setScrapeUrl(e.target.value); setScrapeError(null); }}
+            placeholder="https://example.com"
+            onKeyDown={e => { if (e.key === 'Enter' && scrapeUrl.trim() && !scraping) handleScrape(); }}
+            style={{ flex: 1, padding: '8px 12px', background: '#1e293b', border: '1px solid #334155',
+                     borderRadius: 8, color: '#f1f5f9', fontSize: 13, outline: 'none', boxSizing: 'border-box' }} />
+          <button onClick={handleScrape} disabled={!scrapeUrl.trim() || scraping}
+            style={{ padding: '8px 16px', fontSize: 12, fontWeight: 600, background: scraping ? '#334155' : '#2563eb',
+                     color: 'white', border: 'none', borderRadius: 8,
+                     cursor: scrapeUrl.trim() && !scraping ? 'pointer' : 'default',
+                     opacity: scrapeUrl.trim() && !scraping ? 1 : 0.5, whiteSpace: 'nowrap' }}>
+            {scraping ? 'Analyzing…' : 'Analyze'}
+          </button>
+        </div>
+        {scrapeError && (
+          <div style={{ fontSize: 12, color: '#fca5a5', marginTop: 8 }}>{scrapeError}</div>
+        )}
       </div>
 
       {/* Identity */}

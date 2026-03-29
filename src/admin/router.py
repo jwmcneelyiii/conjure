@@ -432,3 +432,18 @@ async def upload_branding_image(field: str, file: UploadFile = File(...)):
             data_url
         )
     return {"url": data_url}
+
+
+class ScrapeRequest(BaseModel):
+    url: str
+
+
+@router.post("/branding/scrape")
+async def scrape_branding_from_url(body: ScrapeRequest):
+    """Fetch a website and use Claude to extract its branding/design system."""
+    from src.admin.scrape import scrape_branding
+    try:
+        result = await scrape_branding(body.url)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
