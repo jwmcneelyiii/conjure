@@ -172,6 +172,11 @@ async def get_branding(pool: Pool):
 
 async def upsert_branding(pool: Pool, data: dict):
     """Insert or update the single branding row."""
+    import json as _json
+    palette = data.get("derived_palette")
+    if palette is not None and not isinstance(palette, str):
+        palette = _json.dumps(palette)
+
     existing = await get_branding(pool)
     if existing:
         return await pool.fetchrow(
@@ -183,7 +188,7 @@ async def upsert_branding(pool: Pool, data: dict):
               color_text = $10, color_text_secondary = $11,
               font_heading = $12, font_body = $13,
               border_radius = $14, density = $15, shadow_style = $16,
-              scraped_from = $17, derived_palette = $18::jsonb,
+              scraped_from = $17, derived_palette = CASE WHEN $18::text IS NULL THEN NULL ELSE $18::jsonb END,
               updated_at = now()
             WHERE id = $19
             RETURNING *
@@ -196,7 +201,7 @@ async def upsert_branding(pool: Pool, data: dict):
             data.get("font_heading"), data.get("font_body"),
             data.get("border_radius", "medium"), data.get("density", "normal"),
             data.get("shadow_style", "subtle"),
-            data.get("scraped_from"), data.get("derived_palette"),
+            data.get("scraped_from"), palette,
             str(existing["id"])
         )
     return await pool.fetchrow(
@@ -209,7 +214,8 @@ async def upsert_branding(pool: Pool, data: dict):
           font_heading, font_body,
           border_radius, density, shadow_style,
           scraped_from, derived_palette
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
+                  CASE WHEN $18::text IS NULL THEN NULL ELSE $18::jsonb END)
         RETURNING *
         """,
         data.get("app_name"), data.get("logo_url"), data.get("icon_url"),
@@ -220,7 +226,7 @@ async def upsert_branding(pool: Pool, data: dict):
         data.get("font_heading"), data.get("font_body"),
         data.get("border_radius", "medium"), data.get("density", "normal"),
         data.get("shadow_style", "subtle"),
-        data.get("scraped_from"), data.get("derived_palette")
+        data.get("scraped_from"), palette
     )
 
 

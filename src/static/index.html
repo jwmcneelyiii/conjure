@@ -31,7 +31,8 @@
                         letter-spacing: 0.08em; color: var(--brand-text-secondary); padding: 12px 12px 4px; }
     .prompt-bar { display: flex; gap: 8px; padding: 12px 16px; background: var(--brand-surface, #1e293b);
                   border-top: 1px solid var(--brand-border, #334155); }
-    textarea { resize: none; }
+    textarea { resize: none; color: var(--brand-text); }
+    ::placeholder { color: var(--brand-text-secondary) !important; opacity: 0.7; }
     .suggestions-text { white-space: pre-wrap; line-height: 1.7; }
     @keyframes pulse-dot { 0%,80%,100% { opacity:0 } 40% { opacity:1 } }
     .typing-dot { display:inline-block; width:6px; height:6px; border-radius:50%;
@@ -53,8 +54,15 @@
     .hover\:bg-slate-600:hover { background-color: color-mix(in srgb, var(--brand-surface) 55%, white 45%) !important; }
     .border-slate-700 { border-color: color-mix(in srgb, var(--brand-surface) 80%, white 20%) !important; }
     .border-slate-600 { border-color: color-mix(in srgb, var(--brand-surface) 60%, white 40%) !important; }
+    /* Border radius overrides */
+    .rounded-lg { border-radius: var(--brand-radius) !important; }
+    .rounded-xl { border-radius: var(--brand-radius) !important; }
     /* Text color overrides */
-    .text-white        { color: var(--brand-text-on-primary) !important; }
+    .text-white        { color: var(--brand-text) !important; }
+    .bg-blue-600 .text-white,
+    .bg-blue-600.text-white,
+    button.text-white,
+    a.text-white       { color: var(--brand-text-on-primary) !important; }
     .text-slate-200,
     .text-slate-100    { color: var(--brand-text) !important; }
     .text-slate-300    { color: var(--brand-text) !important; }
@@ -190,13 +198,14 @@ function LoginScreen({ onLogin }) {
           {branding.logo_url ? (
             <img src={branding.logo_url} alt={branding.app_name} style={{ maxHeight: 48, margin: '0 auto 12px' }} />
           ) : (
-            <h1 className="text-3xl font-bold text-white tracking-tight"
+            <h1 className="text-3xl font-bold tracking-tight"
+              style={{ color: 'var(--brand-text)' }}
               style={{ fontFamily: 'var(--brand-font-heading, system-ui)' }}>{branding.app_name}</h1>
           )}
           <p className="text-slate-400 mt-1 text-sm">Your personal enterprise interface</p>
         </div>
-        <form onSubmit={handleSubmit} className="rounded-xl p-8 shadow-2xl border border-slate-700"
-          style={{ background: 'var(--brand-surface, #1e293b)' }}>
+        <form onSubmit={handleSubmit} className="p-8 shadow-2xl border border-slate-700"
+          style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
           <div className="mb-4">
             <label className="block text-sm font-medium text-slate-300 mb-1">Username</label>
             <input
@@ -277,7 +286,8 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId }) {
   return (
     <div className="flex flex-col h-full px-8 py-6 max-w-4xl mx-auto w-full">
       <div className="w-full flex-1 overflow-y-auto">
-        <div className="w-full bg-slate-800 rounded-xl p-6 border border-slate-700 mb-4">
+        <div className="w-full bg-slate-800 p-6 border border-slate-700 mb-4"
+          style={{ borderRadius: 'var(--brand-radius)' }}>
           {text ? (
             <div className="suggestions-text text-slate-200 text-sm">{greeting || text}</div>
           ) : (
@@ -368,7 +378,7 @@ function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onPublish, on
         <div key={label}
           onClick={() => { if (!disabled) { action(); onClose(); } }}
           style={{ padding: '8px 16px', fontSize: 13, cursor: disabled ? 'default' : 'pointer',
-                   color: danger ? '#f87171' : highlight ? 'var(--brand-primary)' : disabled ? '#475569' : '#e2e8f0',
+                   color: danger ? '#f87171' : highlight ? 'var(--brand-primary)' : disabled ? 'var(--brand-text-secondary)' : 'var(--brand-text)',
                    opacity: disabled ? 0.5 : 1 }}
           onMouseEnter={e => e.currentTarget.style.background = 'var(--brand-border)'}
           onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
@@ -421,8 +431,8 @@ function PublishModal({ page, publishableRoles, onPublish, onCancel }) {
           ))}
         </select>
         {(mismatch || builtForSelf) && (
-          <div style={{ fontSize: 12, color: '#f59e0b', background: '#292524', border: '1px solid #78350f',
-                        borderRadius: 6, padding: '8px 10px', marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: '#f59e0b', background: 'var(--brand-bg)', border: '1px solid #78350f',
+                        borderRadius: 'var(--brand-radius)', padding: '8px 10px', marginBottom: 12 }}>
             {builtForSelf
               ? 'This page was built for your own privileges. The target role may not have access to everything on this page.'
               : 'This page was built for a different role. It may not work correctly for the selected role.'}
@@ -1298,8 +1308,8 @@ function App() {
                         </div>
                         {i > 0 && (
                           <button onClick={() => handleRestore(v.id)}
-                            style={{ flexShrink: 0 }}
-                            className="text-xs bg-slate-600 hover:bg-slate-500 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                            style={{ flexShrink: 0, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)' }}
+                            className="text-xs px-3 py-1.5 rounded-lg transition-colors">
                             Restore
                           </button>
                         )}
@@ -1399,16 +1409,16 @@ function App() {
                 </span>
                 <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
                 <span onClick={handleShowDebugPrompt}
-                  style={{ fontSize: 11, color: '#f59e0b', cursor: 'pointer' }}
-                  onMouseEnter={e => e.currentTarget.style.color = '#fbbf24'}
-                  onMouseLeave={e => e.currentTarget.style.color = '#f59e0b'}>
+                  style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
+                  onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
                   Show Prompt
                 </span>
                 <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
                 <span onClick={handleOpenAddField}
-                  style={{ fontSize: 11, color: '#10b981', cursor: 'pointer' }}
-                  onMouseEnter={e => e.currentTarget.style.color = '#34d399'}
-                  onMouseLeave={e => e.currentTarget.style.color = '#10b981'}>
+                  style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
+                  onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
                   + Add Field
                 </span>
               </div>
@@ -1429,8 +1439,9 @@ function App() {
                 placeholder={activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'}
                 rows={2}
                 disabled={generating}
-                className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2
                            text-sm focus:outline-none focus:border-blue-500 resize-none"
+                style={{ color: 'var(--brand-text)' }}
               />
               <button
                 onClick={() => { if (prompt.trim() && !generating) handlePrompt(prompt); }}
