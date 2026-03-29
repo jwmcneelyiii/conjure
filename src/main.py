@@ -40,6 +40,16 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/branding")
+async def public_branding():
+    """Public endpoint — no auth required so login screen and shell can fetch branding."""
+    from src.db import get_conjure_pool
+    import src.admin.queries as admin_q
+    pool = await get_conjure_pool()
+    row = await admin_q.get_branding(pool)
+    return dict(row) if row else {}
+
+
 @app.get("/")
 async def root():
     from fastapi.responses import RedirectResponse

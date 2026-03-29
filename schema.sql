@@ -88,6 +88,32 @@ CREATE UNIQUE INDEX annotations_personal_unique
   WHERE user_id IS NOT NULL;
 
 
+CREATE TABLE branding (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name            text NOT NULL DEFAULT 'default',
+  logo_url        text,
+  icon_url        text,
+  app_name        text,
+  color_primary   text,
+  color_secondary text,
+  color_neutral   text,
+  color_mood      text,
+  color_background text,
+  color_surface   text,
+  color_text      text,
+  color_text_secondary text,
+  font_heading    text,
+  font_body       text,
+  border_radius   text DEFAULT 'medium',
+  density         text DEFAULT 'normal',
+  shadow_style    text DEFAULT 'subtle',
+  scraped_from    text,
+  derived_palette jsonb,
+  created_at      timestamptz DEFAULT now(),
+  updated_at      timestamptz DEFAULT now()
+);
+
+
 -- ============================================================
 -- DATABASE: callcenter_demo
 -- Call center domain data -- a connected data source in Conjure

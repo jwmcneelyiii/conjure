@@ -75,6 +75,27 @@ class UpdateCatalogRequest(BaseModel):
     catalog: dict
 
 
+class UpsertBrandingRequest(BaseModel):
+    app_name: Optional[str] = None
+    logo_url: Optional[str] = None
+    icon_url: Optional[str] = None
+    color_primary: Optional[str] = None
+    color_secondary: Optional[str] = None
+    color_neutral: Optional[str] = None
+    color_mood: Optional[str] = None
+    color_background: Optional[str] = None
+    color_surface: Optional[str] = None
+    color_text: Optional[str] = None
+    color_text_secondary: Optional[str] = None
+    font_heading: Optional[str] = None
+    font_body: Optional[str] = None
+    border_radius: Optional[str] = "medium"
+    density: Optional[str] = "normal"
+    shadow_style: Optional[str] = "subtle"
+    scraped_from: Optional[str] = None
+    derived_palette: Optional[str] = None
+
+
 # ── Roles ────────────────────────────────────────────────────────────────────
 
 @router.get("/roles")
@@ -360,3 +381,28 @@ async def page_error_count():
     pool = await get_conjure_pool()
     count = await pool.fetchval("SELECT COUNT(*) FROM page_errors WHERE resolved = false")
     return {"count": count}
+
+
+# ── Branding ─────────────────────────────────────────────────────────────────
+
+@router.get("/branding")
+async def get_branding():
+    pool = await get_conjure_pool()
+    row = await q.get_branding(pool)
+    return dict(row) if row else {}
+
+
+@router.put("/branding")
+async def upsert_branding(body: UpsertBrandingRequest):
+    pool = await get_conjure_pool()
+    row = await q.upsert_branding(pool, body.model_dump())
+    return dict(row)
+
+
+@router.delete("/branding/{branding_id}")
+async def delete_branding(branding_id: str):
+    pool = await get_conjure_pool()
+    deleted = await q.delete_branding(pool, branding_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Branding not found")
+    return {"deleted": str(deleted)}

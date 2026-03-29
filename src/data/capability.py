@@ -176,4 +176,41 @@ async def build_capability_context(user_id: str, target_type: str = "self",
     sections.append("\nIMPORTANT: All data API requests MUST include the header: x-user-id: <user_id>")
     sections.append("The server enforces permissions — only request operations the user's role allows.")
 
+    # ── Branding context ────────────────────────────────────────────────────
+    branding = await pool.fetchrow("SELECT * FROM branding ORDER BY created_at LIMIT 1")
+    if branding:
+        brand_lines = ["\n--- Branding & Theming ---"]
+        brand_lines.append("The page runs inside an iframe that has CSS custom properties (variables) pre-injected.")
+        brand_lines.append("You MUST use these variables for all colors and styling instead of hardcoded values:")
+        brand_lines.append(f"  --brand-primary: {branding['color_primary'] or '#2563eb'}  (buttons, links, active states, accents)")
+        brand_lines.append(f"  --brand-secondary: {branding['color_secondary'] or '#7c3aed'}  (secondary accents, badges, tags)")
+        brand_lines.append(f"  --brand-bg: {branding['color_background'] or '#0f172a'}  (page background)")
+        brand_lines.append(f"  --brand-surface: {branding['color_surface'] or '#1e293b'}  (cards, panels, inputs, elevated areas)")
+        brand_lines.append(f"  --brand-border: derived  (borders, dividers — slightly lighter than surface)")
+        brand_lines.append(f"  --brand-text: {branding['color_text'] or '#f1f5f9'}  (primary text color)")
+        brand_lines.append(f"  --brand-text-secondary: {branding['color_text_secondary'] or '#94a3b8'}  (muted/caption text)")
+        brand_lines.append(f"  --brand-text-on-primary: auto-derived  (text on primary-colored buttons — white or black based on luminance)")
+        brand_lines.append(f"  --brand-radius: {dict(sharp='2px', medium='6px', rounded='12px', pill='9999px').get(branding['border_radius'] or 'medium', '6px')}  (border-radius for buttons, cards, inputs)")
+        if branding['font_heading']:
+            brand_lines.append(f"  --brand-font-heading: \"{branding['font_heading']}\", system-ui, sans-serif")
+        if branding['font_body']:
+            brand_lines.append(f"  --brand-font-body: \"{branding['font_body']}\", system-ui, sans-serif")
+        brand_lines.append("\nUSAGE RULES:")
+        brand_lines.append("- Use var(--brand-primary) for primary buttons, links, active nav items, and key accents")
+        brand_lines.append("- Use var(--brand-secondary) for secondary badges, tags, or alternate accents")
+        brand_lines.append("- Use var(--brand-bg) for the main page background")
+        brand_lines.append("- Use var(--brand-surface) for cards, panels, table headers, and input backgrounds")
+        brand_lines.append("- Use var(--brand-border) for borders and dividers")
+        brand_lines.append("- Use var(--brand-radius) for border-radius on buttons, cards, and inputs")
+        brand_lines.append("- Use var(--brand-text) for primary text (headings, body, labels)")
+        brand_lines.append("- Use var(--brand-text-secondary) for muted text (captions, timestamps, placeholders)")
+        brand_lines.append("- Use var(--brand-text-on-primary) for text on primary-colored buttons and backgrounds")
+        brand_lines.append("- Use var(--brand-font-heading) for headings and var(--brand-font-body) for body text")
+        brand_lines.append("- You may still use Tailwind utilities for layout, spacing, and non-color styling")
+        brand_lines.append("- For hover states, use color-mix: color-mix(in srgb, var(--brand-primary) 80%, white 20%)")
+        brand_lines.append("- For text on brand-colored backgrounds, use white")
+        if branding['app_name']:
+            brand_lines.append(f"- The application is branded as \"{branding['app_name']}\"")
+        sections.append("\n".join(brand_lines))
+
     return "\n\n".join(sections)

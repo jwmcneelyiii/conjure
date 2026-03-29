@@ -162,3 +162,70 @@ async def delete_connection(pool: Pool, connection_id: str):
         "DELETE FROM connections WHERE id = $1 RETURNING id",
         connection_id
     )
+
+
+# ── Branding ────────────────────────────────────────────────────────────────
+
+async def get_branding(pool: Pool):
+    return await pool.fetchrow("SELECT * FROM branding ORDER BY created_at LIMIT 1")
+
+
+async def upsert_branding(pool: Pool, data: dict):
+    """Insert or update the single branding row."""
+    existing = await get_branding(pool)
+    if existing:
+        return await pool.fetchrow(
+            """
+            UPDATE branding SET
+              app_name = $1, logo_url = $2, icon_url = $3,
+              color_primary = $4, color_secondary = $5, color_neutral = $6, color_mood = $7,
+              color_background = $8, color_surface = $9,
+              color_text = $10, color_text_secondary = $11,
+              font_heading = $12, font_body = $13,
+              border_radius = $14, density = $15, shadow_style = $16,
+              scraped_from = $17, derived_palette = $18::jsonb,
+              updated_at = now()
+            WHERE id = $19
+            RETURNING *
+            """,
+            data.get("app_name"), data.get("logo_url"), data.get("icon_url"),
+            data.get("color_primary"), data.get("color_secondary"),
+            data.get("color_neutral"), data.get("color_mood"),
+            data.get("color_background"), data.get("color_surface"),
+            data.get("color_text"), data.get("color_text_secondary"),
+            data.get("font_heading"), data.get("font_body"),
+            data.get("border_radius", "medium"), data.get("density", "normal"),
+            data.get("shadow_style", "subtle"),
+            data.get("scraped_from"), data.get("derived_palette"),
+            str(existing["id"])
+        )
+    return await pool.fetchrow(
+        """
+        INSERT INTO branding (
+          app_name, logo_url, icon_url,
+          color_primary, color_secondary, color_neutral, color_mood,
+          color_background, color_surface,
+          color_text, color_text_secondary,
+          font_heading, font_body,
+          border_radius, density, shadow_style,
+          scraped_from, derived_palette
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
+        RETURNING *
+        """,
+        data.get("app_name"), data.get("logo_url"), data.get("icon_url"),
+        data.get("color_primary"), data.get("color_secondary"),
+        data.get("color_neutral"), data.get("color_mood"),
+        data.get("color_background"), data.get("color_surface"),
+        data.get("color_text"), data.get("color_text_secondary"),
+        data.get("font_heading"), data.get("font_body"),
+        data.get("border_radius", "medium"), data.get("density", "normal"),
+        data.get("shadow_style", "subtle"),
+        data.get("scraped_from"), data.get("derived_palette")
+    )
+
+
+async def delete_branding(pool: Pool, branding_id: str):
+    return await pool.fetchval(
+        "DELETE FROM branding WHERE id = $1 RETURNING id",
+        branding_id
+    )

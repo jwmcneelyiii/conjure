@@ -119,6 +119,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
     { key: 'roles', label: 'Roles' },
     { key: 'users', label: 'Users' },
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
+    { key: 'branding', label: 'Branding' },
   ];
   return (
     <div style={{ width: 200, flexShrink: 0, background: '#0f172a',
@@ -1574,6 +1575,280 @@ function PageErrorsPanel({ onCountChange }) {
   );
 }
 
+// ── Branding Panel ──────────────────────────────────────────────────────────
+function BrandingPanel() {
+  const [branding, setBranding] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  const defaults = {
+    app_name: '', logo_url: '', icon_url: '',
+    color_primary: '#2563eb', color_secondary: '#7c3aed',
+    color_background: '#0f172a', color_surface: '#1e293b',
+    color_text: '#f1f5f9', color_text_secondary: '#94a3b8',
+    color_neutral: '', color_mood: '',
+    font_heading: '', font_body: '',
+    border_radius: 'medium', density: 'normal', shadow_style: 'subtle',
+  };
+
+  async function load() {
+    const res = await adminFetch(`${API}/admin/branding`);
+    const data = await res.json();
+    if (data && data.id) {
+      // Merge: DB values win over defaults, but nulls fall back to defaults
+      const merged = { ...defaults };
+      for (const [k, v] of Object.entries(data)) {
+        if (v !== null && v !== undefined) merged[k] = v;
+      }
+      setBranding(merged);
+    } else {
+      setBranding({ ...defaults });
+    }
+  }
+
+  useEffect(() => { load(); }, []);
+
+  function update(field, value) {
+    setBranding(prev => ({ ...prev, [field]: value }));
+    setDirty(true);
+  }
+
+  async function handleSave() {
+    setSaving(true);
+    const res = await adminFetch(`${API}/admin/branding`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(branding),
+    });
+    if (!res.ok) {
+      console.error('Failed to save branding:', await res.text());
+      setSaving(false);
+      return;
+    }
+    setSaving(false);
+    setDirty(false);
+    await load();
+  }
+
+  async function handleReset() {
+    if (branding?.id) {
+      await adminFetch(`${API}/admin/branding/${branding.id}`, { method: 'DELETE' });
+    }
+    setBranding({ ...defaults });
+    setDirty(false);
+  }
+
+  if (!branding) return <div style={{ padding: 24, color: '#94a3b8' }}>Loading...</div>;
+
+  const inputStyle = {
+    width: '100%', padding: '8px 12px', background: '#0f172a', border: '1px solid #334155',
+    borderRadius: 8, color: '#f1f5f9', fontSize: 14, outline: 'none', boxSizing: 'border-box',
+  };
+  const labelStyle = { fontSize: 12, color: '#94a3b8', display: 'block', marginBottom: 12 };
+  const sectionStyle = { fontSize: 14, fontWeight: 600, color: '#e2e8f0', marginBottom: 12, marginTop: 24 };
+  const colorInputStyle = {
+    width: 48, height: 36, border: '1px solid #334155', borderRadius: 6,
+    background: 'transparent', cursor: 'pointer', padding: 2,
+  };
+
+  function SelectField({ label, value, options, onChange }) {
+    return (
+      <label style={labelStyle}>
+        {label}
+        <select value={value || ''} onChange={e => onChange(e.target.value)}
+          style={{ ...inputStyle, marginTop: 4 }}>
+          {options.map(o => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', padding: 24, maxWidth: 640 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9' }}>Branding</div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={handleReset}
+            style={{ padding: '6px 14px', fontSize: 12, background: '#334155', color: '#cbd5e1',
+                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+            Reset to Defaults
+          </button>
+          <button onClick={handleSave} disabled={!dirty || saving}
+            style={{ padding: '6px 14px', fontSize: 12, background: dirty ? '#2563eb' : '#1e3a5f',
+                     color: 'white', border: 'none', borderRadius: 6, cursor: dirty ? 'pointer' : 'default',
+                     opacity: dirty ? 1 : 0.5 }}>
+            {saving ? 'Saving...' : 'Save'}
+          </button>
+        </div>
+      </div>
+      <div style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>
+        Customize the look and feel of your Conjure instance.
+      </div>
+
+      {/* Identity */}
+      <div style={sectionStyle}>Identity</div>
+      <label style={labelStyle}>App Name
+        <input value={branding.app_name || ''} onChange={e => update('app_name', e.target.value)}
+          placeholder="Conjure" style={{ ...inputStyle, marginTop: 4 }} />
+      </label>
+      <label style={labelStyle}>Logo URL
+        <input value={branding.logo_url || ''} onChange={e => update('logo_url', e.target.value)}
+          placeholder="https://example.com/logo.svg" style={{ ...inputStyle, marginTop: 4 }} />
+      </label>
+      {branding.logo_url && (
+        <div style={{ marginBottom: 12, padding: 12, background: '#0f172a', borderRadius: 8, border: '1px solid #334155' }}>
+          <img src={branding.logo_url} alt="Logo preview" style={{ maxHeight: 48, maxWidth: 200 }}
+            onError={e => { e.target.style.display = 'none'; }} />
+        </div>
+      )}
+      <label style={labelStyle}>Icon URL (favicon / small mark)
+        <input value={branding.icon_url || ''} onChange={e => update('icon_url', e.target.value)}
+          placeholder="https://example.com/icon.png" style={{ ...inputStyle, marginTop: 4 }} />
+      </label>
+
+      {/* Colors */}
+      <div style={sectionStyle}>Colors</div>
+      <div style={{ display: 'flex', gap: 24, marginBottom: 12 }}>
+        <label style={{ ...labelStyle, marginBottom: 0 }}>
+          Primary
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+            <input type="color" value={branding.color_primary || '#2563eb'}
+              onChange={e => update('color_primary', e.target.value)} style={colorInputStyle} />
+            <input value={branding.color_primary || ''} onChange={e => update('color_primary', e.target.value)}
+              placeholder="#2563eb" style={{ ...inputStyle, width: 120 }} />
+          </div>
+        </label>
+        <label style={{ ...labelStyle, marginBottom: 0 }}>
+          Secondary
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+            <input type="color" value={branding.color_secondary || '#7c3aed'}
+              onChange={e => update('color_secondary', e.target.value)} style={colorInputStyle} />
+            <input value={branding.color_secondary || ''} onChange={e => update('color_secondary', e.target.value)}
+              placeholder="#7c3aed" style={{ ...inputStyle, width: 120 }} />
+          </div>
+        </label>
+      </div>
+      <div style={{ display: 'flex', gap: 24, marginBottom: 12 }}>
+        <label style={{ ...labelStyle, marginBottom: 0 }}>
+          Background
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+            <input type="color" value={branding.color_background || '#0f172a'}
+              onChange={e => update('color_background', e.target.value)} style={colorInputStyle} />
+            <input value={branding.color_background || ''} onChange={e => update('color_background', e.target.value)}
+              placeholder="#0f172a" style={{ ...inputStyle, width: 120 }} />
+          </div>
+        </label>
+        <label style={{ ...labelStyle, marginBottom: 0 }}>
+          Surface (cards/panels)
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+            <input type="color" value={branding.color_surface || '#1e293b'}
+              onChange={e => update('color_surface', e.target.value)} style={colorInputStyle} />
+            <input value={branding.color_surface || ''} onChange={e => update('color_surface', e.target.value)}
+              placeholder="#1e293b" style={{ ...inputStyle, width: 120 }} />
+          </div>
+        </label>
+      </div>
+      <div style={{ display: 'flex', gap: 24, marginBottom: 12 }}>
+        <label style={{ ...labelStyle, marginBottom: 0 }}>
+          Text
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+            <input type="color" value={branding.color_text || '#f1f5f9'}
+              onChange={e => update('color_text', e.target.value)} style={colorInputStyle} />
+            <input value={branding.color_text || ''} onChange={e => update('color_text', e.target.value)}
+              placeholder="#f1f5f9" style={{ ...inputStyle, width: 120 }} />
+          </div>
+        </label>
+        <label style={{ ...labelStyle, marginBottom: 0 }}>
+          Text Secondary (muted)
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+            <input type="color" value={branding.color_text_secondary || '#94a3b8'}
+              onChange={e => update('color_text_secondary', e.target.value)} style={colorInputStyle} />
+            <input value={branding.color_text_secondary || ''} onChange={e => update('color_text_secondary', e.target.value)}
+              placeholder="#94a3b8" style={{ ...inputStyle, width: 120 }} />
+          </div>
+        </label>
+      </div>
+      <SelectField label="Color Mood" value={branding.color_mood} onChange={v => update('color_mood', v)}
+        options={[
+          { value: '', label: 'None (use exact colors)' },
+          { value: 'vibrant', label: 'Vibrant' },
+          { value: 'muted', label: 'Muted / Pastel' },
+          { value: 'earth', label: 'Earth Tones' },
+          { value: 'jewel', label: 'Jewel Tones' },
+          { value: 'mono', label: 'Monochromatic' },
+        ]} />
+
+      {/* Typography */}
+      <div style={sectionStyle}>Typography</div>
+      <label style={labelStyle}>Heading Font
+        <input value={branding.font_heading || ''} onChange={e => update('font_heading', e.target.value)}
+          placeholder="e.g. Inter, Poppins, system-ui" style={{ ...inputStyle, marginTop: 4 }} />
+      </label>
+      <label style={labelStyle}>Body Font
+        <input value={branding.font_body || ''} onChange={e => update('font_body', e.target.value)}
+          placeholder="Defaults to heading font if empty" style={{ ...inputStyle, marginTop: 4 }} />
+      </label>
+
+      {/* Shape & Feel */}
+      <div style={sectionStyle}>Shape & Feel</div>
+      <SelectField label="Border Radius" value={branding.border_radius} onChange={v => update('border_radius', v)}
+        options={[
+          { value: 'sharp', label: 'Sharp (0-2px)' },
+          { value: 'medium', label: 'Medium (6px)' },
+          { value: 'rounded', label: 'Rounded (12px)' },
+          { value: 'pill', label: 'Pill (9999px)' },
+        ]} />
+      <SelectField label="Density" value={branding.density} onChange={v => update('density', v)}
+        options={[
+          { value: 'compact', label: 'Compact' },
+          { value: 'normal', label: 'Normal' },
+          { value: 'airy', label: 'Airy' },
+        ]} />
+      <SelectField label="Shadow Style" value={branding.shadow_style} onChange={v => update('shadow_style', v)}
+        options={[
+          { value: 'flat', label: 'Flat (no shadows)' },
+          { value: 'subtle', label: 'Subtle' },
+          { value: 'elevated', label: 'Elevated' },
+        ]} />
+
+      {/* Preview swatch */}
+      <div style={sectionStyle}>Preview</div>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: 16, background: '#0f172a',
+                    borderRadius: 8, border: '1px solid #334155' }}>
+        <div style={{ width: 40, height: 40, borderRadius: branding.border_radius === 'sharp' ? 2 :
+                       branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
+                       background: branding.color_primary || '#2563eb' }} />
+        <div style={{ width: 40, height: 40, borderRadius: branding.border_radius === 'sharp' ? 2 :
+                       branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
+                       background: branding.color_secondary || '#7c3aed' }} />
+        <div style={{ marginLeft: 12 }}>
+          <div style={{ fontSize: 14, fontWeight: 600, color: '#f1f5f9',
+                        fontFamily: branding.font_heading || 'system-ui' }}>
+            {branding.app_name || 'Conjure'}
+          </div>
+          <div style={{ fontSize: 12, color: '#94a3b8',
+                        fontFamily: branding.font_body || branding.font_heading || 'system-ui' }}>
+            Sample body text
+          </div>
+        </div>
+        <div style={{ marginLeft: 'auto' }}>
+          <button style={{ padding: '6px 16px', fontSize: 12, fontWeight: 600, color: 'white', border: 'none',
+                           cursor: 'pointer', background: branding.color_primary || '#2563eb',
+                           borderRadius: branding.border_radius === 'sharp' ? 2 :
+                             branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
+                           boxShadow: branding.shadow_style === 'flat' ? 'none' :
+                             branding.shadow_style === 'elevated' ? '0 4px 12px rgba(0,0,0,0.4)' : '0 1px 3px rgba(0,0,0,0.3)' }}>
+            Button
+          </button>
+        </div>
+      </div>
+      <div style={{ height: 40 }} />
+    </div>
+  );
+}
+
 // ── App Shell ────────────────────────────────────────────────────────────────
 function App() {
   const [user, setUser] = useState(null);
@@ -1628,6 +1903,7 @@ function App() {
         {page === 'roles' && <RolesPanel />}
         {page === 'users' && <UsersPanel />}
         {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
+        {page === 'branding' && <BrandingPanel />}
       </div>
     </div>
   );

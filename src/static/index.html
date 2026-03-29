@@ -9,22 +9,57 @@
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f1f5f9; }
+    :root {
+      --brand-primary: #2563eb;
+      --brand-secondary: #7c3aed;
+      --brand-bg: #0f172a;
+      --brand-surface: #1e293b;
+      --brand-border: #334155;
+      --brand-text: #f1f5f9;
+      --brand-text-secondary: #94a3b8;
+      --brand-text-on-primary: #ffffff;
+      --brand-radius: 6px;
+      --brand-font-heading: system-ui, sans-serif;
+      --brand-font-body: system-ui, sans-serif;
+    }
+    body { margin: 0; font-family: var(--brand-font-body, system-ui, sans-serif); background: var(--brand-bg, #0f172a); color: var(--brand-text, #f1f5f9); }
     #root { height: 100vh; display: flex; flex-direction: column; }
-    .nav-item { cursor: pointer; padding: 6px 12px; border-radius: 6px; font-size: 14px; }
-    .nav-item:hover { background: #1e293b; }
-    .nav-item.active { background: #1e40af; color: white; }
+    .nav-item { cursor: pointer; padding: 6px 12px; border-radius: var(--brand-radius, 6px); font-size: 14px; }
+    .nav-item:hover { background: var(--brand-surface, #1e293b); }
+    .nav-item.active { background: var(--brand-primary, #1e40af); color: white; }
     .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase;
-                        letter-spacing: 0.08em; color: #64748b; padding: 12px 12px 4px; }
-    .prompt-bar { display: flex; gap: 8px; padding: 12px 16px; background: #1e293b;
-                  border-top: 1px solid #334155; }
+                        letter-spacing: 0.08em; color: var(--brand-text-secondary); padding: 12px 12px 4px; }
+    .prompt-bar { display: flex; gap: 8px; padding: 12px 16px; background: var(--brand-surface, #1e293b);
+                  border-top: 1px solid var(--brand-border, #334155); }
     textarea { resize: none; }
     .suggestions-text { white-space: pre-wrap; line-height: 1.7; }
     @keyframes pulse-dot { 0%,80%,100% { opacity:0 } 40% { opacity:1 } }
     .typing-dot { display:inline-block; width:6px; height:6px; border-radius:50%;
-                  background:#60a5fa; animation: pulse-dot 1.4s infinite; }
+                  background: var(--brand-primary, #60a5fa); animation: pulse-dot 1.4s infinite; }
     .typing-dot:nth-child(2) { animation-delay: 0.2s; }
     .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+
+    /* ── Brand-aware Tailwind overrides ─────────────────────────────── */
+    .bg-slate-900  { background-color: var(--brand-bg) !important; }
+    .bg-slate-800  { background-color: var(--brand-surface) !important; }
+    .bg-blue-600   { background-color: var(--brand-primary) !important; }
+    .bg-blue-500   { background-color: var(--brand-primary) !important; }
+    .hover\:bg-blue-500:hover  { background-color: var(--brand-primary) !important; filter: brightness(1.15); }
+    .hover\:bg-blue-600:hover  { background-color: var(--brand-primary) !important; }
+    .focus\:border-blue-500:focus { border-color: var(--brand-primary) !important; }
+    .border-blue-500 { border-color: var(--brand-primary) !important; }
+    .text-blue-400   { color: var(--brand-primary) !important; }
+    .bg-slate-700  { background-color: color-mix(in srgb, var(--brand-surface) 70%, white 30%) !important; }
+    .hover\:bg-slate-600:hover { background-color: color-mix(in srgb, var(--brand-surface) 55%, white 45%) !important; }
+    .border-slate-700 { border-color: color-mix(in srgb, var(--brand-surface) 80%, white 20%) !important; }
+    .border-slate-600 { border-color: color-mix(in srgb, var(--brand-surface) 60%, white 40%) !important; }
+    /* Text color overrides */
+    .text-white        { color: var(--brand-text-on-primary) !important; }
+    .text-slate-200,
+    .text-slate-100    { color: var(--brand-text) !important; }
+    .text-slate-300    { color: var(--brand-text) !important; }
+    .text-slate-400    { color: var(--brand-text-secondary) !important; }
+    .text-slate-500    { color: var(--brand-text-secondary) !important; }
   </style>
 </head>
 <body>
@@ -33,12 +68,102 @@
 <script type="text/babel">
 const { useState, useEffect, useRef, useCallback } = React;
 
+// ── Branding ────────────────────────────────────────────────────────────────
+const BRANDING_DEFAULTS = {
+  app_name: 'Conjure', color_primary: '#2563eb', color_secondary: '#7c3aed',
+  color_background: '#0f172a', color_surface: '#1e293b',
+  color_text: '#f1f5f9', color_text_secondary: '#94a3b8',
+  border_radius: 'medium', density: 'normal', shadow_style: 'subtle',
+};
+
+function luminance(hex) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const toLinear = c => c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+function textOnColor(hex) {
+  try { return luminance(hex) > 0.35 ? '#000000' : '#ffffff'; }
+  catch { return '#ffffff'; }
+}
+
+function applyBranding(b) {
+  const root = document.documentElement.style;
+  const primary = b.color_primary || BRANDING_DEFAULTS.color_primary;
+  const secondary = b.color_secondary || BRANDING_DEFAULTS.color_secondary;
+  const bg = b.color_background || BRANDING_DEFAULTS.color_background;
+  const surface = b.color_surface || BRANDING_DEFAULTS.color_surface;
+  root.setProperty('--brand-primary', primary);
+  root.setProperty('--brand-secondary', secondary);
+  root.setProperty('--brand-bg', bg);
+  root.setProperty('--brand-surface', surface);
+  root.setProperty('--brand-border', `color-mix(in srgb, ${surface} 60%, white 40%)`);
+  root.setProperty('--brand-text', b.color_text || BRANDING_DEFAULTS.color_text);
+  root.setProperty('--brand-text-secondary', b.color_text_secondary || BRANDING_DEFAULTS.color_text_secondary);
+  root.setProperty('--brand-text-on-primary', textOnColor(primary));
+  if (b.color_neutral) root.setProperty('--brand-neutral', b.color_neutral);
+
+  const radiusMap = { sharp: '2px', medium: '6px', rounded: '12px', pill: '9999px' };
+  root.setProperty('--brand-radius', radiusMap[b.border_radius] || '6px');
+
+  // Load Google Fonts if specified
+  const fonts = [b.font_heading, b.font_body].filter(Boolean);
+  if (fonts.length) {
+    const families = [...new Set(fonts)].map(f => f.replace(/ /g, '+')).join('&family=');
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = `https://fonts.googleapis.com/css2?family=${families}&display=swap`;
+    document.head.appendChild(link);
+  }
+  if (b.font_heading) root.setProperty('--brand-font-heading', `"${b.font_heading}", system-ui, sans-serif`);
+  if (b.font_body) root.setProperty('--brand-font-body', `"${b.font_body}", system-ui, sans-serif`);
+
+  // Favicon
+  if (b.icon_url) {
+    let fav = document.querySelector('link[rel="icon"]');
+    if (!fav) { fav = document.createElement('link'); fav.rel = 'icon'; document.head.appendChild(fav); }
+    fav.href = b.icon_url;
+  }
+
+  // Document title
+  document.title = b.app_name || BRANDING_DEFAULTS.app_name;
+}
+
+// Global branding state — fetched once, used by all components
+let _brandingCache = null;
+async function fetchBranding() {
+  if (_brandingCache) return _brandingCache;
+  try {
+    const res = await fetch('/branding');
+    const data = await res.json();
+    // Merge: DB values win, but nulls fall back to defaults
+    const merged = { ...BRANDING_DEFAULTS };
+    for (const [k, v] of Object.entries(data)) {
+      if (v !== null && v !== undefined) merged[k] = v;
+    }
+    _brandingCache = merged;
+  } catch {
+    _brandingCache = { ...BRANDING_DEFAULTS };
+  }
+  applyBranding(_brandingCache);
+  return _brandingCache;
+}
+
+function useBranding() {
+  const [b, setB] = useState(_brandingCache || BRANDING_DEFAULTS);
+  useEffect(() => { fetchBranding().then(setB); }, []);
+  return b;
+}
+
 // ── Login Screen ──────────────────────────────────────────────────────────────
 function LoginScreen({ onLogin }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError]       = useState('');
   const [loading, setLoading]   = useState(false);
+  const branding = useBranding();
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -62,10 +187,16 @@ function LoginScreen({ onLogin }) {
     <div className="flex items-center justify-center h-screen">
       <div className="w-full max-w-sm">
         <div className="text-center mb-8">
-          <h1 className="text-3xl font-bold text-white tracking-tight">Conjure</h1>
+          {branding.logo_url ? (
+            <img src={branding.logo_url} alt={branding.app_name} style={{ maxHeight: 48, margin: '0 auto 12px' }} />
+          ) : (
+            <h1 className="text-3xl font-bold text-white tracking-tight"
+              style={{ fontFamily: 'var(--brand-font-heading, system-ui)' }}>{branding.app_name}</h1>
+          )}
           <p className="text-slate-400 mt-1 text-sm">Your personal enterprise interface</p>
         </div>
-        <form onSubmit={handleSubmit} className="bg-slate-800 rounded-xl p-8 shadow-2xl border border-slate-700">
+        <form onSubmit={handleSubmit} className="rounded-xl p-8 shadow-2xl border border-slate-700"
+          style={{ background: 'var(--brand-surface, #1e293b)' }}>
           <div className="mb-4">
             <label className="block text-sm font-medium text-slate-300 mb-1">Username</label>
             <input
@@ -87,8 +218,9 @@ function LoginScreen({ onLogin }) {
           {error && <p className="text-red-400 text-sm mb-4">{error}</p>}
           <button
             type="submit" disabled={loading}
-            className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium
+            className="w-full disabled:opacity-50 text-white font-medium
                        py-2 rounded-lg transition-colors"
+            style={{ background: branding.color_primary, borderRadius: 'var(--brand-radius, 8px)' }}
           >
             {loading ? 'Signing in…' : 'Sign in'}
           </button>
@@ -179,13 +311,13 @@ function DeleteModal({ page, onConfirm, onCancel }) {
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
                   display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-      <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 12,
                     padding: 24, width: 360, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
-        <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 8 }}>
+        <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>
           Delete page?
         </div>
-        <div style={{ fontSize: 14, color: '#94a3b8', marginBottom: 24 }}>
-          "<span style={{ color: '#f1f5f9' }}>{page.title}</span>" will be permanently deleted.
+        <div style={{ fontSize: 14, color: 'var(--brand-text-secondary)', marginBottom: 24 }}>
+          "<span style={{ color: 'var(--brand-text)' }}>{page.title}</span>" will be permanently deleted.
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button onClick={onCancel}
@@ -228,17 +360,17 @@ function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onPublish, on
   }
 
   return (
-    <div style={{ position: 'fixed', top: y, left: x, background: '#1e293b',
-                  border: '1px solid #334155', borderRadius: 8, padding: '4px 0',
+    <div style={{ position: 'fixed', top: y, left: x, background: 'var(--brand-surface)',
+                  border: '1px solid var(--brand-border)', borderRadius: 8, padding: '4px 0',
                   zIndex: 999, minWidth: 160, boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}
          onClick={e => e.stopPropagation()}>
       {items.map(({ label, action, danger, highlight, disabled }) => (
         <div key={label}
           onClick={() => { if (!disabled) { action(); onClose(); } }}
           style={{ padding: '8px 16px', fontSize: 13, cursor: disabled ? 'default' : 'pointer',
-                   color: danger ? '#f87171' : highlight ? '#60a5fa' : disabled ? '#475569' : '#e2e8f0',
+                   color: danger ? '#f87171' : highlight ? 'var(--brand-primary)' : disabled ? '#475569' : '#e2e8f0',
                    opacity: disabled ? 0.5 : 1 }}
-          onMouseEnter={e => e.currentTarget.style.background = '#334155'}
+          onMouseEnter={e => e.currentTarget.style.background = 'var(--brand-border)'}
           onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
         >
           {label}
@@ -273,13 +405,13 @@ function PublishModal({ page, publishableRoles, onPublish, onCancel }) {
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
                   display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-      <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 12,
                     padding: 24, width: 380, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
-        <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 8 }}>
+        <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>
           Publish Page
         </div>
-        <div style={{ fontSize: 14, color: '#94a3b8', marginBottom: 16 }}>
-          Publish "<span style={{ color: '#f1f5f9' }}>{page.title}</span>" to a role. Everyone with that role will see this page.
+        <div style={{ fontSize: 14, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+          Publish "<span style={{ color: 'var(--brand-text)' }}>{page.title}</span>" to a role. Everyone with that role will see this page.
         </div>
         <select value={selectedRole} onChange={e => setSelectedRole(e.target.value)}
           className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 mb-3">
@@ -301,8 +433,8 @@ function PublishModal({ page, publishableRoles, onPublish, onCancel }) {
             onChange={e => setSharedAnnotations(e.target.checked)}
             className="w-4 h-4 accent-blue-500 mt-0.5" />
           <div>
-            <div style={{ fontSize: 13, color: '#e2e8f0' }}>Group annotations</div>
-            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+            <div style={{ fontSize: 13, color: 'var(--brand-text)' }}>Group annotations</div>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
               When enabled, all users in the role see and edit the same annotations as a group. When disabled, each user has their own private annotations.
             </div>
           </div>
@@ -331,7 +463,7 @@ function TargetPicker({ roles, targetType, targetRoleId, onChange, disabled }) {
   const currentVal = targetType === 'self' ? 'self' : (targetRoleId || 'self');
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-      <span style={{ fontSize: 11, color: '#64748b', whiteSpace: 'nowrap' }}>Building for:</span>
+      <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', whiteSpace: 'nowrap' }}>Building for:</span>
       <select value={currentVal} onChange={e => handleChange(e.target.value)} disabled={disabled}
         className="bg-slate-900 border border-slate-600 rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-blue-500">
         <option value="self">Myself</option>
@@ -345,6 +477,7 @@ function TargetPicker({ roles, targetType, targetRoleId, onChange, disabled }) {
 
 // ── Main App Shell ─────────────────────────────────────────────────────────────
 function App() {
+  const branding = useBranding();
   const [user, setUser]           = useState(null);
   const [pages, setPages]         = useState([]);
   const [activePage, setActive]   = useState(null);
@@ -683,6 +816,24 @@ function App() {
     if (!iframeRef.current) return;
     setPageError(null);
     setReportSent(false);
+    const b = _brandingCache || BRANDING_DEFAULTS;
+    const textOnPrimary = textOnColor(b.color_primary || '#2563eb');
+    const brandCSS = `:root {
+      --brand-primary: ${b.color_primary || '#2563eb'};
+      --brand-secondary: ${b.color_secondary || '#7c3aed'};
+      --brand-bg: ${b.color_background || '#0f172a'};
+      --brand-surface: ${b.color_surface || '#1e293b'};
+      --brand-border: color-mix(in srgb, ${b.color_surface || '#1e293b'} 60%, white 40%);
+      --brand-text: ${b.color_text || '#f1f5f9'};
+      --brand-text-secondary: ${b.color_text_secondary || '#94a3b8'};
+      --brand-text-on-primary: ${textOnPrimary};
+      --brand-radius: ${{ sharp: '2px', medium: '6px', rounded: '12px', pill: '9999px' }[b.border_radius] || '6px'};
+      --brand-font-heading: ${b.font_heading ? `"${b.font_heading}", ` : ''}system-ui, sans-serif;
+      --brand-font-body: ${b.font_body ? `"${b.font_body}", ` : b.font_heading ? `"${b.font_heading}", ` : ''}system-ui, sans-serif;
+    }`;
+    const fontImport = [b.font_heading, b.font_body].filter(Boolean).length
+      ? `@import url('https://fonts.googleapis.com/css2?${[...new Set([b.font_heading, b.font_body].filter(Boolean))].map(f => 'family=' + f.replace(/ /g, '+')).join('&')}&display=swap');`
+      : '';
     const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -690,7 +841,7 @@ function App() {
   <script src="https://cdn.tailwindcss.com"><\/script>
   <script src="https://unpkg.com/react@18/umd/react.development.js"><\/script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>
-  <style>body{margin:0;font-family:system-ui,sans-serif;}</style>
+  <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}</style>
 </head>
 <body>
   <div id="app"></div>
@@ -966,22 +1117,27 @@ function App() {
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
       {/* Sidebar */}
-      <div style={{ width: 220, flexShrink: 0, background: '#0f172a',
-                    borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column',
+      <div style={{ width: 220, flexShrink: 0, background: 'var(--brand-bg, #0f172a)',
+                    borderRight: '1px solid var(--brand-surface, #1e293b)', display: 'flex', flexDirection: 'column',
                     overflowY: 'auto' }}>
-        <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid #1e293b' }}>
-          <div style={{ fontSize: 16, fontWeight: 700, color: '#f1f5f9' }}>Conjure</div>
-          <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>{user.username}</div>
+        <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid var(--brand-surface, #1e293b)' }}>
+          {branding.logo_url ? (
+            <img src={branding.logo_url} alt={branding.app_name} style={{ maxHeight: 28, marginBottom: 4 }} />
+          ) : (
+            <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)',
+                          fontFamily: 'var(--brand-font-heading, system-ui)' }}>{branding.app_name}</div>
+          )}
+          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{user.username}</div>
         </div>
 
         <div style={{ flex: 1, padding: '8px 0' }}>
           {moveMode && (
-            <div style={{ padding: '6px 12px', fontSize: 11, color: '#60a5fa' }}>
+            <div style={{ padding: '6px 12px', fontSize: 11, color: 'var(--brand-primary)' }}>
               Drag items to reorganize
             </div>
           )}
           {pages.length === 0 ? (
-            <div style={{ padding: '12px', fontSize: 12, color: '#475569' }}>
+            <div style={{ padding: '12px', fontSize: 12, color: 'var(--brand-text-secondary)' }}>
               Your pages will appear here as you build them.
             </div>
           ) : (
@@ -1012,7 +1168,7 @@ function App() {
                     onClick={() => { if (!generating && !moveMode) { setActive(p); setWelcome(false); } }}
                     style={{ display: 'flex', alignItems: 'center', gap: 6 }}
                   >
-                    {moveMode && <span style={{ color: '#475569', fontSize: 12 }}>⠿</span>}
+                    {moveMode && <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12 }}>⠿</span>}
                     {renamingId === p.id ? (
                       <input
                         autoFocus
@@ -1024,14 +1180,14 @@ function App() {
                         }}
                         onBlur={() => handleRenameSubmit(p)}
                         onClick={e => e.stopPropagation()}
-                        style={{ background: '#0f172a', border: '1px solid #3b82f6', borderRadius: 4,
-                                 color: '#f1f5f9', fontSize: 13, padding: '1px 6px', width: '100%' }}
+                        style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-primary)', borderRadius: 4,
+                                 color: 'var(--brand-text)', fontSize: 13, padding: '1px 6px', width: '100%' }}
                       />
                     ) : (
                       <span style={{ flex: 1 }}>{p.label}</span>
                     )}
                     {user.landing_page_id === p.id && (
-                      <span style={{ fontSize: 11, color: '#60a5fa', marginLeft: 'auto' }} title="Landing page">⌂</span>
+                      <span style={{ fontSize: 11, color: 'var(--brand-primary)', marginLeft: 'auto' }} title="Landing page">⌂</span>
                     )}
                   </div>
                 ))}
@@ -1041,7 +1197,7 @@ function App() {
         </div>
 
         {user.can_build && (
-          <div style={{ padding: '8px', borderTop: '1px solid #1e293b' }}>
+          <div style={{ padding: '8px', borderTop: '1px solid var(--brand-surface)' }}>
             {moveMode ? (
               <button onClick={() => setMoveMode(false)}
                 className="w-full text-center bg-slate-600 hover:bg-slate-500 text-white text-xs
@@ -1058,10 +1214,10 @@ function App() {
             )}
           </div>
         )}
-        <div style={{ padding: '8px', borderTop: '1px solid #1e293b' }}>
+        <div style={{ padding: '8px', borderTop: '1px solid var(--brand-surface)' }}>
           <button onClick={handleLogout}
             style={{ width: '100%', padding: '6px 0', background: 'transparent', border: 'none',
-                     color: '#64748b', fontSize: 12, cursor: 'pointer', textAlign: 'center' }}
+                     color: 'var(--brand-text-secondary)', fontSize: 12, cursor: 'pointer', textAlign: 'center' }}
             onMouseEnter={e => e.currentTarget.style.color = '#f1f5f9'}
             onMouseLeave={e => e.currentTarget.style.color = '#64748b'}>
             Sign Out
@@ -1080,7 +1236,7 @@ function App() {
               <div className="flex gap-2 mb-3">
                 <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
               </div>
-              <div style={{ color: '#94a3b8', fontSize: 14 }}>Conjure is building your page…</div>
+              <div style={{ color: 'var(--brand-text-secondary)', fontSize: 14 }}>Conjure is building your page…</div>
             </div>
           )}
 
@@ -1088,7 +1244,7 @@ function App() {
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId} />
           ) : debugPrompt ? (
-            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: '#0f172a' }}>
+            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: 'var(--brand-bg)' }}>
               <div style={{ maxWidth: 900, margin: '0 auto' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
                   <h2 style={{ fontSize: 18, fontWeight: 600, color: '#f59e0b' }}>
@@ -1099,18 +1255,18 @@ function App() {
                     Back to Page
                   </button>
                 </div>
-                <pre style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 8,
-                              padding: 16, color: '#e2e8f0', fontSize: 12, lineHeight: 1.5,
+                <pre style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 8,
+                              padding: 16, color: 'var(--brand-text)', fontSize: 12, lineHeight: 1.5,
                               whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace' }}>
                   {debugPrompt}
                 </pre>
               </div>
             </div>
           ) : showVersions ? (
-            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: '#0f172a' }}>
+            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: 'var(--brand-bg)' }}>
               <div style={{ maxWidth: 700, margin: '0 auto' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                  <h2 style={{ fontSize: 18, fontWeight: 600, color: '#f1f5f9' }}>
+                  <h2 style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)' }}>
                     Version History
                   </h2>
                   <button onClick={() => setShowVersions(false)}
@@ -1119,24 +1275,24 @@ function App() {
                   </button>
                 </div>
                 {versions.length === 0 ? (
-                  <div style={{ color: '#64748b', fontSize: 14 }}>No versions recorded yet.</div>
+                  <div style={{ color: 'var(--brand-text-secondary)', fontSize: 14 }}>No versions recorded yet.</div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {versions.map((v, i) => (
-                      <div key={v.id} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 8,
+                      <div key={v.id} style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 8,
                                                 padding: '12px 16px', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600, flexShrink: 0 }}>v{v.version_num}</span>
-                            <span style={{ fontSize: 14, color: '#f1f5f9' }}>{v.label || v.prompt || 'No label'}</span>
+                            <span style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontWeight: 600, flexShrink: 0 }}>v{v.version_num}</span>
+                            <span style={{ fontSize: 14, color: 'var(--brand-text)' }}>{v.label || v.prompt || 'No label'}</span>
                             {i === 0 && (
-                              <span style={{ fontSize: 10, color: '#60a5fa', background: '#1e3a5f', padding: '1px 6px', borderRadius: 3, flexShrink: 0 }}>current</span>
+                              <span style={{ fontSize: 10, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 6px', borderRadius: 3, flexShrink: 0 }}>current</span>
                             )}
                           </div>
                           {v.prompt && v.label && (
-                            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>Prompt: {v.prompt}</div>
+                            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>Prompt: {v.prompt}</div>
                           )}
-                          <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
                             {new Date(v.created_at).toLocaleString()}
                           </div>
                         </div>
@@ -1157,7 +1313,7 @@ function App() {
             <div style={{ position: 'relative', width: '100%', height: '100%' }}>
               <iframe ref={iframeRef}
                 style={{ width: '100%', height: '100%', border: 'none', background: 'white' }}
-                sandbox="allow-scripts allow-same-origin"
+                sandbox="allow-scripts allow-same-origin allow-downloads"
               />
               {pageError && (
                 <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0,
@@ -1168,20 +1324,20 @@ function App() {
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                         <span style={{ color: pageError.detail.errorType === 'admin' ? '#f59e0b' : '#ef4444', fontSize: 16 }}>&#9888;</span>
-                        <span style={{ color: '#f1f5f9', fontSize: 14, fontWeight: 600 }}>
+                        <span style={{ color: 'var(--brand-text)', fontSize: 14, fontWeight: 600 }}>
                           {pageError.detail.errorType === 'admin'
                             ? 'This page needs administrator attention'
                             : 'This page encountered a problem'}
                         </span>
-                        <span style={{ color: '#64748b', fontSize: 11, background: '#1e293b', padding: '2px 8px', borderRadius: 4 }}>
+                        <span style={{ color: 'var(--brand-text-secondary)', fontSize: 11, background: 'var(--brand-surface)', padding: '2px 8px', borderRadius: 4 }}>
                           {pageError.detail.errorType === 'admin' ? `HTTP ${pageError.detail.status}` : pageError.detail.errorType}
                         </span>
                       </div>
-                      <div style={{ color: '#94a3b8', fontSize: 13, marginBottom: 12 }}>
+                      <div style={{ color: 'var(--brand-text-secondary)', fontSize: 13, marginBottom: 12 }}>
                         {pageError.message.length > 300 ? pageError.message.slice(0, 300) + '…' : pageError.message}
                       </div>
                       {pageError.detail.errorType === 'admin' && pageError.detail.url && (
-                        <div style={{ color: '#64748b', fontSize: 11, marginBottom: 12, fontFamily: 'ui-monospace, monospace' }}>
+                        <div style={{ color: 'var(--brand-text-secondary)', fontSize: 11, marginBottom: 12, fontFamily: 'ui-monospace, monospace' }}>
                           {pageError.detail.url}
                         </div>
                       )}
@@ -1225,30 +1381,30 @@ function App() {
           <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
             {activePage ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 2 }}>
-                <div style={{ fontSize: 11, color: '#64748b' }}>
-                  Modifying: <span style={{ color: '#94a3b8' }}>{activePage.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</span>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                  Modifying: <span style={{ color: 'var(--brand-text-secondary)' }}>{activePage.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</span>
                 </div>
-                <div style={{ fontSize: 11, color: '#475569' }}>
-                  Target: <span style={{ color: '#94a3b8' }}>{
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                  Target: <span style={{ color: 'var(--brand-text-secondary)' }}>{
                     activePage.target_type === 'role' ? (allRoles.find(r => r.id === activePage.target_role_id)?.name || 'Role') :
                     'Myself'
                   }</span>
                 </div>
-                <span style={{ fontSize: 11, color: '#475569' }}>·</span>
+                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
                 <span onClick={handleShowVersions}
-                  style={{ fontSize: 11, color: '#60a5fa', cursor: 'pointer' }}
-                  onMouseEnter={e => e.currentTarget.style.color = '#93bbfc'}
-                  onMouseLeave={e => e.currentTarget.style.color = '#60a5fa'}>
+                  style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
+                  onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
                   Versions
                 </span>
-                <span style={{ fontSize: 11, color: '#475569' }}>·</span>
+                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
                 <span onClick={handleShowDebugPrompt}
                   style={{ fontSize: 11, color: '#f59e0b', cursor: 'pointer' }}
                   onMouseEnter={e => e.currentTarget.style.color = '#fbbf24'}
                   onMouseLeave={e => e.currentTarget.style.color = '#f59e0b'}>
                   Show Prompt
                 </span>
-                <span style={{ fontSize: 11, color: '#475569' }}>·</span>
+                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
                 <span onClick={handleOpenAddField}
                   style={{ fontSize: 11, color: '#10b981', cursor: 'pointer' }}
                   onMouseEnter={e => e.currentTarget.style.color = '#34d399'}
@@ -1320,17 +1476,17 @@ function App() {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex',
                       alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
           onClick={() => setShowAddField(false)}>
-          <div style={{ background: '#1e293b', borderRadius: 12, padding: 24, width: 400,
-                        border: '1px solid #334155' }}
+          <div style={{ background: 'var(--brand-surface)', borderRadius: 12, padding: 24, width: 400,
+                        border: '1px solid var(--brand-border)' }}
             onClick={e => e.stopPropagation()}>
-            <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 4 }}>
+            <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
               Add a Custom Field
             </div>
-            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 16 }}>
+            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
               Add a writable field to a data table. The page will be updated to use it.
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Table
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Table
                 <select value={addFieldForm.table}
                   onChange={e => setAddFieldForm({ ...addFieldForm, table: e.target.value })}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
@@ -1343,13 +1499,13 @@ function App() {
                   ))}
                 </select>
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Field Name
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Field Name
                 <input value={addFieldForm.name}
                   onChange={e => setAddFieldForm({ ...addFieldForm, name: e.target.value })}
                   placeholder="e.g. priority, notes, flagged"
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Type
                 <select value={addFieldForm.data_type}
                   onChange={e => setAddFieldForm({ ...addFieldForm, data_type: e.target.value })}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
@@ -1358,7 +1514,7 @@ function App() {
                   <option value="integer">Integer (number)</option>
                 </select>
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>How should it be used on the page?
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>How should it be used on the page?
                 <textarea value={addFieldForm.description} rows={3}
                   onChange={e => setAddFieldForm({ ...addFieldForm, description: e.target.value })}
                   placeholder="e.g. Show as a dropdown with options: low, medium, high, critical. Display in the item detail popup and as a colored badge in the list view."
