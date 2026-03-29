@@ -780,11 +780,11 @@ function ConnectionsPanel() {
             <div key={c.id}
               onClick={() => handleSelect(c)}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
-                       background: selected?.id === c.id ? '#1e293b' : 'transparent' }}
+                       background: selected?.id === c.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
               onMouseEnter={e => { if (selected?.id !== c.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== c.id) e.currentTarget.style.background = 'transparent'; }}
             >
-              <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{c.name}</div>
+              <div style={{ fontSize: 13, fontWeight: 500, color: selected?.id === c.id ? 'var(--brand-primary)' : 'var(--brand-text)' }}>{c.name}</div>
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{templates[c.conn_type]?.label || c.conn_type}</div>
             </div>
           ))}
@@ -858,13 +858,12 @@ function ConnectionsPanel() {
                     display: 'flex', alignItems: 'center', gap: 6,
                     padding: '10px 24px',
                     fontSize: 13, fontWeight: active ? 600 : 500,
-                    border: '1px solid transparent',
-                    borderBottom: 'none',
-                    borderRadius: active ? '8px 8px 0 0' : '8px 8px 0 0',
+                    border: '1px solid ' + (active ? 'var(--brand-border)' : 'transparent'),
+                    borderBottom: active ? '1px solid var(--brand-surface)' : '1px solid transparent',
+                    borderRadius: '8px 8px 0 0',
                     cursor: 'pointer',
-                    background: active ? '#1e293b' : 'transparent',
-                    color: active ? '#f1f5f9' : '#64748b',
-                    borderColor: active ? '#334155 #334155 transparent' : 'transparent',
+                    background: active ? 'var(--brand-surface)' : 'transparent',
+                    color: active ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
                     marginBottom: active ? -1 : 0,
                     position: 'relative',
                     zIndex: active ? 1 : 0,
@@ -876,7 +875,7 @@ function ConnectionsPanel() {
             </div>
             {/* Tab content */}
             {connTab === 'settings' ? (
-              <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0 }}>
+              <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 8px 8px' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
                   <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
                     <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
@@ -905,8 +904,10 @@ function ConnectionsPanel() {
                 </div>
               </div>
             ) : (
-              <CatalogEditor connection={selected} roles={roles} onCatalogSaved={handleCatalogSaved}
-                onRefresh={() => handleIntrospect(selected.id)} refreshing={introspecting} />
+              <div style={{ flex: 1, minHeight: 0, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 8px 8px', overflow: 'hidden' }}>
+                <CatalogEditor connection={selected} roles={roles} onCatalogSaved={handleCatalogSaved}
+                  onRefresh={() => handleIntrospect(selected.id)} refreshing={introspecting} />
+              </div>
             )}
           </div>
         ) : (
@@ -997,12 +998,12 @@ function RolesPanel() {
             <div key={r.id}
               onClick={() => { setSelected(r); setEditing(null); }}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
-                       background: selected?.id === r.id ? '#1e293b' : 'transparent' }}
+                       background: selected?.id === r.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
               onMouseEnter={e => { if (selected?.id !== r.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== r.id) e.currentTarget.style.background = 'transparent'; }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{r.name}</span>
+                <span style={{ fontSize: 13, fontWeight: 500, color: selected?.id === r.id ? 'var(--brand-primary)' : 'var(--brand-text)' }}>{r.name}</span>
                 {r.is_system && (
                   <span style={{ fontSize: 10, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 6px', borderRadius: 4 }}>system</span>
                 )}
@@ -1325,11 +1326,11 @@ function UsersPanel() {
             <div key={u.id}
               onClick={() => selectUser(u)}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
-                       background: selected?.id === u.id ? '#1e293b' : 'transparent' }}
+                       background: selected?.id === u.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
               onMouseEnter={e => { if (selected?.id !== u.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== u.id) e.currentTarget.style.background = 'transparent'; }}
             >
-              <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{u.username}</div>
+              <div style={{ fontSize: 13, fontWeight: 500, color: selected?.id === u.id ? 'var(--brand-primary)' : 'var(--brand-text)' }}>{u.username}</div>
               {u.email && <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{u.email}</div>}
             </div>
           ))}
@@ -1532,7 +1533,7 @@ function PageErrorsPanel({ onCountChange }) {
             <div key={err.id}
               onClick={() => setSelected(err)}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
-                       background: selected?.id === err.id ? '#1e293b' : 'transparent' }}
+                       background: selected?.id === err.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
               onMouseEnter={e => { if (selected?.id !== err.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== err.id) e.currentTarget.style.background = 'transparent'; }}
             >
