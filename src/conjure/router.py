@@ -155,7 +155,7 @@ async def suggest(body: SuggestRequest):
 
     async def stream():
         async with _claude.messages.stream(
-            model="us.anthropic.claude-opus-4-6-v1",
+            model="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             max_tokens=1024,
             system=capability_context,
             messages=[{
@@ -274,7 +274,7 @@ CRITICAL RULES:
 
     async def stream():
         async with _claude.messages.stream(
-            model="us.anthropic.claude-opus-4-6-v1",
+            model="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             max_tokens=32000,
             system=context,
             messages=messages

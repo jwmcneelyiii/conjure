@@ -7,7 +7,7 @@ TEMPLATES = {
         "label": "PostgreSQL",
         "fields": [
             {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "localhost"},
-            {"key": "port", "label": "Port", "type": "number", "default": 5432},
+            {"key": "port", "label": "Port", "type": "text", "default": "5432"},
             {"key": "database", "label": "Database", "type": "text", "required": True},
             {"key": "username", "label": "Username", "type": "text", "required": True},
             {"key": "password", "label": "Password", "type": "password", "required": True},
