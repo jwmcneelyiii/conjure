@@ -1,6 +1,12 @@
 import json
+import os
 from src.db import get_conjure_pool
 from src.data.permissions import get_user_roles
+
+
+def _data_base_url():
+    """Return the base URL for data proxy endpoints. Uses DATA_BASE_URL env var if set, otherwise localhost."""
+    return os.getenv("DATA_BASE_URL", "http://127.0.0.1:8000")
 
 
 def _role_can(perms: dict, role_names: list[str]) -> dict:
@@ -89,7 +95,7 @@ async def build_capability_context(user_id: str, target_type: str = "self",
 
         conn_section = [f"\n--- Data Source: {conn['name']} ({conn['conn_type']}) ---"]
         conn_section.append(f"Connection ID: {conn['id']}")
-        conn_section.append(f"Data proxy base URL: http://127.0.0.1:8000/data/{conn['id']}")
+        conn_section.append(f"Data proxy base URL: {_data_base_url()}/data/{conn['id']}")
 
         has_any_access = False
 
@@ -130,7 +136,7 @@ async def build_capability_context(user_id: str, target_type: str = "self",
                 conn_section.append(table_line)
 
                 # API endpoints for this table
-                base = f"http://127.0.0.1:8000/data/{conn['id']}/{schema['name']}/{table['name']}"
+                base = f"{_data_base_url()}/data/{conn['id']}/{schema['name']}/{table['name']}"
                 endpoint_lines = []
                 if effective_can["read"]:
                     endpoint_lines.append(f"    GET {base}  (list, supports ?limit=&offset=&order_by=&order_dir=)")
