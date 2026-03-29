@@ -345,7 +345,7 @@ function DeleteModal({ page, onConfirm, onCancel }) {
 }
 
 // ── Context Menu ──────────────────────────────────────────────────────────────
-function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onPublish, onDelete, onClose, canPublish, isOwner }) {
+function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onPublish, onDelete, onClose, canPublish, isOwner }) {
   useEffect(() => {
     const handler = () => onClose();
     window.addEventListener('click', handler);
@@ -358,6 +358,7 @@ function ContextMenu({ x, y, page, onRename, onMove, onSetLanding, onPublish, on
     items.push({ label: 'Rename', action: onRename });
   }
   items.push({ label: 'Move', action: onMove });
+  items.push({ label: 'Clone', action: onClone });
   items.push({ label: 'Set as Landing Page', action: onSetLanding });
   if (canPublish && !page.role_id) {
     items.push({ label: 'Publish to Role…', action: onPublish, highlight: true });
@@ -610,6 +611,20 @@ function App() {
       setAllRoles(roles);
       setPublishableRoles(roles.filter(r => canPubTo.has(r.id)));
     });
+  }
+
+  async function handleClone(page) {
+    const res = await fetch(`/conjure/pages/${page.id}/clone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: user.id })
+    });
+    if (res.ok) {
+      const cloned = await res.json();
+      await loadPages(user.id);
+      setActivePage(cloned);
+      setWelcome(false);
+    }
   }
 
   async function handleSetLandingPage(page) {
@@ -1240,13 +1255,15 @@ function App() {
         {/* Content */}
         <div style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
           {generating && (
-            <div style={{ position: 'absolute', inset: 0, background: 'rgba(15,23,42,0.85)',
-                          display: 'flex', flexDirection: 'column', alignItems: 'center',
-                          justifyContent: 'center', zIndex: 10 }}>
-              <div className="flex gap-2 mb-3">
-                <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
+            <div style={{ position: 'absolute', inset: 0, zIndex: 10 }}>
+              <div style={{ position: 'absolute', inset: 0, background: 'var(--brand-bg)', opacity: 0.9 }} />
+              <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center',
+                            justifyContent: 'center', height: '100%' }}>
+                <div className="flex gap-2 mb-3">
+                  <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
+                </div>
+                <div style={{ color: 'var(--brand-text-secondary)', fontSize: 14 }}>Conjure is building your page…</div>
               </div>
-              <div style={{ color: 'var(--brand-text-secondary)', fontSize: 14 }}>Conjure is building your page…</div>
             </div>
           )}
 
@@ -1462,6 +1479,7 @@ function App() {
           isOwner={String(contextMenu.page.user_id) === String(user.id)}
           onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())); }}
           onMove={() => setMoveMode(true)}
+          onClone={() => handleClone(contextMenu.page)}
           onSetLanding={() => handleSetLandingPage(contextMenu.page)}
           onPublish={() => setPublishTarget(contextMenu.page)}
           onDelete={() => setDeleteTarget(contextMenu.page)}

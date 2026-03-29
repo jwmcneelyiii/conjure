@@ -49,6 +49,33 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
             return page
 
 
+async def clone_page(pool: Pool, page_id: str, user_id: str):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            source = await conn.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
+            if not source:
+                return None
+            nav_path = source["nav_path"] + "-copy"
+            title = source["title"] + " (Copy)"
+            page = await conn.fetchrow(
+                """
+                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                RETURNING *
+                """,
+                user_id, title, nav_path, source["code"],
+                source["target_type"], source["target_role_id"]
+            )
+            await conn.execute(
+                """
+                INSERT INTO page_versions (page_id, version_num, code, label)
+                VALUES ($1, 1, $2, 'Cloned from ' || $3)
+                """,
+                page["id"], source["code"], source["title"]
+            )
+            return page
+
+
 async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = None):
     """Get personal pages + published pages for the user's roles, deduplicated.
     Author sees their personal draft (for editing). Consumers see published pages.

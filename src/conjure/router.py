@@ -460,6 +460,19 @@ async def set_landing_page(page_id: str, body: SetLandingPageRequest):
     return dict(user)
 
 
+class ClonePageRequest(BaseModel):
+    user_id: str
+
+
+@router.post("/pages/{page_id}/clone")
+async def clone_page(page_id: str, body: ClonePageRequest):
+    pool = await get_conjure_pool()
+    page = await q.clone_page(pool, page_id, body.user_id)
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return dict(page)
+
+
 @router.delete("/pages/{page_id}")
 async def delete_page(page_id: str):
     pool = await get_conjure_pool()
