@@ -1,5 +1,6 @@
 import json
-from fastapi import APIRouter, Depends, HTTPException
+import base64
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel
 from typing import Optional
 from src.db import get_conjure_pool
@@ -406,3 +407,28 @@ async def delete_branding(branding_id: str):
     if not deleted:
         raise HTTPException(status_code=404, detail="Branding not found")
     return {"deleted": str(deleted)}
+
+
+@router.post("/branding/upload/{field}")
+async def upload_branding_image(field: str, file: UploadFile = File(...)):
+    """Upload a logo or icon image, store as base64 data URL in the branding row."""
+    if field not in ("logo_url", "icon_url"):
+        raise HTTPException(status_code=400, detail="Field must be logo_url or icon_url")
+    content = await file.read()
+    if len(content) > 500_000:
+        raise HTTPException(status_code=400, detail="File too large (max 500KB)")
+    mime = file.content_type or "image/png"
+    data_url = f"data:{mime};base64,{base64.b64encode(content).decode()}"
+    pool = await get_conjure_pool()
+    existing = await q.get_branding(pool)
+    if existing:
+        await pool.execute(
+            f"UPDATE branding SET {field} = $1, updated_at = now() WHERE id = $2",
+            data_url, existing["id"]
+        )
+    else:
+        await pool.execute(
+            f"INSERT INTO branding ({field}) VALUES ($1)",
+            data_url
+        )
+    return {"url": data_url}

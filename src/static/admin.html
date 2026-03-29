@@ -1693,9 +1693,30 @@ function BrandingPanel() {
         <input value={branding.app_name || ''} onChange={e => update('app_name', e.target.value)}
           placeholder="Conjure" style={{ ...inputStyle, marginTop: 4 }} />
       </label>
-      <label style={labelStyle}>Logo URL
-        <input value={branding.logo_url || ''} onChange={e => update('logo_url', e.target.value)}
-          placeholder="https://example.com/logo.svg" style={{ ...inputStyle, marginTop: 4 }} />
+      <label style={labelStyle}>Logo
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+          <input value={branding.logo_url || ''} onChange={e => update('logo_url', e.target.value)}
+            placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1 }} />
+          <label style={{ padding: '8px 14px', fontSize: 12, background: '#334155', color: '#cbd5e1',
+                          borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+            Upload
+            <input type="file" accept="image/*" style={{ display: 'none' }}
+              onChange={async e => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const form = new FormData();
+                form.append('file', file);
+                const res = await adminFetch(`${API}/admin/branding/upload/logo_url`, { method: 'POST', body: form });
+                if (res.ok) { const d = await res.json(); update('logo_url', d.url); }
+                e.target.value = '';
+              }} />
+          </label>
+          {branding.logo_url && (
+            <button onClick={() => update('logo_url', '')}
+              style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
+                       border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
+          )}
+        </div>
       </label>
       {branding.logo_url && (
         <div style={{ marginBottom: 12, padding: 12, background: '#0f172a', borderRadius: 8, border: '1px solid #334155' }}>
@@ -1703,9 +1724,30 @@ function BrandingPanel() {
             onError={e => { e.target.style.display = 'none'; }} />
         </div>
       )}
-      <label style={labelStyle}>Icon URL (favicon / small mark)
-        <input value={branding.icon_url || ''} onChange={e => update('icon_url', e.target.value)}
-          placeholder="https://example.com/icon.png" style={{ ...inputStyle, marginTop: 4 }} />
+      <label style={labelStyle}>Icon (favicon / small mark)
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+          <input value={branding.icon_url || ''} onChange={e => update('icon_url', e.target.value)}
+            placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1 }} />
+          <label style={{ padding: '8px 14px', fontSize: 12, background: '#334155', color: '#cbd5e1',
+                          borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+            Upload
+            <input type="file" accept="image/*" style={{ display: 'none' }}
+              onChange={async e => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const form = new FormData();
+                form.append('file', file);
+                const res = await adminFetch(`${API}/admin/branding/upload/icon_url`, { method: 'POST', body: form });
+                if (res.ok) { const d = await res.json(); update('icon_url', d.url); }
+                e.target.value = '';
+              }} />
+          </label>
+          {branding.icon_url && (
+            <button onClick={() => update('icon_url', '')}
+              style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
+                       border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
+          )}
+        </div>
       </label>
 
       {/* Colors */}
