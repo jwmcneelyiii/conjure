@@ -9,9 +9,44 @@
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f1f5f9; }
+    :root {
+      --brand-primary: #2563eb;
+      --brand-secondary: #7c3aed;
+      --brand-bg: #0f172a;
+      --brand-surface: #1e293b;
+      --brand-border: #334155;
+      --brand-text: #f1f5f9;
+      --brand-text-secondary: #94a3b8;
+      --brand-text-on-primary: #ffffff;
+      --brand-radius: 6px;
+      --brand-font-heading: system-ui, sans-serif;
+      --brand-font-body: system-ui, sans-serif;
+    }
+    body { margin: 0; font-family: var(--brand-font-body, system-ui, sans-serif); background: var(--brand-bg); color: var(--brand-text); }
     #root { height: 100vh; display: flex; }
     @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    ::placeholder { color: var(--brand-text-secondary) !important; opacity: 0.7; }
+    /* Tailwind overrides */
+    .bg-slate-900  { background-color: var(--brand-bg) !important; }
+    .bg-slate-800  { background-color: var(--brand-surface) !important; }
+    .bg-blue-600   { background-color: var(--brand-primary) !important; }
+    .bg-blue-500   { background-color: var(--brand-primary) !important; }
+    .hover\:bg-blue-500:hover  { background-color: var(--brand-primary) !important; filter: brightness(1.15); }
+    .hover\:bg-blue-600:hover  { background-color: var(--brand-primary) !important; }
+    .focus\:border-blue-500:focus { border-color: var(--brand-primary) !important; }
+    .bg-slate-700  { background-color: color-mix(in srgb, var(--brand-surface) 70%, white 30%) !important; }
+    .hover\:bg-slate-600:hover { background-color: color-mix(in srgb, var(--brand-surface) 55%, white 45%) !important; }
+    .border-slate-700 { border-color: color-mix(in srgb, var(--brand-surface) 80%, white 20%) !important; }
+    .border-slate-600 { border-color: color-mix(in srgb, var(--brand-surface) 60%, white 40%) !important; }
+    .rounded-lg { border-radius: var(--brand-radius) !important; }
+    .text-white        { color: var(--brand-text) !important; }
+    button.text-white,
+    a.text-white       { color: var(--brand-text-on-primary) !important; }
+    .text-slate-200,
+    .text-slate-100    { color: var(--brand-text) !important; }
+    .text-slate-300    { color: var(--brand-text) !important; }
+    .text-slate-400    { color: var(--brand-text-secondary) !important; }
+    .text-slate-500    { color: var(--brand-text-secondary) !important; }
   </style>
 </head>
 <body>
@@ -28,6 +63,71 @@ function adminFetch(url, opts = {}) {
   if (token) opts.headers = { ...opts.headers, Authorization: `Bearer ${token}` };
   return fetch(url, opts);
 }
+
+// ── Branding ────────��─────────────────────────────��─────────────────────────
+const BRANDING_DEFAULTS = {
+  app_name: 'Conjure', color_primary: '#2563eb', color_secondary: '#7c3aed',
+  color_background: 'var(--brand-bg)', color_surface: '#1e293b',
+  color_text: '#f1f5f9', color_text_secondary: '#94a3b8',
+  border_radius: 'medium', density: 'normal', shadow_style: 'subtle',
+};
+
+function luminance(hex) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const toLinear = c => c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+function textOnColor(hex) {
+  try { return luminance(hex) > 0.35 ? '#000000' : '#ffffff'; } catch { return '#ffffff'; }
+}
+
+function applyBranding(b) {
+  const root = document.documentElement.style;
+  const primary = b.color_primary || BRANDING_DEFAULTS.color_primary;
+  const surface = b.color_surface || BRANDING_DEFAULTS.color_surface;
+  root.setProperty('--brand-primary', primary);
+  root.setProperty('--brand-secondary', b.color_secondary || BRANDING_DEFAULTS.color_secondary);
+  root.setProperty('--brand-bg', b.color_background || BRANDING_DEFAULTS.color_background);
+  root.setProperty('--brand-surface', surface);
+  root.setProperty('--brand-border', `color-mix(in srgb, ${surface} 60%, white 40%)`);
+  root.setProperty('--brand-text', b.color_text || BRANDING_DEFAULTS.color_text);
+  root.setProperty('--brand-text-secondary', b.color_text_secondary || BRANDING_DEFAULTS.color_text_secondary);
+  root.setProperty('--brand-text-on-primary', textOnColor(primary));
+  const radiusMap = { sharp: '2px', medium: '6px', rounded: '12px', pill: '9999px' };
+  root.setProperty('--brand-radius', radiusMap[b.border_radius] || '6px');
+  if (b.font_heading) root.setProperty('--brand-font-heading', `"${b.font_heading}", system-ui, sans-serif`);
+  if (b.font_body) root.setProperty('--brand-font-body', `"${b.font_body}", system-ui, sans-serif`);
+  const fonts = [b.font_heading, b.font_body].filter(Boolean);
+  if (fonts.length) {
+    const families = [...new Set(fonts)].map(f => f.replace(/ /g, '+')).join('&family=');
+    if (!document.querySelector(`link[href*="fonts.googleapis.com"][data-brand]`)) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.dataset.brand = '1';
+      link.href = `https://fonts.googleapis.com/css2?family=${families}&display=swap`;
+      document.head.appendChild(link);
+    }
+  }
+  if (b.icon_url) {
+    let fav = document.querySelector('link[rel="icon"]');
+    if (!fav) { fav = document.createElement('link'); fav.rel = 'icon'; document.head.appendChild(fav); }
+    fav.href = b.icon_url;
+  }
+  document.title = (b.app_name || BRANDING_DEFAULTS.app_name) + ' Admin';
+}
+
+// Fetch branding on load (public endpoint, no auth needed)
+let _adminBranding = BRANDING_DEFAULTS;
+fetch('/branding').then(r => r.json()).then(data => {
+  const merged = { ...BRANDING_DEFAULTS };
+  for (const [k, v] of Object.entries(data)) {
+    if (v !== null && v !== undefined) merged[k] = v;
+  }
+  _adminBranding = merged;
+  applyBranding(merged);
+}).catch(() => {});
 
 // ── Login Screen ─────────────────────────────────────────────────────────────
 function LoginScreen({ onLogin }) {
@@ -68,43 +168,44 @@ function LoginScreen({ onLogin }) {
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  height: '100vh', background: '#0f172a' }}>
+                  height: '100vh', background: 'var(--brand-bg)' }}>
       <form onSubmit={handleSubmit}
-        style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+        style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 12,
                  padding: 32, width: 340, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
-        <div style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9', marginBottom: 4 }}>Conjure Admin</div>
-        <div style={{ fontSize: 13, color: '#64748b', marginBottom: 24 }}>Sign in to continue</div>
+        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)', marginBottom: 4,
+                      fontFamily: 'var(--brand-font-heading)' }}>{_adminBranding.app_name || 'Conjure'} Admin</div>
+        <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 24 }}>Sign in to continue</div>
         {error && <div style={{ background: '#7f1d1d', color: '#fca5a5', padding: '8px 12px',
                                 borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
         <label style={{ display: 'block', marginBottom: 16 }}>
-          <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 4 }}>Username</div>
+          <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Username</div>
           <input value={username} onChange={e => setUsername(e.target.value)}
             autoFocus
-            style={{ width: '100%', padding: '8px 12px', background: '#0f172a', border: '1px solid #334155',
-                     borderRadius: 8, color: '#f1f5f9', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
+            style={{ width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                     borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
         </label>
         <label style={{ display: 'block', marginBottom: 24 }}>
-          <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 4 }}>Password</div>
+          <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Password</div>
           <input type="password" value={password} onChange={e => setPassword(e.target.value)}
-            style={{ width: '100%', padding: '8px 12px', background: '#0f172a', border: '1px solid #334155',
-                     borderRadius: 8, color: '#f1f5f9', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
+            style={{ width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                     borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
         </label>
         <button type="submit" disabled={loading}
-          style={{ width: '100%', padding: '10px 0', background: '#1e40af', color: 'white',
-                   border: 'none', borderRadius: 8, fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
+          style={{ width: '100%', padding: '10px 0', background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
+                   border: 'none', borderRadius: 'var(--brand-radius)', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
           {loading ? 'Signing in...' : 'Sign In'}
         </button>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 16 }}>
-          <div style={{ flex: 1, height: 1, background: '#334155' }} />
-          <span style={{ fontSize: 12, color: '#475569' }}>or</span>
-          <div style={{ flex: 1, height: 1, background: '#334155' }} />
+          <div style={{ flex: 1, height: 1, background: 'var(--brand-border)' }} />
+          <span style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>or</span>
+          <div style={{ flex: 1, height: 1, background: 'var(--brand-border)' }} />
         </div>
         <a href="/sso/login?admin=1"
-          style={{ display: 'block', width: '100%', textAlign: 'center', background: '#334155',
-                   color: '#cbd5e1', padding: '10px 0', borderRadius: 8, fontSize: 13, fontWeight: 600,
+          style={{ display: 'block', width: '100%', textAlign: 'center', background: 'var(--brand-border)',
+                   color: 'var(--brand-text)', padding: '10px 0', borderRadius: 8, fontSize: 13, fontWeight: 600,
                    textDecoration: 'none', marginTop: 16, boxSizing: 'border-box' }}
-          onMouseEnter={e => e.currentTarget.style.background = '#475569'}
-          onMouseLeave={e => e.currentTarget.style.background = '#334155'}>
+          onMouseEnter={e => e.currentTarget.style.background = 'var(--brand-border)'}
+          onMouseLeave={e => e.currentTarget.style.background = 'var(--brand-border)'}>
           Sign in with SSO
         </a>
       </form>
@@ -122,11 +223,16 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
     { key: 'branding', label: 'Branding' },
   ];
   return (
-    <div style={{ width: 200, flexShrink: 0, background: '#0f172a',
-                  borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
-      <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid #1e293b' }}>
-        <div style={{ fontSize: 16, fontWeight: 700, color: '#f1f5f9' }}>Conjure</div>
-        <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>Admin</div>
+    <div style={{ width: 200, flexShrink: 0, background: 'var(--brand-bg)',
+                  borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid var(--brand-surface)' }}>
+        {_adminBranding.logo_url ? (
+          <img src={_adminBranding.logo_url} alt={_adminBranding.app_name} style={{ maxHeight: 28, marginBottom: 4 }} />
+        ) : (
+          <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)',
+                        fontFamily: 'var(--brand-font-heading)' }}>{_adminBranding.app_name || 'Conjure'}</div>
+        )}
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 2 }}>Admin</div>
       </div>
       <div style={{ flex: 1, padding: '8px 0' }}>
         {items.map(({ key, label, badge }) => (
@@ -134,9 +240,9 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
             onClick={() => onNavigate(key)}
             style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
                      cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                     background: active === key ? '#1e40af' : 'transparent',
-                     color: active === key ? 'white' : '#cbd5e1' }}
-            onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = '#1e293b'; }}
+                     background: active === key ? 'var(--brand-primary)' : 'transparent',
+                     color: active === key ? 'var(--brand-text-on-primary)' : 'var(--brand-text)' }}
+            onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = 'var(--brand-surface)'; }}
             onMouseLeave={e => { if (active !== key) e.currentTarget.style.background = 'transparent'; }}
           >
             <span>{label}</span>
@@ -149,12 +255,12 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
           </div>
         ))}
       </div>
-      <div style={{ padding: '12px', borderTop: '1px solid #1e293b', display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <a href="/internal" style={{ fontSize: 12, color: '#64748b', textDecoration: 'none' }}>
+      <div style={{ padding: '12px', borderTop: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <a href="/internal" style={{ fontSize: 12, color: 'var(--brand-text-secondary)', textDecoration: 'none' }}>
           ← Back to Conjure
         </a>
         <button onClick={onLogout}
-          style={{ background: 'transparent', border: 'none', color: '#64748b', fontSize: 12,
+          style={{ background: 'transparent', border: 'none', color: 'var(--brand-text-secondary)', fontSize: 12,
                    cursor: 'pointer', textAlign: 'left', padding: 0 }}
           onMouseEnter={e => e.currentTarget.style.color = '#f1f5f9'}
           onMouseLeave={e => e.currentTarget.style.color = '#64748b'}>
@@ -170,10 +276,10 @@ function ConfirmModal({ title, message, onConfirm, onCancel }) {
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
                   display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-      <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12,
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 12,
                     padding: 24, width: 360, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
-        <div style={{ fontSize: 16, fontWeight: 600, color: '#f1f5f9', marginBottom: 8 }}>{title}</div>
-        <div style={{ fontSize: 14, color: '#94a3b8', marginBottom: 24 }}>{message}</div>
+        <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>{title}</div>
+        <div style={{ fontSize: 14, color: 'var(--brand-text-secondary)', marginBottom: 24 }}>{message}</div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button onClick={onCancel}
             className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors">
@@ -296,7 +402,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Tree */}
-      <div style={{ width: 280, overflowY: 'auto', borderRight: '1px solid #1e293b', paddingTop: 8 }}>
+      <div style={{ width: 280, overflowY: 'auto', borderRight: '1px solid var(--brand-surface)', paddingTop: 8 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 12px 8px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button onClick={onRefresh} disabled={refreshing} title="Refresh Catalog"
@@ -311,7 +417,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
           </div>
         </div>
         {catalog.schemas.length === 0 && (
-          <div style={{ padding: '8px 12px', fontSize: 12, color: '#475569' }}>No catalog data. Click the refresh icon above.</div>
+          <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--brand-text-secondary)' }}>No catalog data. Click the refresh icon above.</div>
         )}
         {catalog.schemas.map((schema, si) => {
           const schemaKey = schema.name;
@@ -319,8 +425,8 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
           return (
             <div key={schemaKey}>
               <div onClick={() => toggle(schemaKey)}
-                style={{ padding: '4px 12px', fontSize: 12, fontWeight: 600, color: '#94a3b8', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ fontSize: 10, color: '#475569' }}>{schemaOpen ? '▼' : '▶'}</span>
+                style={{ padding: '4px 12px', fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{schemaOpen ? '▼' : '▶'}</span>
                 {schema.name}
               </div>
               {schemaOpen && schema.tables.map((table, ti) => {
@@ -330,12 +436,12 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                 return (
                   <div key={tableKey}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '3px 12px 3px 24px', cursor: 'pointer',
-                                  background: isSelTable ? '#1e3a5f' : 'transparent', borderRadius: 4, margin: '0 4px' }}
+                                  background: isSelTable ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent', borderRadius: 4, margin: '0 4px' }}
                       onClick={() => { setSelectedNode({ type: 'table', schemaIdx: si, tableIdx: ti }); if (!tableOpen) toggle(tableKey); }}>
                       <span onClick={e => { e.stopPropagation(); toggle(tableKey); }}
-                        style={{ fontSize: 10, color: '#475569', width: 12 }}>{tableOpen ? '▼' : '▶'}</span>
-                      <span style={{ fontSize: 12, color: '#e2e8f0', fontWeight: 500 }}>{table.name}</span>
-                      {table.description && <span style={{ fontSize: 10, color: '#475569', marginLeft: 'auto' }}>✎</span>}
+                        style={{ fontSize: 10, color: 'var(--brand-text-secondary)', width: 12 }}>{tableOpen ? '▼' : '▶'}</span>
+                      <span style={{ fontSize: 12, color: 'var(--brand-text)', fontWeight: 500 }}>{table.name}</span>
+                      {table.description && <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 'auto' }}>✎</span>}
                     </div>
                     {tableOpen && table.fields.map((field, fi) => {
                       const isSelField = sel?.type === 'field' && sel.schemaIdx === si && sel.tableIdx === ti && sel.fieldIdx === fi;
@@ -343,10 +449,10 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                         <div key={field.name}
                           onClick={() => setSelectedNode({ type: 'field', schemaIdx: si, tableIdx: ti, fieldIdx: fi })}
                           style={{ padding: '2px 12px 2px 48px', fontSize: 11, cursor: 'pointer',
-                                   background: isSelField ? '#1e3a5f' : 'transparent', borderRadius: 4, margin: '0 4px',
+                                   background: isSelField ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent', borderRadius: 4, margin: '0 4px',
                                    display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ color: field.source === 'annotation' ? '#10b981' : '#cbd5e1' }}>{field.name}</span>
-                          <span style={{ color: '#475569', fontSize: 10 }}>{field.data_type}</span>
+                          <span style={{ color: field.source === 'annotation' ? '#10b981' : 'var(--brand-text)' }}>{field.name}</span>
+                          <span style={{ color: 'var(--brand-text-secondary)', fontSize: 10 }}>{field.data_type}</span>
                           {field.source === 'annotation' && <span style={{ color: '#064e3b', fontSize: 9 }}>✎</span>}
                         </div>
                       );
@@ -364,10 +470,10 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
         {sel?.type === 'table' && selTable ? (
           <div>
             <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>{selTable.name}</div>
-            <div style={{ fontSize: 11, color: '#475569', marginBottom: 16 }}>Table — {selTable.fields.length} fields</div>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>Table — {selTable.fields.length} fields</div>
 
-            <label style={{ fontSize: 12, color: '#94a3b8' }}>AI Description
-              <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>AI Description
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                 Helps Claude understand what this table represents when generating pages.
               </div>
               <textarea value={selTable.description || ''} rows={3}
@@ -376,8 +482,8 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                 className={inputCls + ' resize-none'} />
             </label>
 
-            <label style={{ fontSize: 12, color: '#94a3b8', marginTop: 12, display: 'block' }}>Row Key
-              <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 12, display: 'block' }}>Row Key
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                 Which field uniquely identifies each row. Required for annotations.
               </div>
               <select value={selTable.row_key || ''}
@@ -393,7 +499,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             {selTable.row_key && (
               <div style={{ marginTop: 16 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8' }}>Annotation Fields</div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)' }}>Annotation Fields</div>
                   <button onClick={() => {
                     const name = prompt('Field name:');
                     if (!name || !name.trim()) return;
@@ -405,12 +511,12 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                   </button>
                 </div>
                 {selTable.fields.filter(f => f.source === 'annotation').length === 0 ? (
-                  <div style={{ fontSize: 12, color: '#475569', fontStyle: 'italic' }}>No annotation fields. Add custom writable columns.</div>
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No annotation fields. Add custom writable columns.</div>
                 ) : (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     {selTable.fields.map((f, fi) => f.source === 'annotation' ? (
-                      <span key={f.name} style={{ fontSize: 11, background: '#1e3a5f', color: '#60a5fa', padding: '3px 8px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        {f.name} <span style={{ color: '#475569' }}>({f.data_type})</span>
+                      <span key={f.name} style={{ fontSize: 11, background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', color: 'var(--brand-primary)', padding: '3px 8px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {f.name} <span style={{ color: 'var(--brand-text-secondary)' }}>({f.data_type})</span>
                         <span onClick={() => removeField(sel.schemaIdx, sel.tableIdx, fi)}
                           style={{ cursor: 'pointer', color: '#f87171', marginLeft: 2 }}>×</span>
                       </span>
@@ -421,24 +527,24 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             )}
 
             <div style={{ marginTop: 20 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 8 }}>CRUD Permissions by Role</div>
-              <div style={{ background: '#0f172a', borderRadius: 8, overflow: 'hidden' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>CRUD Permissions by Role</div>
+              <div style={{ background: 'var(--brand-bg)', borderRadius: 8, overflow: 'hidden' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                   <thead>
-                    <tr style={{ borderBottom: '1px solid #1e293b' }}>
-                      <th style={{ textAlign: 'left', padding: '8px 12px', color: '#64748b', fontWeight: 500 }}>Role</th>
-                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Read</th>
-                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Create</th>
-                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Update</th>
-                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Delete</th>
+                    <tr style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                      <th style={{ textAlign: 'left', padding: '8px 12px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Role</th>
+                      <th style={{ padding: '8px 8px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Read</th>
+                      <th style={{ padding: '8px 8px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Create</th>
+                      <th style={{ padding: '8px 8px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Update</th>
+                      <th style={{ padding: '8px 8px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Delete</th>
                     </tr>
                   </thead>
                   <tbody>
                     {roles.map(role => {
                       const perms = (selTable.permissions || {})[role.name] || {};
                       return (
-                        <tr key={role.id} style={{ borderBottom: '1px solid #1e293b' }}>
-                          <td style={{ padding: '8px 12px', color: '#e2e8f0' }}>{role.name}</td>
+                        <tr key={role.id} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                          <td style={{ padding: '8px 12px', color: 'var(--brand-text)' }}>{role.name}</td>
                           {['read', 'create', 'update', 'delete'].map(p => (
                             <td key={p} style={{ padding: '8px 8px', textAlign: 'center' }}>
                               <input type="checkbox" checked={!!perms[p]}
@@ -462,16 +568,16 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                 <span style={{ fontSize: 10, color: '#10b981', background: '#064e3b', padding: '2px 6px', borderRadius: 4 }}>annotation</span>
               )}
             </div>
-            <div style={{ fontSize: 11, color: '#475569', marginBottom: 2 }}>
-              Field on <span style={{ color: '#94a3b8' }}>{selTable.name}</span>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 2 }}>
+              Field on <span style={{ color: 'var(--brand-text-secondary)' }}>{selTable.name}</span>
             </div>
-            <div style={{ fontSize: 11, color: '#475569', marginBottom: 16 }}>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
               {selField.data_type}{selField.nullable ? ' · nullable' : ''}{selField.default ? ` · default: ${selField.default}` : ''}
               {selField.source === 'annotation' ? ' · writable (stored in Conjure)' : ' · read from source'}
             </div>
 
-            <label style={{ fontSize: 12, color: '#94a3b8' }}>AI Description
-              <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>AI Description
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                 Helps Claude understand what this field represents.
               </div>
               <textarea value={selField.description || ''} rows={2}
@@ -481,21 +587,21 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             </label>
 
             <div style={{ marginTop: 20 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 8 }}>Visibility by Role</div>
-              <div style={{ background: '#0f172a', borderRadius: 8, overflow: 'hidden' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>Visibility by Role</div>
+              <div style={{ background: 'var(--brand-bg)', borderRadius: 8, overflow: 'hidden' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                   <thead>
-                    <tr style={{ borderBottom: '1px solid #1e293b' }}>
-                      <th style={{ textAlign: 'left', padding: '8px 12px', color: '#64748b', fontWeight: 500 }}>Role</th>
-                      <th style={{ padding: '8px 8px', color: '#64748b', fontWeight: 500 }}>Visible</th>
+                    <tr style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                      <th style={{ textAlign: 'left', padding: '8px 12px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Role</th>
+                      <th style={{ padding: '8px 8px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Visible</th>
                     </tr>
                   </thead>
                   <tbody>
                     {roles.map(role => {
                       const vis = (selField.visibility || {})[role.name];
                       return (
-                        <tr key={role.id} style={{ borderBottom: '1px solid #1e293b' }}>
-                          <td style={{ padding: '8px 12px', color: '#e2e8f0' }}>{role.name}</td>
+                        <tr key={role.id} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                          <td style={{ padding: '8px 12px', color: 'var(--brand-text)' }}>{role.name}</td>
                           <td style={{ padding: '8px 8px', textAlign: 'center' }}>
                             <input type="checkbox" checked={vis !== false}
                               onChange={e => updateFieldVisibility(sel.schemaIdx, sel.tableIdx, sel.fieldIdx, role.name, e.target.checked)}
@@ -510,7 +616,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             </div>
           </div>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 13 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 13 }}>
             Select a table or field to edit descriptions and permissions
           </div>
         )}
@@ -522,14 +628,14 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
 // ── Template-driven Config Form ──────────────────────────────────────────────
 function ConfigForm({ templates, connType, config, onChange }) {
   const template = templates[connType];
-  if (!template) return <div style={{ fontSize: 12, color: '#475569' }}>No template for type: {connType}</div>;
+  if (!template) return <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>No template for type: {connType}</div>;
 
   const inputCls = "w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500";
 
   return template.fields.map(field => (
-    <label key={field.key} style={{ fontSize: 12, color: '#94a3b8' }}>
+    <label key={field.key} style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
       {field.label}{field.required && <span style={{ color: '#f87171' }}> *</span>}
-      {field.help && <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>{field.help}</div>}
+      {field.help && <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{field.help}</div>}
       {field.type === 'select' ? (
         <select value={config[field.key] || field.default || ''}
           onChange={e => onChange({ ...config, [field.key]: e.target.value })}
@@ -661,8 +767,8 @@ function ConnectionsPanel() {
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Connection list */}
-      <div style={{ width: 220, borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '12px 16px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ width: 220, borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: 14, fontWeight: 600 }}>Connections</div>
           <button onClick={() => { setCreating(true); setSelected(null); setEditing(null); setNewConn({ name: '', conn_type: 'postgres', config: buildDefaultConfig('postgres') }); }}
             className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded-lg transition-colors">
@@ -673,17 +779,17 @@ function ConnectionsPanel() {
           {connections.map(c => (
             <div key={c.id}
               onClick={() => handleSelect(c)}
-              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid #1e293b',
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
                        background: selected?.id === c.id ? '#1e293b' : 'transparent' }}
-              onMouseEnter={e => { if (selected?.id !== c.id) e.currentTarget.style.background = '#0f1a2e'; }}
+              onMouseEnter={e => { if (selected?.id !== c.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== c.id) e.currentTarget.style.background = 'transparent'; }}
             >
-              <div style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0' }}>{c.name}</div>
-              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{templates[c.conn_type]?.label || c.conn_type}</div>
+              <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{c.name}</div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{templates[c.conn_type]?.label || c.conn_type}</div>
             </div>
           ))}
           {connections.length === 0 && (
-            <div style={{ padding: 16, fontSize: 13, color: '#475569' }}>No connections yet.</div>
+            <div style={{ padding: 16, fontSize: 13, color: 'var(--brand-text-secondary)' }}>No connections yet.</div>
           )}
         </div>
       </div>
@@ -694,11 +800,11 @@ function ConnectionsPanel() {
           <div style={{ padding: 24, overflowY: 'auto' }}>
             <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Connection</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
                 <input value={newConn.name} onChange={e => setNewConn({ ...newConn, name: e.target.value })}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Type
                 <select value={newConn.conn_type} onChange={e => handleTypeChange(e.target.value, setNewConn, newConn)}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
                   {connTypeOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -721,9 +827,9 @@ function ConnectionsPanel() {
         ) : selected && editing ? (
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden', width: '100%' }}>
             {/* Header */}
-            <div style={{ padding: '16px 24px', borderBottom: '1px solid #1e293b', flexShrink: 0 }}>
+            <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--brand-surface)', flexShrink: 0 }}>
               <div style={{ fontSize: 16, fontWeight: 600 }}>{selected.name}</div>
-              <div style={{ fontSize: 12, color: '#64748b' }}>
+              <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
                 {templates[selected.conn_type]?.label || selected.conn_type}
                 {selected.config.host ? ` · ${selected.config.host}` : ''}
                 {selected.config.port ? `:${selected.config.port}` : ''}
@@ -734,7 +840,7 @@ function ConnectionsPanel() {
               </div>
             </div>
             {/* Tabs */}
-            <div style={{ display: 'flex', flexShrink: 0, background: '#0f172a', position: 'relative' }}>
+            <div style={{ display: 'flex', flexShrink: 0, background: 'var(--brand-bg)', position: 'relative' }}>
               {[
                 { key: 'settings', label: 'Settings', icon: React.createElement('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
                   React.createElement('path', { d: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z' }),
@@ -766,17 +872,17 @@ function ConnectionsPanel() {
                   }
                 }, tab.icon, tab.label);
               })}
-              <div style={{ flex: 1, borderBottom: '1px solid #334155' }} />
+              <div style={{ flex: 1, borderBottom: '1px solid var(--brand-border)' }} />
             </div>
             {/* Tab content */}
             {connTab === 'settings' ? (
               <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0 }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
-                  <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
                     <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
                       className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
                   </label>
-                  <label style={{ fontSize: 12, color: '#94a3b8' }}>Type
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Type
                     <select value={editing.conn_type} onChange={e => handleTypeChange(e.target.value, setEditing, editing)}
                       className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
                       {connTypeOptions.map(o => React.createElement('option', { key: o.value, value: o.value }, o.label))}
@@ -790,7 +896,7 @@ function ConnectionsPanel() {
                       Save Changes
                     </button>
                   </div>
-                  <div style={{ borderTop: '1px solid #1e293b', marginTop: 24, paddingTop: 24 }}>
+                  <div style={{ borderTop: '1px solid var(--brand-surface)', marginTop: 24, paddingTop: 24 }}>
                     <button onClick={() => setDeleteTarget(selected)}
                       className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
                       Delete Connection
@@ -804,7 +910,7 @@ function ConnectionsPanel() {
             )}
           </div>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
             Select a connection to view details
           </div>
         )}
@@ -878,8 +984,8 @@ function RolesPanel() {
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Role list */}
-      <div style={{ width: 280, borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '12px 16px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ width: 280, borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: 14, fontWeight: 600 }}>Roles</div>
           <button onClick={() => setCreating(true)}
             className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded-lg transition-colors">
@@ -890,19 +996,19 @@ function RolesPanel() {
           {roles.map(r => (
             <div key={r.id}
               onClick={() => { setSelected(r); setEditing(null); }}
-              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid #1e293b',
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
                        background: selected?.id === r.id ? '#1e293b' : 'transparent' }}
-              onMouseEnter={e => { if (selected?.id !== r.id) e.currentTarget.style.background = '#0f1a2e'; }}
+              onMouseEnter={e => { if (selected?.id !== r.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== r.id) e.currentTarget.style.background = 'transparent'; }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0' }}>{r.name}</span>
+                <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{r.name}</span>
                 {r.is_system && (
-                  <span style={{ fontSize: 10, color: '#60a5fa', background: '#1e3a5f', padding: '1px 6px', borderRadius: 4 }}>system</span>
+                  <span style={{ fontSize: 10, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 6px', borderRadius: 4 }}>system</span>
                 )}
               </div>
               {r.description && (
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {r.description}
                 </div>
               )}
@@ -917,19 +1023,19 @@ function RolesPanel() {
           <div>
             <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Role</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
                 <input value={newRole.name} onChange={e => setNewRole({ ...newRole, name: e.target.value })}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Description
-                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Description
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                   This description is included in the AI prompt to help Claude understand what this role does and generate appropriate interfaces.
                 </div>
                 <textarea value={newRole.description} onChange={e => setNewRole({ ...newRole, description: e.target.value })}
                   rows={4}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                 <input type="checkbox" checked={newRole.can_build || false}
                   onChange={e => {
                     const updates = { ...newRole, can_build: e.target.checked };
@@ -938,15 +1044,15 @@ function RolesPanel() {
                   }}
                   className="w-4 h-4 accent-blue-500" />
                 Can Build Pages
-                <span style={{ fontSize: 11, color: '#475569' }}>— allows this role to use the prompt and create pages</span>
+                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>— allows this role to use the prompt and create pages</span>
               </label>
               <div style={{ fontSize: 12, color: newRole.can_build ? '#94a3b8' : '#475569', opacity: newRole.can_build ? 1 : 0.5 }}>Can Publish To
-                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                   {newRole.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {roles.filter(r => r.id !== newRole.id).map(r => (
-                    <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: newRole.can_build ? 'pointer' : 'default', opacity: newRole.can_build ? 1 : 0.4 }}>
+                    <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)', cursor: newRole.can_build ? 'pointer' : 'default', opacity: newRole.can_build ? 1 : 0.4 }}>
                       <input type="checkbox"
                         disabled={!newRole.can_build}
                         checked={(newRole.can_publish_to || []).includes(r.id)}
@@ -976,19 +1082,19 @@ function RolesPanel() {
           <div>
             <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Edit Role</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Name
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
                 <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8' }}>Description
-                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Description
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                   This description is included in the AI prompt to help Claude understand what this role does and generate appropriate interfaces.
                 </div>
                 <textarea value={editing.description || ''} onChange={e => setEditing({ ...editing, description: e.target.value })}
                   rows={4}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
               </label>
-              <label style={{ fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                 <input type="checkbox" checked={editing.can_build || false}
                   onChange={e => {
                     const updates = { ...editing, can_build: e.target.checked };
@@ -997,17 +1103,17 @@ function RolesPanel() {
                   }}
                   className="w-4 h-4 accent-blue-500" />
                 Can Build Pages
-                <span style={{ fontSize: 11, color: '#475569' }}>— allows this role to use the prompt and create pages</span>
+                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>— allows this role to use the prompt and create pages</span>
               </label>
               <div style={{ fontSize: 12, color: editing.can_build ? '#94a3b8' : '#475569', opacity: editing.can_build ? 1 : 0.5 }}>Can Publish To
-                <div style={{ fontSize: 11, color: '#475569', marginTop: 2, marginBottom: 4 }}>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                   {editing.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {roles.filter(r => r.id !== editing.id).map(r => {
                     const cpt = parseCanPublishTo(editing.can_publish_to);
                     return (
-                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e2e8f0', cursor: editing.can_build ? 'pointer' : 'default', opacity: editing.can_build ? 1 : 0.4 }}>
+                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)', cursor: editing.can_build ? 'pointer' : 'default', opacity: editing.can_build ? 1 : 0.4 }}>
                         <input type="checkbox"
                           disabled={!editing.can_build}
                           checked={cpt.includes(r.id)}
@@ -1041,7 +1147,7 @@ function RolesPanel() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</span>
                   {selected.is_system && (
-                    <span style={{ fontSize: 11, color: '#60a5fa', background: '#1e3a5f', padding: '2px 8px', borderRadius: 4 }}>system</span>
+                    <span style={{ fontSize: 11, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '2px 8px', borderRadius: 4 }}>system</span>
                   )}
                 </div>
               </div>
@@ -1061,26 +1167,26 @@ function RolesPanel() {
               </div>
             </div>
 
-            <div style={{ background: '#1e293b', borderRadius: 8, padding: 16, marginBottom: 16 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16, marginBottom: 16 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
                 Description (used in AI prompts)
               </div>
-              <div style={{ fontSize: 14, color: '#e2e8f0', lineHeight: 1.6 }}>
-                {selected.description || <span style={{ color: '#475569', fontStyle: 'italic' }}>No description set. Click Edit to add one.</span>}
+              <div style={{ fontSize: 14, color: 'var(--brand-text)', lineHeight: 1.6 }}>
+                {selected.description || <span style={{ color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No description set. Click Edit to add one.</span>}
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: 16 }}>
-              <div style={{ background: '#1e293b', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+              <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
                   Capabilities
                 </div>
-                <div style={{ fontSize: 13, color: '#e2e8f0' }}>
+                <div style={{ fontSize: 13, color: 'var(--brand-text)' }}>
                   {selected.can_build ? '✓ Can build pages' : '✗ Cannot build pages (consumer only)'}
                 </div>
               </div>
-              <div style={{ background: '#1e293b', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+              <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
                   Can Publish To
                 </div>
                 {(() => {
@@ -1088,15 +1194,15 @@ function RolesPanel() {
                   const targetRoles = roles.filter(r => cpt.includes(r.id));
                   return targetRoles.length > 0
                     ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{targetRoles.map(r => (
-                        <span key={r.id} style={{ fontSize: 11, background: '#0f172a', color: '#94a3b8', padding: '2px 8px', borderRadius: 4 }}>{r.name}</span>
+                        <span key={r.id} style={{ fontSize: 11, background: 'var(--brand-bg)', color: 'var(--brand-text-secondary)', padding: '2px 8px', borderRadius: 4 }}>{r.name}</span>
                       ))}</div>
-                    : <div style={{ fontSize: 13, color: '#475569', fontStyle: 'italic' }}>None</div>;
+                    : <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>None</div>;
                 })()}
               </div>
             </div>
           </div>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
             Select a role to view details
           </div>
         )}
@@ -1206,8 +1312,8 @@ function UsersPanel() {
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* User list */}
-      <div style={{ width: 280, borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '12px 16px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ width: 280, borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: 14, fontWeight: 600 }}>Users</div>
           <button onClick={() => { setCreating(true); setSelected(null); }}
             className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded-lg transition-colors">
@@ -1218,13 +1324,13 @@ function UsersPanel() {
           {users.map(u => (
             <div key={u.id}
               onClick={() => selectUser(u)}
-              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid #1e293b',
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
                        background: selected?.id === u.id ? '#1e293b' : 'transparent' }}
-              onMouseEnter={e => { if (selected?.id !== u.id) e.currentTarget.style.background = '#0f1a2e'; }}
+              onMouseEnter={e => { if (selected?.id !== u.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== u.id) e.currentTarget.style.background = 'transparent'; }}
             >
-              <div style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0' }}>{u.username}</div>
-              {u.email && <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{u.email}</div>}
+              <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{u.username}</div>
+              {u.email && <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{u.email}</div>}
             </div>
           ))}
         </div>
@@ -1238,15 +1344,15 @@ function UsersPanel() {
             <div style={{ display: 'flex', gap: 32 }}>
               {/* Left: user fields */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 300 }}>
-                <label style={{ fontSize: 12, color: '#94a3b8' }}>Username <span style={{ color: '#f87171' }}>*</span>
+                <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Username <span style={{ color: '#f87171' }}>*</span>
                   <input value={newUser.username} onChange={e => setNewUser({ ...newUser, username: e.target.value })}
                     autoComplete="off" className={inputCls} />
                 </label>
-                <label style={{ fontSize: 12, color: '#94a3b8' }}>Password <span style={{ color: '#f87171' }}>*</span>
+                <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Password <span style={{ color: '#f87171' }}>*</span>
                   <input type="password" value={newUser.password} onChange={e => setNewUser({ ...newUser, password: e.target.value })}
                     autoComplete="new-password" className={inputCls} />
                 </label>
-                <label style={{ fontSize: 12, color: '#94a3b8' }}>Email
+                <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Email
                   <input value={newUser.email} onChange={e => setNewUser({ ...newUser, email: e.target.value })}
                     className={inputCls} />
                 </label>
@@ -1276,19 +1382,19 @@ function UsersPanel() {
             <div style={{ display: 'flex', gap: 32 }}>
               {/* Left: editable fields */}
               <div style={{ width: 300, flexShrink: 0 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>
                   Account
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <label style={{ fontSize: 12, color: '#94a3b8' }}>Username
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Username
                     <input value={selected.username} disabled
                       className={inputCls + ' opacity-50 cursor-not-allowed'} />
                   </label>
-                  <label style={{ fontSize: 12, color: '#94a3b8' }}>Email
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Email
                     <input value={editEmail} onChange={e => setEditEmail(e.target.value)}
                       className={inputCls} />
                   </label>
-                  <label style={{ fontSize: 12, color: '#94a3b8' }}>New Password
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>New Password
                     <input type="password" value={editPassword} onChange={e => setEditPassword(e.target.value)}
                       placeholder="Leave blank to keep current"
                       autoComplete="new-password" className={inputCls} />
@@ -1303,7 +1409,7 @@ function UsersPanel() {
               {/* Right: roles */}
               <div style={{ flex: 1 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     Roles
                   </div>
                   {!assigning && assignableRoles.length > 0 && (
@@ -1315,7 +1421,7 @@ function UsersPanel() {
                 </div>
 
                 {assigning && (
-                  <div style={{ background: '#1e293b', borderRadius: 8, padding: 12, marginBottom: 12 }}>
+                  <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 12, marginBottom: 12 }}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                       {assignableRoles.map(r => (
                         <button key={r.id} onClick={() => assignRole(r.id)}
@@ -1332,21 +1438,21 @@ function UsersPanel() {
                 )}
 
                 {userRoles.length === 0 ? (
-                  <div style={{ fontSize: 13, color: '#475569', fontStyle: 'italic' }}>No roles assigned.</div>
+                  <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No roles assigned.</div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {userRoles.map(r => (
                       <div key={r.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                                               background: '#1e293b', borderRadius: 8, padding: '10px 14px' }}>
+                                               background: 'var(--brand-surface)', borderRadius: 8, padding: '10px 14px' }}>
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0' }}>{r.name}</span>
+                            <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{r.name}</span>
                             {r.is_system && (
-                              <span style={{ fontSize: 10, color: '#60a5fa', background: '#1e3a5f', padding: '1px 6px', borderRadius: 4 }}>system</span>
+                              <span style={{ fontSize: 10, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 6px', borderRadius: 4 }}>system</span>
                             )}
                           </div>
                           {r.description && (
-                            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{r.description}</div>
+                            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{r.description}</div>
                           )}
                         </div>
                         <button onClick={() => removeRole(r.id)}
@@ -1361,7 +1467,7 @@ function UsersPanel() {
             </div>
           </div>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
             Select a user to manage
           </div>
         )}
@@ -1406,11 +1512,11 @@ function PageErrorsPanel({ onCountChange }) {
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Error list */}
-      <div style={{ width: 360, borderRight: '1px solid #1e293b', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '12px 16px', borderBottom: '1px solid #1e293b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ width: 360, borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: 14, fontWeight: 600 }}>Page Errors</div>
           <select value={filter} onChange={e => setFilter(e.target.value)}
-            style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 6, color: '#94a3b8',
+            style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text-secondary)',
                      fontSize: 11, padding: '3px 8px' }}>
             <option value="unresolved">Unresolved</option>
             <option value="all">All</option>
@@ -1418,34 +1524,34 @@ function PageErrorsPanel({ onCountChange }) {
         </div>
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {filtered.length === 0 && (
-            <div style={{ padding: 16, fontSize: 13, color: '#475569' }}>
+            <div style={{ padding: 16, fontSize: 13, color: 'var(--brand-text-secondary)' }}>
               {filter === 'unresolved' ? 'No unresolved errors.' : 'No errors recorded.'}
             </div>
           )}
           {filtered.map(err => (
             <div key={err.id}
               onClick={() => setSelected(err)}
-              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid #1e293b',
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
                        background: selected?.id === err.id ? '#1e293b' : 'transparent' }}
-              onMouseEnter={e => { if (selected?.id !== err.id) e.currentTarget.style.background = '#0f1a2e'; }}
+              onMouseEnter={e => { if (selected?.id !== err.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== err.id) e.currentTarget.style.background = 'transparent'; }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
                 <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
                                background: err.resolved ? '#475569' : err.error_type === 'admin' ? '#f59e0b' : '#ef4444' }} />
-                <span style={{ fontSize: 13, fontWeight: 500, color: '#e2e8f0', overflow: 'hidden',
+                <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)', overflow: 'hidden',
                                textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {err.page_title || 'Unknown page'}
                 </span>
-                <span style={{ fontSize: 10, color: '#475569', marginLeft: 'auto', flexShrink: 0 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 'auto', flexShrink: 0 }}>
                   {err.error_type}
                 </span>
               </div>
-              <div style={{ fontSize: 11, color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis',
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis',
                            whiteSpace: 'nowrap' }}>
                 {err.message}
               </div>
-              <div style={{ fontSize: 10, color: '#475569', marginTop: 2, display: 'flex', gap: 8 }}>
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2, display: 'flex', gap: 8 }}>
                 <span>{err.username || 'unknown user'}</span>
                 <span>{new Date(err.created_at).toLocaleString()}</span>
               </div>
@@ -1460,13 +1566,13 @@ function PageErrorsPanel({ onCountChange }) {
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
               <div>
-                <div style={{ fontSize: 18, fontWeight: 600, color: '#f1f5f9', marginBottom: 4 }}>
+                <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
                   {selected.page_title || 'Unknown page'}
                 </div>
-                <div style={{ fontSize: 12, color: '#64748b' }}>
+                <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
                   {selected.nav_path ? `/${selected.nav_path}` : ''} — reported by {selected.username || 'unknown'}
                 </div>
-                <div style={{ fontSize: 12, color: '#64748b' }}>
+                <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
                   {new Date(selected.created_at).toLocaleString()}
                 </div>
               </div>
@@ -1492,30 +1598,30 @@ function PageErrorsPanel({ onCountChange }) {
                 {selected.error_type}
               </span>
               {selected.detail?.status && (
-                <span style={{ fontSize: 11, background: '#1e293b', color: '#94a3b8', padding: '3px 8px', borderRadius: 4 }}>
+                <span style={{ fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text-secondary)', padding: '3px 8px', borderRadius: 4 }}>
                   HTTP {selected.detail.status}
                 </span>
               )}
               {selected.detail?.retryAttempts > 0 && (
-                <span style={{ fontSize: 11, background: '#1e293b', color: '#94a3b8', padding: '3px 8px', borderRadius: 4 }}>
+                <span style={{ fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text-secondary)', padding: '3px 8px', borderRadius: 4 }}>
                   {selected.detail.retryAttempts} auto-fix attempts
                 </span>
               )}
             </div>
 
             <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Error Message</div>
-              <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
-                            fontSize: 13, color: '#e2e8f0' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Error Message</div>
+              <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
+                            fontSize: 13, color: 'var(--brand-text)' }}>
                 {selected.message}
               </div>
             </div>
 
             {selected.detail?.stack && (
               <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Stack Trace</div>
-                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Stack Trace</div>
+                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
                               fontFamily: 'ui-monospace, monospace', margin: 0 }}>
                   {selected.detail.stack}
                 </pre>
@@ -1524,9 +1630,9 @@ function PageErrorsPanel({ onCountChange }) {
 
             {selected.detail?.url && (
               <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Failed URL</div>
-                <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
-                              fontSize: 12, color: '#60a5fa', fontFamily: 'ui-monospace, monospace', wordBreak: 'break-all' }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Failed URL</div>
+                <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
+                              fontSize: 12, color: 'var(--brand-primary)', fontFamily: 'ui-monospace, monospace', wordBreak: 'break-all' }}>
                   {selected.detail.url}
                 </div>
               </div>
@@ -1534,9 +1640,9 @@ function PageErrorsPanel({ onCountChange }) {
 
             {selected.detail?.responseBody && (
               <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Response Body</div>
-                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Response Body</div>
+                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
                               fontFamily: 'ui-monospace, monospace', margin: 0 }}>
                   {selected.detail.responseBody}
                 </pre>
@@ -1545,9 +1651,9 @@ function PageErrorsPanel({ onCountChange }) {
 
             {selected.detail?.generatedCode && (
               <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Generated Code (first 3000 chars)</div>
-                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Generated Code (first 3000 chars)</div>
+                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
                               fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 300, overflowY: 'auto' }}>
                   {selected.detail.generatedCode?.slice(0, 3000)}
                 </pre>
@@ -1556,9 +1662,9 @@ function PageErrorsPanel({ onCountChange }) {
 
             {selected.detail && (
               <div>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8', marginBottom: 4 }}>Full Detail (JSON)</div>
-                <pre style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: '#cbd5e1', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Full Detail (JSON)</div>
+                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
+                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
                               fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 400, overflowY: 'auto' }}>
                   {JSON.stringify(selected.detail, null, 2)}
                 </pre>
@@ -1566,7 +1672,7 @@ function PageErrorsPanel({ onCountChange }) {
             )}
           </div>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#475569', fontSize: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
             Select an error to view details
           </div>
         )}
@@ -1587,7 +1693,7 @@ function BrandingPanel() {
   const defaults = {
     app_name: '', logo_url: '', icon_url: '',
     color_primary: '#2563eb', color_secondary: '#7c3aed',
-    color_background: '#0f172a', color_surface: '#1e293b',
+    color_background: 'var(--brand-bg)', color_surface: '#1e293b',
     color_text: '#f1f5f9', color_text_secondary: '#94a3b8',
     color_neutral: '', color_mood: '',
     font_heading: '', font_body: '',
@@ -1673,16 +1779,16 @@ function BrandingPanel() {
     setScraping(false);
   }
 
-  if (!branding) return <div style={{ padding: 24, color: '#94a3b8' }}>Loading...</div>;
+  if (!branding) return <div style={{ padding: 24, color: 'var(--brand-text-secondary)' }}>Loading...</div>;
 
   const inputStyle = {
-    width: '100%', padding: '8px 12px', background: '#0f172a', border: '1px solid #334155',
-    borderRadius: 8, color: '#f1f5f9', fontSize: 14, outline: 'none', boxSizing: 'border-box',
+    width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+    borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
   };
-  const labelStyle = { fontSize: 12, color: '#94a3b8', display: 'block', marginBottom: 12 };
-  const sectionStyle = { fontSize: 14, fontWeight: 600, color: '#e2e8f0', marginBottom: 12, marginTop: 24 };
+  const labelStyle = { fontSize: 12, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 12 };
+  const sectionStyle = { fontSize: 14, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12, marginTop: 24 };
   const colorInputStyle = {
-    width: 48, height: 36, border: '1px solid #334155', borderRadius: 6,
+    width: 48, height: 36, border: '1px solid var(--brand-border)', borderRadius: 6,
     background: 'transparent', cursor: 'pointer', padding: 2,
   };
 
@@ -1703,43 +1809,43 @@ function BrandingPanel() {
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: 24, maxWidth: 640 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <div style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9' }}>Branding</div>
+        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Branding</div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button onClick={handleReset}
-            style={{ padding: '6px 14px', fontSize: 12, background: '#334155', color: '#cbd5e1',
+            style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
                      border: 'none', borderRadius: 6, cursor: 'pointer' }}>
             Reset to Defaults
           </button>
           <button onClick={handleSave} disabled={!dirty || saving}
-            style={{ padding: '6px 14px', fontSize: 12, background: dirty ? '#2563eb' : '#1e3a5f',
-                     color: 'white', border: 'none', borderRadius: 6, cursor: dirty ? 'pointer' : 'default',
+            style={{ padding: '6px 14px', fontSize: 12, background: dirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                     color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: dirty ? 'pointer' : 'default',
                      opacity: dirty ? 1 : 0.5 }}>
             {saving ? 'Saving...' : 'Save'}
           </button>
         </div>
       </div>
-      <div style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>
+      <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
         Customize the look and feel of your Conjure instance.
       </div>
 
       {/* Scrape from URL */}
-      <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8,
+      <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
                     padding: 16, marginBottom: 24 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: '#e2e8f0', marginBottom: 8 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>
           Import from Website
         </div>
-        <div style={{ fontSize: 12, color: '#64748b', marginBottom: 10 }}>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 10 }}>
           Point at any URL and we'll analyze its branding — colors, fonts, logo, and style.
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <input value={scrapeUrl} onChange={e => { setScrapeUrl(e.target.value); setScrapeError(null); }}
             placeholder="https://example.com"
             onKeyDown={e => { if (e.key === 'Enter' && scrapeUrl.trim() && !scraping) handleScrape(); }}
-            style={{ flex: 1, padding: '8px 12px', background: '#1e293b', border: '1px solid #334155',
-                     borderRadius: 8, color: '#f1f5f9', fontSize: 13, outline: 'none', boxSizing: 'border-box' }} />
+            style={{ flex: 1, padding: '8px 12px', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                     borderRadius: 8, color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' }} />
           <button onClick={handleScrape} disabled={!scrapeUrl.trim() || scraping}
-            style={{ padding: '8px 16px', fontSize: 12, fontWeight: 600, background: scraping ? '#334155' : '#2563eb',
-                     color: 'white', border: 'none', borderRadius: 8,
+            style={{ padding: '8px 16px', fontSize: 12, fontWeight: 600, background: scraping ? 'var(--brand-border)' : 'var(--brand-primary)',
+                     color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)',
                      cursor: scrapeUrl.trim() && !scraping ? 'pointer' : 'default',
                      opacity: scrapeUrl.trim() && !scraping ? 1 : 0.5, whiteSpace: 'nowrap' }}>
             {scraping ? 'Analyzing…' : 'Analyze'}
@@ -1760,7 +1866,7 @@ function BrandingPanel() {
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
           <input value={branding.logo_url || ''} onChange={e => update('logo_url', e.target.value)}
             placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1 }} />
-          <label style={{ padding: '8px 14px', fontSize: 12, background: '#334155', color: '#cbd5e1',
+          <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
                           borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
             Upload
             <input type="file" accept="image/*" style={{ display: 'none' }}
@@ -1782,7 +1888,7 @@ function BrandingPanel() {
         </div>
       </label>
       {branding.logo_url && (
-        <div style={{ marginBottom: 12, padding: 12, background: '#0f172a', borderRadius: 8, border: '1px solid #334155' }}>
+        <div style={{ marginBottom: 12, padding: 12, background: 'var(--brand-bg)', borderRadius: 8, border: '1px solid var(--brand-border)' }}>
           <img src={branding.logo_url} alt="Logo preview" style={{ maxHeight: 48, maxWidth: 200 }}
             onError={e => { e.target.style.display = 'none'; }} />
         </div>
@@ -1791,7 +1897,7 @@ function BrandingPanel() {
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
           <input value={branding.icon_url || ''} onChange={e => update('icon_url', e.target.value)}
             placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1 }} />
-          <label style={{ padding: '8px 14px', fontSize: 12, background: '#334155', color: '#cbd5e1',
+          <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
                           borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
             Upload
             <input type="file" accept="image/*" style={{ display: 'none' }}
@@ -1920,8 +2026,8 @@ function BrandingPanel() {
 
       {/* Preview swatch */}
       <div style={sectionStyle}>Preview</div>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: 16, background: '#0f172a',
-                    borderRadius: 8, border: '1px solid #334155' }}>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: 16, background: 'var(--brand-bg)',
+                    borderRadius: 8, border: '1px solid var(--brand-border)' }}>
         <div style={{ width: 40, height: 40, borderRadius: branding.border_radius === 'sharp' ? 2 :
                        branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
                        background: branding.color_primary || '#2563eb' }} />
@@ -1929,11 +2035,11 @@ function BrandingPanel() {
                        branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
                        background: branding.color_secondary || '#7c3aed' }} />
         <div style={{ marginLeft: 12 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: '#f1f5f9',
+          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--brand-text)',
                         fontFamily: branding.font_heading || 'system-ui' }}>
             {branding.app_name || 'Conjure'}
           </div>
-          <div style={{ fontSize: 12, color: '#94a3b8',
+          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)',
                         fontFamily: branding.font_body || branding.font_heading || 'system-ui' }}>
             Sample body text
           </div>
@@ -1997,7 +2103,7 @@ function App() {
   }
 
   if (restoring) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
-    height: '100vh', color: '#94a3b8' }}>Loading...</div>;
+    height: '100vh', color: 'var(--brand-text-secondary)' }}>Loading...</div>;
   if (!user) return <LoginScreen onLogin={handleLogin} />;
 
   return (
