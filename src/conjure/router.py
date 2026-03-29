@@ -13,7 +13,7 @@ router = APIRouter(prefix="/conjure", tags=["conjure"])
 
 _claude = anthropic.AsyncAnthropicBedrock(
     aws_region="us-west-2",
-    aws_profile=os.getenv("AWS_PROFILE", "conjure"),
+    aws_profile=os.getenv("AWS_PROFILE") or None,
 )
 
 CALLCENTER_CONTEXT = """
