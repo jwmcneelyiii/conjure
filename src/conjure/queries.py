@@ -138,6 +138,18 @@ async def publish_page(pool: Pool, page_id: str, role_id: str, group_annotations
         )
 
 
+async def unpublish_page(pool: Pool, page_id: str):
+    """Unpublish a page by deleting the published copy that shares the same nav_path and author."""
+    source = await pool.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
+    if not source:
+        return None
+    await pool.execute(
+        "DELETE FROM pages WHERE user_id = $1 AND nav_path = $2 AND role_id IS NOT NULL",
+        source["user_id"], source["nav_path"]
+    )
+    return source
+
+
 async def get_page_by_id(pool: Pool, page_id: str):
     return await pool.fetchrow(
         "SELECT * FROM pages WHERE id = $1",

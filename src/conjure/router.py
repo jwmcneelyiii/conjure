@@ -538,6 +538,15 @@ async def publish_page(page_id: str, body: PublishPageRequest):
     return dict(page)
 
 
+@router.post("/pages/{page_id}/unpublish")
+async def unpublish_page(page_id: str):
+    pool = await get_conjure_pool()
+    page = await q.unpublish_page(pool, page_id)
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return dict(page)
+
+
 @router.get("/pages/{page_id}/versions")
 async def get_versions(page_id: str):
     pool = await get_conjure_pool()
