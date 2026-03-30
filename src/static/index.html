@@ -934,9 +934,13 @@ function App() {
       }, '*');
     });
 
-    // Intercept fetch to catch API errors
+    // Resolve relative URLs against the parent origin (blob: URLs have no base)
+    const _parentOrigin = "${window.location.origin}";
     const _origFetch = window.fetch;
     window.fetch = async function(...args) {
+      if (typeof args[0] === 'string' && args[0].startsWith('/')) {
+        args[0] = _parentOrigin + args[0];
+      }
       try {
         const res = await _origFetch(...args);
         if (!res.ok) {

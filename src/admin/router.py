@@ -20,7 +20,33 @@ async def require_admin(user_id: str = Depends(require_user)):
 from src.admin.introspect import introspect_connection
 from src.admin.conn_templates import TEMPLATES
 
+SYSTEM_ROLES = [
+    {"name": "Administrator", "description": "Full system access"},
+    {"name": "Public", "description": "Unauthenticated public visitors"},
+    {"name": "All Users", "description": "All authenticated internal users"},
+]
+
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
+
+
+@router.post("/ensure-system-roles")
+async def ensure_system_roles():
+    """Create any missing system roles. Idempotent — safe to call on every admin load."""
+    pool = await get_conjure_pool()
+    created = []
+    for sr in SYSTEM_ROLES:
+        existing = await pool.fetchrow("SELECT id, is_system FROM roles WHERE name = $1", sr["name"])
+        if not existing:
+            await pool.fetchrow(
+                "INSERT INTO roles (name, description, is_system) VALUES ($1, $2, true) RETURNING id",
+                sr["name"], sr["description"]
+            )
+            created.append(sr["name"])
+        elif not existing["is_system"]:
+            await pool.execute(
+                "UPDATE roles SET is_system = true WHERE id = $1", existing["id"]
+            )
+    return {"created": created}
 
 
 @router.get("/connection-templates")
