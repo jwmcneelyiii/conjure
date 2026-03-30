@@ -64,10 +64,16 @@ async def public_branding():
 
 
 @app.get("/")
-async def root():
+async def root(request: Request):
     from fastapi.responses import RedirectResponse
     from src.db import get_conjure_pool
     pool = await get_conjure_pool()
+    # Check if this domain has a website configured
+    host = request.headers.get("host", "").split(":")[0]
+    website = await pool.fetchrow("SELECT id FROM websites WHERE domain = $1", host)
+    if website:
+        return FileResponse(STATIC_DIR / "public.html")
+    # Fallback: check for a home page
     home = await pool.fetchrow("SELECT id FROM pages WHERE is_home = true")
     if home:
         return FileResponse(STATIC_DIR / "public.html")
@@ -91,6 +97,6 @@ async def internal(_path: str = ""):
 
 
 @app.get("/{_path:path}")
-async def public_catchall(_path: str = ""):
+async def public_catchall(_path: str = "", request: Request = None):
     """Catch-all: serve public.html for any non-reserved path. Must be last route."""
     return FileResponse(STATIC_DIR / "public.html")

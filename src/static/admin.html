@@ -219,6 +219,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
     { key: 'connections', label: 'Connections' },
     { key: 'roles', label: 'Roles' },
     { key: 'users', label: 'Users' },
+    { key: 'websites', label: 'Websites' },
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
     { key: 'branding', label: 'Branding' },
   ];
@@ -400,7 +401,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
   const checkCls = "w-4 h-4 rounded bg-slate-900 border-slate-600 text-blue-500 focus:ring-0 focus:ring-offset-0 accent-blue-500";
 
   return (
-    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+    <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
       {/* Tree */}
       <div style={{ width: 280, overflowY: 'auto', borderRight: '1px solid var(--brand-surface)', paddingTop: 8 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 12px 8px' }}>
@@ -466,7 +467,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
       </div>
 
       {/* Editor panel */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
+      <div style={{ flex: 1, overflowY: 'auto', padding: 16, maxHeight: 'calc(100vh - 120px)' }}>
         {sel?.type === 'table' && selTable ? (
           <div>
             <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>{selTable.name}</div>
@@ -765,7 +766,7 @@ function ConnectionsPanel() {
   const connTypeOptions = Object.entries(templates).map(([key, val]) => ({ value: key, label: val.label }));
 
   return (
-    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+    <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
       {/* Connection list */}
       <div style={{ width: 220, borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -825,7 +826,7 @@ function ConnectionsPanel() {
             </div>
           </div>
         ) : selected && editing ? (
-          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden', width: '100%' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden', width: '100%' }}>
             {/* Header */}
             <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--brand-surface)', flexShrink: 0 }}>
               <div style={{ fontSize: 16, fontWeight: 600 }}>{selected.name}</div>
@@ -904,7 +905,7 @@ function ConnectionsPanel() {
                 </div>
               </div>
             ) : (
-              <div style={{ flex: 1, minHeight: 0, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 8px 8px', overflow: 'hidden' }}>
+              <div style={{ flex: 1, minHeight: 0, display: 'flex', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 8px 8px', overflow: 'hidden' }}>
                 <CatalogEditor connection={selected} roles={roles} onCatalogSaved={handleCatalogSaved}
                   onRefresh={() => handleIntrospect(selected.id)} refreshing={introspecting} />
               </div>
@@ -1684,6 +1685,259 @@ function PageErrorsPanel({ onCountChange }) {
   );
 }
 
+// ── Websites Panel ─────────────────────────────────────────────────────────
+function WebsitesPanel() {
+  const [websites, setWebsites] = useState([]);
+  const [allPages, setAllPages] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [newSite, setNewSite] = useState({ domain: '', name: '' });
+  const [publicRoleId, setPublicRoleId] = useState(null);
+
+  async function load() {
+    const [wRes, pRes, rRes] = await Promise.all([
+      adminFetch(`${API}/admin/websites`),
+      adminFetch(`${API}/admin/all-pages`),
+      adminFetch(`${API}/admin/roles`),
+    ]);
+    setWebsites(await wRes.json());
+    const pages = await pRes.json();
+    setAllPages(pages);
+    const roles = await rRes.json();
+    const pubRole = roles.find(r => r.name === 'Public' && r.is_system);
+    if (pubRole) setPublicRoleId(pubRole.id);
+  }
+
+  const publicPages = allPages.filter(p => p.target_role_id === publicRoleId);
+
+  useEffect(() => { load(); }, []);
+
+  async function handleCreate() {
+    await adminFetch(`${API}/admin/websites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newSite)
+    });
+    setCreating(false);
+    setNewSite({ domain: '', name: '' });
+    await load();
+  }
+
+  async function handleSave() {
+    await adminFetch(`${API}/admin/websites/${editing.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        domain: editing.domain,
+        name: editing.name,
+        default_embeds: editing.default_embeds || [],
+      })
+    });
+    const saved = { ...editing };
+    setEditing(null);
+    setSelected(saved);
+    await load();
+  }
+
+  async function handleDelete(site) {
+    if (!confirm('Delete website "' + site.name + '"?')) return;
+    await adminFetch(`${API}/admin/websites/${site.id}`, { method: 'DELETE' });
+    if (selected?.id === site.id) setSelected(null);
+    await load();
+  }
+
+  function parseEmbeds(val) {
+    if (Array.isArray(val)) return val;
+    if (typeof val === 'string') try { return JSON.parse(val); } catch { return []; }
+    return [];
+  }
+
+  return (
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      {/* Website list */}
+      <div style={{ width: 280, borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Websites</div>
+          <button onClick={() => setCreating(true)}
+            className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded-lg transition-colors">
+            + New
+          </button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto' }}>
+          {websites.map(w => (
+            <div key={w.id}
+              onClick={() => { setSelected(w); setEditing(null); }}
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
+                       background: selected?.id === w.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
+              onMouseEnter={e => { if (selected?.id !== w.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
+              onMouseLeave={e => { if (selected?.id !== w.id) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 500, color: selected?.id === w.id ? 'var(--brand-primary)' : 'var(--brand-text)' }}>{w.name}</div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{w.domain}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Detail / Edit */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
+        {creating ? (
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Website</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Site Name
+                <input value={newSite.name} onChange={e => setNewSite({ ...newSite, name: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Domain
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+                  The hostname that will serve this site (e.g. www.example.com)
+                </div>
+                <input value={newSite.domain} onChange={e => setNewSite({ ...newSite, domain: e.target.value })}
+                  placeholder="www.example.com"
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={handleCreate} disabled={!newSite.name.trim() || !newSite.domain.trim()}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Create
+                </button>
+                <button onClick={() => setCreating(false)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : editing ? (
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Edit Website</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Site Name
+                <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Domain
+                <input value={editing.domain} onChange={e => setEditing({ ...editing, domain: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+
+              <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 8 }}>Default Embeds
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 8 }}>
+                  These pages will be embedded in every page on this site (e.g. shared header, footer).
+                </div>
+                {parseEmbeds(editing.default_embeds).map((emb, i) => {
+                  const p = allPages.find(pg => pg.id === emb.page_id);
+                  return (
+                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6,
+                                          background: 'var(--brand-bg)', padding: '6px 10px', borderRadius: 6 }}>
+                      <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>{p ? p.title : emb.page_id.slice(0, 8)}</span>
+                      <input value={emb.placement || ''} onChange={e => {
+                        const embeds = parseEmbeds(editing.default_embeds);
+                        embeds[i] = { ...embeds[i], placement: e.target.value };
+                        setEditing({ ...editing, default_embeds: embeds });
+                      }}
+                        placeholder="placement (header, footer...)"
+                        style={{ fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4,
+                                 padding: '2px 6px', color: 'var(--brand-text)', width: 140, outline: 'none' }} />
+                      <span onClick={() => {
+                        const embeds = parseEmbeds(editing.default_embeds).filter((_, j) => j !== i);
+                        setEditing({ ...editing, default_embeds: embeds });
+                      }}
+                        style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 14 }}
+                        onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
+                        onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+                    </div>
+                  );
+                })}
+                <select value="" onChange={e => {
+                  if (!e.target.value) return;
+                  const embeds = parseEmbeds(editing.default_embeds);
+                  embeds.push({ page_id: e.target.value, placement: '' });
+                  setEditing({ ...editing, default_embeds: embeds });
+                }}
+                  style={{ fontSize: 11, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
+                           padding: '4px 8px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none', marginTop: 4 }}>
+                  <option value="">+ Add embed</option>
+                  {publicPages.filter(p => p.is_widget && !parseEmbeds(editing.default_embeds).some(em => em.page_id === p.id))
+                    .map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={handleSave}
+                  className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Save
+                </button>
+                <button onClick={() => setEditing(null)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : selected ? (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20 }}>
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</div>
+                <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginTop: 4, fontFamily: 'ui-monospace, monospace' }}>{selected.domain}</div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button onClick={() => setEditing({ ...selected, default_embeds: parseEmbeds(selected.default_embeds) })}
+                  className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
+                  Edit
+                </button>
+                <button onClick={() => handleDelete(selected)}
+                  className="text-sm bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                  Delete
+                </button>
+              </div>
+            </div>
+
+            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16, marginBottom: 16 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                Default Embeds
+              </div>
+              {(() => {
+                const embeds = parseEmbeds(selected.default_embeds);
+                if (embeds.length === 0) return <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No default embeds. Click Edit to add header, footer, etc.</div>;
+                return embeds.map((emb, i) => {
+                  const p = allPages.find(pg => pg.id === emb.page_id);
+                  return (
+                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                      <span style={{ fontSize: 13, color: 'var(--brand-text)' }}>{p ? p.title : emb.page_id.slice(0, 8)}</span>
+                      {emb.placement && <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', background: 'var(--brand-bg)', padding: '1px 6px', borderRadius: 4 }}>{emb.placement}</span>}
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+
+            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                Quick Start
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', lineHeight: 1.6 }}>
+                1. Create pages for your header, footer, and content<br/>
+                2. Add the header and footer as default embeds above<br/>
+                3. Point your domain's DNS to this server<br/>
+                4. Content pages will automatically include the embedded header and footer
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
+            Select a website or create a new one
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
 // ── Branding Panel ──────────────────────────────────────────────────────────
 function BrandingPanel() {
   const [branding, setBranding] = useState(null);
@@ -2114,10 +2368,11 @@ function App() {
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
       <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} errorCount={errorCount} />
-      <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
+      <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         {page === 'connections' && <ConnectionsPanel />}
         {page === 'roles' && <RolesPanel />}
         {page === 'users' && <UsersPanel />}
+        {page === 'websites' && <WebsitesPanel />}
         {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
         {page === 'branding' && <BrandingPanel />}
       </div>

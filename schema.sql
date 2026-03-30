@@ -24,6 +24,8 @@ CREATE TABLE pages (
   target_type          varchar(20) NOT NULL DEFAULT 'self',  -- 'self', 'role'
   target_role_id       uuid REFERENCES roles(id),  -- the role this page was built for (intersection target)
   is_home              boolean DEFAULT NULL,  -- only one page should be true; null for all others
+  is_widget            boolean DEFAULT NULL,  -- true = embed-only, no public URL
+  embeds               jsonb DEFAULT '[]',   -- [{page_id, placement}] pages to embed in this page
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
 );
@@ -111,6 +113,18 @@ CREATE TABLE branding (
   shadow_style    text DEFAULT 'subtle',
   scraped_from    text,
   derived_palette jsonb,
+  created_at      timestamptz DEFAULT now(),
+  updated_at      timestamptz DEFAULT now()
+);
+
+
+CREATE TABLE websites (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  domain          text NOT NULL UNIQUE,
+  name            text NOT NULL,
+  nav_tree        jsonb DEFAULT '[]',
+  default_embeds  jsonb DEFAULT '[]',  -- [{page_id, placement}] applied to all pages on this site
+  branding_id     uuid REFERENCES branding(id),
   created_at      timestamptz DEFAULT now(),
   updated_at      timestamptz DEFAULT now()
 );

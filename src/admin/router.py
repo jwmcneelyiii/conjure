@@ -403,6 +403,14 @@ async def resolve_page_error(error_id: str):
     return dict(row)
 
 
+@router.get("/all-pages")
+async def get_all_pages():
+    """List all pages (id, title, nav_path, target_type) for admin pickers."""
+    pool = await get_conjure_pool()
+    rows = await pool.fetch("SELECT id, title, nav_path, target_type, target_role_id, is_widget FROM pages ORDER BY title")
+    return [dict(r) for r in rows]
+
+
 @router.get("/page-errors/count")
 async def page_error_count():
     pool = await get_conjure_pool()
@@ -473,3 +481,69 @@ async def scrape_branding_from_url(body: ScrapeRequest):
         return result
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ── Websites ──────────────────────────────────────────────────────────────────
+
+class CreateWebsiteRequest(BaseModel):
+    domain: str
+    name: str
+    branding_id: Optional[str] = None
+    default_embeds: list[dict] = []
+
+
+class UpdateWebsiteRequest(BaseModel):
+    domain: Optional[str] = None
+    name: Optional[str] = None
+    nav_tree: Optional[list] = None
+    default_embeds: Optional[list] = None
+    branding_id: Optional[str] = None
+
+
+@router.get("/websites")
+async def get_websites():
+    pool = await get_conjure_pool()
+    rows = await pool.fetch("SELECT * FROM websites ORDER BY name")
+    return [dict(r) for r in rows]
+
+
+@router.post("/websites")
+async def create_website(body: CreateWebsiteRequest):
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "INSERT INTO websites (domain, name, branding_id, default_embeds) VALUES ($1, $2, $3, $4::jsonb) RETURNING *",
+        body.domain, body.name, body.branding_id, json.dumps(body.default_embeds)
+    )
+    return dict(row)
+
+
+@router.put("/websites/{website_id}")
+async def update_website(website_id: str, body: UpdateWebsiteRequest):
+    pool = await get_conjure_pool()
+    existing = await pool.fetchrow("SELECT * FROM websites WHERE id = $1", website_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Website not found")
+    row = await pool.fetchrow(
+        """UPDATE websites SET
+            domain = COALESCE($1, domain),
+            name = COALESCE($2, name),
+            nav_tree = COALESCE($3::jsonb, nav_tree),
+            default_embeds = COALESCE($4::jsonb, default_embeds),
+            branding_id = COALESCE($5, branding_id),
+            updated_at = now()
+        WHERE id = $6 RETURNING *""",
+        body.domain, body.name,
+        json.dumps(body.nav_tree) if body.nav_tree is not None else None,
+        json.dumps(body.default_embeds) if body.default_embeds is not None else None,
+        body.branding_id, website_id
+    )
+    return dict(row)
+
+
+@router.delete("/websites/{website_id}")
+async def delete_website(website_id: str):
+    pool = await get_conjure_pool()
+    deleted = await pool.fetchval("DELETE FROM websites WHERE id = $1 RETURNING id", website_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Website not found")
+    return {"deleted": str(deleted)}

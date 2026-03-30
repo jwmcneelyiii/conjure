@@ -20,11 +20,12 @@
         if (r.ok) b = await r.json();
       } catch {}
 
-      // 2. Fetch the page code for the current path
+      // 2. Fetch the page code for the current path (includes embed codes)
       const pagePath = window.location.pathname.replace(/^\/+/, '');
+      const host = window.location.hostname;
       let page;
       try {
-        const r = await fetch('/conjure/public-page?path=' + encodeURIComponent(pagePath));
+        const r = await fetch('/conjure/public-page?path=' + encodeURIComponent(pagePath) + '&host=' + encodeURIComponent(host));
         if (!r.ok) {
           document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;"><div style="text-align:center;"><h1 style="font-size:48px;font-weight:700;margin-bottom:8px;color:#f1f5f9;">404</h1><p>Page not found</p></div></div>';
           return;
@@ -64,6 +65,15 @@
 
       // 4. Build full HTML and load into iframe
       const origin = window.location.origin;
+
+      // Build embed scripts — each embed's code defines a uniquely named function
+      let embedScripts = '';
+      if (page.embed_codes && page.embed_codes.length > 0) {
+        for (const emb of page.embed_codes) {
+          embedScripts += '<script>\n' + emb.code + '\n<\/script>\n';
+        }
+      }
+
       const html = '<!DOCTYPE html>\n<html>\n<head>\n' +
         '<meta charset="UTF-8"/>\n' +
         '<base href="' + origin + '/" />\n' +
@@ -77,6 +87,7 @@
         'const _origFetch=window.fetch;\n' +
         'window.fetch=async function(...args){if(typeof args[0]==="string"&&args[0].startsWith("/"))args[0]=_parentOrigin+args[0];return _origFetch(...args);};\n' +
         '<\/script>\n' +
+        embedScripts +
         '<script>\n' + page.code + '\n' +
         'if(typeof App!=="undefined"&&!document.getElementById("app").hasChildNodes()){ReactDOM.createRoot(document.getElementById("app")).render(React.createElement(App));}\n' +
         '<\/script>\n' +

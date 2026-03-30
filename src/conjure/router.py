@@ -44,12 +44,18 @@ class SuggestRequest(BaseModel):
     target_role_id: str | None = None
 
 
+class EmbedRef(BaseModel):
+    page_id: str
+    placement: str = ""  # e.g. "header", "footer", "sidebar"
+
+
 class GenerateRequest(BaseModel):
     user_id: str
     page_id: str | None = None
     prompt: str
     target_type: str = "self"        # 'self', 'role', 'everyone'
     target_role_id: str | None = None
+    embeds: list[EmbedRef] = []
 
 
 class CreateUserRequest(BaseModel):
@@ -75,12 +81,15 @@ class CreatePageRequest(BaseModel):
     target_role_id: str | None = None
     version_label: str | None = None
     is_home: bool = False
+    is_widget: bool = False
+    embeds: list[dict] = []  # [{page_id, placement}]
 
 
 class UpdatePageRequest(BaseModel):
     code: str
     prompt: str = None
     version_label: str | None = None
+    embeds: list[dict] | None = None
 
 
 @router.post("/login")
@@ -204,7 +213,35 @@ async def debug_prompt(body: DebugPromptRequest):
             existing_code = page["code"]
 
     capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
-    return {"system_prompt": capability_context, "existing_code": existing_code}
+
+    # Include embed context in debug output
+    import json as _json
+    debug_embeds = []
+    if body.page_id:
+        page_row = await pool.fetchrow("SELECT embeds FROM pages WHERE id = $1", body.page_id)
+        print(f"[DEBUG EMBEDS] page_id={body.page_id} row={page_row} embeds={page_row['embeds'] if page_row else 'NO ROW'} type={type(page_row['embeds']) if page_row else 'N/A'}")
+        if page_row and page_row["embeds"]:
+            raw = page_row["embeds"]
+            if isinstance(raw, str):
+                raw = _json.loads(raw)
+            if isinstance(raw, list) and len(raw) > 0:
+                debug_embeds = raw
+            print(f"[DEBUG EMBEDS] parsed raw={raw} debug_embeds={debug_embeds}")
+    embed_debug = ""
+    if debug_embeds:
+        embed_lines = ["\n--- Embedded Components ---",
+                       "The following page components are pre-loaded and available as global functions.",
+                       "Render them using React.createElement(FunctionName) in the appropriate location.",
+                       "Do NOT redefine these functions — they are already loaded.\n"]
+        for emb in debug_embeds:
+            emb_page = await q.get_page_by_id(pool, emb["page_id"])
+            if emb_page:
+                func_name = "Embed_" + emb["page_id"].replace("-", "_")
+                placement_hint = f" — placement: {emb.get('placement', '')}" if emb.get('placement') else ""
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}")
+        embed_debug = "\n".join(embed_lines) + "\n"
+
+    return {"system_prompt": capability_context + embed_debug, "existing_code": existing_code}
 
 
 @router.post("/generate")
@@ -222,17 +259,44 @@ async def generate(body: GenerateRequest):
 
     capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
 
+    # Build embed context — use request embeds, or fall back to page's saved embeds
+    import json as _json
+    effective_embeds = list(body.embeds) if body.embeds else []
+    if not effective_embeds and body.page_id:
+        page_row = await pool.fetchrow("SELECT embeds FROM pages WHERE id = $1", body.page_id)
+        if page_row and page_row["embeds"]:
+            raw = page_row["embeds"]
+            if isinstance(raw, str):
+                raw = _json.loads(raw)
+            if isinstance(raw, list) and len(raw) > 0:
+                effective_embeds = [EmbedRef(**e) for e in raw]
+
+    embed_context = ""
+    if effective_embeds:
+        embed_lines = ["\n--- Embedded Components ---",
+                       "The following page components are pre-loaded and available as global functions.",
+                       "Render them using React.createElement(FunctionName) in the appropriate location.",
+                       "Do NOT redefine these functions — they are already loaded.\n"]
+        for emb in effective_embeds:
+            emb_page = await q.get_page_by_id(pool, emb.page_id)
+            if emb_page:
+                func_name = "Embed_" + emb.page_id.replace("-", "_")
+                placement_hint = f" — placement: {emb.placement}" if emb.placement else ""
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}")
+        embed_context = "\n".join(embed_lines) + "\n"
+
     context = capability_context + f"""
 
 The current user's ID is: {body.user_id}
 
 Your job is to generate a complete React component that the user has requested.
-
+{embed_context}
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
 - Your entire response must start with {{ and end with }} — nothing else
-- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>"}}
+- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<optional builder notes>"}}
 - version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
+- notes is an optional field for you to communicate with the builder — explain design decisions, flag concerns, suggest improvements, or explain why something couldn't be done as requested. Keep it concise (1-3 sentences).
 - nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy)
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
@@ -447,6 +511,17 @@ async def create_page(body: CreatePageRequest):
         await pool.execute("UPDATE pages SET is_home = false WHERE is_home = true")
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
                                 body.target_type, body.target_role_id, body.version_label, body.is_home)
+    # Save widget flag and embeds, return fresh page data
+    import json as _json
+    updates = ["embeds = $1::jsonb"]
+    params = [_json.dumps(body.embeds or [])]
+    if body.is_widget:
+        updates.append("is_widget = true")
+    params.append(page["id"])
+    page = await pool.fetchrow(
+        f"UPDATE pages SET {', '.join(updates)} WHERE id = ${len(params)} RETURNING *",
+        *params
+    )
     return dict(page)
 
 
@@ -464,7 +539,14 @@ async def get_pages(user_id: str):
 @router.put("/pages/{page_id}")
 async def update_page(page_id: str, body: UpdatePageRequest):
     pool = await get_conjure_pool()
+    import json as _json
+    embeds = body.embeds if body.embeds is not None else []
+    print(f"[UPDATE PAGE] page_id={page_id} body.embeds={body.embeds} effective_embeds={embeds}")
     page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label)
+    page = await pool.fetchrow(
+        "UPDATE pages SET embeds = $1::jsonb WHERE id = $2 RETURNING *",
+        _json.dumps(embeds), page_id
+    )
     return dict(page)
 
 
@@ -537,26 +619,66 @@ async def set_home(page_id: str, body: SetHomeRequest):
 
 
 @router.get("/public-page")
-async def get_public_page(path: str = ""):
-    """Get a public page by its nav_path. No auth required."""
+async def get_public_page(path: str = "", host: str = ""):
+    """Get a public page by its nav_path, with embed codes. No auth required."""
     pool = await get_conjure_pool()
     public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
     if not public_role:
         raise HTTPException(status_code=404, detail="Public role not configured")
     if not path:
-        # Home page
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, is_home FROM pages WHERE is_home = true AND target_role_id = $1",
+            "SELECT id, title, nav_path, code, is_home, embeds FROM pages WHERE is_home = true AND target_role_id = $1",
             public_role["id"]
         )
     else:
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, is_home FROM pages WHERE nav_path = $1 AND target_role_id = $2",
+            "SELECT id, title, nav_path, code, is_home, embeds FROM pages WHERE nav_path = $1 AND target_role_id = $2",
             path, public_role["id"]
         )
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
-    return dict(page)
+
+    result = dict(page)
+
+    # Collect embeds: page-level embeds + website default embeds
+    import json as _json
+    all_embeds = []
+    page_embeds = page["embeds"]
+    if isinstance(page_embeds, str):
+        page_embeds = _json.loads(page_embeds)
+    if page_embeds:
+        all_embeds.extend(page_embeds)
+
+    # Check for website default embeds by domain
+    if host:
+        website = await pool.fetchrow("SELECT default_embeds FROM websites WHERE domain = $1", host)
+        if website and website["default_embeds"]:
+            site_embeds = website["default_embeds"]
+            if isinstance(site_embeds, str):
+                site_embeds = _json.loads(site_embeds)
+            # Add site embeds that aren't already in page embeds
+            page_embed_ids = {e["page_id"] for e in all_embeds}
+            for se in site_embeds:
+                if se["page_id"] not in page_embed_ids:
+                    all_embeds.append(se)
+
+    # Fetch embed page codes
+    embed_codes = []
+    for emb in all_embeds:
+        emb_page = await pool.fetchrow("SELECT id, title, code FROM pages WHERE id = $1", emb["page_id"])
+        if emb_page:
+            func_name = "Embed_" + emb["page_id"].replace("-", "_")
+            # Rewrite the embed's App function to use the unique name
+            code = emb_page["code"].replace("function App()", f"function {func_name}()")
+            embed_codes.append({
+                "func_name": func_name,
+                "title": emb_page["title"],
+                "placement": emb.get("placement", ""),
+                "code": code
+            })
+
+    result["embed_codes"] = embed_codes
+    return result
 
 
 @router.get("/public-pages")
