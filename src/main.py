@@ -19,9 +19,22 @@ async def lifespan(app: FastAPI):
 
 
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+
+
+class PermissionsPolicyMiddleware(BaseHTTPMiddleware):
+    """Disable FedCM so browsers don't show an 'access other apps' prompt on login."""
+
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Permissions-Policy"] = "identity-credentials-get=(), publickey-credentials-get=()"
+        return response
+
 
 app = FastAPI(title="Conjure", lifespan=lifespan)
 
+app.add_middleware(PermissionsPolicyMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
