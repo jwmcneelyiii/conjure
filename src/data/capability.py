@@ -5,8 +5,8 @@ from src.data.permissions import get_user_roles
 
 
 def _data_base_url():
-    """Return the base URL for data proxy endpoints. Uses DATA_BASE_URL env var if set, otherwise localhost."""
-    return os.getenv("DATA_BASE_URL", "http://127.0.0.1:8000")
+    """Return the base URL for data proxy endpoints. Empty string means relative URLs (same origin)."""
+    return os.getenv("DATA_BASE_URL", "")
 
 
 def _role_can(perms: dict, role_names: list[str]) -> dict:
