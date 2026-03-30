@@ -9,6 +9,7 @@ CREATE TABLE users (
   password        text NOT NULL,
   email           text,
   landing_page_id uuid,
+  nav_tree        jsonb DEFAULT '[]',
   created_at      timestamptz DEFAULT now()
 );
 

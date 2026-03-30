@@ -24,9 +24,9 @@
     }
     body { margin: 0; font-family: var(--brand-font-body, system-ui, sans-serif); background: var(--brand-bg, #0f172a); color: var(--brand-text, #f1f5f9); }
     #root { height: 100vh; display: flex; flex-direction: column; }
-    .nav-item { cursor: pointer; padding: 6px 12px; border-radius: var(--brand-radius, 6px); font-size: 14px; }
-    .nav-item:hover { background: var(--brand-surface, #1e293b); }
-    .nav-item.active { background: var(--brand-primary, #1e40af); color: white; }
+    .nav-item { cursor: pointer; padding: 6px 12px; border-radius: 0; font-size: 14px; }
+    .nav-item:hover { background: color-mix(in srgb, var(--brand-surface, #1e293b) 80%, var(--brand-primary, #2563eb) 20%); }
+    .nav-item.active { background: color-mix(in srgb, var(--brand-primary, #2563eb) 15%, var(--brand-bg, #0f172a) 85%); color: var(--brand-primary); }
     .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase;
                         letter-spacing: 0.08em; color: var(--brand-text-secondary); padding: 12px 12px 4px; }
     .prompt-bar { display: flex; gap: 8px; padding: 12px 16px; background: var(--brand-surface, #1e293b);
@@ -553,9 +553,19 @@ function App() {
   const [contextMenu, setContextMenu] = useState(null); // {x, y, page}
   const [renamingId, setRenamingId]   = useState(null);
   const [renameVal, setRenameVal]     = useState('');
+  const [renamingGroup, setRenamingGroup] = useState(null);  // index in navTree
+  const [groupRenameVal, setGroupRenameVal] = useState('');
+  const [groupContextMenu, setGroupContextMenu] = useState(null); // {x, y, groupIdx}
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState(null); // groupIdx
   const [moveMode, setMoveMode]       = useState(false);
-  const [dragOver, setDragOver]       = useState(null);
-  const [navOrder, setNavOrder]       = useState([]);
+  const [dragOver, setDragOver]       = useState(null);  // {type:'page'|'group', groupIdx, itemIdx}
+  const [navTree, setNavTree]         = useState([]);  // [{label, children: [{page_id}]}]
+  const [openFolders, setOpenFolders] = useState({});  // { "[0]": true, "[0,2]": true } — keyed by path string
+  const [newItemDialog, setNewItemDialog] = useState(null); // null or {preselectedFolder: idx|null}
+  const [newItemMode, setNewItemMode] = useState(null);     // null = choosing, 'folder', 'page'
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newItemFolderPath, setNewItemFolderPath] = useState('[]'); // JSON path string for selected parent
+  const [targetFolderPath, setTargetFolderPath] = useState(null);  // JSON path string where new page goes
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [unpublishTarget, setUnpublishTarget] = useState(null);
   const [publishTarget, setPublishTarget] = useState(null);
@@ -634,8 +644,8 @@ function App() {
 
   function handleLogin(u) {
     setUser(u);
-    const rawNav = u.nav_order;
-    setNavOrder(Array.isArray(rawNav) ? rawNav : (typeof rawNav === 'string' ? JSON.parse(rawNav) : []));
+    const rawTree = u.nav_tree;
+    setNavTree(Array.isArray(rawTree) ? rawTree : (typeof rawTree === 'string' ? JSON.parse(rawTree) : []));
     loadPages(u.id, u.landing_page_id, true);
     // Build list of roles this user can publish to
     const canPubTo = new Set();
@@ -682,30 +692,159 @@ function App() {
     setUser(updated);
   }
 
+  async function saveNavTree(tree) {
+    setNavTree(tree);
+    await fetch(`/conjure/users/${user.id}/nav-tree`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nav_tree: tree })
+    });
+  }
+
+  // Deep-clone the tree for immutable updates
+  function cloneTree(tree) {
+    return tree.map(n => n.children ? { ...n, children: cloneTree(n.children) } : { ...n });
+  }
+
+  // Get the children array at a given path (path points to the parent folder)
+  // path=[] means root, path=[2] means navTree[2].children, path=[2,1] means navTree[2].children[1].children
+  function getChildrenAtPath(tree, path) {
+    let arr = tree;
+    for (const idx of path) {
+      if (!arr[idx] || !arr[idx].children) return null;
+      arr = arr[idx].children;
+    }
+    return arr;
+  }
+
+  // Remove a node at path+index, return [updatedTree, removedNode]
+  function removeAtPath(tree, path, index) {
+    const t = cloneTree(tree);
+    const arr = getChildrenAtPath(t, path);
+    if (!arr) return [t, null];
+    const [removed] = arr.splice(index, 1);
+    return [t, removed];
+  }
+
+  // Insert a node at path+index
+  function insertAtPath(tree, path, index, node) {
+    const t = cloneTree(tree);
+    const arr = getChildrenAtPath(t, path);
+    if (!arr) return t;
+    arr.splice(index, 0, node);
+    return t;
+  }
+
   async function handleRenameSubmit(page) {
-    const currentLabel = page.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    const currentLabel = (page.nav_path || page.title).split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     if (!renameVal.trim() || renameVal === currentLabel) { setRenamingId(null); return; }
-    const parts = page.nav_path.split('/');
-    parts[parts.length - 1] = renameVal.trim().toLowerCase().replace(/\s+/g, '-');
-    const newNavPath = parts.join('/');
+    const newNavPath = renameVal.trim().toLowerCase().replace(/\s+/g, '-');
     await fetch(`/conjure/pages/${page.id}/meta`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: renameVal.trim(), nav_path: newNavPath })
     });
     setRenamingId(null);
-    const res = await fetch(`/conjure/users/${user.id}/pages`);
-    const loaded = await res.json();
-    setPages(loaded);
-    if (activePage?.id === page.id) {
-      setActive(loaded.find(p => p.id === page.id) || null);
+    await loadPages(user.id);
+  }
+
+  // path-based rename: path points to the parent, idx is the item within it
+  function handleFolderRename(path, idx) {
+    const newLabel = groupRenameVal.trim();
+    if (!newLabel) { setRenamingGroup(null); return; }
+    const t = cloneTree(navTree);
+    const arr = getChildrenAtPath(t, path);
+    if (arr && arr[idx]) arr[idx] = { ...arr[idx], label: newLabel };
+    setRenamingGroup(null);
+    saveNavTree(t);
+  }
+
+  function handleNodeDrop(fromPath, fromIdx, toPath, toIdx) {
+    const samePath = JSON.stringify(fromPath) === JSON.stringify(toPath);
+    if (samePath && fromIdx === toIdx) return;
+    const [t1, node] = removeAtPath(navTree, fromPath, fromIdx);
+    if (!node) return;
+    // Adjust toIdx if same parent and removing before insert point
+    const adjustedIdx = samePath && fromIdx < toIdx ? toIdx - 1 : toIdx;
+    const t2 = insertAtPath(t1, toPath, adjustedIdx, node);
+    saveNavTree(t2);
+  }
+
+  // Drop a page (by id) from orphans into a folder at path+idx
+  function handleOrphanDrop(pageId, toPath, toIdx) {
+    const t = cloneTree(navTree);
+    const arr = getChildrenAtPath(t, toPath);
+    if (!arr) return;
+    arr.splice(toIdx, 0, { page_id: pageId });
+    saveNavTree(t);
+  }
+
+  // Drop onto a folder header — append to its children
+  function handleDropOntoFolder(fromPath, fromIdx, pageId, folderPath, folderIdx) {
+    const t = cloneTree(navTree);
+
+    if (fromPath !== null) {
+      // Prevent dropping into self or descendants
+      const sp = [...fromPath, fromIdx];
+      const tp = [...folderPath, folderIdx];
+      if (tp.length >= sp.length && JSON.stringify(tp.slice(0, sp.length)) === JSON.stringify(sp)) return;
+
+      // Get reference to target folder BEFORE removing source (since removal shifts indices)
+      const targetParent = getChildrenAtPath(t, folderPath);
+      const targetFolder = targetParent && targetParent[folderIdx];
+      if (!targetFolder || !targetFolder.children) return;
+
+      // Remove source
+      const sourceArr = getChildrenAtPath(t, fromPath);
+      if (!sourceArr) return;
+      const [node] = sourceArr.splice(fromIdx, 1);
+      if (!node) return;
+
+      // Append to target (we have a direct reference, so index shifts don't matter)
+      targetFolder.children.push(node);
+      saveNavTree(t);
+    } else {
+      // Orphan page
+      const targetArr = getChildrenAtPath(t, [...folderPath, folderIdx]);
+      if (targetArr) { targetArr.push({ page_id: pageId }); saveNavTree(t); }
     }
   }
 
+  async function handleGroupClone(path, idx) {
+    const arr = getChildrenAtPath(navTree, path);
+    const section = arr && arr[idx];
+    if (!section || !section.children) return;
+    const pageIds = [];
+    function collectPages(nodes) { for (const n of nodes) { if (n.page_id) pageIds.push(n.page_id); if (n.children) collectPages(n.children); } }
+    collectPages(section.children);
+    for (const pid of pageIds) {
+      await fetch(`/conjure/pages/${pid}/clone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id })
+      });
+    }
+    await loadPages(user.id);
+  }
+
+  function handleGroupDelete(path, idx) {
+    const [t] = removeAtPath(navTree, path, idx);
+    setDeleteGroupTarget(null);
+    saveNavTree(t);
+  }
+
   async function handleDelete(page) {
+    // Recursively remove page from nav tree
+    function removePageFromTree(nodes) {
+      return nodes.filter(n => n.page_id !== page.id).map(n =>
+        n.children ? { ...n, children: removePageFromTree(n.children) } : n
+      );
+    }
+    const tree = removePageFromTree(navTree);
     await fetch(`/conjure/pages/${page.id}`, { method: 'DELETE' });
     setDeleteTarget(null);
     if (activePage?.id === page.id) { setActive(null); setWelcome(true); }
+    saveNavTree(tree);
     await loadPages(user.id);
   }
 
@@ -761,51 +900,7 @@ function App() {
     await loadPages(user.id);
   }
 
-  async function handleDrop(draggedPage, targetPage) {
-    if (draggedPage.id === targetPage.id) return;
-
-    // If different group, move to target's group
-    const dragParts = draggedPage.nav_path.split('/');
-    const targetParts = targetPage.nav_path.split('/');
-    const dragGroup = dragParts.length > 1 ? dragParts[0] : null;
-    const targetGroup = targetParts.length > 1 ? targetParts[0] : null;
-
-    if (dragGroup !== targetGroup) {
-      const newNavPath = targetGroup
-        ? targetGroup + '/' + dragParts[dragParts.length - 1]
-        : dragParts[dragParts.length - 1];
-      await fetch(`/conjure/pages/${draggedPage.id}/meta`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: draggedPage.title, nav_path: newNavPath })
-      });
-    }
-
-    // Build new nav_order: take current flat order, move dragged item to just before target
-    const currentTree = buildNavTree(pages);
-    const flatOrder = [];
-    for (const group of Object.values(currentTree)) {
-      for (const p of group) flatOrder.push(p.id);
-    }
-    // Remove dragged from its current position
-    const filtered = flatOrder.filter(id => id !== draggedPage.id);
-    // Insert before target
-    const targetIdx = filtered.indexOf(targetPage.id);
-    if (targetIdx === -1) {
-      filtered.push(draggedPage.id);
-    } else {
-      filtered.splice(targetIdx, 0, draggedPage.id);
-    }
-
-    // Save and apply
-    setNavOrder(filtered);
-    await fetch(`/conjure/users/${user.id}/nav-order`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nav_order: filtered })
-    });
-    await loadPages(user.id);
-  }
+  // handleDrop is replaced by handlePageDrop above
 
   async function handlePrompt(text) {
     setWelcome(false);
@@ -880,6 +975,18 @@ function App() {
                                version_label: version_label || null })
       });
       savedPage = await r.json();
+    }
+
+    // Insert new page into nav tree at the target folder path
+    if (!pageId && savedPage && savedPage.id && targetFolderPath) {
+      const path = JSON.parse(targetFolderPath);
+      const t = cloneTree(navTree);
+      const arr = getChildrenAtPath(t, path);
+      if (arr) {
+        arr.push({ page_id: savedPage.id });
+        await saveNavTree(t);
+      }
+      setTargetFolderPath(null);
     }
 
     await loadPages(userId);
@@ -1167,33 +1274,233 @@ function App() {
     }
   }, [showVersions, debugPrompt]);
 
-  // Build nav tree from pages, sorted by user's nav_order
-  function buildNavTree(pages) {
-    // Sort pages by navOrder — pages in the array come first in that order, rest appended
-    const orderMap = {};
-    (navOrder || []).forEach((id, i) => { orderMap[id] = i; });
-    const sorted = [...pages].sort((a, b) => {
-      const ai = orderMap[a.id] !== undefined ? orderMap[a.id] : 999999;
-      const bi = orderMap[b.id] !== undefined ? orderMap[b.id] : 999999;
-      return ai - bi;
-    });
-
-    const tree = {};
-    for (const p of sorted) {
-      const parts = (p.nav_path || 'Other').split('/');
-      const group = parts.length > 1 ? parts[0] : 'General';
-      const label = parts[parts.length - 1].replace(/-/g, ' ')
-        .replace(/\b\w/g, c => c.toUpperCase());
-      if (!tree[group]) tree[group] = [];
-      tree[group].push({ ...p, label });
+  // Build nav display from user's nav_tree, collecting orphans
+  function collectUsedIds(nodes, ids) {
+    for (const n of (nodes || [])) {
+      if (n.page_id) ids.add(n.page_id);
+      if (n.children) collectUsedIds(n.children, ids);
     }
-    return tree;
+  }
+
+  function getOrphans(pages) {
+    const usedIds = new Set();
+    collectUsedIds(navTree, usedIds);
+    return pages.filter(p => !usedIds.has(p.id)).map(p => {
+      const label = (p.nav_path || p.title || '').split('/').pop().replace(/-/g, ' ')
+        .replace(/\b\w/g, ch => ch.toUpperCase());
+      return { ...p, label };
+    });
+  }
+
+  function getFolderOptions() {
+    // Returns [{label, path}] for the folder picker dropdown. path is JSON string of index array.
+    const options = [{ label: '/ (root)', path: '[]' }];
+    function walk(nodes, parentPath, prefix) {
+      nodes.forEach((node, i) => {
+        if (node.children) {
+          const thisPath = [...parentPath, i];
+          options.push({ label: prefix + node.label + '/', path: JSON.stringify(thisPath) });
+          walk(node.children, thisPath, prefix + node.label + '/');
+        }
+      });
+    }
+    walk(navTree, [], '');
+    return options;
   }
 
   if (restoring) return <div className="flex items-center justify-center h-screen text-slate-400">Loading...</div>;
   if (!user) return <LoginScreen onLogin={handleLogin} />;
 
-  const navTree = buildNavTree(pages);
+  const orphanPages = getOrphans(pages);
+  const pageMap = {};
+  for (const p of pages) pageMap[p.id] = p;
+
+  // Compute drop zone: 'before', 'inside', or 'after' based on cursor Y within element
+  function getDropZone(e, isFolder) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const pct = y / rect.height;
+    if (isFolder) {
+      if (pct < 0.25) return 'before';
+      if (pct > 0.75) return 'after';
+      return 'inside';
+    }
+    return pct < 0.5 ? 'before' : 'after';
+  }
+
+  // Unified drop handler
+  function handleUnifiedDrop(e, targetPath, targetIdx, zone, isTargetFolder) {
+    e.preventDefault(); e.stopPropagation();
+    const fromPath = e.dataTransfer.getData('fromPath');
+    const fromIdx = e.dataTransfer.getData('fromIdx');
+    const isFolder = e.dataTransfer.getData('isFolder');
+    const pageId = e.dataTransfer.getData('pageId');
+    const hasSource = fromPath && fromIdx !== '';
+
+    if (zone === 'inside' && isTargetFolder) {
+      // Drop INTO the folder — append to its children
+      if (hasSource) {
+        handleDropOntoFolder(JSON.parse(fromPath), parseInt(fromIdx), pageId, targetPath, targetIdx);
+      } else if (pageId) {
+        handleDropOntoFolder(null, null, pageId, targetPath, targetIdx);
+      }
+    } else {
+      // Drop before/after — insert at same level as target
+      const insertIdx = zone === 'after' ? targetIdx + 1 : targetIdx;
+      if (hasSource) {
+        handleNodeDrop(JSON.parse(fromPath), parseInt(fromIdx), targetPath, insertIdx);
+      } else if (pageId) {
+        handleOrphanDrop(pageId, targetPath, insertIdx);
+      }
+    }
+    setDragOver(null);
+  }
+
+  function renderNavNodes(nodes, parentPath, depth) {
+    return nodes.map((node, idx) => {
+      if (node.children) {
+        // It's a folder
+        const folderPath = parentPath;
+        const folderKey = JSON.stringify([...parentPath, idx]);
+        const dropHere = dragOver && dragOver.key === folderKey;
+        const isFolderTarget = dropHere && dragOver.zone === 'inside';
+        const isBeforeTarget = dropHere && dragOver.zone === 'before';
+        const isAfterTarget = dropHere && dragOver.zone === 'after';
+        const renamingThis = renamingGroup && renamingGroup.key === folderKey;
+        const isOpen = openFolders[folderKey] !== false; // default open
+        return (
+          <div key={'f-' + depth + '-' + idx}
+            draggable={moveMode}
+            onDragStart={e => { e.stopPropagation(); e.dataTransfer.setData('fromPath', JSON.stringify(parentPath)); e.dataTransfer.setData('fromIdx', String(idx)); e.dataTransfer.setData('isFolder', 'true'); e.dataTransfer.effectAllowed = 'move'; }}
+            style={{ borderTop: isBeforeTarget ? '2px solid var(--brand-primary)' : '2px solid transparent',
+                     borderBottom: isAfterTarget ? '2px solid var(--brand-primary)' : '2px solid transparent' }}
+          >
+            {renamingThis ? (
+              <div style={{ padding: '5px 8px', paddingLeft: 8 + depth * 12, background: 'color-mix(in srgb, var(--brand-bg) 70%, black 30%)', margin: '2px 6px', borderRadius: 'var(--brand-radius)' }}>
+                <input autoFocus value={groupRenameVal}
+                  onChange={e => setGroupRenameVal(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleFolderRename(parentPath, idx); if (e.key === 'Escape') setRenamingGroup(null); }}
+                  onBlur={() => handleFolderRename(parentPath, idx)}
+                  onClick={e => e.stopPropagation()}
+                  style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-primary)', borderRadius: 4,
+                           padding: '1px 6px', color: 'var(--brand-text)', fontSize: 11, fontWeight: 600,
+                           textTransform: 'uppercase', width: '100%', outline: 'none' }} />
+              </div>
+            ) : (
+              <div
+                onContextMenu={e => {
+                  e.preventDefault();
+                  if (!generating) setGroupContextMenu({ x: e.clientX, y: e.clientY, path: parentPath, idx });
+                }}
+                onClick={() => {
+                  if (!moveMode) setOpenFolders(prev => ({ ...prev, [folderKey]: !isOpen }));
+                }}
+                onDragOver={e => {
+                  e.preventDefault(); e.stopPropagation();
+                  const zone = getDropZone(e, true);
+                  setDragOver({ key: folderKey, zone });
+                  // Auto-open closed folders when dragging into them
+                  if (zone === 'inside' && !isOpen) setOpenFolders(prev => ({ ...prev, [folderKey]: true }));
+                }}
+                onDragLeave={() => setDragOver(null)}
+                onDrop={e => {
+                  const zone = dragOver && dragOver.key === folderKey ? dragOver.zone : 'inside';
+                  handleUnifiedDrop(e, parentPath, idx, zone, true);
+                }}
+                style={{
+                  padding: '5px 8px', paddingLeft: 8 + depth * 12,
+                  fontSize: 11, fontWeight: 600, textTransform: 'uppercase',
+                  letterSpacing: '0.05em', color: 'var(--brand-text-secondary)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  cursor: moveMode ? 'grab' : 'pointer',
+                  background: isFolderTarget ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)'
+                             : 'color-mix(in srgb, var(--brand-bg) 70%, black 30%)',
+                  margin: '2px 6px', borderRadius: 'var(--brand-radius)',
+                  border: isFolderTarget ? '1px dashed var(--brand-primary)' : '1px solid transparent',
+                  transition: 'background 0.15s, border 0.15s'
+                }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {moveMode && <span style={{ fontSize: 10 }}>⠿</span>}
+                  <span style={{ fontSize: 9, transition: 'transform 0.15s', transform: isOpen ? 'rotate(90deg)' : 'rotate(0deg)', display: 'inline-block' }}>&#9654;</span>
+                  <span style={{ fontSize: 12 }}>{isOpen ? '\uD83D\uDCC2' : '\uD83D\uDCC1'}</span>
+                  {node.label}
+                </span>
+                {user.can_build && !moveMode && (
+                  <span onClick={e => { e.stopPropagation(); setNewItemDialog({ preselectedPath: [...parentPath, idx] }); }}
+                    style={{ fontSize: 13, color: 'var(--brand-text-secondary)', cursor: 'pointer', padding: '0 2px', lineHeight: 1 }}
+                    onMouseEnter={e => e.currentTarget.style.color = 'var(--brand-primary)'}
+                    onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>+</span>
+                )}
+              </div>
+            )}
+            {isOpen && renderNavNodes(node.children, [...parentPath, idx], depth + 1)}
+          </div>
+        );
+      } else {
+        // It's a page
+        const p = pageMap[node.page_id];
+        if (!p) return null;
+        const label = (p.nav_path || p.title || '').split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase());
+        const pageKey = JSON.stringify([...parentPath, idx]);
+        const pageDropHere = dragOver && dragOver.key === pageKey;
+        const isBeforePage = pageDropHere && dragOver.zone === 'before';
+        const isAfterPage = pageDropHere && dragOver.zone === 'after';
+        return (
+          <div key={p.id}
+            draggable={moveMode}
+            onDragStart={e => { e.stopPropagation(); e.dataTransfer.setData('fromPath', JSON.stringify(parentPath)); e.dataTransfer.setData('fromIdx', String(idx)); e.dataTransfer.setData('pageId', p.id); e.dataTransfer.effectAllowed = 'move'; }}
+            onDragOver={e => {
+              e.preventDefault(); e.stopPropagation();
+              const zone = getDropZone(e, false);
+              setDragOver({ key: pageKey, zone });
+            }}
+            onDragLeave={() => setDragOver(null)}
+            onDrop={e => {
+              const zone = dragOver && dragOver.key === pageKey ? dragOver.zone : 'before';
+              handleUnifiedDrop(e, parentPath, idx, zone, false);
+            }}
+            onContextMenu={e => {
+              e.preventDefault();
+              if (!generating) setContextMenu({ x: e.clientX, y: e.clientY, page: p });
+            }}
+            className={`nav-item ${activePage?.id === p.id ? 'active' : 'text-slate-300'}
+              ${generating ? 'opacity-40 pointer-events-none' : ''}
+              ${moveMode ? 'cursor-grab' : ''}`}
+            onClick={() => { if (!generating && !moveMode) { setActive(p); setWelcome(false); } }}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 6,
+              paddingLeft: 12 + depth * 12,
+              borderTop: isBeforePage ? '2px solid var(--brand-primary)' : '2px solid transparent',
+              borderBottom: isAfterPage ? '2px solid var(--brand-primary)' : '2px solid transparent',
+              transition: 'border 0.1s'
+            }}
+          >
+            {moveMode && <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12 }}>⠿</span>}
+            {renamingId === p.id ? (
+              <input
+                autoFocus
+                value={renameVal}
+                onChange={e => setRenameVal(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') handleRenameSubmit(p);
+                  if (e.key === 'Escape') setRenamingId(null);
+                }}
+                onBlur={() => handleRenameSubmit(p)}
+                onClick={e => e.stopPropagation()}
+                style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-primary)', borderRadius: 4,
+                         color: 'var(--brand-text)', fontSize: 13, padding: '1px 6px', width: '100%' }}
+              />
+            ) : (
+              <span style={{ flex: 1 }}>{label}</span>
+            )}
+            {user.landing_page_id === p.id && (
+              <span style={{ fontSize: 11, color: 'var(--brand-primary)', marginLeft: 'auto' }} title="Landing page">⌂</span>
+            )}
+          </div>
+        );
+      }
+    });
+  }
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
@@ -1222,58 +1529,44 @@ function App() {
               Your pages will appear here as you build them.
             </div>
           ) : (
-            Object.entries(navTree).map(([group, items]) => (
-              <div key={group}>
-                <div className="nav-group-label">{group}</div>
-                {items.map(p => (
-                  <div key={p.id}
-                    draggable={moveMode}
-                    onDragStart={e => e.dataTransfer.setData('pageId', p.id)}
-                    onDragOver={e => { e.preventDefault(); setDragOver(p.id); }}
-                    onDragLeave={() => setDragOver(null)}
-                    onDrop={e => {
-                      e.preventDefault();
-                      setDragOver(null);
-                      const draggedId = e.dataTransfer.getData('pageId');
-                      const dragged = pages.find(x => x.id === draggedId);
-                      if (dragged) handleDrop(dragged, p);
-                    }}
-                    onContextMenu={e => {
-                      e.preventDefault();
-                      if (!generating) setContextMenu({ x: e.clientX, y: e.clientY, page: p });
-                    }}
-                    className={`nav-item ${activePage?.id === p.id ? 'active' : 'text-slate-300'}
-                      ${generating ? 'opacity-40 pointer-events-none' : ''}
-                      ${dragOver === p.id ? 'border border-blue-500' : ''}
-                      ${moveMode ? 'cursor-grab' : ''}`}
-                    onClick={() => { if (!generating && !moveMode) { setActive(p); setWelcome(false); } }}
-                    style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                  >
-                    {moveMode && <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12 }}>⠿</span>}
-                    {renamingId === p.id ? (
-                      <input
-                        autoFocus
-                        value={renameVal}
-                        onChange={e => setRenameVal(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') handleRenameSubmit(p);
-                          if (e.key === 'Escape') setRenamingId(null);
-                        }}
-                        onBlur={() => handleRenameSubmit(p)}
-                        onClick={e => e.stopPropagation()}
-                        style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-primary)', borderRadius: 4,
-                                 color: 'var(--brand-text)', fontSize: 13, padding: '1px 6px', width: '100%' }}
-                      />
-                    ) : (
-                      <span style={{ flex: 1 }}>{p.label}</span>
-                    )}
-                    {user.landing_page_id === p.id && (
-                      <span style={{ fontSize: 11, color: 'var(--brand-primary)', marginLeft: 'auto' }} title="Landing page">⌂</span>
-                    )}
+            <>
+              {renderNavNodes(navTree, [], 0)}
+              {orphanPages.length > 0 && (
+                <div>
+                  <div style={{
+                    padding: '5px 8px', fontSize: 11, fontWeight: 600, textTransform: 'uppercase',
+                    letterSpacing: '0.05em', color: 'var(--brand-text-secondary)',
+                    margin: '2px 6px', borderRadius: 'var(--brand-radius)',
+                    background: 'color-mix(in srgb, var(--brand-bg) 70%, black 30%)',
+                    display: 'flex', alignItems: 'center', gap: 4
+                  }}>
+                    <span style={{ fontSize: 12 }}>&#128230;</span>
+                    Unsorted
                   </div>
-                ))}
-              </div>
-            ))
+                  {orphanPages.map(p => (
+                    <div key={p.id}
+                      draggable={moveMode}
+                      onDragStart={e => { e.stopPropagation(); e.dataTransfer.setData('pageId', p.id); e.dataTransfer.effectAllowed = 'move'; }}
+                      onContextMenu={e => {
+                        e.preventDefault();
+                        if (!generating) setContextMenu({ x: e.clientX, y: e.clientY, page: p });
+                      }}
+                      className={`nav-item ${activePage?.id === p.id ? 'active' : 'text-slate-300'}
+                        ${generating ? 'opacity-40 pointer-events-none' : ''}
+                        ${moveMode ? 'cursor-grab' : ''}`}
+                      onClick={() => { if (!generating && !moveMode) { setActive(p); setWelcome(false); } }}
+                      style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12 }}
+                    >
+                      {moveMode && <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12 }}>⠿</span>}
+                      <span style={{ flex: 1 }}>{p.label}</span>
+                      {user.landing_page_id === p.id && (
+                        <span style={{ fontSize: 11, color: 'var(--brand-primary)', marginLeft: 'auto' }} title="Landing page">⌂</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -1286,11 +1579,11 @@ function App() {
                 Done Moving
               </button>
             ) : (
-              <button onClick={() => { if (!generating) { setActive(null); setWelcome(true); setPrompt(''); setTargetType('self'); setTargetRoleId(null); if (iframeRef.current) iframeRef.current.src = 'about:blank'; } }}
+              <button onClick={() => { if (!generating) setNewItemDialog({ preselectedPath: null }); }}
                 disabled={generating}
                 className="w-full text-center bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs
                            font-medium py-2 rounded-lg transition-colors">
-                + New Page
+                + New
               </button>
             )}
           </div>
@@ -1473,6 +1766,21 @@ function App() {
                     'Myself'
                   }</span>
                 </div>
+                {activePage.target_type === 'role' && allRoles.find(r => r.id === activePage.target_role_id)?.name === 'Public' && (
+                  <>
+                    <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
+                    <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontFamily: 'ui-monospace, monospace' }}>
+                      /{activePage.is_home ? '' : activePage.nav_path}
+                      {activePage.is_home && <span style={{ color: 'var(--brand-primary)', marginLeft: 4 }}>home</span>}
+                    </span>
+                    <a href={'/' + (activePage.is_home ? '' : activePage.nav_path)} target="_blank" rel="noopener"
+                      style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer', textDecoration: 'none' }}
+                      onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+                      onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
+                      Preview
+                    </a>
+                  </>
+                )}
                 <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
                 <span onClick={handleShowVersions}
                   style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
@@ -1607,6 +1915,70 @@ function App() {
           onClose={() => setContextMenu(null)}
         />
       )}
+      {groupContextMenu && (
+        <div style={{ position: 'fixed', top: groupContextMenu.y, left: groupContextMenu.x, background: 'var(--brand-surface)',
+                      border: '1px solid var(--brand-border)', borderRadius: 8, padding: '4px 0',
+                      zIndex: 999, minWidth: 160, boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}
+             onClick={e => e.stopPropagation()}>
+          {[
+            { label: 'Rename', action: () => {
+              const { path, idx } = groupContextMenu;
+              const arr = getChildrenAtPath(navTree, path);
+              setRenamingGroup({ key: JSON.stringify([...path, idx]) });
+              setGroupRenameVal(arr && arr[idx] ? arr[idx].label : '');
+            }},
+            { label: 'Move', action: () => setMoveMode(true) },
+            { label: 'Clone All', action: () => handleGroupClone(groupContextMenu.path, groupContextMenu.idx) },
+            { label: 'Delete Section', action: () => setDeleteGroupTarget({ path: groupContextMenu.path, idx: groupContextMenu.idx }), danger: true },
+          ].map(({ label, action, danger }) => (
+            <div key={label}
+              onClick={() => { action(); setGroupContextMenu(null); }}
+              style={{ padding: '8px 16px', fontSize: 13, cursor: 'pointer',
+                       color: danger ? '#f87171' : 'var(--brand-text)' }}
+              onMouseEnter={e => e.currentTarget.style.background = 'var(--brand-border)'}
+              onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
+              {label}
+            </div>
+          ))}
+        </div>
+      )}
+      {groupContextMenu && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 998 }} onClick={() => setGroupContextMenu(null)} />
+      )}
+      {deleteGroupTarget && (() => {
+        const arr = getChildrenAtPath(navTree, deleteGroupTarget.path);
+        const folder = arr && arr[deleteGroupTarget.idx];
+        if (!folder) return null;
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex',
+                        alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
+            onClick={() => setDeleteGroupTarget(null)}>
+            <div style={{ background: 'var(--brand-surface)', borderRadius: 12, padding: 24, width: 380,
+                          border: '1px solid var(--brand-border)' }}
+              onClick={e => e.stopPropagation()}>
+              <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>
+                Delete Section
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 16, lineHeight: 1.5 }}>
+                This will remove the <strong style={{ color: 'var(--brand-text)' }}>
+                {folder.label}</strong> section header
+                and orphan all {folder.children ? folder.children.length : 0} item(s) within it.
+                The pages will not be deleted.
+              </div>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button onClick={() => setDeleteGroupTarget(null)}
+                  className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+                <button onClick={() => handleGroupDelete(deleteGroupTarget.path, deleteGroupTarget.idx)}
+                  className="text-sm bg-red-600 hover:bg-red-500 text-white px-4 py-2 rounded-lg transition-colors">
+                  Delete Section
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {deleteTarget && (
         <DeleteModal
           page={deleteTarget}
@@ -1628,6 +2000,124 @@ function App() {
           onPublish={handlePublish}
           onCancel={() => setPublishTarget(null)}
         />
+      )}
+      {newItemDialog && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex',
+                      alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
+          onClick={() => { setNewItemDialog(null); setNewItemMode(null); setNewFolderName(''); }}>
+          <div style={{ background: 'var(--brand-surface)', borderRadius: 12, padding: 24, width: 360,
+                        border: '1px solid var(--brand-border)' }}
+            onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)' }}>
+                {!newItemMode ? 'Add New Item' : newItemMode === 'folder' ? 'New Folder' : 'New Page'}
+              </div>
+              <span onClick={() => { setNewItemDialog(null); setNewItemMode(null); setNewFolderName(''); }}
+                style={{ fontSize: 18, color: 'var(--brand-text-secondary)', cursor: 'pointer', lineHeight: 1 }}
+                onMouseEnter={e => e.currentTarget.style.color = 'var(--brand-text)'}
+                onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+            </div>
+
+            {!newItemMode && (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button onClick={() => { setNewItemMode('folder'); setNewItemFolderPath(newItemDialog.preselectedPath ? JSON.stringify(newItemDialog.preselectedPath) : '[]'); }}
+                  style={{ flex: 1, padding: '20px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                           borderRadius: 8, cursor: 'pointer', textAlign: 'center', color: 'var(--brand-text)' }}
+                  onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--brand-primary)'}
+                  onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--brand-border)'}>
+                  <div style={{ fontSize: 24, marginBottom: 4 }}>&#128193;</div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>Folder</div>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>Organize pages</div>
+                </button>
+                <button onClick={() => { setNewItemMode('page'); setNewItemFolderPath(newItemDialog.preselectedPath ? JSON.stringify(newItemDialog.preselectedPath) : '[]'); }}
+                  style={{ flex: 1, padding: '20px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                           borderRadius: 8, cursor: 'pointer', textAlign: 'center', color: 'var(--brand-text)' }}
+                  onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--brand-primary)'}
+                  onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--brand-border)'}>
+                  <div style={{ fontSize: 24, marginBottom: 4 }}>&#128196;</div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>Page</div>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>AI-built interface</div>
+                </button>
+              </div>
+            )}
+
+            {newItemMode === 'folder' && (
+              <div>
+                <label style={{ fontSize: 13, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 4 }}>Folder name</label>
+                <input autoFocus value={newFolderName} onChange={e => setNewFolderName(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && newFolderName.trim()) {
+                      const path = JSON.parse(newItemFolderPath);
+                      const t = cloneTree(navTree);
+                      const arr = getChildrenAtPath(t, path);
+                      if (arr) arr.unshift({ label: newFolderName.trim(), children: [] });
+                      saveNavTree(t);
+                      setNewItemDialog(null); setNewItemMode(null); setNewFolderName('');
+                    }
+                  }}
+                  style={{ width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                           borderRadius: 8, color: 'var(--brand-text)', fontSize: 13, outline: 'none', marginBottom: 12, boxSizing: 'border-box' }} />
+                <label style={{ fontSize: 13, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 4 }}>Parent</label>
+                <select value={newItemFolderPath}
+                  onChange={e => setNewItemFolderPath(e.target.value)}
+                  style={{ width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                           borderRadius: 8, color: 'var(--brand-text)', fontSize: 13, outline: 'none', marginBottom: 16, boxSizing: 'border-box' }}>
+                  {getFolderOptions().map(o => (
+                    <option key={o.label} value={o.path}>{o.label}</option>
+                  ))}
+                </select>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button onClick={() => { setNewItemMode(null); setNewFolderName(''); }}
+                    className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded-lg transition-colors">
+                    Back
+                  </button>
+                  <button onClick={() => {
+                    if (!newFolderName.trim()) return;
+                    const path = JSON.parse(newItemFolderPath);
+                    const t = cloneTree(navTree);
+                    const arr = getChildrenAtPath(t, path);
+                    if (arr) arr.unshift({ label: newFolderName.trim(), children: [] });
+                    saveNavTree(t);
+                    setNewItemDialog(null); setNewItemMode(null); setNewFolderName('');
+                  }}
+                    disabled={!newFolderName.trim()}
+                    className="text-sm bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white px-4 py-2 rounded-lg transition-colors">
+                    Create Folder
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {newItemMode === 'page' && (
+              <div>
+                <label style={{ fontSize: 13, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 4 }}>Add page to</label>
+                <select value={newItemFolderPath}
+                  onChange={e => setNewItemFolderPath(e.target.value)}
+                  style={{ width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                           borderRadius: 8, color: 'var(--brand-text)', fontSize: 13, outline: 'none', marginBottom: 16, boxSizing: 'border-box' }}>
+                  {getFolderOptions().map(o => (
+                    <option key={o.label} value={o.path}>{o.label}</option>
+                  ))}
+                </select>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button onClick={() => setNewItemMode(null)}
+                    className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded-lg transition-colors">
+                    Back
+                  </button>
+                  <button onClick={() => {
+                    setTargetFolderPath(newItemFolderPath);
+                    setNewItemDialog(null); setNewItemMode(null); setNewFolderName('');
+                    setActive(null); setWelcome(true); setPrompt(''); setTargetType('self'); setTargetRoleId(null);
+                    if (iframeRef.current) iframeRef.current.src = 'about:blank';
+                  }}
+                    className="text-sm bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg transition-colors">
+                    Continue to Prompt
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       )}
       {showAddField && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex',

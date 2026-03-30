@@ -233,7 +233,7 @@ CRITICAL RULES:
 - Your entire response must start with {{ and end with }} — nothing else
 - JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>"}}
 - version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
-- nav_path uses slash notation e.g. "inquiries/my-queue" or "reports/sla"
+- nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy)
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
 - DO NOT use `export default`, `import`, `require`, or `exports`
@@ -413,11 +413,26 @@ class UpdateNavOrderRequest(BaseModel):
 
 @router.put("/users/{user_id}/nav-order")
 async def update_nav_order(user_id: str, body: UpdateNavOrderRequest):
+    """Legacy endpoint — kept for compatibility."""
     pool = await get_conjure_pool()
     import json as _json
     row = await pool.fetchrow(
         "UPDATE users SET nav_order = $1::jsonb WHERE id = $2 RETURNING id, nav_order",
         _json.dumps(body.nav_order), user_id
+    )
+
+
+class UpdateNavTreeRequest(BaseModel):
+    nav_tree: list
+
+
+@router.put("/users/{user_id}/nav-tree")
+async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest):
+    pool = await get_conjure_pool()
+    import json as _json
+    row = await pool.fetchrow(
+        "UPDATE users SET nav_tree = $1::jsonb WHERE id = $2 RETURNING id, nav_tree",
+        _json.dumps(body.nav_tree), user_id
     )
     if not row:
         raise HTTPException(status_code=404, detail="User not found")

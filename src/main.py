@@ -79,6 +79,11 @@ async def admin():
     return FileResponse(STATIC_DIR / "admin.html")
 
 
+@app.get("/internal")
+async def internal_root():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
 @app.get("/internal/{_path:path}")
 async def internal(_path: str = ""):
     """Serve index.html for any /internal path — enables client-side routing."""

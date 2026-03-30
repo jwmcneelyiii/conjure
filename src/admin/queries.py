@@ -25,13 +25,13 @@ async def get_role_by_id(pool: Pool, role_id: str):
 
 async def update_role(pool: Pool, role_id: str, name: str, description: str = None,
                      can_build: bool = False, can_publish_to: str = '[]'):
-    # System roles: preserve name, force can_build=false
+    # System roles: preserve name. Only force can_build=false for non-Administrator system roles.
     return await pool.fetchrow(
         """
         UPDATE roles SET
           name = CASE WHEN is_system THEN name ELSE $1 END,
           description = $2,
-          can_build = CASE WHEN is_system THEN false ELSE $3 END,
+          can_build = CASE WHEN is_system AND name != 'Administrator' THEN false ELSE $3 END,
           can_publish_to = $4::jsonb
         WHERE id = $5
         RETURNING *
