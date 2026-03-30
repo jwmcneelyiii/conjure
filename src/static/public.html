@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Loading…</title>
+  <style>
+    body { margin: 0; background: #0f172a; }
+    iframe { border: none; width: 100%; height: 100vh; display: block; }
+  </style>
+</head>
+<body>
+  <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-downloads"></iframe>
+  <script>
+    (async function() {
+      // 1. Fetch branding
+      let b = {};
+      try {
+        const r = await fetch('/branding');
+        if (r.ok) b = await r.json();
+      } catch {}
+
+      // 2. Fetch the page code for the current path
+      const pagePath = window.location.pathname.replace(/^\/+/, '');
+      let page;
+      try {
+        const r = await fetch('/conjure/public-page?path=' + encodeURIComponent(pagePath));
+        if (!r.ok) {
+          document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;"><div style="text-align:center;"><h1 style="font-size:48px;font-weight:700;margin-bottom:8px;color:#f1f5f9;">404</h1><p>Page not found</p></div></div>';
+          return;
+        }
+        page = await r.json();
+      } catch {
+        document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;">Error loading page</div>';
+        return;
+      }
+
+      if (page.title) document.title = (b.app_name ? b.app_name + ' \u2014 ' : '') + page.title;
+      if (b.color_background) document.body.style.background = b.color_background;
+
+      // 3. Build branding CSS
+      const hex = (b.color_primary || '#2563eb').replace('#', '');
+      const r2 = parseInt(hex.substr(0,2),16), g = parseInt(hex.substr(2,2),16), bl = parseInt(hex.substr(4,2),16);
+      const textOnPrimary = (0.299*r2 + 0.587*g + 0.114*bl) / 255 > 0.5 ? '#000000' : '#ffffff';
+
+      const brandCSS = ':root {' +
+        '--brand-primary:' + (b.color_primary || '#2563eb') + ';' +
+        '--brand-secondary:' + (b.color_secondary || '#7c3aed') + ';' +
+        '--brand-bg:' + (b.color_background || '#0f172a') + ';' +
+        '--brand-surface:' + (b.color_surface || '#1e293b') + ';' +
+        '--brand-border:color-mix(in srgb,' + (b.color_surface || '#1e293b') + ' 60%,white 40%);' +
+        '--brand-text:' + (b.color_text || '#f1f5f9') + ';' +
+        '--brand-text-secondary:' + (b.color_text_secondary || '#94a3b8') + ';' +
+        '--brand-text-on-primary:' + textOnPrimary + ';' +
+        '--brand-radius:' + ({sharp:'2px',medium:'6px',rounded:'12px',pill:'9999px'}[b.border_radius] || '6px') + ';' +
+        '--brand-font-heading:' + (b.font_heading ? '"'+b.font_heading+'",' : '') + 'system-ui,sans-serif;' +
+        '--brand-font-body:' + (b.font_body ? '"'+b.font_body+'",' : b.font_heading ? '"'+b.font_heading+'",' : '') + 'system-ui,sans-serif;' +
+        '}';
+
+      const fonts = [b.font_heading, b.font_body].filter(Boolean);
+      const fontImport = fonts.length
+        ? "@import url('https://fonts.googleapis.com/css2?" + [...new Set(fonts)].map(f => 'family=' + f.replace(/ /g, '+')).join('&') + "&display=swap');"
+        : '';
+
+      // 4. Build full HTML and load into iframe
+      const origin = window.location.origin;
+      const html = '<!DOCTYPE html>\n<html>\n<head>\n' +
+        '<meta charset="UTF-8"/>\n' +
+        '<base href="' + origin + '/" />\n' +
+        '<script src="https://cdn.tailwindcss.com"><\/script>\n' +
+        '<script src="https://unpkg.com/react@18/umd/react.development.js"><\/script>\n' +
+        '<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>\n' +
+        '<style>' + fontImport + brandCSS + 'body{margin:0;font-family:var(--brand-font-body,system-ui,sans-serif);background:var(--brand-bg);color:var(--brand-text);}</style>\n' +
+        '</head>\n<body>\n<div id="app"></div>\n' +
+        '<script>\n' +
+        'const _parentOrigin="' + origin + '";\n' +
+        'const _origFetch=window.fetch;\n' +
+        'window.fetch=async function(...args){if(typeof args[0]==="string"&&args[0].startsWith("/"))args[0]=_parentOrigin+args[0];return _origFetch(...args);};\n' +
+        '<\/script>\n' +
+        '<script>\n' + page.code + '\n' +
+        'if(typeof App!=="undefined"&&!document.getElementById("app").hasChildNodes()){ReactDOM.createRoot(document.getElementById("app")).render(React.createElement(App));}\n' +
+        '<\/script>\n' +
+        '</body>\n</html>';
+
+      const blob = new Blob([html], { type: 'text/html' });
+      document.getElementById('frame').src = URL.createObjectURL(blob);
+    })();
+  </script>
+</body>
+</html>

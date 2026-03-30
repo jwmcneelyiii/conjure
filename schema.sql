@@ -22,6 +22,7 @@ CREATE TABLE pages (
   group_annotations    boolean NOT NULL DEFAULT false,
   target_type          varchar(20) NOT NULL DEFAULT 'self',  -- 'self', 'role'
   target_role_id       uuid REFERENCES roles(id),  -- the role this page was built for (intersection target)
+  is_home              boolean DEFAULT NULL,  -- only one page should be true; null for all others
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
 );

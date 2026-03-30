@@ -28,16 +28,16 @@ async def get_user_by_id(pool: Pool, user_id: str):
 
 async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str,
                       target_type: str = "self", target_role_id: str = None,
-                      version_label: str = None):
+                      version_label: str = None, is_home: bool = False):
     async with pool.acquire() as conn:
         async with conn.transaction():
             page = await conn.fetchrow(
                 """
-                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id, is_home)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 RETURNING *
                 """,
-                user_id, title, nav_path, code, target_type, target_role_id
+                user_id, title, nav_path, code, target_type, target_role_id, is_home
             )
             await conn.execute(
                 """

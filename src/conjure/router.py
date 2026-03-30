@@ -74,6 +74,7 @@ class CreatePageRequest(BaseModel):
     target_type: str = "self"
     target_role_id: str | None = None
     version_label: str | None = None
+    is_home: bool = False
 
 
 class UpdatePageRequest(BaseModel):
@@ -155,7 +156,7 @@ async def suggest(body: SuggestRequest):
 
     async def stream():
         async with _claude.messages.stream(
-            model="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            model="us.anthropic.claude-opus-4-6-v1",
             max_tokens=1024,
             system=capability_context,
             messages=[{
@@ -274,7 +275,7 @@ CRITICAL RULES:
 
     async def stream():
         async with _claude.messages.stream(
-            model="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            model="us.anthropic.claude-opus-4-6-v1",
             max_tokens=32000,
             system=context,
             messages=messages
@@ -426,8 +427,11 @@ async def update_nav_order(user_id: str, body: UpdateNavOrderRequest):
 @router.post("/pages")
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
+    if body.is_home:
+        # Clear any existing home page
+        await pool.execute("UPDATE pages SET is_home = false WHERE is_home = true")
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
-                                body.target_type, body.target_role_id, body.version_label)
+                                body.target_type, body.target_role_id, body.version_label, body.is_home)
     return dict(page)
 
 
@@ -492,6 +496,66 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
     return dict(page)
+
+
+@router.get("/public-home")
+async def get_public_home():
+    """Return the current public home page, if one exists."""
+    pool = await get_conjure_pool()
+    page = await pool.fetchrow("SELECT id, title, nav_path FROM pages WHERE is_home = true")
+    if not page:
+        raise HTTPException(status_code=404, detail="No home page set")
+    return dict(page)
+
+
+class SetHomeRequest(BaseModel):
+    is_home: bool
+
+
+@router.post("/pages/{page_id}/set-home")
+async def set_home(page_id: str, body: SetHomeRequest):
+    pool = await get_conjure_pool()
+    if body.is_home:
+        await pool.execute("UPDATE pages SET is_home = false WHERE is_home = true")
+    await pool.execute("UPDATE pages SET is_home = $1 WHERE id = $2", body.is_home, page_id)
+    return {"status": "ok"}
+
+
+@router.get("/public-page")
+async def get_public_page(path: str = ""):
+    """Get a public page by its nav_path. No auth required."""
+    pool = await get_conjure_pool()
+    public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
+    if not public_role:
+        raise HTTPException(status_code=404, detail="Public role not configured")
+    if not path:
+        # Home page
+        page = await pool.fetchrow(
+            "SELECT id, title, nav_path, code, is_home FROM pages WHERE is_home = true AND target_role_id = $1",
+            public_role["id"]
+        )
+    else:
+        page = await pool.fetchrow(
+            "SELECT id, title, nav_path, code, is_home FROM pages WHERE nav_path = $1 AND target_role_id = $2",
+            path, public_role["id"]
+        )
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return dict(page)
+
+
+@router.get("/public-pages")
+async def list_public_pages():
+    """List all public pages (title + path). No auth required. Used by AI for navigation links."""
+    pool = await get_conjure_pool()
+    public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
+    if not public_role:
+        return []
+    pages = await pool.fetch(
+        "SELECT id, title, nav_path, is_home FROM pages WHERE target_role_id = $1 ORDER BY nav_path",
+        public_role["id"]
+    )
+    return [dict(p) for p in pages]
 
 
 class PublishPageRequest(BaseModel):

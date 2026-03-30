@@ -530,6 +530,9 @@ function App() {
   const [allRoles, setAllRoles]   = useState([]);
   const [targetType, setTargetType]     = useState('self');
   const [targetRoleId, setTargetRoleId] = useState(null);
+  const [publicSlug, setPublicSlug]     = useState('');
+  const [isHome, setIsHome]             = useState(false);
+  const [homeConflict, setHomeConflict] = useState(null);  // page that's currently home
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions]         = useState([]);
   const [debugPrompt, setDebugPrompt]   = useState(null);
@@ -538,6 +541,10 @@ function App() {
   const [retrying, setRetrying]         = useState(false);
   const [reportSent, setReportSent]     = useState(false);
   const MAX_RETRIES = 3;
+  const RESERVED_PATHS = ['admin', 'internal', 'portal', 'sso', 'data', 'conjure', 'health', 'branding'];
+  const isPublicTarget = targetType === 'role' && allRoles.find(r => r.id === targetRoleId)?.name === 'Public';
+  const publicSlugValid = !isPublicTarget || isHome || (publicSlug.trim() && !RESERVED_PATHS.includes(publicSlug.split('/')[0]));
+  const homeConflictResolved = !isPublicTarget || !isHome || !homeConflict || homeConflict.resolved;
   const [showAddField, setShowAddField]     = useState(false);
   const [availTables, setAvailTables]       = useState([]);
   const [addFieldForm, setAddFieldForm]     = useState({ table: '', name: '', data_type: 'text', description: '' });
@@ -849,6 +856,11 @@ function App() {
 
     const { code, nav_path, title, version_label } = parsed;
 
+    // For public pages, use the user-specified slug instead of AI-generated nav_path
+    const effectiveIsPublic = !pageId && isPublicTarget;
+    const effectiveNavPath = effectiveIsPublic ? (isHome ? '' : publicSlug) : nav_path;
+    const effectiveIsHome = effectiveIsPublic && isHome;
+
     // Save or update the page
     let savedPage;
     if (pageId) {
@@ -862,8 +874,9 @@ function App() {
       const r = await fetch('/conjure/pages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId, title, nav_path, code,
+        body: JSON.stringify({ user_id: userId, title, nav_path: effectiveNavPath, code,
                                target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
+                               is_home: effectiveIsHome,
                                version_label: version_label || null })
       });
       savedPage = await r.json();
@@ -1387,7 +1400,7 @@ function App() {
               />
               {pageError && (
                 <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0,
-                              background: 'rgba(15, 23, 42, 0.95)',
+                              background: 'var(--brand-surface)',
                               borderTop: pageError.detail.errorType === 'admin' ? '2px solid #f59e0b' : '2px solid #ef4444',
                               padding: '16px 24px', maxHeight: '40%', overflowY: 'auto' }}>
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
@@ -1483,9 +1496,73 @@ function App() {
                 </span>
               </div>
             ) : (
-              <TargetPicker roles={publishableRoles} targetType={targetType} targetRoleId={targetRoleId}
-                onChange={(type, roleId) => { setTargetType(type); setTargetRoleId(roleId); }}
-                disabled={generating} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <TargetPicker roles={publishableRoles} targetType={targetType} targetRoleId={targetRoleId}
+                  onChange={(type, roleId) => { setTargetType(type); setTargetRoleId(roleId); setPublicSlug(''); setIsHome(false); setHomeConflict(null); }}
+                  disabled={generating} />
+                {isPublicTarget && (
+                  <>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={isHome} onChange={e => {
+                        setIsHome(e.target.checked);
+                        if (e.target.checked) {
+                          setPublicSlug('');
+                          // Check for existing home page
+                          fetch('/conjure/public-home').then(r => r.ok ? r.json() : null).then(p => {
+                            if (p) setHomeConflict(p);
+                            else setHomeConflict(null);
+                          }).catch(() => {});
+                        } else { setHomeConflict(null); }
+                      }} className="w-3 h-3 accent-blue-500" />
+                      Home page
+                    </label>
+                    {!isHome && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>/</span>
+                        <input type="text" value={publicSlug} onChange={e => setPublicSlug(e.target.value.toLowerCase().replace(/[^a-z0-9\-\/]/g, ''))}
+                          placeholder="page-slug"
+                          disabled={generating}
+                          style={{ fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
+                                   padding: '2px 8px', color: 'var(--brand-text)', width: 160, outline: 'none' }} />
+                        {publicSlug && RESERVED_PATHS.includes(publicSlug.split('/')[0]) && (
+                          <span style={{ fontSize: 10, color: '#f87171' }}>Reserved path</span>
+                        )}
+                      </div>
+                    )}
+                    {homeConflict && isHome && !homeConflict.resolved && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'color-mix(in srgb, var(--brand-surface) 80%, #fbbf24 20%)',
+                                    padding: '4px 10px', borderRadius: 4 }}>
+                        <span style={{ fontSize: 10, color: '#fbbf24' }}>"{homeConflict.title}" is currently home.</span>
+                        <button onClick={() => {
+                          const slug = window.prompt('Enter a slug for the old home page (e.g. "about"):');
+                          if (slug && slug.trim()) {
+                            fetch(`/conjure/pages/${homeConflict.id}/meta`, {
+                              method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ title: homeConflict.title, nav_path: slug.trim().toLowerCase().replace(/[^a-z0-9\-\/]/g, '') })
+                            }).then(() => {
+                              return fetch(`/conjure/pages/${homeConflict.id}/set-home`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ is_home: false }) });
+                            }).then(() => setHomeConflict({ ...homeConflict, resolved: true }));
+                          }
+                        }}
+                          style={{ fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer', background: 'none', border: 'none', textDecoration: 'underline', padding: 0 }}>
+                          Re-slug
+                        </button>
+                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>or</span>
+                        <button onClick={() => {
+                          fetch(`/conjure/pages/${homeConflict.id}/unpublish`, { method: 'POST' })
+                            .then(() => setHomeConflict({ ...homeConflict, resolved: true }));
+                        }}
+                          style={{ fontSize: 10, color: '#f87171', cursor: 'pointer', background: 'none', border: 'none', textDecoration: 'underline', padding: 0 }}>
+                          Unpublish
+                        </button>
+                      </div>
+                    )}
+                    {homeConflict && isHome && homeConflict.resolved && (
+                      <span style={{ fontSize: 10, color: '#4ade80' }}>Home page cleared — ready to build</span>
+                    )}
+                  </>
+                )}
+              </div>
             )}
             <div style={{ display: 'flex', gap: 8 }}>
               <textarea
@@ -1493,7 +1570,7 @@ function App() {
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    if (prompt.trim() && !generating) handlePrompt(prompt);
+                    if (prompt.trim() && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt);
                   }
                 }}
                 placeholder={activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'}
@@ -1504,8 +1581,8 @@ function App() {
                 style={{ color: 'var(--brand-text)' }}
               />
               <button
-                onClick={() => { if (prompt.trim() && !generating) handlePrompt(prompt); }}
-                disabled={generating || !prompt.trim()}
+                onClick={() => { if (prompt.trim() && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt); }}
+                disabled={generating || !prompt.trim() || !publicSlugValid || !homeConflictResolved}
                 className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
                            font-medium px-4 py-2 rounded-lg text-sm transition-colors"
               >

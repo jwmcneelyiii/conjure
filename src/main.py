@@ -66,6 +66,11 @@ async def public_branding():
 @app.get("/")
 async def root():
     from fastapi.responses import RedirectResponse
+    from src.db import get_conjure_pool
+    pool = await get_conjure_pool()
+    home = await pool.fetchrow("SELECT id FROM pages WHERE is_home = true")
+    if home:
+        return FileResponse(STATIC_DIR / "public.html")
     return RedirectResponse("/internal")
 
 
@@ -78,3 +83,9 @@ async def admin():
 async def internal(_path: str = ""):
     """Serve index.html for any /internal path — enables client-side routing."""
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/{_path:path}")
+async def public_catchall(_path: str = ""):
+    """Catch-all: serve public.html for any non-reserved path. Must be last route."""
+    return FileResponse(STATIC_DIR / "public.html")
