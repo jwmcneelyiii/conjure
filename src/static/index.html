@@ -537,6 +537,7 @@ function App() {
   const [targetRoleId, setTargetRoleId] = useState(null);
   const [publicSlug, setPublicSlug]     = useState('');  // internal nav_path
   const [publicPath, setPublicPath]     = useState('');  // public URL path
+  const [pageDescription, setPageDescription] = useState('');  // page description
   const [isWidget, setIsWidget]         = useState(false);
   const [isHome, setIsHome]             = useState(false);
   const [homeConflict, setHomeConflict] = useState(null);  // page that's currently home
@@ -1371,6 +1372,7 @@ function App() {
     if (activePage) {
       setPublicSlug(activePage.nav_path || '');
       setPublicPath(activePage.public_path || '');
+      setPageDescription(activePage.description || '');
       setTargetType(activePage.target_type || 'self');
       setTargetRoleId(activePage.target_role_id || null);
     } else {
@@ -2104,6 +2106,32 @@ function App() {
                     This page is an embeddable widget. It has no public URL and can be embedded into other pages using the Embeds tab.
                   </div>
                 )}
+
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Description</div>
+                  <textarea value={pageDescription}
+                    onChange={e => setPageDescription(e.target.value)}
+                    onBlur={() => {
+                      if (activePage && pageDescription !== (activePage.description || '')) {
+                        fetch(`/conjure/pages/${activePage.id}/meta`, {
+                          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, description: pageDescription })
+                        }).then(() => {
+                          setActive({ ...activePage, description: pageDescription });
+                          loadPages(user.id);
+                        });
+                      }
+                    }}
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) e.target.blur(); }}
+                    placeholder={currentPurpose === 'widget' ? 'Describe what this widget does (shown to AI when embedded)...' : 'Describe this page...'}
+                    rows={2}
+                    style={{ width: '100%', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                             padding: '8px 10px', color: 'var(--brand-text)', outline: 'none', resize: 'vertical', boxSizing: 'border-box',
+                             fontFamily: 'inherit' }} />
+                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+                    {currentPurpose === 'widget' ? 'This description is included in the AI prompt when this widget is embedded in another page.' : 'Optional description for this page.'}
+                  </div>
+                </div>
               </div>
               );
             })()}
@@ -2114,7 +2142,24 @@ function App() {
                 {pageEmbeds.map((emb, i) => {
                   const embPage = pages.find(p => p.id === emb.page_id);
                   return (
-                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--brand-bg)', padding: '8px 12px', borderRadius: 'var(--brand-radius)' }}>
+                    <div key={emb.page_id}
+                      draggable
+                      onDragStart={e => e.dataTransfer.setData('embedIdx', String(i))}
+                      onDragOver={e => { e.preventDefault(); e.currentTarget.style.borderTop = '2px solid var(--brand-primary)'; }}
+                      onDragLeave={e => { e.currentTarget.style.borderTop = '2px solid transparent'; }}
+                      onDrop={e => {
+                        e.preventDefault();
+                        e.currentTarget.style.borderTop = '2px solid transparent';
+                        const fromIdx = parseInt(e.dataTransfer.getData('embedIdx'));
+                        if (isNaN(fromIdx) || fromIdx === i) return;
+                        const newEmbeds = [...pageEmbeds];
+                        const [moved] = newEmbeds.splice(fromIdx, 1);
+                        newEmbeds.splice(fromIdx < i ? i - 1 : i, 0, moved);
+                        setPageEmbeds(newEmbeds);
+                        if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
+                      }}
+                      style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--brand-bg)', padding: '8px 12px', borderRadius: 'var(--brand-radius)', cursor: 'grab', borderTop: '2px solid transparent', transition: 'border 0.1s' }}>
+                      <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, flexShrink: 0 }}>⠿</span>
                       <span style={{ fontSize: 13, color: 'var(--brand-text)', flex: 1 }}>{embPage ? embPage.title : emb.page_id.slice(0, 8)}</span>
                       <select value={emb.placement || ''} onChange={e => {
                         const newEmbeds = [...pageEmbeds];
@@ -2153,7 +2198,7 @@ function App() {
                   style={{ fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '8px 12px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none' }}>
                   <option value="">+ Embed Widget</option>
                   {pages.filter(p => p.purpose === 'widget' && !pageEmbeds.some(em => em.page_id === p.id) && p.id !== activePage?.id)
-                    .map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                    .map(p => <option key={p.id} value={p.id}>{p.title}{p.description ? ' — ' + p.description : ''}</option>)}
                 </select>
                 {pageEmbeds.length === 0 && (
                   <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No widgets embedded. Use the dropdown above to add one.</div>

@@ -240,7 +240,8 @@ async def debug_prompt(body: DebugPromptRequest):
             if emb_page:
                 func_name = "Embed_" + emb["page_id"].replace("-", "_")
                 placement_hint = f" — placement: {emb.get('placement', '')}" if emb.get('placement') else ""
-                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}")
+                desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{desc_hint}")
                 if emb.get('placement') == 'content':
                     has_content = True
                     content_list.append({"func_name": func_name, "title": emb_page["title"]})
@@ -301,7 +302,8 @@ async def generate(body: GenerateRequest):
             if emb_page:
                 func_name = "Embed_" + emb.page_id.replace("-", "_")
                 placement_hint = f" — placement: {emb.placement}" if emb.placement else ""
-                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}")
+                desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{desc_hint}")
                 if emb.placement == "content":
                     has_content_embeds = True
                     content_embeds.append({"func_name": func_name, "title": emb_page["title"]})
@@ -698,6 +700,7 @@ class UpdatePageMetaRequest(BaseModel):
     target_role_id: str | None = None
     public_path: str | None = None
     favicon_media_id: str | None = None
+    description: str | None = None
 
 
 @router.patch("/pages/{page_id}/meta")
@@ -718,6 +721,9 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
     if body.favicon_media_id is not None:
         extra_sets.append(f"favicon_media_id = ${len(extra_params)+1}")
         extra_params.append(body.favicon_media_id if body.favicon_media_id else None)
+    if body.description is not None:
+        extra_sets.append(f"description = ${len(extra_params)+1}")
+        extra_params.append(body.description)
     if extra_sets and page:
         extra_params.append(page_id)
         page = await pool.fetchrow(

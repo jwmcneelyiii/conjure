@@ -25,6 +25,7 @@ CREATE TABLE pages (
   target_role_id       uuid REFERENCES roles(id),  -- the role this page was built for (intersection target)
   is_home              boolean DEFAULT NULL,  -- DEPRECATED: use purpose + nav_path instead
   is_widget            boolean DEFAULT NULL,  -- DEPRECATED: use purpose instead
+  description          text DEFAULT NULL,     -- what this page/widget does, shown in embed picker + AI prompt
   purpose              varchar(20) NOT NULL DEFAULT 'internal',  -- 'internal', 'web_page', 'widget'
   public_path          text DEFAULT NULL,    -- public URL path for web_page purpose, NULL for others
   favicon_media_id     uuid REFERENCES media(id),  -- favicon for this page (web_page purpose)
