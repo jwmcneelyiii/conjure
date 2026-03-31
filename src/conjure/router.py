@@ -594,6 +594,21 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     return dict(page)
 
 
+class SetEmbedsRequest(BaseModel):
+    embeds: list[dict]
+
+
+@router.post("/pages/{page_id}/set-embeds")
+async def set_embeds(page_id: str, body: SetEmbedsRequest):
+    pool = await get_conjure_pool()
+    import json as _json
+    await pool.execute(
+        "UPDATE pages SET embeds = $1::jsonb WHERE id = $2",
+        _json.dumps(body.embeds), page_id
+    )
+    return {"status": "ok"}
+
+
 class SetWidgetRequest(BaseModel):
     is_widget: bool
 

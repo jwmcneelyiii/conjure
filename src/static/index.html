@@ -1961,10 +1961,10 @@ function App() {
                           newEmbeds[i] = { ...newEmbeds[i], placement: e.target.value };
                           setPageEmbeds(newEmbeds);
                           if (activePage) {
-                            fetch(`/conjure/pages/${activePage.id}`, {
-                              method: 'PUT',
+                            fetch(`/conjure/pages/${activePage.id}/set-embeds`, {
+                              method: 'POST',
                               headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ code: activePage.code, embeds: newEmbeds })
+                              body: JSON.stringify({ embeds: newEmbeds })
                             });
                           }
                         }}
@@ -1983,10 +1983,10 @@ function App() {
                             const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
                             setPageEmbeds(newEmbeds);
                             if (activePage) {
-                              fetch(`/conjure/pages/${activePage.id}`, {
-                                method: 'PUT',
+                              fetch(`/conjure/pages/${activePage.id}/set-embeds`, {
+                                method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ code: activePage.code, embeds: newEmbeds })
+                                body: JSON.stringify({ embeds: newEmbeds })
                               });
                             }
                           }}
@@ -2003,10 +2003,10 @@ function App() {
                 const newEmbeds = [...pageEmbeds, { page_id: e.target.value, placement: '' }];
                 setPageEmbeds(newEmbeds);
                 if (activePage) {
-                  fetch(`/conjure/pages/${activePage.id}`, {
-                    method: 'PUT',
+                  fetch(`/conjure/pages/${activePage.id}/set-embeds`, {
+                    method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ code: activePage.code, embeds: newEmbeds })
+                    body: JSON.stringify({ embeds: newEmbeds })
                   });
                 }
                 e.target.value = '';
