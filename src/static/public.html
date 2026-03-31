@@ -39,6 +39,20 @@
       if (page.title) document.title = (b.app_name ? b.app_name + ' \u2014 ' : '') + page.title;
       if (b.color_background) document.body.style.background = b.color_background;
 
+      // Set favicon
+      var faviconId = page.favicon_media_id;
+      if (faviconId) {
+        var link = document.createElement('link');
+        link.rel = 'icon';
+        link.href = '/media/' + faviconId;
+        document.head.appendChild(link);
+      } else if (b.icon_url) {
+        var link = document.createElement('link');
+        link.rel = 'icon';
+        link.href = b.icon_url;
+        document.head.appendChild(link);
+      }
+
       // 3. Build branding CSS
       const hex = (b.color_primary || '#2563eb').replace('#', '');
       const r2 = parseInt(hex.substr(0,2),16), g = parseInt(hex.substr(2,2),16), bl = parseInt(hex.substr(4,2),16);

@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+import base64
 from src.db import get_conjure_pool
 import src.conjure.queries as q
 import bcrypt
@@ -454,6 +455,42 @@ async def create_annotation_field(body: CreateAnnotationFieldRequest):
     raise HTTPException(status_code=404, detail=f"Table not found in catalog")
 
 
+class DeleteAnnotationFieldRequest(BaseModel):
+    connection_id: str
+    schema_: str = None
+    table: str
+    name: str
+
+    def __init__(self, **data):
+        if "schema" in data:
+            data["schema_"] = data.pop("schema")
+        super().__init__(**data)
+
+
+@router.post("/annotation-fields/delete")
+async def delete_annotation_field(body: DeleteAnnotationFieldRequest):
+    """Remove an annotation field from a connection's catalog."""
+    import json as _json
+    import src.admin.queries as aq
+    pool = await get_conjure_pool()
+    conn = await aq.get_connection_by_id(pool, body.connection_id)
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    catalog = conn["catalog"]
+    if isinstance(catalog, str):
+        catalog = _json.loads(catalog)
+    for s in catalog.get("schemas", []):
+        if s["name"] != body.schema_:
+            continue
+        for t in s.get("tables", []):
+            if t["name"] != body.table:
+                continue
+            t["fields"] = [f for f in t.get("fields", []) if not (f["name"] == body.name and f.get("source") == "annotation")]
+            await aq.update_catalog(pool, body.connection_id, _json.dumps(catalog))
+            return {"status": "deleted", "field": body.name}
+    raise HTTPException(status_code=404, detail="Table not found in catalog")
+
+
 @router.get("/available-tables/{user_id}")
 async def available_tables(user_id: str):
     """Return tables the user's roles can read, for the Add Field picker."""
@@ -478,13 +515,15 @@ async def available_tables(user_id: str):
                 can_read = any(perms.get(rn, {}).get("read") for rn in role_names)
                 if can_read:
                     row_key = table.get("row_key")
+                    annotation_fields = [f for f in table.get("fields", []) if f.get("source") == "annotation"]
                     result.append({
                         "connection_id": str(conn["id"]),
                         "connection_name": conn["name"],
                         "schema": schema["name"],
                         "table": table["name"],
                         "row_key": row_key,
-                        "label": f"{conn['name']} / {table['name']}"
+                        "label": f"{conn['name']} / {table['name']}",
+                        "annotation_fields": annotation_fields
                     })
     return result
 
@@ -606,10 +645,18 @@ async def set_purpose(page_id: str, body: SetPurposeRequest):
     pool = await get_conjure_pool()
     if body.purpose not in ('internal', 'web_page', 'widget'):
         raise HTTPException(status_code=400, detail="Invalid purpose")
-    await pool.execute(
-        "UPDATE pages SET purpose = $1 WHERE id = $2",
-        body.purpose, page_id
-    )
+    # Auto-set target to Public role for web_page and widget
+    if body.purpose in ('web_page', 'widget'):
+        public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
+        if public_role:
+            await pool.execute(
+                "UPDATE pages SET purpose = $1, target_type = 'role', target_role_id = $2 WHERE id = $3",
+                body.purpose, public_role["id"], page_id
+            )
+        else:
+            await pool.execute("UPDATE pages SET purpose = $1 WHERE id = $2", body.purpose, page_id)
+    else:
+        await pool.execute("UPDATE pages SET purpose = $1 WHERE id = $2", body.purpose, page_id)
     return {"status": "ok", "purpose": body.purpose}
 
 
@@ -650,6 +697,7 @@ class UpdatePageMetaRequest(BaseModel):
     target_type: str | None = None
     target_role_id: str | None = None
     public_path: str | None = None
+    favicon_media_id: str | None = None
 
 
 @router.patch("/pages/{page_id}/meta")
@@ -667,6 +715,9 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
     if body.public_path is not None:
         extra_sets.append(f"public_path = ${len(extra_params)+1}")
         extra_params.append(body.public_path)
+    if body.favicon_media_id is not None:
+        extra_sets.append(f"favicon_media_id = ${len(extra_params)+1}")
+        extra_params.append(body.favicon_media_id if body.favicon_media_id else None)
     if extra_sets and page:
         extra_params.append(page_id)
         page = await pool.fetchrow(
@@ -703,12 +754,12 @@ async def get_public_page(path: str = "", host: str = ""):
         raise HTTPException(status_code=404, detail="Public role not configured")
     if not path:
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, purpose, embeds, public_path FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
+            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
             public_role["id"]
         )
     else:
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, purpose, embeds, public_path FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
+            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
             path, public_role["id"]
         )
     if not page:
@@ -769,6 +820,40 @@ async def list_public_pages():
         public_role["id"]
     )
     return [dict(p) for p in pages]
+
+
+# ── Media (accessible to any authenticated user) ────────────────────────────
+
+@router.get("/media")
+async def list_media(user_id: str = Depends(require_user)):
+    pool = await get_conjure_pool()
+    rows = await pool.fetch("SELECT id, name, mime_type, size_bytes, created_at FROM media ORDER BY created_at DESC")
+    return [dict(r) for r in rows]
+
+
+@router.post("/media")
+async def upload_media(user_id: str = Depends(require_user), file: UploadFile = File(...)):
+    content = await file.read()
+    if len(content) > 2_000_000:
+        raise HTTPException(status_code=400, detail="File too large (max 2MB)")
+    mime = file.content_type or "image/png"
+    data_url = f"data:{mime};base64,{base64.b64encode(content).decode()}"
+    name = file.filename or "upload"
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "INSERT INTO media (name, mime_type, data_url, size_bytes) VALUES ($1, $2, $3, $4) RETURNING id, name, mime_type, size_bytes, created_at",
+        name, mime, data_url, len(content)
+    )
+    return dict(row)
+
+
+@router.delete("/media/{media_id}")
+async def delete_media(media_id: str, user_id: str = Depends(require_user)):
+    pool = await get_conjure_pool()
+    deleted = await pool.fetchval("DELETE FROM media WHERE id = $1 RETURNING id", media_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Media not found")
+    return {"deleted": str(deleted)}
 
 
 class PublishPageRequest(BaseModel):

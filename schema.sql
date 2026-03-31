@@ -27,6 +27,7 @@ CREATE TABLE pages (
   is_widget            boolean DEFAULT NULL,  -- DEPRECATED: use purpose instead
   purpose              varchar(20) NOT NULL DEFAULT 'internal',  -- 'internal', 'web_page', 'widget'
   public_path          text DEFAULT NULL,    -- public URL path for web_page purpose, NULL for others
+  favicon_media_id     uuid REFERENCES media(id),  -- favicon for this page (web_page purpose)
   embeds               jsonb DEFAULT '[]',   -- [{page_id, placement}] pages to embed in this page
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
