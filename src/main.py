@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
@@ -63,6 +63,25 @@ async def public_branding():
     return dict(row) if row else {}
 
 
+@app.get("/media/{media_id}")
+async def public_media(media_id: str):
+    """Serve media as a redirect to the data URL. No auth required."""
+    from src.db import get_conjure_pool
+    from fastapi.responses import Response
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow("SELECT data_url, mime_type FROM media WHERE id = $1", media_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Media not found")
+    # Decode the base64 data URL and serve as binary
+    import base64 as b64
+    parts = row["data_url"].split(",", 1)
+    if len(parts) == 2:
+        raw = b64.b64decode(parts[1])
+        return Response(content=raw, media_type=row["mime_type"],
+                        headers={"Cache-Control": "public, max-age=86400"})
+    return Response(content=b"", media_type=row["mime_type"])
+
+
 @app.get("/")
 async def root(request: Request):
     from fastapi.responses import RedirectResponse
@@ -73,8 +92,8 @@ async def root(request: Request):
     website = await pool.fetchrow("SELECT id FROM websites WHERE domain = $1", host)
     if website:
         return FileResponse(STATIC_DIR / "public.html")
-    # Fallback: check for a home page
-    home = await pool.fetchrow("SELECT id FROM pages WHERE is_home = true")
+    # Fallback: check for a home page (web_page with empty nav_path)
+    home = await pool.fetchrow("SELECT id FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL)")
     if home:
         return FileResponse(STATIC_DIR / "public.html")
     return RedirectResponse("/internal")

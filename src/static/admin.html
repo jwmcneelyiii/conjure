@@ -53,7 +53,7 @@
 <div id="root"></div>
 
 <script type="text/babel">
-const { useState, useEffect } = React;
+const { useState, useEffect, useRef } = React;
 
 const API = '';
 
@@ -220,6 +220,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
     { key: 'roles', label: 'Roles' },
     { key: 'users', label: 'Users' },
     { key: 'websites', label: 'Websites' },
+    { key: 'media', label: 'Media Library' },
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
     { key: 'branding', label: 'Branding' },
   ];
@@ -1685,6 +1686,152 @@ function PageErrorsPanel({ onCountChange }) {
   );
 }
 
+// ── Media Library Panel ────────────────────────────────────────────────────
+function MediaPanel() {
+  const [media, setMedia] = useState([]);
+  const [uploading, setUploading] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [copied, setCopied] = useState(null);
+  const fileInputRef = useRef(null);
+
+  async function load() {
+    const res = await adminFetch(`${API}/admin/media`);
+    setMedia(await res.json());
+  }
+
+  useEffect(() => { load(); }, []);
+
+  async function handleUpload(files) {
+    setUploading(true);
+    for (const file of files) {
+      const fd = new FormData();
+      fd.append('file', file);
+      await adminFetch(`${API}/admin/media`, { method: 'POST', body: fd });
+    }
+    setUploading(false);
+    await load();
+  }
+
+  async function handleDelete(item) {
+    if (!confirm('Delete "' + item.name + '"?')) return;
+    await adminFetch(`${API}/admin/media/${item.id}`, { method: 'DELETE' });
+    if (selected?.id === item.id) setSelected(null);
+    await load();
+  }
+
+  function copyUrl(item) {
+    const url = window.location.origin + '/media/' + item.id;
+    navigator.clipboard.writeText(url).then(() => {
+      setCopied(item.id);
+      setTimeout(() => setCopied(null), 2000);
+    });
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  return (
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {/* Header */}
+        <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>Media Library</div>
+            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{media.length} item{media.length !== 1 ? 's' : ''}</div>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input ref={fileInputRef} type="file" accept="image/*" multiple style={{ display: 'none' }}
+              onChange={e => { if (e.target.files.length) handleUpload(Array.from(e.target.files)); e.target.value = ''; }} />
+            <button onClick={() => fileInputRef.current?.click()} disabled={uploading}
+              className="text-sm bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white px-4 py-2 rounded-lg transition-colors">
+              {uploading ? 'Uploading...' : '+ Upload'}
+            </button>
+          </div>
+        </div>
+
+        {/* Drop zone + grid */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}
+          onDragOver={e => { e.preventDefault(); e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 10%, var(--brand-bg) 90%)'; }}
+          onDragLeave={e => { e.currentTarget.style.background = ''; }}
+          onDrop={e => {
+            e.preventDefault();
+            e.currentTarget.style.background = '';
+            if (e.dataTransfer.files.length) handleUpload(Array.from(e.dataTransfer.files));
+          }}>
+          {media.length === 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                          height: '100%', color: 'var(--brand-text-secondary)', gap: 8 }}>
+              <div style={{ fontSize: 48, opacity: 0.3 }}>&#128247;</div>
+              <div style={{ fontSize: 14 }}>Drop images here or click Upload</div>
+              <div style={{ fontSize: 12, opacity: 0.6 }}>Max 2MB per file</div>
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 12 }}>
+              {media.map(item => (
+                <div key={item.id}
+                  onClick={() => setSelected(item)}
+                  style={{
+                    background: 'var(--brand-surface)', borderRadius: 8, overflow: 'hidden', cursor: 'pointer',
+                    border: selected?.id === item.id ? '2px solid var(--brand-primary)' : '2px solid transparent',
+                    transition: 'border 0.15s'
+                  }}
+                  onMouseEnter={e => { if (selected?.id !== item.id) e.currentTarget.style.borderColor = 'var(--brand-border)'; }}
+                  onMouseLeave={e => { if (selected?.id !== item.id) e.currentTarget.style.borderColor = 'transparent'; }}
+                >
+                  <div style={{ height: 100, background: 'var(--brand-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                    <img src={window.location.origin + '/media/' + item.id} alt={item.name}
+                      style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+                  </div>
+                  <div style={{ padding: '6px 8px' }}>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</div>
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{formatSize(item.size_bytes)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Detail sidebar */}
+      {selected && (
+        <div style={{ width: 280, borderLeft: '1px solid var(--brand-surface)', padding: 16, overflowY: 'auto', flexShrink: 0 }}>
+          <div style={{ marginBottom: 16 }}>
+            <img src={window.location.origin + '/media/' + selected.id} alt={selected.name}
+              style={{ width: '100%', borderRadius: 8, background: 'var(--brand-bg)' }} />
+          </div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>{selected.name}</div>
+          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+            {selected.mime_type} · {formatSize(selected.size_bytes)}
+          </div>
+
+          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>URL</div>
+          <div style={{ display: 'flex', gap: 4, marginBottom: 16 }}>
+            <input readOnly value={window.location.origin + '/media/' + selected.id}
+              style={{ flex: 1, fontSize: 11, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
+                       padding: '4px 8px', color: 'var(--brand-text)', outline: 'none', fontFamily: 'ui-monospace, monospace' }} />
+            <button onClick={() => copyUrl(selected)}
+              style={{ fontSize: 11, background: 'var(--brand-border)', border: 'none', borderRadius: 4, padding: '4px 8px',
+                       color: copied === selected.id ? '#10b981' : 'var(--brand-text)', cursor: 'pointer' }}>
+              {copied === selected.id ? 'Copied!' : 'Copy'}
+            </button>
+          </div>
+
+          <button onClick={() => handleDelete(selected)}
+            className="w-full text-sm bg-red-600/20 hover:bg-red-600/40 text-red-400 py-2 rounded-lg transition-colors">
+            Delete
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
 // ── Websites Panel ─────────────────────────────────────────────────────────
 function WebsitesPanel() {
   const [websites, setWebsites] = useState([]);
@@ -1860,7 +2007,7 @@ function WebsitesPanel() {
                   style={{ fontSize: 11, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
                            padding: '4px 8px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none', marginTop: 4 }}>
                   <option value="">+ Add embed</option>
-                  {publicPages.filter(p => p.is_widget && !parseEmbeds(editing.default_embeds).some(em => em.page_id === p.id))
+                  {publicPages.filter(p => p.purpose === 'widget' && !parseEmbeds(editing.default_embeds).some(em => em.page_id === p.id))
                     .map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
                 </select>
               </div>
@@ -2373,6 +2520,7 @@ function App() {
         {page === 'roles' && <RolesPanel />}
         {page === 'users' && <UsersPanel />}
         {page === 'websites' && <WebsitesPanel />}
+        {page === 'media' && <MediaPanel />}
         {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
         {page === 'branding' && <BrandingPanel />}
       </div>

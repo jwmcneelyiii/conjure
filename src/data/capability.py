@@ -219,4 +219,15 @@ async def build_capability_context(user_id: str, target_type: str = "self",
             brand_lines.append(f"- The application is branded as \"{branding['app_name']}\"")
         sections.append("\n".join(brand_lines))
 
+    # ── Media library context ──────────────────────────────────────────────
+    media_rows = await pool.fetch("SELECT id, name, mime_type FROM media ORDER BY name")
+    if media_rows:
+        media_lines = ["\n--- Available Media ---",
+                       "The following images/media are available via URL. Use them in <img> tags.",
+                       "Reference them by their URL path.\n"]
+        for m in media_rows:
+            media_lines.append(f"  /media/{m['id']}  — \"{m['name']}\" ({m['mime_type']})")
+        media_lines.append("\nUsage: <img src=\"/media/{id}\" /> or in inline styles as background-image: url('/media/{id}')")
+        sections.append("\n".join(media_lines))
+
     return "\n\n".join(sections)

@@ -23,8 +23,10 @@ CREATE TABLE pages (
   group_annotations    boolean NOT NULL DEFAULT false,
   target_type          varchar(20) NOT NULL DEFAULT 'self',  -- 'self', 'role'
   target_role_id       uuid REFERENCES roles(id),  -- the role this page was built for (intersection target)
-  is_home              boolean DEFAULT NULL,  -- only one page should be true; null for all others
-  is_widget            boolean DEFAULT NULL,  -- true = embed-only, no public URL
+  is_home              boolean DEFAULT NULL,  -- DEPRECATED: use purpose + nav_path instead
+  is_widget            boolean DEFAULT NULL,  -- DEPRECATED: use purpose instead
+  purpose              varchar(20) NOT NULL DEFAULT 'internal',  -- 'internal', 'web_page', 'widget'
+  public_path          text DEFAULT NULL,    -- public URL path for web_page purpose, NULL for others
   embeds               jsonb DEFAULT '[]',   -- [{page_id, placement}] pages to embed in this page
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
@@ -115,6 +117,16 @@ CREATE TABLE branding (
   derived_palette jsonb,
   created_at      timestamptz DEFAULT now(),
   updated_at      timestamptz DEFAULT now()
+);
+
+
+CREATE TABLE media (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name        text NOT NULL,
+  mime_type   text NOT NULL,
+  data_url    text NOT NULL,
+  size_bytes  integer,
+  created_at  timestamptz DEFAULT now()
 );
 
 

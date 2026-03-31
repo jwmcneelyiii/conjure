@@ -80,8 +80,8 @@ class CreatePageRequest(BaseModel):
     target_type: str = "self"
     target_role_id: str | None = None
     version_label: str | None = None
-    is_home: bool = False
-    is_widget: bool = False
+    purpose: str = "internal"  # 'internal', 'web_page', 'widget'
+    public_path: str | None = None
     embeds: list[dict] = []  # [{page_id, placement}]
 
 
@@ -90,7 +90,7 @@ class UpdatePageRequest(BaseModel):
     prompt: str = None
     version_label: str | None = None
     embeds: list[dict] | None = None
-    is_widget: bool | None = None
+    purpose: str | None = None
 
 
 @router.post("/login")
@@ -220,14 +220,12 @@ async def debug_prompt(body: DebugPromptRequest):
     debug_embeds = []
     if body.page_id:
         page_row = await pool.fetchrow("SELECT embeds FROM pages WHERE id = $1", body.page_id)
-        print(f"[DEBUG EMBEDS] page_id={body.page_id} row={page_row} embeds={page_row['embeds'] if page_row else 'NO ROW'} type={type(page_row['embeds']) if page_row else 'N/A'}")
         if page_row and page_row["embeds"]:
             raw = page_row["embeds"]
             if isinstance(raw, str):
                 raw = _json.loads(raw)
             if isinstance(raw, list) and len(raw) > 0:
                 debug_embeds = raw
-            print(f"[DEBUG EMBEDS] parsed raw={raw} debug_embeds={debug_embeds}")
     embed_debug = ""
     if debug_embeds:
         embed_lines = ["\n--- Embedded Components ---",
@@ -543,21 +541,13 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest):
 @router.post("/pages")
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
-    if body.is_home:
-        # Clear any existing home page
-        await pool.execute("UPDATE pages SET is_home = false WHERE is_home = true")
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
-                                body.target_type, body.target_role_id, body.version_label, body.is_home)
-    # Save widget flag and embeds, return fresh page data
+                                body.target_type, body.target_role_id, body.version_label)
+    # Save purpose and embeds, return fresh page data
     import json as _json
-    updates = ["embeds = $1::jsonb"]
-    params = [_json.dumps(body.embeds or [])]
-    if body.is_widget:
-        updates.append("is_widget = true")
-    params.append(page["id"])
     page = await pool.fetchrow(
-        f"UPDATE pages SET {', '.join(updates)} WHERE id = ${len(params)} RETURNING *",
-        *params
+        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3 WHERE id = $4 RETURNING *",
+        body.purpose, _json.dumps(body.embeds or []), body.public_path, page["id"]
     )
     return dict(page)
 
@@ -578,14 +568,12 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     pool = await get_conjure_pool()
     import json as _json
     embeds = body.embeds if body.embeds is not None else []
-    print(f"[UPDATE PAGE] page_id={page_id} body.embeds={body.embeds} effective_embeds={embeds}")
     page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label)
-    # Build dynamic update
     set_parts = ["embeds = $1::jsonb"]
     params = [_json.dumps(embeds)]
-    if body.is_widget is not None:
-        set_parts.append(f"is_widget = ${len(params) + 1}")
-        params.append(body.is_widget if body.is_widget else None)
+    if body.purpose is not None:
+        set_parts.append(f"purpose = ${len(params) + 1}")
+        params.append(body.purpose)
     params.append(page_id)
     page = await pool.fetchrow(
         f"UPDATE pages SET {', '.join(set_parts)} WHERE id = ${len(params)} RETURNING *",
@@ -609,18 +597,20 @@ async def set_embeds(page_id: str, body: SetEmbedsRequest):
     return {"status": "ok"}
 
 
-class SetWidgetRequest(BaseModel):
-    is_widget: bool
+class SetPurposeRequest(BaseModel):
+    purpose: str
 
 
-@router.post("/pages/{page_id}/set-widget")
-async def set_widget(page_id: str, body: SetWidgetRequest):
+@router.post("/pages/{page_id}/set-purpose")
+async def set_purpose(page_id: str, body: SetPurposeRequest):
     pool = await get_conjure_pool()
+    if body.purpose not in ('internal', 'web_page', 'widget'):
+        raise HTTPException(status_code=400, detail="Invalid purpose")
     await pool.execute(
-        "UPDATE pages SET is_widget = $1 WHERE id = $2",
-        body.is_widget if body.is_widget else None, page_id
+        "UPDATE pages SET purpose = $1 WHERE id = $2",
+        body.purpose, page_id
     )
-    return {"status": "ok", "is_widget": body.is_widget}
+    return {"status": "ok", "purpose": body.purpose}
 
 
 class SetLandingPageRequest(BaseModel):
@@ -657,12 +647,32 @@ async def delete_page(page_id: str):
 class UpdatePageMetaRequest(BaseModel):
     title: str
     nav_path: str
+    target_type: str | None = None
+    target_role_id: str | None = None
+    public_path: str | None = None
 
 
 @router.patch("/pages/{page_id}/meta")
 async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
     pool = await get_conjure_pool()
     page = await q.update_page_meta(pool, page_id, body.title, body.nav_path)
+    # Apply optional updates
+    extra_sets = []
+    extra_params = []
+    if body.target_type is not None:
+        extra_sets.append(f"target_type = ${len(extra_params)+1}")
+        extra_params.append(body.target_type)
+        extra_sets.append(f"target_role_id = ${len(extra_params)+1}")
+        extra_params.append(body.target_role_id)
+    if body.public_path is not None:
+        extra_sets.append(f"public_path = ${len(extra_params)+1}")
+        extra_params.append(body.public_path)
+    if extra_sets and page:
+        extra_params.append(page_id)
+        page = await pool.fetchrow(
+            f"UPDATE pages SET {', '.join(extra_sets)} WHERE id = ${len(extra_params)} RETURNING *",
+            *extra_params
+        )
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
     return dict(page)
@@ -670,25 +680,18 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
 
 @router.get("/public-home")
 async def get_public_home():
-    """Return the current public home page, if one exists."""
+    """Return the current public home page, if one exists (web_page with empty nav_path)."""
     pool = await get_conjure_pool()
-    page = await pool.fetchrow("SELECT id, title, nav_path FROM pages WHERE is_home = true")
+    public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
+    if not public_role:
+        raise HTTPException(status_code=404, detail="No home page set")
+    page = await pool.fetchrow(
+        "SELECT id, title, nav_path, public_path FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
+        public_role["id"]
+    )
     if not page:
         raise HTTPException(status_code=404, detail="No home page set")
     return dict(page)
-
-
-class SetHomeRequest(BaseModel):
-    is_home: bool
-
-
-@router.post("/pages/{page_id}/set-home")
-async def set_home(page_id: str, body: SetHomeRequest):
-    pool = await get_conjure_pool()
-    if body.is_home:
-        await pool.execute("UPDATE pages SET is_home = false WHERE is_home = true")
-    await pool.execute("UPDATE pages SET is_home = $1 WHERE id = $2", body.is_home, page_id)
-    return {"status": "ok"}
 
 
 @router.get("/public-page")
@@ -700,12 +703,12 @@ async def get_public_page(path: str = "", host: str = ""):
         raise HTTPException(status_code=404, detail="Public role not configured")
     if not path:
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, is_home, embeds FROM pages WHERE is_home = true AND target_role_id = $1",
+            "SELECT id, title, nav_path, code, purpose, embeds, public_path FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
             public_role["id"]
         )
     else:
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, is_home, embeds FROM pages WHERE nav_path = $1 AND target_role_id = $2",
+            "SELECT id, title, nav_path, code, purpose, embeds, public_path FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
             path, public_role["id"]
         )
     if not page:
@@ -762,7 +765,7 @@ async def list_public_pages():
     if not public_role:
         return []
     pages = await pool.fetch(
-        "SELECT id, title, nav_path, is_home FROM pages WHERE target_role_id = $1 ORDER BY nav_path",
+        "SELECT id, title, nav_path, public_path, purpose FROM pages WHERE purpose = 'web_page' AND target_role_id = $1 ORDER BY public_path",
         public_role["id"]
     )
     return [dict(p) for p in pages]

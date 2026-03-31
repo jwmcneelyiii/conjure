@@ -373,7 +373,7 @@ function UnpublishModal({ page, onConfirm, onCancel }) {
 }
 
 // ── Context Menu ──────────────────────────────────────────────────────────────
-function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onToggleWidget, onPublish, onUnpublish, onDelete, onClose, canPublish, isOwner }) {
+function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onSetPurpose, onPublish, onUnpublish, onDelete, onClose, canPublish, isOwner }) {
   useEffect(() => {
     const handler = () => onClose();
     window.addEventListener('click', handler);
@@ -389,7 +389,9 @@ function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onTo
   items.push({ label: 'Clone', action: onClone });
   items.push({ label: 'Set as Landing Page', action: onSetLanding });
   if (!isPublishedNotMine) {
-    items.push({ label: page.is_widget ? 'Convert to Page' : 'Convert to Widget', action: onToggleWidget });
+    if (page.purpose !== 'widget') items.push({ label: 'Convert to Widget', action: () => onSetPurpose('widget') });
+    if (page.purpose !== 'web_page') items.push({ label: 'Convert to Web Page', action: () => onSetPurpose('web_page') });
+    if (page.purpose !== 'internal') items.push({ label: 'Convert to Internal', action: () => onSetPurpose('internal') });
   }
   if (canPublish && !page.role_id) {
     items.push({ label: 'Publish to Role…', action: onPublish, highlight: true });
@@ -533,7 +535,8 @@ function App() {
   const [allRoles, setAllRoles]   = useState([]);
   const [targetType, setTargetType]     = useState('self');
   const [targetRoleId, setTargetRoleId] = useState(null);
-  const [publicSlug, setPublicSlug]     = useState('');
+  const [publicSlug, setPublicSlug]     = useState('');  // internal nav_path
+  const [publicPath, setPublicPath]     = useState('');  // public URL path
   const [isWidget, setIsWidget]         = useState(false);
   const [isHome, setIsHome]             = useState(false);
   const [homeConflict, setHomeConflict] = useState(null);  // page that's currently home
@@ -541,6 +544,11 @@ function App() {
   const [versions, setVersions]         = useState([]);
   const [debugPrompt, setDebugPrompt]   = useState(null);
   const [builderNotes, setBuilderNotes] = useState(null);
+  const [drawerOpen, setDrawerOpen]     = useState(false);
+  const [drawerTab, setDrawerTab]       = useState('settings');
+  const [mediaItems, setMediaItems]     = useState([]);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const mediaInputRef = useRef(null);
   const [pageError, setPageError]       = useState(null);   // { message, detail }
   const [retryCount, setRetryCount]     = useState(0);
   const [retrying, setRetrying]         = useState(false);
@@ -698,12 +706,11 @@ function App() {
     setUser(updated);
   }
 
-  async function handleToggleWidget(page) {
-    const newVal = !page.is_widget;
-    await fetch(`/conjure/pages/${page.id}/set-widget`, {
+  async function handleSetPurpose(page, purpose) {
+    await fetch(`/conjure/pages/${page.id}/set-purpose`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ is_widget: newVal })
+      body: JSON.stringify({ purpose })
     });
     await loadPages(user.id);
   }
@@ -752,13 +759,12 @@ function App() {
   }
 
   async function handleRenameSubmit(page) {
-    const currentLabel = (page.nav_path || page.title).split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    const currentLabel = page.title || page.nav_path;
     if (!renameVal.trim() || renameVal === currentLabel) { setRenamingId(null); return; }
-    const newNavPath = renameVal.trim().toLowerCase().replace(/\s+/g, '-');
     await fetch(`/conjure/pages/${page.id}/meta`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: renameVal.trim(), nav_path: newNavPath })
+      body: JSON.stringify({ title: renameVal.trim(), nav_path: page.nav_path })
     });
     setRenamingId(null);
     await loadPages(user.id);
@@ -864,6 +870,33 @@ function App() {
     await loadPages(user.id);
   }
 
+  async function loadMedia() {
+    try {
+      const token = localStorage.getItem('conjure_token');
+      const res = await fetch('/admin/media', { headers: { Authorization: 'Bearer ' + token } });
+      if (res.ok) setMediaItems(await res.json());
+    } catch {}
+  }
+
+  async function handleMediaUpload(files) {
+    setMediaUploading(true);
+    const token = localStorage.getItem('conjure_token');
+    for (const file of files) {
+      const fd = new FormData();
+      fd.append('file', file);
+      await fetch('/admin/media', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd });
+    }
+    setMediaUploading(false);
+    await loadMedia();
+  }
+
+  function openDrawer(tab) {
+    setDrawerTab(tab || 'settings');
+    setDrawerOpen(true);
+    if (tab === 'media') loadMedia();
+    if (tab === 'versions' && activePage) handleShowVersions();
+  }
+
   async function handleShowVersions() {
     if (!activePage) return;
     const res = await fetch(`/conjure/pages/${activePage.id}/versions`);
@@ -899,7 +932,7 @@ function App() {
     await loadPages(user.id);
     setActive(updated);
     setShowVersions(false);
-    renderPage(updated.code, pageEmbeds);
+    renderPage(updated.code);
   }
 
   async function handlePublish(page, roleId, groupAnnotations) {
@@ -970,12 +1003,11 @@ function App() {
     const { code, nav_path, title, version_label, notes } = parsed;
     if (notes) setBuilderNotes(notes);
 
-    // For public pages, use the user-specified slug instead of AI-generated nav_path
-    const effectiveIsPublic = !pageId && isPublicTarget;
-    const effectiveNavPath = effectiveIsPublic
-      ? (isWidget ? 'widget-' + (title || 'embed').toLowerCase().replace(/\s+/g, '-') : (isHome ? '' : publicSlug))
-      : nav_path;
-    const effectiveIsHome = effectiveIsPublic && isHome && !isWidget;
+    // Determine purpose and nav_path for new pages
+    const effectivePurpose = !pageId ? (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal')) : undefined;
+    const effectiveNavPath = !pageId
+      ? (isWidget ? 'widget-' + (title || 'embed').toLowerCase().replace(/\s+/g, '-') : (isPublicTarget ? publicSlug : nav_path))
+      : undefined;
 
     // Save or update the page
     let savedPage;
@@ -993,7 +1025,8 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ user_id: userId, title, nav_path: effectiveNavPath, code,
                                target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
-                               is_home: effectiveIsHome, is_widget: isWidget,
+                               purpose: effectivePurpose,
+                               public_path: effectivePurpose === 'web_page' ? publicPath : null,
                                embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
                                version_label: version_label || null })
       });
@@ -1014,18 +1047,31 @@ function App() {
 
     await loadPages(userId);
     setActive(savedPage);
-    renderPage(code, pageEmbeds);
+    renderPage(code);
     setGen(false);
   }
 
-  async function renderPage(code, embedsOverride) {
+  async function renderPage(code, embedsOverride, pageId) {
     if (!iframeRef.current) return;
     setPageError(null);
     setReportSent(false);
 
-    // Build embed scripts from provided embeds or current state
+    // Resolve embeds: use override, or fetch fresh from server for reliability
+    let currentEmbeds = embedsOverride || [];
+    if (!currentEmbeds.length && (pageId || activePage?.id)) {
+      try {
+        const pid = pageId || activePage.id;
+        const freshPages = pages;
+        const fp = freshPages.find(p => p.id === pid);
+        if (fp && fp.embeds) {
+          const raw = typeof fp.embeds === 'string' ? JSON.parse(fp.embeds) : fp.embeds;
+          if (Array.isArray(raw) && raw.length > 0) currentEmbeds = raw;
+        }
+      } catch {}
+    }
+
+    // Build embed scripts
     let embedScripts = '';
-    const currentEmbeds = embedsOverride || pageEmbeds || [];
     if (currentEmbeds.length > 0) {
       for (const emb of currentEmbeds) {
         const embPage = pages.find(p => p.id === emb.page_id);
@@ -1253,7 +1299,7 @@ function App() {
 
     await loadPages(user.id);
     setPageError(null);
-    renderPage(code, pageEmbeds);
+    renderPage(code);
     setRetrying(false);
   }
 
@@ -1316,17 +1362,28 @@ function App() {
     setPageError(null);
     setRetryCount(0);
     setReportSent(false);
-    // Load page's embeds from the fresh pages array and pass directly to renderPage
-    let resolvedEmbeds = [];
+    setBuilderNotes(null);
+    // Sync local slug state with active page
+    if (activePage) {
+      setPublicSlug(activePage.nav_path || '');
+      setPublicPath(activePage.public_path || '');
+      setTargetType(activePage.target_type || 'self');
+      setTargetRoleId(activePage.target_role_id || null);
+    } else {
+      setPublicSlug('');
+    }
+    // Load page's embeds into state for the UI pills
     if (activePage) {
       const freshPage = pages.find(p => p.id === activePage.id);
       const rawEmbeds = freshPage ? freshPage.embeds : activePage.embeds;
       if (rawEmbeds) {
         const embs = typeof rawEmbeds === 'string' ? JSON.parse(rawEmbeds) : rawEmbeds;
-        resolvedEmbeds = Array.isArray(embs) && embs.length > 0 ? embs : [];
+        setPageEmbeds(Array.isArray(embs) && embs.length > 0 ? embs : []);
+      } else {
+        setPageEmbeds([]);
       }
-      setPageEmbeds(resolvedEmbeds);
-      renderPage(activePage.code, resolvedEmbeds);
+      // renderPage resolves embeds internally — no need to pass them
+      renderPage(activePage.code);
     } else {
       setPageEmbeds([]);
     }
@@ -1334,8 +1391,8 @@ function App() {
 
   // Re-render page when returning from versions/debug views (iframe gets remounted)
   useEffect(() => {
-    if (!showVersions && !debugPrompt && activePage && !generating && !welcome) {
-      renderPage(activePage.code, pageEmbeds);
+    if (activePage && !generating && !welcome) {
+      renderPage(activePage.code);
     }
   }, [showVersions, debugPrompt]);
 
@@ -1505,7 +1562,7 @@ function App() {
         // It's a page
         const p = pageMap[node.page_id];
         if (!p) return null;
-        const label = (p.nav_path || p.title || '').split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase());
+        const label = p.title || (p.nav_path || '').split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase());
         const pageKey = JSON.stringify([...parentPath, idx]);
         const pageDropHere = dragOver && dragOver.key === pageKey;
         const isBeforePage = pageDropHere && dragOver.zone === 'before';
@@ -1684,72 +1741,6 @@ function App() {
           {welcome && !generating ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId} />
-          ) : debugPrompt ? (
-            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: 'var(--brand-bg)' }}>
-              <div style={{ maxWidth: 900, margin: '0 auto' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                  <h2 style={{ fontSize: 18, fontWeight: 600, color: '#f59e0b' }}>
-                    System Prompt (Debug)
-                  </h2>
-                  <button onClick={() => setDebugPrompt(null)}
-                    className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
-                    Back to Page
-                  </button>
-                </div>
-                <pre style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 8,
-                              padding: 16, color: 'var(--brand-text)', fontSize: 12, lineHeight: 1.5,
-                              whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace' }}>
-                  {debugPrompt}
-                </pre>
-              </div>
-            </div>
-          ) : showVersions ? (
-            <div style={{ height: '100%', overflowY: 'auto', padding: 24, background: 'var(--brand-bg)' }}>
-              <div style={{ maxWidth: 700, margin: '0 auto' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                  <h2 style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)' }}>
-                    Version History
-                  </h2>
-                  <button onClick={() => setShowVersions(false)}
-                    className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
-                    Back to Page
-                  </button>
-                </div>
-                {versions.length === 0 ? (
-                  <div style={{ color: 'var(--brand-text-secondary)', fontSize: 14 }}>No versions recorded yet.</div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {versions.map((v, i) => (
-                      <div key={v.id} style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 8,
-                                                padding: '12px 16px', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontWeight: 600, flexShrink: 0 }}>v{v.version_num}</span>
-                            <span style={{ fontSize: 14, color: 'var(--brand-text)' }}>{v.label || v.prompt || 'No label'}</span>
-                            {i === 0 && (
-                              <span style={{ fontSize: 10, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 6px', borderRadius: 3, flexShrink: 0 }}>current</span>
-                            )}
-                          </div>
-                          {v.prompt && v.label && (
-                            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>Prompt: {v.prompt}</div>
-                          )}
-                          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
-                            {new Date(v.created_at).toLocaleString()}
-                          </div>
-                        </div>
-                        {i > 0 && (
-                          <button onClick={() => handleRestore(v.id)}
-                            style={{ flexShrink: 0, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)' }}
-                            className="text-xs px-3 py-1.5 rounded-lg transition-colors">
-                            Restore
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
           ) : (
             <div style={{ position: 'relative', width: '100%', height: '100%' }}>
               <iframe ref={iframeRef}
@@ -1820,214 +1811,54 @@ function App() {
         {/* Prompt bar — only for builders, and only if they own the active page (or no page selected) */}
         {user.can_build && (!activePage || !activePage.role_id || String(activePage.user_id) === String(user.id)) && (
           <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
-            {activePage ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 2 }}>
-                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
-                  Modifying: <span style={{ color: 'var(--brand-text-secondary)' }}>{activePage.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</span>
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
-                  Target: <span style={{ color: 'var(--brand-text-secondary)' }}>{
-                    activePage.target_type === 'role' ? (allRoles.find(r => r.id === activePage.target_role_id)?.name || 'Role') :
-                    'Myself'
-                  }</span>
-                </div>
-                {activePage.target_type === 'role' && allRoles.find(r => r.id === activePage.target_role_id)?.name === 'Public' && (
-                  <>
-                    <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
-                    <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontFamily: 'ui-monospace, monospace' }}>
-                      /{activePage.is_home ? '' : activePage.nav_path}
-                      {activePage.is_home && <span style={{ color: 'var(--brand-primary)', marginLeft: 4 }}>home</span>}
+            {/* Compact info line */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 2 }}>
+              {activePage ? (
+                <>
+                  <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                    {activePage.title || activePage.nav_path}
+                  </span>
+                  <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', background: 'var(--brand-bg)', padding: '1px 6px', borderRadius: 3 }}>
+                    {activePage.purpose === 'widget' ? 'Widget' : activePage.purpose === 'web_page' ? 'Web' : 'Internal'}
+                  </span>
+                  {pageEmbeds.length > 0 && (
+                    <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', background: 'var(--brand-bg)', padding: '1px 6px', borderRadius: 3 }}>
+                      {pageEmbeds.length} embed{pageEmbeds.length !== 1 ? 's' : ''}
                     </span>
-                    <a href={'/' + (activePage.is_home ? '' : activePage.nav_path)} target="_blank" rel="noopener"
+                  )}
+                  {activePage.purpose === 'web_page' && (
+                    <a href={'/' + (activePage.public_path || '')} target="_blank" rel="noopener"
                       style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer', textDecoration: 'none' }}
                       onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
                       onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
                       Preview
                     </a>
-                  </>
-                )}
-                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
-                <span onClick={handleShowVersions}
-                  style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
-                  onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
-                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
-                  Versions
-                </span>
-                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
-                <span onClick={handleShowDebugPrompt}
-                  style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
-                  onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
-                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
-                  Show Prompt
-                </span>
-                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>·</span>
-                <span onClick={handleOpenAddField}
-                  style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
-                  onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
-                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
-                  + Add Field
-                </span>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <TargetPicker roles={publishableRoles} targetType={targetType} targetRoleId={targetRoleId}
-                  onChange={(type, roleId) => { setTargetType(type); setTargetRoleId(roleId); setPublicSlug(''); setIsWidget(false); setIsHome(false); setHomeConflict(null); }}
-                  disabled={generating} />
-                {isPublicTarget && (
-                  <>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={isWidget} onChange={e => {
-                        setIsWidget(e.target.checked);
-                        if (e.target.checked) { setPublicSlug(''); setIsHome(false); setHomeConflict(null); }
-                      }} className="w-3 h-3 accent-blue-500" />
-                      Widget (embed only)
-                    </label>
-                    {!isWidget && (
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
-                        <input type="checkbox" checked={isHome} onChange={e => {
-                          setIsHome(e.target.checked);
-                          if (e.target.checked) {
-                            setPublicSlug('');
-                            fetch('/conjure/public-home').then(r => r.ok ? r.json() : null).then(p => {
-                              if (p) setHomeConflict(p);
-                              else setHomeConflict(null);
-                            }).catch(() => {});
-                          } else { setHomeConflict(null); }
-                        }} className="w-3 h-3 accent-blue-500" />
-                        Home page
-                      </label>
-                    )}
-                    {!isWidget && !isHome && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>/</span>
-                        <input type="text" value={publicSlug} onChange={e => setPublicSlug(e.target.value.toLowerCase().replace(/[^a-z0-9\-\/]/g, ''))}
-                          placeholder="page-slug"
-                          disabled={generating}
-                          style={{ fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
-                                   padding: '2px 8px', color: 'var(--brand-text)', width: 160, outline: 'none' }} />
-                        {publicSlug && RESERVED_PATHS.includes(publicSlug.split('/')[0]) && (
-                          <span style={{ fontSize: 10, color: '#f87171' }}>Reserved path</span>
-                        )}
-                      </div>
-                    )}
-                    {homeConflict && isHome && !homeConflict.resolved && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'color-mix(in srgb, var(--brand-surface) 80%, #fbbf24 20%)',
-                                    padding: '4px 10px', borderRadius: 4 }}>
-                        <span style={{ fontSize: 10, color: '#fbbf24' }}>"{homeConflict.title}" is currently home.</span>
-                        <button onClick={() => {
-                          const slug = window.prompt('Enter a slug for the old home page (e.g. "about"):');
-                          if (slug && slug.trim()) {
-                            fetch(`/conjure/pages/${homeConflict.id}/meta`, {
-                              method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ title: homeConflict.title, nav_path: slug.trim().toLowerCase().replace(/[^a-z0-9\-\/]/g, '') })
-                            }).then(() => {
-                              return fetch(`/conjure/pages/${homeConflict.id}/set-home`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ is_home: false }) });
-                            }).then(() => setHomeConflict({ ...homeConflict, resolved: true }));
-                          }
-                        }}
-                          style={{ fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer', background: 'none', border: 'none', textDecoration: 'underline', padding: 0 }}>
-                          Re-slug
-                        </button>
-                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>or</span>
-                        <button onClick={() => {
-                          fetch(`/conjure/pages/${homeConflict.id}/unpublish`, { method: 'POST' })
-                            .then(() => setHomeConflict({ ...homeConflict, resolved: true }));
-                        }}
-                          style={{ fontSize: 10, color: '#f87171', cursor: 'pointer', background: 'none', border: 'none', textDecoration: 'underline', padding: 0 }}>
-                          Unpublish
-                        </button>
-                      </div>
-                    )}
-                    {homeConflict && isHome && homeConflict.resolved && (
-                      <span style={{ fontSize: 10, color: '#4ade80' }}>Home page cleared — ready to build</span>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-            {/* Embed picker */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-              {pageEmbeds.length > 0 && (
-                <>
-                  <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>Embeds:</span>
-                  {pageEmbeds.map((emb, i) => {
-                    const embPage = pages.find(p => p.id === emb.page_id);
-                    return (
-                      <span key={i} style={{ fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text)',
-                                             padding: '2px 8px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        {embPage ? embPage.title : emb.page_id.slice(0, 8)}
-                        <select value={emb.placement || ''} onChange={e => {
-                          const newEmbeds = [...pageEmbeds];
-                          newEmbeds[i] = { ...newEmbeds[i], placement: e.target.value };
-                          setPageEmbeds(newEmbeds);
-                          if (activePage) {
-                            fetch(`/conjure/pages/${activePage.id}/set-embeds`, {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ embeds: newEmbeds })
-                            });
-                          }
-                        }}
-                          style={{ fontSize: 10, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 3,
-                                   padding: '0 4px', color: 'var(--brand-text-secondary)', outline: 'none', cursor: 'pointer' }}>
-                          <option value="">placement...</option>
-                          <option value="header">header</option>
-                          <option value="footer">footer</option>
-                          <option value="content">content (nav page)</option>
-                          <option value="left sidebar">left sidebar</option>
-                          <option value="right sidebar">right sidebar</option>
-                          <option value="banner">banner</option>
-                          <option value="navigation">navigation</option>
-                        </select>
-                        <span onClick={() => {
-                            const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
-                            setPageEmbeds(newEmbeds);
-                            if (activePage) {
-                              fetch(`/conjure/pages/${activePage.id}/set-embeds`, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ embeds: newEmbeds })
-                              });
-                            }
-                          }}
-                          style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 13 }}
-                          onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
-                          onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
-                      </span>
-                    );
-                  })}
+                  )}
                 </>
+              ) : (
+                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                  New {isWidget ? 'widget' : isPublicTarget ? 'web page' : 'page'}
+                  {!isWidget && (' — ' + (targetType === 'role' ? (allRoles.find(r => r.id === targetRoleId)?.name || 'Role') : 'Myself'))}
+                </span>
               )}
-              <select value="" onChange={e => {
-                if (!e.target.value) return;
-                const newEmbeds = [...pageEmbeds, { page_id: e.target.value, placement: '' }];
-                setPageEmbeds(newEmbeds);
-                if (activePage) {
-                  fetch(`/conjure/pages/${activePage.id}/set-embeds`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ embeds: newEmbeds })
-                  });
-                }
-                e.target.value = '';
-              }}
-                style={{ fontSize: 11, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
-                         padding: '2px 6px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none' }}>
-                <option value="">+ Embed Widget</option>
-                {pages.filter(p => p.is_widget && !pageEmbeds.some(em => em.page_id === p.id) && p.id !== activePage?.id)
-                  .map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
-              </select>
+              <span style={{ marginLeft: 'auto' }} />
+              <span onClick={() => openDrawer('settings')}
+                style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
+                onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+                onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
+                Settings
+              </span>
             </div>
             {builderNotes && (
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '6px 10px',
-                            background: 'color-mix(in srgb, var(--brand-primary) 10%, var(--brand-surface) 90%)',
-                            borderRadius: 'var(--brand-radius)', border: '1px solid color-mix(in srgb, var(--brand-primary) 30%, var(--brand-border) 70%)' }}>
-                <span style={{ fontSize: 12, flexShrink: 0 }}>&#128172;</span>
-                <span style={{ fontSize: 11, color: 'var(--brand-text)', lineHeight: 1.4 }}>{builderNotes}</span>
-                <span onClick={() => setBuilderNotes(null)}
-                  style={{ fontSize: 13, color: 'var(--brand-text-secondary)', cursor: 'pointer', flexShrink: 0, marginLeft: 'auto' }}
-                  onMouseEnter={e => e.currentTarget.style.color = 'var(--brand-text)'}
-                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px',
+                            background: 'color-mix(in srgb, var(--brand-primary) 8%, var(--brand-surface) 92%)',
+                            borderRadius: 4, fontSize: 11, color: 'var(--brand-text)' }}>
+                <span style={{ flexShrink: 0 }}>&#128172;</span>
+                <span style={{ flex: 1 }}>{builderNotes.length > 120 ? builderNotes.slice(0, 120) + '...' : builderNotes}</span>
+                {builderNotes.length > 120 && (
+                  <span onClick={() => openDrawer('notes')} style={{ color: 'var(--brand-primary)', cursor: 'pointer', flexShrink: 0 }}>more</span>
+                )}
+                <span onClick={() => setBuilderNotes(null)} style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', flexShrink: 0 }}>&#x2715;</span>
               </div>
             )}
             <div style={{ display: 'flex', gap: 8 }}>
@@ -2058,16 +1889,397 @@ function App() {
           </div>
         )}
       </div>
+      {/* Page Settings Drawer */}
+      {drawerOpen && (
+        <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 600, background: 'var(--brand-surface)',
+                      borderLeft: '1px solid var(--brand-border)', zIndex: 900, display: 'flex', flexDirection: 'column',
+                      boxShadow: '-8px 0 24px rgba(0,0,0,0.3)', transition: 'transform 0.2s' }}>
+          {/* Header */}
+          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+            <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--brand-text)' }}>Page Settings</div>
+            <span onClick={() => setDrawerOpen(false)}
+              style={{ fontSize: 18, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}
+              onMouseEnter={e => e.currentTarget.style.color = 'var(--brand-text)'}
+              onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+          </div>
+          {/* Tabs */}
+          <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
+            {['settings', 'embeds', 'media', 'versions', 'annotations', 'prompt', 'notes'].map(tab => (
+              <div key={tab}
+                onClick={() => { setDrawerTab(tab); if (tab === 'media') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); }}
+                style={{
+                  padding: '10px 14px', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
+                  fontWeight: drawerTab === tab ? 600 : 400,
+                  color: drawerTab === tab ? 'var(--brand-primary)' : 'var(--brand-text-secondary)',
+                  borderBottom: drawerTab === tab ? '2px solid var(--brand-primary)' : '2px solid transparent',
+                  transition: 'color 0.15s, border 0.15s'
+                }}
+                onMouseEnter={e => { if (drawerTab !== tab) e.currentTarget.style.color = 'var(--brand-text)'; }}
+                onMouseLeave={e => { if (drawerTab !== tab) e.currentTarget.style.color = 'var(--brand-text-secondary)'; }}
+              >
+                {tab.charAt(0).toUpperCase() + tab.slice(1)}
+              </div>
+            ))}
+          </div>
+          {/* Tab content */}
+          <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
+            {/* Settings tab */}
+            {drawerTab === 'settings' && (() => {
+              const currentPurpose = activePage ? (activePage.purpose || 'internal') : (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal'));
+              return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Purpose</div>
+                  <select value={currentPurpose}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (activePage) {
+                        fetch(`/conjure/pages/${activePage.id}/set-purpose`, {
+                          method: 'POST', headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ purpose: val })
+                        }).then(() => {
+                          setActive({ ...activePage, purpose: val });
+                          loadPages(user.id);
+                        });
+                      } else {
+                        if (val === 'widget') { setIsWidget(true); setIsHome(false); setPublicSlug(''); }
+                        else if (val === 'web_page') { setIsWidget(false); }
+                        else { setIsWidget(false); setIsHome(false); setPublicSlug(''); }
+                        // Auto-set target to Public for web_page/widget
+                        if (val === 'web_page' || val === 'widget') {
+                          const pubRole = allRoles.find(r => r.name === 'Public');
+                          if (pubRole) { setTargetType('role'); setTargetRoleId(pubRole.id); }
+                        } else {
+                          setTargetType('self'); setTargetRoleId(null);
+                        }
+                      }
+                    }}
+                    style={{ width: '100%', fontSize: 13, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                             padding: '8px 12px', color: 'var(--brand-text)', outline: 'none' }}>
+                    <option value="internal">Internal Page</option>
+                    <option value="web_page">Public Web Page</option>
+                    <option value="widget">Widget (embed only)</option>
+                  </select>
+                </div>
+
+                {(currentPurpose === 'internal' || (!activePage && !isPublicTarget && !isWidget)) && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Target Audience</div>
+                    <TargetPicker roles={publishableRoles.filter(r => r.name !== 'Public')} targetType={targetType}
+                      targetRoleId={targetRoleId}
+                      onChange={(type, roleId) => {
+                        setTargetType(type); setTargetRoleId(roleId);
+                        if (activePage) {
+                          fetch(`/conjure/pages/${activePage.id}/meta`, {
+                            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, target_type: type, target_role_id: roleId })
+                          }).then(() => {
+                            setActive({ ...activePage, target_type: type, target_role_id: roleId });
+                            loadPages(user.id);
+                          });
+                        }
+                      }}
+                      disabled={generating} />
+                  </div>
+                )}
+
+                {currentPurpose !== 'widget' && <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Internal Path</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span style={{ fontSize: 13, color: 'var(--brand-text-secondary)' }}>/internal/</span>
+                    <input type="text" value={publicSlug}
+                      onChange={e => setPublicSlug(e.target.value.toLowerCase().replace(/[^a-z0-9\-\/]/g, ''))}
+                      onBlur={() => {
+                        if (activePage && publicSlug !== activePage.nav_path) {
+                          fetch(`/conjure/pages/${activePage.id}/meta`, {
+                            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ title: activePage.title, nav_path: publicSlug })
+                          }).then(() => {
+                            setActive({ ...activePage, nav_path: publicSlug });
+                            loadPages(user.id);
+                          });
+                        }
+                      }}
+                      onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
+                      placeholder="url-slug"
+                      disabled={generating}
+                      style={{ flex: 1, fontSize: 13, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                               padding: '6px 10px', color: 'var(--brand-text)', outline: 'none' }} />
+                  </div>
+
+                  {currentPurpose === 'web_page' && (
+                    <>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, marginTop: 16, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Public Path</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <span style={{ fontSize: 13, color: 'var(--brand-text-secondary)' }}>/</span>
+                        <input type="text" value={publicPath}
+                          onChange={e => setPublicPath(e.target.value.toLowerCase().replace(/[^a-z0-9\-\/]/g, ''))}
+                          onBlur={() => {
+                            if (activePage && publicPath !== (activePage.public_path || '')) {
+                              fetch(`/conjure/pages/${activePage.id}/meta`, {
+                                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, public_path: publicPath })
+                              }).then(() => {
+                                setActive({ ...activePage, public_path: publicPath });
+                                loadPages(user.id);
+                              });
+                            }
+                          }}
+                          onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
+                          placeholder="leave empty for home page (/)"
+                          disabled={generating}
+                          style={{ flex: 1, fontSize: 13, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                                   padding: '6px 10px', color: 'var(--brand-text)', outline: 'none' }} />
+                      </div>
+                      {publicPath && RESERVED_PATHS.includes(publicPath.split('/')[0]) && (
+                        <div style={{ fontSize: 11, color: '#f87171', marginTop: 4 }}>Reserved path</div>
+                      )}
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 6 }}>
+                        Leave empty for the home page. Use "about", "services", etc. for other pages.
+                      </div>
+                    </>
+                  )}
+                </div>}
+
+                {currentPurpose === 'widget' && (
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', background: 'var(--brand-bg)', padding: '10px 12px', borderRadius: 'var(--brand-radius)' }}>
+                    This page is an embeddable widget. It has no public URL and can be embedded into other pages using the Embeds tab.
+                  </div>
+                )}
+              </div>
+              );
+            })()}
+
+            {/* Embeds tab */}
+            {drawerTab === 'embeds' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {pageEmbeds.map((emb, i) => {
+                  const embPage = pages.find(p => p.id === emb.page_id);
+                  return (
+                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--brand-bg)', padding: '8px 12px', borderRadius: 'var(--brand-radius)' }}>
+                      <span style={{ fontSize: 13, color: 'var(--brand-text)', flex: 1 }}>{embPage ? embPage.title : emb.page_id.slice(0, 8)}</span>
+                      <select value={emb.placement || ''} onChange={e => {
+                        const newEmbeds = [...pageEmbeds];
+                        newEmbeds[i] = { ...newEmbeds[i], placement: e.target.value };
+                        setPageEmbeds(newEmbeds);
+                        if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
+                      }}
+                        style={{ fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, padding: '4px 8px', color: 'var(--brand-text)', outline: 'none' }}>
+                        <option value="">placement...</option>
+                        <option value="header">header</option>
+                        <option value="footer">footer</option>
+                        <option value="content">content (nav page)</option>
+                        <option value="left sidebar">left sidebar</option>
+                        <option value="right sidebar">right sidebar</option>
+                        <option value="banner">banner</option>
+                        <option value="navigation">navigation</option>
+                      </select>
+                      <span onClick={() => {
+                        const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
+                        setPageEmbeds(newEmbeds);
+                        if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
+                      }}
+                        style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 16 }}
+                        onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
+                        onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+                    </div>
+                  );
+                })}
+                <select value="" onChange={e => {
+                  if (!e.target.value) return;
+                  const newEmbeds = [...pageEmbeds, { page_id: e.target.value, placement: '' }];
+                  setPageEmbeds(newEmbeds);
+                  if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
+                  e.target.value = '';
+                }}
+                  style={{ fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '8px 12px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none' }}>
+                  <option value="">+ Embed Widget</option>
+                  {pages.filter(p => p.purpose === 'widget' && !pageEmbeds.some(em => em.page_id === p.id) && p.id !== activePage?.id)
+                    .map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                </select>
+                {pageEmbeds.length === 0 && (
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No widgets embedded. Use the dropdown above to add one.</div>
+                )}
+              </div>
+            )}
+
+            {/* Media tab */}
+            {drawerTab === 'media' && (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>{mediaItems.length} item{mediaItems.length !== 1 ? 's' : ''}</div>
+                  <div>
+                    <input ref={mediaInputRef} type="file" accept="image/*" multiple style={{ display: 'none' }}
+                      onChange={e => { if (e.target.files.length) handleMediaUpload(Array.from(e.target.files)); e.target.value = ''; }} />
+                    <button onClick={() => mediaInputRef.current?.click()} disabled={mediaUploading}
+                      className="text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg transition-colors">
+                      {mediaUploading ? 'Uploading...' : '+ Upload'}
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 }}>
+                  {mediaItems.map(item => (
+                    <div key={item.id}
+                      onClick={() => {
+                        const url = '/media/' + item.id;
+                        navigator.clipboard.writeText(url);
+                        setBuilderNotes('Copied to clipboard: ' + url + ' — paste the URL in your prompt to reference this image.');
+                      }}
+                      style={{ background: 'var(--brand-bg)', borderRadius: 6, overflow: 'hidden', cursor: 'pointer',
+                               border: '1px solid var(--brand-border)', transition: 'border 0.15s' }}
+                      onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--brand-primary)'}
+                      onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--brand-border)'}
+                      title={'Click to copy URL: /media/' + item.id}
+                    >
+                      <div style={{ height: 70, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                        <img src={'/media/' + item.id} alt={item.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+                      </div>
+                      <div style={{ padding: '4px 6px', fontSize: 10, color: 'var(--brand-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</div>
+                    </div>
+                  ))}
+                </div>
+                {mediaItems.length === 0 && (
+                  <div style={{ textAlign: 'center', padding: 24, color: 'var(--brand-text-secondary)', fontSize: 12 }}>
+                    No media uploaded yet. Click Upload to add images.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Versions tab */}
+            {drawerTab === 'versions' && (
+              <div>
+                {!activePage ? (
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Select a page to view versions.</div>
+                ) : versions.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>No versions recorded yet.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {versions.map((v, i) => (
+                      <div key={v.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                                                padding: '10px 12px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                          <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontWeight: 600 }}>v{v.version_num}</span>
+                          <span style={{ fontSize: 12, color: 'var(--brand-text)' }}>{v.label || v.prompt || 'No label'}</span>
+                          {i === 0 && <span style={{ fontSize: 9, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 5px', borderRadius: 3 }}>current</span>}
+                        </div>
+                        {v.prompt && v.label && <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>Prompt: {v.prompt}</div>}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{new Date(v.created_at).toLocaleString()}</span>
+                          {i > 0 && (
+                            <button onClick={() => { handleRestore(v.id); setDrawerOpen(false); }}
+                              className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-2 py-1 rounded transition-colors">
+                              Restore
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Annotations tab */}
+            {drawerTab === 'annotations' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
+                  Add writable annotation fields to data tables. The AI will incorporate them into pages.
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Table</div>
+                  <select value={addFieldForm.table} onChange={e => setAddFieldForm({ ...addFieldForm, table: e.target.value })}
+                    style={{ width: '100%', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                             padding: '6px 10px', color: 'var(--brand-text)', outline: 'none' }}>
+                    <option value="">Select a table...</option>
+                    {availTables.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Field Name</div>
+                  <input value={addFieldForm.name} onChange={e => setAddFieldForm({ ...addFieldForm, name: e.target.value })}
+                    placeholder="e.g. priority_override"
+                    style={{ width: '100%', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                             padding: '6px 10px', color: 'var(--brand-text)', outline: 'none', boxSizing: 'border-box' }} />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Data Type</div>
+                  <select value={addFieldForm.data_type} onChange={e => setAddFieldForm({ ...addFieldForm, data_type: e.target.value })}
+                    style={{ width: '100%', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                             padding: '6px 10px', color: 'var(--brand-text)', outline: 'none' }}>
+                    <option value="text">Text</option>
+                    <option value="boolean">Boolean</option>
+                    <option value="integer">Integer</option>
+                    <option value="date">Date</option>
+                  </select>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Description</div>
+                  <input value={addFieldForm.description} onChange={e => setAddFieldForm({ ...addFieldForm, description: e.target.value })}
+                    placeholder="What this field is for..."
+                    style={{ width: '100%', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                             padding: '6px 10px', color: 'var(--brand-text)', outline: 'none', boxSizing: 'border-box' }} />
+                </div>
+                <button onClick={() => { handleOpenAddField(); setDrawerOpen(false); }}
+                  disabled={!addFieldForm.table || !addFieldForm.name.trim()}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium py-2 rounded-lg transition-colors">
+                  Add Field
+                </button>
+              </div>
+            )}
+
+            {/* Prompt tab */}
+            {drawerTab === 'prompt' && (
+              <div>
+                {debugPrompt ? (
+                  <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                                padding: 12, color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.5,
+                                whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace', maxHeight: '100%', overflow: 'auto' }}>
+                    {debugPrompt}
+                  </pre>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 24, color: 'var(--brand-text-secondary)' }}>
+                    <div style={{ fontSize: 12, fontStyle: 'italic' }}>No prompt loaded.</div>
+                    <button onClick={() => handleShowDebugPrompt()}
+                      className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition-colors">
+                      Load AI Prompt
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* AI Notes tab */}
+            {drawerTab === 'notes' && (
+              <div>
+                {builderNotes ? (
+                  <div style={{ background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', padding: 12, fontSize: 13, color: 'var(--brand-text)', lineHeight: 1.5 }}>
+                    {builderNotes}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
+                    No notes from the AI builder. Notes will appear here after generating or updating a page.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {drawerOpen && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 899 }} onClick={() => setDrawerOpen(false)} />
+      )}
+
       {contextMenu && (
         <ContextMenu
           x={contextMenu.x} y={contextMenu.y} page={contextMenu.page}
           canPublish={publishableRoles.length > 0}
           isOwner={String(contextMenu.page.user_id) === String(user.id)}
-          onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.nav_path.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())); }}
+          onRename={() => { setRenamingId(contextMenu.page.id); setRenameVal(contextMenu.page.title || contextMenu.page.nav_path); }}
           onMove={() => setMoveMode(true)}
           onClone={() => handleClone(contextMenu.page)}
           onSetLanding={() => handleSetLandingPage(contextMenu.page)}
-          onToggleWidget={() => handleToggleWidget(contextMenu.page)}
+          onSetPurpose={(purpose) => handleSetPurpose(contextMenu.page, purpose)}
           onPublish={() => setPublishTarget(contextMenu.page)}
           onUnpublish={() => setUnpublishTarget(contextMenu.page)}
           onDelete={() => setDeleteTarget(contextMenu.page)}

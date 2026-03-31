@@ -407,7 +407,7 @@ async def resolve_page_error(error_id: str):
 async def get_all_pages():
     """List all pages (id, title, nav_path, target_type) for admin pickers."""
     pool = await get_conjure_pool()
-    rows = await pool.fetch("SELECT id, title, nav_path, target_type, target_role_id, is_widget FROM pages ORDER BY title")
+    rows = await pool.fetch("SELECT id, title, nav_path, target_type, target_role_id, purpose FROM pages ORDER BY title")
     return [dict(r) for r in rows]
 
 
@@ -546,4 +546,48 @@ async def delete_website(website_id: str):
     deleted = await pool.fetchval("DELETE FROM websites WHERE id = $1 RETURNING id", website_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Website not found")
+    return {"deleted": str(deleted)}
+
+
+# ── Media Library ─────────────────────────────────────────────────────────────
+
+@router.get("/media")
+async def list_media():
+    pool = await get_conjure_pool()
+    rows = await pool.fetch("SELECT id, name, mime_type, size_bytes, created_at FROM media ORDER BY created_at DESC")
+    return [dict(r) for r in rows]
+
+
+@router.get("/media/{media_id}")
+async def get_media(media_id: str):
+    """Get a single media item including its data URL."""
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow("SELECT * FROM media WHERE id = $1", media_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Media not found")
+    return dict(row)
+
+
+@router.post("/media")
+async def upload_media(file: UploadFile = File(...)):
+    content = await file.read()
+    if len(content) > 2_000_000:
+        raise HTTPException(status_code=400, detail="File too large (max 2MB)")
+    mime = file.content_type or "image/png"
+    data_url = f"data:{mime};base64,{base64.b64encode(content).decode()}"
+    name = file.filename or "upload"
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "INSERT INTO media (name, mime_type, data_url, size_bytes) VALUES ($1, $2, $3, $4) RETURNING id, name, mime_type, size_bytes, created_at",
+        name, mime, data_url, len(content)
+    )
+    return dict(row)
+
+
+@router.delete("/media/{media_id}")
+async def delete_media(media_id: str):
+    pool = await get_conjure_pool()
+    deleted = await pool.fetchval("DELETE FROM media WHERE id = $1 RETURNING id", media_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Media not found")
     return {"deleted": str(deleted)}
