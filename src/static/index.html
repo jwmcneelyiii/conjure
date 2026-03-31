@@ -373,7 +373,7 @@ function UnpublishModal({ page, onConfirm, onCancel }) {
 }
 
 // ── Context Menu ──────────────────────────────────────────────────────────────
-function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onPublish, onUnpublish, onDelete, onClose, canPublish, isOwner }) {
+function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onToggleWidget, onPublish, onUnpublish, onDelete, onClose, canPublish, isOwner }) {
   useEffect(() => {
     const handler = () => onClose();
     window.addEventListener('click', handler);
@@ -388,6 +388,9 @@ function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onPu
   items.push({ label: 'Move', action: onMove });
   items.push({ label: 'Clone', action: onClone });
   items.push({ label: 'Set as Landing Page', action: onSetLanding });
+  if (!isPublishedNotMine) {
+    items.push({ label: page.is_widget ? 'Convert to Page' : 'Convert to Widget', action: onToggleWidget });
+  }
   if (canPublish && !page.role_id) {
     items.push({ label: 'Publish to Role…', action: onPublish, highlight: true });
   }
@@ -693,6 +696,16 @@ function App() {
     });
     const updated = await res.json();
     setUser(updated);
+  }
+
+  async function handleToggleWidget(page) {
+    const newVal = !page.is_widget;
+    await fetch(`/conjure/pages/${page.id}/set-widget`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_widget: newVal })
+    });
+    await loadPages(user.id);
   }
 
   async function saveNavTree(tree) {
@@ -1933,18 +1946,19 @@ function App() {
               </div>
             )}
             {/* Embed picker */}
-            {pageEmbeds.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>Embeds:</span>
-                {pageEmbeds.map((emb, i) => {
-                  const embPage = pages.find(p => p.id === emb.page_id);
-                  return (
-                    <span key={i} style={{ fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text)',
-                                           padding: '2px 8px', borderRadius: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                      {embPage ? embPage.title : emb.page_id.slice(0, 8)}
-                      {emb.placement && <span style={{ color: 'var(--brand-text-secondary)' }}>({emb.placement})</span>}
-                      <span onClick={() => {
-                          const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+              {pageEmbeds.length > 0 && (
+                <>
+                  <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>Embeds:</span>
+                  {pageEmbeds.map((emb, i) => {
+                    const embPage = pages.find(p => p.id === emb.page_id);
+                    return (
+                      <span key={i} style={{ fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text)',
+                                             padding: '2px 8px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {embPage ? embPage.title : emb.page_id.slice(0, 8)}
+                        <select value={emb.placement || ''} onChange={e => {
+                          const newEmbeds = [...pageEmbeds];
+                          newEmbeds[i] = { ...newEmbeds[i], placement: e.target.value };
                           setPageEmbeds(newEmbeds);
                           if (activePage) {
                             fetch(`/conjure/pages/${activePage.id}`, {
@@ -1954,34 +1968,52 @@ function App() {
                             });
                           }
                         }}
-                        style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 13 }}
-                        onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
-                        onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <select
-                value=""
-                onChange={e => {
-                  if (!e.target.value) return;
-                  const placement = window.prompt('Placement hint (e.g. header, footer, sidebar):') || '';
-                  const newEmbeds = [...pageEmbeds, { page_id: e.target.value, placement: placement.trim() }];
-                  setPageEmbeds(newEmbeds);
-                  if (activePage) {
-                    fetch(`/conjure/pages/${activePage.id}`, {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ code: activePage.code, embeds: newEmbeds })
-                    });
-                  }
-                  e.target.value = '';
-                }}
+                          style={{ fontSize: 10, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 3,
+                                   padding: '0 4px', color: 'var(--brand-text-secondary)', outline: 'none', cursor: 'pointer' }}>
+                          <option value="">placement...</option>
+                          <option value="header">header</option>
+                          <option value="footer">footer</option>
+                          <option value="content">content (nav page)</option>
+                          <option value="left sidebar">left sidebar</option>
+                          <option value="right sidebar">right sidebar</option>
+                          <option value="banner">banner</option>
+                          <option value="navigation">navigation</option>
+                        </select>
+                        <span onClick={() => {
+                            const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
+                            setPageEmbeds(newEmbeds);
+                            if (activePage) {
+                              fetch(`/conjure/pages/${activePage.id}`, {
+                                method: 'PUT',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ code: activePage.code, embeds: newEmbeds })
+                              });
+                            }
+                          }}
+                          style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 13 }}
+                          onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
+                          onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+                      </span>
+                    );
+                  })}
+                </>
+              )}
+              <select value="" onChange={e => {
+                if (!e.target.value) return;
+                const newEmbeds = [...pageEmbeds, { page_id: e.target.value, placement: '' }];
+                setPageEmbeds(newEmbeds);
+                if (activePage) {
+                  fetch(`/conjure/pages/${activePage.id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: activePage.code, embeds: newEmbeds })
+                  });
+                }
+                e.target.value = '';
+              }}
                 style={{ fontSize: 11, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
                          padding: '2px 6px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none' }}>
-                <option value="">+ Add Embed</option>
+                <option value="">+ Embed Widget</option>
                 {pages.filter(p => p.is_widget && !pageEmbeds.some(em => em.page_id === p.id) && p.id !== activePage?.id)
                   .map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
               </select>
@@ -2035,6 +2067,7 @@ function App() {
           onMove={() => setMoveMode(true)}
           onClone={() => handleClone(contextMenu.page)}
           onSetLanding={() => handleSetLandingPage(contextMenu.page)}
+          onToggleWidget={() => handleToggleWidget(contextMenu.page)}
           onPublish={() => setPublishTarget(contextMenu.page)}
           onUnpublish={() => setUnpublishTarget(contextMenu.page)}
           onDelete={() => setDeleteTarget(contextMenu.page)}

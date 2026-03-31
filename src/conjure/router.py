@@ -90,6 +90,7 @@ class UpdatePageRequest(BaseModel):
     prompt: str = None
     version_label: str | None = None
     embeds: list[dict] | None = None
+    is_widget: bool | None = None
 
 
 @router.post("/login")
@@ -233,12 +234,29 @@ async def debug_prompt(body: DebugPromptRequest):
                        "The following page components are pre-loaded and available as global functions.",
                        "Render them using React.createElement(FunctionName) in the appropriate location.",
                        "Do NOT redefine these functions — they are already loaded.\n"]
+        has_content = False
+        content_list = []
         for emb in debug_embeds:
             emb_page = await q.get_page_by_id(pool, emb["page_id"])
             if emb_page:
                 func_name = "Embed_" + emb["page_id"].replace("-", "_")
                 placement_hint = f" — placement: {emb.get('placement', '')}" if emb.get('placement') else ""
                 embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}")
+                if emb.get('placement') == 'content':
+                    has_content = True
+                    content_list.append({"func_name": func_name, "title": emb_page["title"]})
+        if has_content:
+            embed_lines.append("")
+            embed_lines.append("CONTENT EMBED RULES:")
+            embed_lines.append("- Embeds with placement 'content' are NAVIGABLE PAGES within this shell.")
+            embed_lines.append("- Build a navigation bar (inside the header area or below it) with a button/link for each content embed.")
+            embed_lines.append("- Use the embed's title as the nav button label.")
+            embed_lines.append("- Use React.useState to track which content page is active. Default to the first content embed.")
+            embed_lines.append("- Only render the ACTIVE content embed. Show/hide based on state — do NOT render all at once.")
+            embed_lines.append("- Highlight the active nav button using var(--brand-primary).")
+            embed_lines.append("- Update window.location.hash when switching (e.g. #about, #services) so URLs are shareable.")
+            embed_lines.append("- On load, check window.location.hash to restore the correct content page.")
+            embed_lines.append("- Content nav buttons: " + ", ".join(f'"{c["title"]}" → {c["func_name"]}' for c in content_list))
         embed_debug = "\n".join(embed_lines) + "\n"
 
     return {"system_prompt": capability_context + embed_debug, "existing_code": existing_code}
@@ -277,12 +295,31 @@ async def generate(body: GenerateRequest):
                        "The following page components are pre-loaded and available as global functions.",
                        "Render them using React.createElement(FunctionName) in the appropriate location.",
                        "Do NOT redefine these functions — they are already loaded.\n"]
+        has_content_embeds = False
+        content_embeds = []
         for emb in effective_embeds:
             emb_page = await q.get_page_by_id(pool, emb.page_id)
             if emb_page:
                 func_name = "Embed_" + emb.page_id.replace("-", "_")
                 placement_hint = f" — placement: {emb.placement}" if emb.placement else ""
                 embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}")
+                if emb.placement == "content":
+                    has_content_embeds = True
+                    content_embeds.append({"func_name": func_name, "title": emb_page["title"]})
+
+        if has_content_embeds:
+            embed_lines.append("")
+            embed_lines.append("CONTENT EMBED RULES:")
+            embed_lines.append("- Embeds with placement 'content' are NAVIGABLE PAGES within this shell.")
+            embed_lines.append("- Build a navigation bar (inside the header area or below it) with a button/link for each content embed.")
+            embed_lines.append("- Use the embed's title as the nav button label.")
+            embed_lines.append("- Use React.useState to track which content page is active. Default to the first content embed.")
+            embed_lines.append("- Only render the ACTIVE content embed. Show/hide based on state — do NOT render all at once.")
+            embed_lines.append("- Highlight the active nav button using var(--brand-primary).")
+            embed_lines.append("- Update window.location.hash when switching (e.g. #about, #services) so URLs are shareable.")
+            embed_lines.append("- On load, check window.location.hash to restore the correct content page.")
+            embed_lines.append("- Content nav buttons: " + ", ".join(f'"{c["title"]}" → {c["func_name"]}' for c in content_embeds))
+
         embed_context = "\n".join(embed_lines) + "\n"
 
     context = capability_context + f"""
@@ -543,11 +580,32 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     embeds = body.embeds if body.embeds is not None else []
     print(f"[UPDATE PAGE] page_id={page_id} body.embeds={body.embeds} effective_embeds={embeds}")
     page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label)
+    # Build dynamic update
+    set_parts = ["embeds = $1::jsonb"]
+    params = [_json.dumps(embeds)]
+    if body.is_widget is not None:
+        set_parts.append(f"is_widget = ${len(params) + 1}")
+        params.append(body.is_widget if body.is_widget else None)
+    params.append(page_id)
     page = await pool.fetchrow(
-        "UPDATE pages SET embeds = $1::jsonb WHERE id = $2 RETURNING *",
-        _json.dumps(embeds), page_id
+        f"UPDATE pages SET {', '.join(set_parts)} WHERE id = ${len(params)} RETURNING *",
+        *params
     )
     return dict(page)
+
+
+class SetWidgetRequest(BaseModel):
+    is_widget: bool
+
+
+@router.post("/pages/{page_id}/set-widget")
+async def set_widget(page_id: str, body: SetWidgetRequest):
+    pool = await get_conjure_pool()
+    await pool.execute(
+        "UPDATE pages SET is_widget = $1 WHERE id = $2",
+        body.is_widget if body.is_widget else None, page_id
+    )
+    return {"status": "ok", "is_widget": body.is_widget}
 
 
 class SetLandingPageRequest(BaseModel):
