@@ -45,6 +45,7 @@ CREATE TABLE page_versions (
   prompt      text,
   label       text,
   notes       text,
+  design_image text,  -- base64 data URL of uploaded design/wireframe
   created_at  timestamptz DEFAULT now()
 );
 

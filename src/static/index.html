@@ -251,7 +251,7 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Welcome / Suggestions Screen ──────────────────────────────────────────────
-function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onConnIdsChange }) {
+function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onConnIdsChange, onDesignImage }) {
   const [text, setText]   = useState('');
   const [done, setDone]   = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -261,6 +261,7 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
   const [uploading, setUploading] = useState(false);
   const [availConns, setAvailConns] = useState([]);
   const fileInputRef = React.useRef(null);
+  const designImageRef = React.useRef(null);
 
   // Load available connections
   useEffect(() => {
@@ -422,7 +423,29 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
           </>
         )}
 
-        <div style={{ padding: '16px', marginTop: 'auto' }}>
+        <div style={{ padding: '16px', marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input type="file" ref={designImageRef} accept="image/*,.pdf" style={{ display: 'none' }}
+            onChange={e => {
+              const file = e.target.files[0];
+              if (!file) return;
+              if (file.size > 5_000_000) { alert('File too large (max 5MB)'); return; }
+              const reader = new FileReader();
+              reader.onload = () => onDesignImage(reader.result);
+              reader.readAsDataURL(file);
+              e.target.value = '';
+            }} />
+          <button onClick={() => designImageRef.current?.click()}
+            style={{ width: '100%', fontSize: 13, fontWeight: 600, color: 'var(--brand-text-on-primary)', background: 'var(--brand-primary)',
+                     border: 'none', borderRadius: 'var(--brand-radius)', padding: '10px 16px', cursor: 'pointer',
+                     transition: 'filter 0.15s', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+            onMouseEnter={e => e.currentTarget.style.filter = 'brightness(1.15)'}
+            onMouseLeave={e => e.currentTarget.style.filter = 'none'}>
+            {React.createElement('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+              React.createElement('rect', { x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2 }),
+              React.createElement('circle', { cx: 8.5, cy: 8.5, r: 1.5 }),
+              React.createElement('polyline', { points: '21 15 16 10 5 21' })
+            )} Upload a Design
+          </button>
           <input type="file" ref={fileInputRef} accept=".csv,.xlsx" style={{ display: 'none' }}
             onChange={handleFileSelect} />
           <button onClick={() => fileInputRef.current?.click()}
@@ -770,6 +793,8 @@ function App() {
   const [welcome, setWelcome]     = useState(false);
   const [appReady, setAppReady]   = useState(false);
   const [prompt, setPrompt]       = useState('');
+  const [promptImage, setPromptImage] = useState(null);  // base64 data URL
+  const promptImageRef = React.useRef(null);
   const [selectedConnIds, setSelectedConnIds] = useState(null);  // null = all, [] = none selected yet
   const [generating, setGen]      = useState(false);
   const [restoring, setRestoring] = useState(true);
@@ -1204,6 +1229,8 @@ function App() {
     setWelcome(false);
     setGen(true);
     setPrompt('');
+    const imageToSend = promptImage;
+    setPromptImage(null);
     setBuilderNotes(null);
 
     const userId = user.id;
@@ -1219,7 +1246,8 @@ function App() {
       body: JSON.stringify({ user_id: userId, page_id: pageId, prompt: text,
                              target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
                              embeds: pageEmbeds.length > 0 ? pageEmbeds : undefined,
-                             connection_ids: selectedConnIds })
+                             connection_ids: selectedConnIds,
+                             image: imageToSend || undefined })
     });
 
     const reader = res.body.getReader();
@@ -1281,7 +1309,8 @@ function App() {
                                embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
                                version_label: version_label || null,
                                notes: notes || null,
-                               connection_ids: selectedConnIds })
+                               connection_ids: selectedConnIds,
+                               design_image: imageToSend || undefined })
       });
       savedPage = await r.json();
     }
@@ -2016,7 +2045,8 @@ function App() {
           {welcome && !generating ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId}
-              selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds} />
+              selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds}
+              onDesignImage={(img) => { setPromptImage(img); setWelcome(false); }} />
           ) : (
             <div style={{ position: 'relative', width: '100%', height: '100%' }}>
               <iframe ref={iframeRef}
@@ -2139,16 +2169,32 @@ function App() {
                 <span style={{ fontSize: 14 }}>&#9881;</span> Settings
               </span>
             </div>
+            {promptImage && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
+                {promptImage.startsWith('data:application/pdf') ? (
+                  <div style={{ height: 48, width: 40, borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)',
+                                display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--brand-bg)',
+                                fontSize: 10, fontWeight: 700, color: 'var(--brand-text-secondary)' }}>PDF</div>
+                ) : (
+                  <img src={promptImage} style={{ height: 48, borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)' }} />
+                )}
+                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>{promptImage.startsWith('data:application/pdf') ? 'PDF attached' : 'Image attached'}</span>
+                <span onClick={() => setPromptImage(null)}
+                  style={{ fontSize: 14, color: 'var(--brand-text-secondary)', cursor: 'pointer', marginLeft: 4 }}
+                  onMouseEnter={e => e.currentTarget.style.color = 'var(--brand-text)'}
+                  onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+              </div>
+            )}
             <div style={{ display: 'flex', gap: 8 }}>
               <textarea
                 value={prompt} onChange={e => setPrompt(e.target.value)}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    if (prompt.trim() && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt);
+                    if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt);
                   }
                 }}
-                placeholder={activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'}
+                placeholder={promptImage ? 'Optionally describe what to build from this image…' : (activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…')}
                 rows={2}
                 disabled={generating}
                 className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2
@@ -2156,8 +2202,8 @@ function App() {
                 style={{ color: 'var(--brand-text)' }}
               />
               <button
-                onClick={() => { if (prompt.trim() && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt); }}
-                disabled={generating || !prompt.trim() || !publicSlugValid || !homeConflictResolved}
+                onClick={() => { if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt); }}
+                disabled={generating || (!prompt.trim() && !promptImage) || !publicSlugValid || !homeConflictResolved}
                 className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
                            font-medium px-4 py-2 rounded-lg text-sm transition-colors"
               >

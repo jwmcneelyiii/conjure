@@ -59,6 +59,7 @@ class GenerateRequest(BaseModel):
     target_role_id: str | None = None
     embeds: list[EmbedRef] = []
     connection_ids: list[str] | None = None
+    image: str | None = None  # base64 data URL (data:image/png;base64,...)
 
 
 class CreateUserRequest(BaseModel):
@@ -84,6 +85,7 @@ class CreatePageRequest(BaseModel):
     target_role_id: str | None = None
     version_label: str | None = None
     notes: str | None = None
+    design_image: str | None = None
     purpose: str = "internal"  # 'internal', 'web_page', 'widget'
     public_path: str | None = None
     embeds: list[dict] = []  # [{page_id, placement}]
@@ -436,7 +438,28 @@ CRITICAL RULES:
             "content": "I have reviewed the current code and am ready to modify it."
         })
 
-    messages.append({"role": "user", "content": body.prompt})
+    # Build user message — text, or text + image/PDF for visual prompts
+    if body.image:
+        # Parse data URL: data:image/png;base64,AAAA... or data:application/pdf;base64,...
+        parts = body.image.split(",", 1)
+        media_type = parts[0].split(":")[1].split(";")[0] if ":" in parts[0] else "image/png"
+        file_data = parts[1] if len(parts) > 1 else parts[0]
+        user_content = []
+        if media_type == "application/pdf":
+            user_content.append({
+                "type": "document",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": file_data}
+            })
+        else:
+            user_content.append({
+                "type": "image",
+                "source": {"type": "base64", "media_type": media_type, "data": file_data}
+            })
+        prompt_text = body.prompt.strip() if body.prompt.strip() else "Build a page that looks like this design."
+        user_content.append({"type": "text", "text": prompt_text})
+        messages.append({"role": "user", "content": user_content})
+    else:
+        messages.append({"role": "user", "content": body.prompt})
 
     async def stream():
         async with _claude.messages.stream(
@@ -687,7 +710,8 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest):
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
-                                body.target_type, body.target_role_id, body.version_label, body.notes)
+                                body.target_type, body.target_role_id, body.version_label, body.notes,
+                                body.design_image)
     # Save purpose and embeds, return fresh page data
     import json as _json
     page = await pool.fetchrow(
