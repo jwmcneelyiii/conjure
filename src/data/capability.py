@@ -33,7 +33,8 @@ def _field_visible_for(field: dict, role_names: list[str]) -> bool:
 
 async def build_capability_context(user_id: str, target_type: str = "self",
                                     target_role_id: str = None,
-                                    connection_ids: list[str] = None) -> str:
+                                    connection_ids: list[str] = None,
+                                    selected_tables: dict = None) -> str:
     """Build the AI context string for a user based on their roles and all connection catalogs.
 
     When target_type is 'role' or 'everyone', the context reflects the INTERSECTION of what the
@@ -102,8 +103,17 @@ async def build_capability_context(user_id: str, target_type: str = "self",
 
         has_any_access = False
 
+        # If selected_tables specifies specific tables for this connection, filter to those
+        allowed_tables = None
+        if selected_tables and str(conn["id"]) in selected_tables:
+            allowed_tables = selected_tables[str(conn["id"])]
+
         for schema in catalog.get("schemas", []):
             for table in schema.get("tables", []):
+                # Skip tables not in the selected list for this connection
+                if allowed_tables is not None and table["name"] not in allowed_tables:
+                    continue
+
                 perms = table.get("permissions", {})
 
                 # Creator must have at least read access to design with this table

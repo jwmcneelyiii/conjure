@@ -12,6 +12,10 @@ import os
 
 router = APIRouter(prefix="/conjure", tags=["conjure"])
 
+# Temporary store for system prompts generated during page builds, keyed by user_id
+# Picked up when the page is saved so it gets stored on the version
+_pending_system_prompts = {}
+
 _claude = anthropic.AsyncAnthropicBedrock(
     aws_region="us-west-2",
     aws_profile=os.getenv("AWS_PROFILE") or None,
@@ -44,6 +48,7 @@ class SuggestRequest(BaseModel):
     target_type: str = "self"
     target_role_id: str | None = None
     connection_ids: list[str] | None = None
+    selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
 
 
 class EmbedRef(BaseModel):
@@ -59,6 +64,7 @@ class GenerateRequest(BaseModel):
     target_role_id: str | None = None
     embeds: list[EmbedRef] = []
     connection_ids: list[str] | None = None
+    selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
     image: str | None = None  # base64 data URL (data:image/png;base64,...)
 
 
@@ -90,6 +96,7 @@ class CreatePageRequest(BaseModel):
     public_path: str | None = None
     embeds: list[dict] = []  # [{page_id, placement}]
     connection_ids: list[str] | None = None
+    selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
 
 
 class UpdatePageRequest(BaseModel):
@@ -149,7 +156,7 @@ async def suggest(body: SuggestRequest):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, body.connection_ids)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, body.connection_ids, body.selected_tables)
 
     # If no data sources are available for this target, short-circuit — don't ask Claude
     has_data_sources = "--- Data Source:" in capability_context
@@ -255,6 +262,8 @@ class DebugPromptRequest(BaseModel):
     page_id: str | None = None
     target_type: str = "self"
     target_role_id: str | None = None
+    connection_ids: list[str] | None = None
+    selected_tables: dict[str, list[str]] | None = None
 
 @router.post("/debug-prompt")
 async def debug_prompt(body: DebugPromptRequest):
@@ -265,12 +274,53 @@ async def debug_prompt(body: DebugPromptRequest):
         raise HTTPException(status_code=404, detail="User not found")
 
     existing_code = None
+    user_prompt = None
+    ai_notes = None
+    stored_system_prompt = None
+    effective_conn_ids = body.connection_ids
+    effective_selected_tables = body.selected_tables
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
             existing_code = page["code"]
+            # Use page's stored connection_ids if not overridden
+            if not effective_conn_ids and page.get("connection_ids"):
+                import json as _json3
+                stored = page["connection_ids"]
+                if isinstance(stored, str):
+                    stored = _json3.loads(stored)
+                effective_conn_ids = stored
+        # Get the most recent version's prompt, notes, and stored system prompt
+        latest_version = await pool.fetchrow(
+            "SELECT prompt, notes, system_prompt FROM page_versions WHERE page_id = $1 ORDER BY version_num DESC LIMIT 1",
+            body.page_id
+        )
+        if latest_version:
+            user_prompt = latest_version["prompt"]
+            ai_notes = latest_version["notes"]
+            # Use the stored system prompt if available (exact snapshot from build time)
+            if latest_version["system_prompt"]:
+                stored_system_prompt = latest_version["system_prompt"]
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, body.connection_ids)
+    # Auto-detect selected_tables for upload connections from existing code
+    if not effective_selected_tables and existing_code:
+        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+        if upload_conn:
+            import json as _json_st2
+            uc_catalog = upload_conn["catalog"]
+            if isinstance(uc_catalog, str):
+                uc_catalog = _json_st2.loads(uc_catalog)
+            if uc_catalog:
+                all_ut = [t["name"] for s in uc_catalog.get("schemas", []) for t in s.get("tables", [])]
+                used_ut = [t for t in all_ut if t in existing_code]
+                if used_ut and len(used_ut) < len(all_ut):
+                    effective_selected_tables = {str(upload_conn["id"]): used_ut}
+
+    # Fall back to regenerating the system prompt if none was stored
+    if stored_system_prompt:
+        capability_context = stored_system_prompt
+    else:
+        capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables)
 
     # Include embed context in debug output
     import json as _json
@@ -315,7 +365,7 @@ async def debug_prompt(body: DebugPromptRequest):
             embed_lines.append("- Content nav buttons: " + ", ".join(f'"{c["title"]}" → {c["func_name"]}' for c in content_list))
         embed_debug = "\n".join(embed_lines) + "\n"
 
-    return {"system_prompt": capability_context + embed_debug, "existing_code": existing_code}
+    return {"system_prompt": capability_context + embed_debug, "existing_code": existing_code, "user_prompt": user_prompt, "ai_notes": ai_notes}
 
 
 @router.post("/generate")
@@ -339,7 +389,25 @@ async def generate(body: GenerateRequest):
                     stored = _json2.loads(stored)
                 effective_conn_ids = stored
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids)
+    # Auto-detect selected_tables for upload connections from existing code
+    effective_selected_tables = body.selected_tables
+    if not effective_selected_tables and existing_code:
+        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+        if upload_conn:
+            import json as _json_st
+            catalog = upload_conn["catalog"]
+            if isinstance(catalog, str):
+                catalog = _json_st.loads(catalog)
+            if catalog:
+                all_upload_tables = []
+                for s in catalog.get("schemas", []):
+                    for t in s.get("tables", []):
+                        all_upload_tables.append(t["name"])
+                used_tables = [t for t in all_upload_tables if t in existing_code]
+                if used_tables and len(used_tables) < len(all_upload_tables):
+                    effective_selected_tables = {str(upload_conn["id"]): used_tables}
+
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables)
 
     # Build embed context — use request embeds, or fall back to page's saved embeds
     import json as _json
@@ -460,6 +528,9 @@ CRITICAL RULES:
         messages.append({"role": "user", "content": user_content})
     else:
         messages.append({"role": "user", "content": body.prompt})
+
+    # Stash system prompt so it can be saved with the version
+    _pending_system_prompts[body.user_id] = context
 
     async def stream():
         async with _claude.messages.stream(
@@ -709,15 +780,21 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest):
 @router.post("/pages")
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
+    system_prompt = _pending_system_prompts.pop(body.user_id, None)
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
                                 body.target_type, body.target_role_id, body.version_label, body.notes,
-                                body.design_image)
-    # Save purpose and embeds, return fresh page data
+                                body.design_image, system_prompt)
+    # Auto-detect connection_ids from generated code if not explicitly provided
     import json as _json
+    conn_ids = body.connection_ids
+    if not conn_ids and body.code:
+        all_conns = await pool.fetch("SELECT id FROM connections")
+        conn_ids = [str(c["id"]) for c in all_conns if str(c["id"]) in body.code]
+    # Save purpose and embeds, return fresh page data
     page = await pool.fetchrow(
         "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb WHERE id = $5 RETURNING *",
         body.purpose, _json.dumps(body.embeds or []), body.public_path,
-        _json.dumps(body.connection_ids) if body.connection_ids else None, page["id"]
+        _json.dumps(conn_ids) if conn_ids else None, page["id"]
     )
     return dict(page)
 
@@ -738,7 +815,10 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     pool = await get_conjure_pool()
     import json as _json
     embeds = body.embeds if body.embeds is not None else []
-    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes)
+    # Pull stashed system prompt from the generate call
+    existing_page = await q.get_page_by_id(pool, page_id)
+    system_prompt = _pending_system_prompts.pop(str(existing_page["user_id"]), None) if existing_page else None
+    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes, system_prompt)
     set_parts = ["embeds = $1::jsonb"]
     params = [_json.dumps(embeds)]
     if body.purpose is not None:
@@ -765,6 +845,26 @@ async def set_connection_ids(page_id: str, body: SetConnectionIdsRequest):
         _json.dumps(body.connection_ids), page_id
     )
     return {"status": "ok"}
+
+
+@router.post("/pages/backfill-connection-ids")
+async def backfill_connection_ids():
+    """Scan all pages with no connection_ids and auto-detect from their code."""
+    pool = await get_conjure_pool()
+    import json as _json
+    pages = await pool.fetch("SELECT id, code FROM pages WHERE connection_ids IS NULL AND code IS NOT NULL")
+    all_conns = await pool.fetch("SELECT id FROM connections")
+    conn_id_strs = [str(c["id"]) for c in all_conns]
+    updated = 0
+    for page in pages:
+        detected = [cid for cid in conn_id_strs if cid in (page["code"] or "")]
+        if detected:
+            await pool.execute(
+                "UPDATE pages SET connection_ids = $1::jsonb WHERE id = $2",
+                _json.dumps(detected), str(page["id"])
+            )
+            updated += 1
+    return {"scanned": len(pages), "updated": updated}
 
 
 class SetEmbedsRequest(BaseModel):

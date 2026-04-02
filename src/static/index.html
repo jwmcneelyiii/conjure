@@ -251,7 +251,7 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Welcome / Suggestions Screen ──────────────────────────────────────────────
-function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onConnIdsChange, onDesignImage }) {
+function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onConnIdsChange, selectedUploadTables, onUploadTablesChange, onDesignImage }) {
   const [text, setText]   = useState('');
   const [done, setDone]   = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -264,11 +264,18 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
   const designImageRef = React.useRef(null);
 
   // Load available connections
+  const [connRefreshKey, setConnRefreshKey] = useState(0);
   useEffect(() => {
     fetch(`/conjure/available-connections/${user.id}`)
       .then(r => r.json())
       .then(conns => setAvailConns(conns));
-  }, [user.id]);
+  }, [user.id, connRefreshKey]);
+
+  // Build selected_tables for upload connection filtering
+  const uploadConn0 = availConns.find(c => c.is_upload_store);
+  const selectedTablesPayload = (selectedUploadTables && uploadConn0)
+    ? { [uploadConn0.id]: selectedUploadTables }
+    : undefined;
 
   useEffect(() => {
     let cancelled = false;
@@ -279,7 +286,8 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ user_id: user.id, target_type: targetType, target_role_id: targetRoleId,
-                               connection_ids: selectedConnIds })
+                               connection_ids: selectedConnIds,
+                               selected_tables: selectedTablesPayload })
       });
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -292,7 +300,7 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     }
     fetchSuggestions();
     return () => { cancelled = true; };
-  }, [user.id, targetType, targetRoleId, refreshKey, selectedConnIds]);
+  }, [user.id, targetType, targetRoleId, refreshKey, selectedConnIds, selectedUploadTables]);
 
   async function handleFileSelect(e) {
     const file = e.target.files[0];
@@ -339,6 +347,11 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     try { result = await res.json(); } catch(e) { alert('Failed to parse response'); return; }
     setUploadPreview(null);
     setUploadFile(null);
+    // Refresh connections list and auto-select the newly uploaded table
+    setConnRefreshKey(k => k + 1);
+    if (result.table) {
+      onUploadTablesChange([result.table]);
+    }
     const colNames = uploadPreview.columns.map(c => c.original || c.name).join(', ');
     onSuggestionClick(
       `I just uploaded a spreadsheet called "${uploadTableName}" with ${result.rows_inserted} rows. ` +
@@ -351,17 +364,6 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
   const suggestions = lines.filter(l => /^\d+\./.test(l.trim()));
   const greeting = lines.filter(l => !(/^\d+\./.test(l.trim())) && l.trim()).join('\n');
 
-  function toggleConn(connId) {
-    if (!selectedConnIds) {
-      onConnIdsChange([connId]);
-    } else if (selectedConnIds.includes(connId)) {
-      const next = selectedConnIds.filter(id => id !== connId);
-      onConnIdsChange(next.length > 0 ? next : null);
-    } else {
-      onConnIdsChange([...selectedConnIds, connId]);
-    }
-  }
-
   // Split connections into regular and upload store
   const regularConns = availConns.filter(c => !c.is_upload_store);
   const uploadConn = availConns.find(c => c.is_upload_store);
@@ -372,17 +374,65 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     return { raw: t, display: display.replace(/_/g, ' ') };
   }) : [];
 
+  // Unified selection handler: plain click = select only this, cmd/ctrl+click = toggle additive
+  function handleSelectConn(connId, e) {
+    const multi = e.metaKey || e.ctrlKey;
+    if (multi) {
+      // Toggle this connection additively
+      const current = selectedConnIds || regularConns.map(c => c.id).concat(uploadConn ? [uploadConn.id] : []);
+      if (current.includes(connId)) {
+        const next = current.filter(id => id !== connId);
+        onConnIdsChange(next.length > 0 ? next : null);
+      } else {
+        onConnIdsChange([...current, connId]);
+      }
+    } else {
+      // Exclusive: select only this connection, clear upload tables
+      onConnIdsChange([connId]);
+      onUploadTablesChange(null);
+    }
+  }
+
+  function handleSelectUploadTable(tableName, e) {
+    const multi = e.metaKey || e.ctrlKey;
+    if (multi) {
+      // Toggle this table additively
+      const current = selectedUploadTables || [];
+      let next;
+      if (current.includes(tableName)) {
+        next = current.filter(n => n !== tableName);
+      } else {
+        next = [...current, tableName];
+      }
+      onUploadTablesChange(next.length > 0 ? next : null);
+      // Ensure upload conn is in selectedConnIds when tables are selected
+      if (next.length > 0) {
+        const curConns = selectedConnIds || regularConns.map(c => c.id).concat([uploadConn.id]);
+        if (!curConns.includes(uploadConn.id)) {
+          onConnIdsChange([...curConns, uploadConn.id]);
+        }
+      }
+    } else {
+      // Exclusive: select only this upload table, clear regular connections
+      onUploadTablesChange([tableName]);
+      onConnIdsChange([uploadConn.id]);
+    }
+  }
+
   return (
     <div style={{ display: 'flex', height: '100%', gap: 0 }}>
       {/* Left panel — Data Sources */}
       <div style={{ width: 300, flexShrink: 0, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflowY: 'auto', padding: '16px 0' }}>
         <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0 16px', marginBottom: 8 }}>
           Data Sources
+          <span style={{ fontSize: 10, fontWeight: 400, textTransform: 'none', letterSpacing: 'normal', marginLeft: 6, opacity: 0.7 }}>
+            {navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+click to multi-select
+          </span>
         </div>
         {regularConns.map(c => {
           const active = !selectedConnIds || selectedConnIds.includes(c.id);
           return (
-            <div key={c.id} onClick={() => toggleConn(c.id)}
+            <div key={c.id} onClick={(e) => handleSelectConn(c.id, e)}
               style={{
                 padding: '10px 16px', cursor: 'pointer', transition: 'all 0.15s',
                 borderLeft: active ? '3px solid var(--brand-primary)' : '3px solid transparent',
@@ -405,9 +455,9 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
               Uploaded Spreadsheets
             </div>
             {uploadTables.map(t => {
-              const active = !selectedConnIds || selectedConnIds.includes(uploadConn.id);
+              const active = selectedUploadTables && selectedUploadTables.includes(t.raw);
               return (
-                <div key={t.raw} onClick={() => toggleConn(uploadConn.id)}
+                <div key={t.raw} onClick={(e) => handleSelectUploadTable(t.raw, e)}
                   style={{
                     padding: '8px 16px', cursor: 'pointer', transition: 'all 0.15s',
                     borderLeft: active ? '3px solid var(--brand-primary)' : '3px solid transparent',
@@ -796,6 +846,7 @@ function App() {
   const [promptImage, setPromptImage] = useState(null);  // base64 data URL
   const promptImageRef = React.useRef(null);
   const [selectedConnIds, setSelectedConnIds] = useState(null);  // null = all, [] = none selected yet
+  const [selectedUploadTables, setSelectedUploadTables] = useState(null);  // null = none, [names] = specific tables
   const [generating, setGen]      = useState(false);
   const [restoring, setRestoring] = useState(true);
   const iframeRef                 = useRef(null);
@@ -811,10 +862,17 @@ function App() {
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions]         = useState([]);
   const [expandedVersions, setExpandedVersions] = useState({});
+  const [expandedVersionDetails, setExpandedVersionDetails] = useState({});
   const [debugPrompt, setDebugPrompt]   = useState(null);
+  const [debugUserPrompt, setDebugUserPrompt] = useState(null);
+  const [debugAiNotes, setDebugAiNotes] = useState(null);
   const [builderNotes, setBuilderNotes] = useState(null); // kept for media copy feedback
   const [drawerOpen, setDrawerOpen]     = useState(false);
   const [drawerTab, setDrawerTab]       = useState('settings');
+  const [infoUserPromptOpen, setInfoUserPromptOpen] = useState(false);
+  const [infoAiNotesOpen, setInfoAiNotesOpen] = useState(false);
+  const [infoPromptOpen, setInfoPromptOpen] = useState(false);
+  const [infoResponseOpen, setInfoResponseOpen] = useState(false);
   const [mediaItems, setMediaItems]     = useState([]);
   const [mediaUploading, setMediaUploading] = useState(false);
   const mediaInputRef = useRef(null);
@@ -1187,11 +1245,14 @@ function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: user.id, page_id: activePage?.id || null,
-                             target_type: targetT, target_role_id: targetR })
+                             target_type: targetT, target_role_id: targetR,
+                             connection_ids: selectedConnIds })
     });
     if (!res.ok) return;
     const data = await res.json();
     setDebugPrompt(data.system_prompt);
+    setDebugUserPrompt(data.user_prompt || null);
+    setDebugAiNotes(data.ai_notes || null);
   }
 
   async function handleRestore(versionId) {
@@ -1240,6 +1301,12 @@ function App() {
     const effectiveTargetType = pageId && activePage ? (activePage.target_type || 'self') : targetType;
     const effectiveTargetRoleId = pageId && activePage ? (activePage.target_role_id || null) : targetRoleId;
 
+    // Build selected_tables for upload table filtering
+    const uploadConnForGen = availConnections.find(c => c.is_upload_store);
+    const selectedTablesForGen = (selectedUploadTables && uploadConnForGen)
+      ? { [uploadConnForGen.id]: selectedUploadTables }
+      : undefined;
+
     const res = await fetch('/conjure/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1247,6 +1314,7 @@ function App() {
                              target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
                              embeds: pageEmbeds.length > 0 ? pageEmbeds : undefined,
                              connection_ids: selectedConnIds,
+                             selected_tables: selectedTablesForGen,
                              image: imageToSend || undefined })
     });
 
@@ -1289,30 +1357,49 @@ function App() {
 
     // Save or update the page
     let savedPage;
-    if (pageId) {
-      const r = await fetch(`/conjure/pages/${pageId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, prompt: text, version_label: version_label || null,
-                               notes: notes || null,
-                               embeds: pageEmbeds.length > 0 ? pageEmbeds : [] })
-      });
+    try {
+      let r;
+      if (pageId) {
+        r = await fetch(`/conjure/pages/${pageId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, prompt: text, version_label: version_label || null,
+                                 notes: notes || null,
+                                 embeds: pageEmbeds.length > 0 ? pageEmbeds : [] })
+        });
+      } else {
+        r = await fetch('/conjure/pages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: userId, title, nav_path: effectiveNavPath, code,
+                                 target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
+                                 purpose: effectivePurpose,
+                                 public_path: effectivePurpose === 'web_page' ? publicPath : null,
+                                 embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
+                                 version_label: version_label || null,
+                                 notes: notes || null,
+                                 connection_ids: selectedConnIds,
+                                 selected_tables: selectedTablesForGen,
+                                 design_image: imageToSend || undefined })
+        });
+      }
+      if (!r.ok) {
+        let errMsg = `Save failed (${r.status})`;
+        try { const errBody = await r.json(); errMsg = errBody.detail || errMsg; } catch {}
+        console.error('[CONJURE] Page save error:', errMsg);
+        setPageError({ message: errMsg, detail: { errorType: 'save', message: errMsg } });
+        setGen(false);
+        // Still render the code so the user sees what was generated
+        renderPage(code);
+        return;
+      }
       savedPage = await r.json();
-    } else {
-      const r = await fetch('/conjure/pages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId, title, nav_path: effectiveNavPath, code,
-                               target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
-                               purpose: effectivePurpose,
-                               public_path: effectivePurpose === 'web_page' ? publicPath : null,
-                               embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
-                               version_label: version_label || null,
-                               notes: notes || null,
-                               connection_ids: selectedConnIds,
-                               design_image: imageToSend || undefined })
-      });
-      savedPage = await r.json();
+    } catch (err) {
+      console.error('[CONJURE] Page save failed:', err);
+      setPageError({ message: 'Failed to save page: ' + String(err), detail: { errorType: 'save', message: String(err) } });
+      setGen(false);
+      renderPage(code);
+      return;
     }
 
     // Insert new page into nav tree at the target folder path
@@ -2046,6 +2133,7 @@ function App() {
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId}
               selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds}
+              selectedUploadTables={selectedUploadTables} onUploadTablesChange={setSelectedUploadTables}
               onDesignImage={(img) => { setPromptImage(img); setWelcome(false); }} />
           ) : (
             <div style={{ position: 'relative', width: '100%', height: '100%' }}>
@@ -2228,9 +2316,9 @@ function App() {
           </div>
           {/* Tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
-            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'prompt'].map(tab => (
+            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'info'].map(tab => (
               <div key={tab}
-                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); }}
+                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); if (tab === 'info') handleShowDebugPrompt(); }}
                 style={{
                   padding: '10px 14px', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
                   fontWeight: drawerTab === tab ? 600 : 400,
@@ -2473,14 +2561,20 @@ function App() {
                           <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No data sources detected.</div>
                         ) : (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            {activeConns.map(c => (
+                            {activeConns.map(c => {
+                              // For upload connections, only show tables actually used in the code
+                              const displayTables = c.is_upload_store
+                                ? c.tables.filter(t => code.includes(t))
+                                : c.tables;
+                              return (
                               <div key={c.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px' }}>
                                 <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{c.name}</div>
                                 <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
-                                  {c.tables.join(', ')}
+                                  {displayTables.join(', ')}
                                 </div>
                               </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -2690,35 +2784,95 @@ function App() {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {versions.map((v, i) => {
-                      const hasDetails = v.prompt || v.notes;
+                      const hasDetails = v.prompt || v.notes || v.system_prompt || v.code;
                       const expanded = expandedVersions[v.id] !== undefined ? expandedVersions[v.id] : (i === 0);
+                      const vd = expandedVersionDetails || {};
+                      const toggleDetail = (key) => setExpandedVersionDetails(prev => ({ ...prev, [v.id + '_' + key]: !(prev || {})[v.id + '_' + key] }));
                       return (
                         <div key={v.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
                                                   padding: '10px 12px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: hasDetails ? 'pointer' : 'default' }}
-                            onClick={() => { if (hasDetails) setExpandedVersions(prev => ({ ...prev, [v.id]: !expanded })); }}>
-                            {hasDetails && (
-                              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
-                                             transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
-                            )}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                            onClick={() => setExpandedVersions(prev => ({ ...prev, [v.id]: !expanded }))}>
+                            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                           transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
                             <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontWeight: 600 }}>v{v.version_num}</span>
                             <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>{v.label || 'No label'}</span>
                             {i === 0 && <span style={{ fontSize: 9, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 5px', borderRadius: 3, flexShrink: 0 }}>current</span>}
                           </div>
-                          {expanded && hasDetails && (
-                            <div style={{ marginTop: 8, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              {v.prompt && (
-                                <div>
-                                  <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 2 }}>Prompt</div>
-                                  <div style={{ fontSize: 12, color: 'var(--brand-text)', lineHeight: 1.4 }}>{v.prompt}</div>
+                          {expanded && (
+                            <div style={{ marginTop: 8, paddingLeft: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              {/* User Prompt to AI */}
+                              <div style={{ border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                                <div onClick={() => toggleDetail('prompt')}
+                                  style={{ padding: '6px 10px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                                 transform: vd[v.id + '_prompt'] ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                                  <span style={{ fontSize: 11, fontWeight: 600, color: v.prompt ? 'var(--brand-text)' : 'var(--brand-text-secondary)' }}>User Prompt to AI</span>
                                 </div>
-                              )}
-                              {v.notes && (
-                                <div>
-                                  <div style={{ fontSize: 10, fontWeight: 600, color: '#f59e0b', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 2 }}>AI Notes</div>
-                                  <div style={{ fontSize: 12, color: 'var(--brand-text)', lineHeight: 1.4 }}>{v.notes}</div>
+                                {vd[v.id + '_prompt'] && (
+                                  <div style={{ borderTop: '1px solid var(--brand-border)', padding: '8px 10px' }}>
+                                    {v.prompt ? (
+                                      <div style={{ color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>{v.prompt}</div>
+                                    ) : (
+                                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Not recorded.</div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              {/* System Prompt to AI */}
+                              <div style={{ border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                                <div onClick={() => toggleDetail('system')}
+                                  style={{ padding: '6px 10px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                                 transform: vd[v.id + '_system'] ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                                  <span style={{ fontSize: 11, fontWeight: 600, color: v.system_prompt ? 'var(--brand-text)' : 'var(--brand-text-secondary)' }}>System Prompt to AI</span>
                                 </div>
-                              )}
+                                {vd[v.id + '_system'] && (
+                                  <div style={{ borderTop: '1px solid var(--brand-border)', padding: '8px 10px' }}>
+                                    {v.system_prompt ? (
+                                      <pre style={{ color: 'var(--brand-text)', fontSize: 10, lineHeight: 1.4,
+                                                    whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace',
+                                                    margin: 0, maxHeight: 400, overflow: 'auto' }}>{v.system_prompt}</pre>
+                                    ) : (
+                                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Not recorded for this version.</div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              {/* AI Notes */}
+                              <div style={{ border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                                <div onClick={() => toggleDetail('notes')}
+                                  style={{ padding: '6px 10px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                                 transform: vd[v.id + '_notes'] ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                                  <span style={{ fontSize: 11, fontWeight: 600, color: v.notes ? '#f59e0b' : 'var(--brand-text-secondary)' }}>AI Notes</span>
+                                </div>
+                                {vd[v.id + '_notes'] && (
+                                  <div style={{ borderTop: '1px solid var(--brand-border)', padding: '8px 10px' }}>
+                                    {v.notes ? (
+                                      <div style={{ color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>{v.notes}</div>
+                                    ) : (
+                                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No AI notes for this version.</div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              {/* AI Generated Code */}
+                              <div style={{ border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                                <div onClick={() => toggleDetail('code')}
+                                  style={{ padding: '6px 10px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                                 transform: vd[v.id + '_code'] ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                                  <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text)' }}>AI Generated Code</span>
+                                </div>
+                                {vd[v.id + '_code'] && (
+                                  <div style={{ borderTop: '1px solid var(--brand-border)', padding: '8px 10px' }}>
+                                    <pre style={{ color: 'var(--brand-text)', fontSize: 10, lineHeight: 1.4,
+                                                  whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace',
+                                                  margin: 0, maxHeight: 400, overflow: 'auto' }}>{v.code}</pre>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           )}
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
@@ -2865,23 +3019,109 @@ function App() {
               </div>
             )}
 
-            {/* Prompt tab */}
-            {drawerTab === 'prompt' && (
-              <div>
-                {debugPrompt ? (
-                  <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
-                                padding: 12, color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.5,
-                                whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace', maxHeight: '100%', overflow: 'auto' }}>
-                    {debugPrompt}
-                  </pre>
+            {/* Info tab */}
+            {drawerTab === 'info' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {!activePage ? (
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Select a page to view info.</div>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 24, color: 'var(--brand-text-secondary)' }}>
-                    <div style={{ fontSize: 12, fontStyle: 'italic' }}>No prompt loaded.</div>
-                    <button onClick={() => handleShowDebugPrompt()}
-                      className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition-colors">
-                      Load AI Prompt
-                    </button>
-                  </div>
+                  <>
+                    {/* Page title */}
+                    <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)' }}>
+                      {activePage.title || activePage.nav_path}
+                    </div>
+                    {activePage.description && (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', lineHeight: 1.4 }}>{activePage.description}</div>
+                    )}
+
+                    {/* User Prompt to AI */}
+                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                      <div onClick={() => setInfoUserPromptOpen(p => !p)}
+                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                       transform: infoUserPromptOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>User Prompt to AI</span>
+                      </div>
+                      {infoUserPromptOpen && (
+                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
+                          {debugUserPrompt ? (
+                            <div style={{ color: 'var(--brand-text)', fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                              {debugUserPrompt}
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No user prompt recorded for this version.</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* System Prompt to AI */}
+                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                      <div onClick={() => setInfoPromptOpen(p => !p)}
+                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                       transform: infoPromptOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>System Prompt to AI</span>
+                      </div>
+                      {infoPromptOpen && (
+                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
+                          {debugPrompt ? (
+                            <pre style={{ color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.5,
+                                          whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace',
+                                          margin: 0, maxHeight: 500, overflow: 'auto' }}>
+                              {debugPrompt}
+                            </pre>
+                          ) : (
+                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Loading...</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* AI Notes */}
+                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                      <div onClick={() => setInfoAiNotesOpen(p => !p)}
+                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                       transform: infoAiNotesOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: '#f59e0b' }}>AI Notes</span>
+                      </div>
+                      {infoAiNotesOpen && (
+                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
+                          {debugAiNotes ? (
+                            <div style={{ color: 'var(--brand-text)', fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                              {debugAiNotes}
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No AI notes for this version.</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* AI Generated Code */}
+                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
+                      <div onClick={() => setInfoResponseOpen(p => !p)}
+                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                       transform: infoResponseOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>AI Generated Code</span>
+                      </div>
+                      {infoResponseOpen && (
+                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
+                          {activePage.code ? (
+                            <pre style={{ color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.5,
+                                          whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace',
+                                          margin: 0, maxHeight: 500, overflow: 'auto' }}>
+                              {activePage.code}
+                            </pre>
+                          ) : (
+                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No code generated yet.</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
             )}

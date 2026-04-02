@@ -28,7 +28,8 @@ async def get_user_by_id(pool: Pool, user_id: str):
 
 async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str,
                       target_type: str = "self", target_role_id: str = None,
-                      version_label: str = None, notes: str = None, design_image: str = None):
+                      version_label: str = None, notes: str = None, design_image: str = None,
+                      system_prompt: str = None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             page = await conn.fetchrow(
@@ -41,10 +42,10 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
             )
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, label, notes, design_image)
-                VALUES ($1, 1, $2, $3, $4, $5)
+                INSERT INTO page_versions (page_id, version_num, code, label, notes, design_image, system_prompt)
+                VALUES ($1, 1, $2, $3, $4, $5, $6)
                 """,
-                page["id"], code, version_label or "Initial version", notes, design_image
+                page["id"], code, version_label or "Initial version", notes, design_image, system_prompt
             )
             return page
 
@@ -158,7 +159,7 @@ async def get_page_by_id(pool: Pool, page_id: str):
 
 
 async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None,
-                           label: str = None, notes: str = None):
+                           label: str = None, notes: str = None, system_prompt: str = None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             next_version = await conn.fetchval(
@@ -167,10 +168,10 @@ async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = No
             )
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 """,
-                page_id, next_version, code, prompt, label, notes
+                page_id, next_version, code, prompt, label, notes, system_prompt
             )
             return await conn.fetchrow(
                 """
