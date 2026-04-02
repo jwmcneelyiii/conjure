@@ -785,8 +785,9 @@ function App() {
   const [homeConflict, setHomeConflict] = useState(null);  // page that's currently home
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions]         = useState([]);
+  const [expandedVersions, setExpandedVersions] = useState({});
   const [debugPrompt, setDebugPrompt]   = useState(null);
-  const [builderNotes, setBuilderNotes] = useState(null);
+  const [builderNotes, setBuilderNotes] = useState(null); // kept for media copy feedback
   const [drawerOpen, setDrawerOpen]     = useState(false);
   const [drawerTab, setDrawerTab]       = useState('settings');
   const [mediaItems, setMediaItems]     = useState([]);
@@ -1250,7 +1251,6 @@ function App() {
 
     const { code, nav_path, title, version_label, notes } = parsed;
     console.log('[CONJURE] AI response keys:', Object.keys(parsed), 'notes:', notes);
-    if (notes) setBuilderNotes(notes);
 
     // Determine purpose and nav_path for new pages
     const effectivePurpose = !pageId ? (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal')) : undefined;
@@ -1265,6 +1265,7 @@ function App() {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code, prompt: text, version_label: version_label || null,
+                               notes: notes || null,
                                embeds: pageEmbeds.length > 0 ? pageEmbeds : [] })
       });
       savedPage = await r.json();
@@ -1277,7 +1278,8 @@ function App() {
                                purpose: effectivePurpose,
                                public_path: effectivePurpose === 'web_page' ? publicPath : null,
                                embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
-                               version_label: version_label || null })
+                               version_label: version_label || null,
+                               notes: notes || null })
       });
       savedPage = await r.json();
     }
@@ -2098,7 +2100,6 @@ function App() {
                         .reduce((sum, t) => sum + t.annotation_fields.length, 0);
                     })()}</span>
                   </span>
-                  {builderNotes && <span style={{ fontSize: 10, color: '#f59e0b' }} title={builderNotes}>&#9873; Notes</span>}
                   {activePage.purpose === 'web_page' && (
                     <a href={'/' + (activePage.public_path || '')} target="_blank" rel="noopener"
                       style={{ fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer', textDecoration: 'none' }}
@@ -2122,18 +2123,6 @@ function App() {
                 <span style={{ fontSize: 14 }}>&#9881;</span> Settings
               </span>
             </div>
-            {builderNotes && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px',
-                            background: 'color-mix(in srgb, var(--brand-primary) 8%, var(--brand-surface) 92%)',
-                            borderRadius: 4, fontSize: 11, color: 'var(--brand-text)' }}>
-                <span style={{ flexShrink: 0 }}>&#128172;</span>
-                <span style={{ flex: 1 }}>{builderNotes.length > 120 ? builderNotes.slice(0, 120) + '...' : builderNotes}</span>
-                {builderNotes.length > 120 && (
-                  <span onClick={() => openDrawer('notes')} style={{ color: 'var(--brand-primary)', cursor: 'pointer', flexShrink: 0 }}>more</span>
-                )}
-                <span onClick={() => setBuilderNotes(null)} style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', flexShrink: 0 }}>&#x2715;</span>
-              </div>
-            )}
             <div style={{ display: 'flex', gap: 8 }}>
               <textarea
                 value={prompt} onChange={e => setPrompt(e.target.value)}
@@ -2177,7 +2166,7 @@ function App() {
           </div>
           {/* Tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
-            {['settings', 'embeds', 'media', 'versions', 'annotations', 'prompt', 'notes'].map(tab => (
+            {['settings', 'embeds', 'media', 'versions', 'annotations', 'prompt'].map(tab => (
               <div key={tab}
                 onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); }}
                 style={{
@@ -2558,26 +2547,50 @@ function App() {
                   <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>No versions recorded yet.</div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {versions.map((v, i) => (
-                      <div key={v.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
-                                                padding: '10px 12px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                          <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontWeight: 600 }}>v{v.version_num}</span>
-                          <span style={{ fontSize: 12, color: 'var(--brand-text)' }}>{v.label || v.prompt || 'No label'}</span>
-                          {i === 0 && <span style={{ fontSize: 9, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 5px', borderRadius: 3 }}>current</span>}
-                        </div>
-                        {v.prompt && v.label && <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>Prompt: {v.prompt}</div>}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
-                          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{new Date(v.created_at).toLocaleString()}</span>
-                          {i > 0 && (
-                            <button onClick={() => { handleRestore(v.id); setDrawerOpen(false); }}
-                              className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-2 py-1 rounded transition-colors">
-                              Restore
-                            </button>
+                    {versions.map((v, i) => {
+                      const hasDetails = v.prompt || v.notes;
+                      const expanded = expandedVersions[v.id] !== undefined ? expandedVersions[v.id] : (i === 0);
+                      return (
+                        <div key={v.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                                                  padding: '10px 12px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: hasDetails ? 'pointer' : 'default' }}
+                            onClick={() => { if (hasDetails) setExpandedVersions(prev => ({ ...prev, [v.id]: !expanded })); }}>
+                            {hasDetails && (
+                              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
+                                             transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
+                            )}
+                            <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontWeight: 600 }}>v{v.version_num}</span>
+                            <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>{v.label || 'No label'}</span>
+                            {i === 0 && <span style={{ fontSize: 9, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 5px', borderRadius: 3, flexShrink: 0 }}>current</span>}
+                          </div>
+                          {expanded && hasDetails && (
+                            <div style={{ marginTop: 8, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {v.prompt && (
+                                <div>
+                                  <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 2 }}>Prompt</div>
+                                  <div style={{ fontSize: 12, color: 'var(--brand-text)', lineHeight: 1.4 }}>{v.prompt}</div>
+                                </div>
+                              )}
+                              {v.notes && (
+                                <div>
+                                  <div style={{ fontSize: 10, fontWeight: 600, color: '#f59e0b', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 2 }}>AI Notes</div>
+                                  <div style={{ fontSize: 12, color: 'var(--brand-text)', lineHeight: 1.4 }}>{v.notes}</div>
+                                </div>
+                              )}
+                            </div>
                           )}
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{new Date(v.created_at).toLocaleString()}</span>
+                            {i > 0 && (
+                              <button onClick={() => { handleRestore(v.id); setDrawerOpen(false); }}
+                                className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-2 py-1 rounded transition-colors">
+                                Restore
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2731,20 +2744,6 @@ function App() {
               </div>
             )}
 
-            {/* AI Notes tab */}
-            {drawerTab === 'notes' && (
-              <div>
-                {builderNotes ? (
-                  <div style={{ background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', padding: 12, fontSize: 13, color: 'var(--brand-text)', lineHeight: 1.5 }}>
-                    {builderNotes}
-                  </div>
-                ) : (
-                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
-                    No notes from the AI builder. Notes will appear here after generating or updating a page.
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </div>
       )}

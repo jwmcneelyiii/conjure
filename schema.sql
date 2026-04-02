@@ -43,6 +43,7 @@ CREATE TABLE page_versions (
   code        text NOT NULL,
   prompt      text,
   label       text,
+  notes       text,
   created_at  timestamptz DEFAULT now()
 );
 

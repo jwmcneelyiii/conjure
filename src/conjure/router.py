@@ -83,6 +83,7 @@ class CreatePageRequest(BaseModel):
     target_type: str = "self"
     target_role_id: str | None = None
     version_label: str | None = None
+    notes: str | None = None
     purpose: str = "internal"  # 'internal', 'web_page', 'widget'
     public_path: str | None = None
     embeds: list[dict] = []  # [{page_id, placement}]
@@ -92,6 +93,7 @@ class UpdatePageRequest(BaseModel):
     code: str
     prompt: str = None
     version_label: str | None = None
+    notes: str | None = None
     embeds: list[dict] | None = None
     purpose: str | None = None
 
@@ -383,7 +385,7 @@ Your job is to generate a complete React component that the user has requested.
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
 - Your entire response must start with {{ and end with }} — nothing else
-- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<optional builder notes>"}}
+- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<builder notes>"}}
 - version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
 - notes: ALWAYS include this field. Use it to communicate with the builder — explain your design decisions, flag any concerns or limitations, suggest next steps or improvements, or explain why something couldn't be done as requested. Keep it concise (1-3 sentences). This is your voice — use it.
 - nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy)
@@ -676,7 +678,7 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest):
 async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
-                                body.target_type, body.target_role_id, body.version_label)
+                                body.target_type, body.target_role_id, body.version_label, body.notes)
     # Save purpose and embeds, return fresh page data
     import json as _json
     page = await pool.fetchrow(
@@ -702,7 +704,7 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     pool = await get_conjure_pool()
     import json as _json
     embeds = body.embeds if body.embeds is not None else []
-    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label)
+    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes)
     set_parts = ["embeds = $1::jsonb"]
     params = [_json.dumps(embeds)]
     if body.purpose is not None:
