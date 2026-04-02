@@ -816,7 +816,10 @@ function App() {
   const [moveMode, setMoveMode]       = useState(false);
   const [dragOver, setDragOver]       = useState(null);  // {type:'page'|'group', groupIdx, itemIdx}
   const [navTree, setNavTree]         = useState([]);  // [{label, children: [{page_id}]}]
-  const [openFolders, setOpenFolders] = useState({});  // { "[0]": true, "[0,2]": true } — keyed by path string
+  const [openFolders, setOpenFolders] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('conjure_open_folders')) || {}; } catch { return {}; }
+  });  // { "[0]": true, "[0,2]": true } — keyed by path string
+  useEffect(() => { localStorage.setItem('conjure_open_folders', JSON.stringify(openFolders)); }, [openFolders]);
   const [newItemDialog, setNewItemDialog] = useState(null); // null or {preselectedFolder: idx|null}
   const [newItemMode, setNewItemMode] = useState(null);     // null = choosing, 'folder', 'page'
   const [newFolderName, setNewFolderName] = useState('');
