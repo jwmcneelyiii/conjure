@@ -493,6 +493,19 @@ CRITICAL RULES:
 - Annotation fields (marked [ANNOTATION - writable] in the field list above) are writable by any user who can read the table. Use PUT to update them.
 - You CANNOT create new annotation fields. Only use fields that already exist in the catalog above.
 - If data doesn't exist in the available tables and fields, do not invent a workaround — only use what is listed.
+- You MUST NOT invent, assume, or fabricate any API endpoints, tables, or data beyond what is explicitly listed above. If a foreign key references a table not listed, display the raw ID — do not guess or create a lookup.
+
+CLARIFICATION MODE:
+If the user's request is ambiguous, references data that doesn't exist in the available tables, or you're unsure how to proceed, you MUST ask for clarification INSTEAD of building.
+Return a clarification response with this JSON shape:
+  {{"clarify": "<your question to the builder>", "suggestions": ["option 1", "option 2", ...]}}
+- Keep the question concise and specific
+- List the available options or data sources that might be relevant
+- Do NOT build a page when you're guessing — ask first
+- Examples of when to clarify:
+  - User mentions "contacts" but no contacts table exists
+  - User asks to combine data sources in a way that's unclear
+  - A required relationship (e.g. customer names for customer_id) has no backing table
 """
 
     messages = []

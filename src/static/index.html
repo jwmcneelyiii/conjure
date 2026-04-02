@@ -4,6 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Conjure</title>
+  <script>
+    // Suppress Tailwind CDN production warning — CDN is intentional for dynamic AI-generated pages
+    const _origWarn = console.warn;
+    console.warn = function(...args) {
+      if (args[0] && typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com')) return;
+      _origWarn.apply(console, args);
+    };
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
@@ -688,11 +696,24 @@ function UnpublishModal({ page, onConfirm, onCancel }) {
 
 // ── Context Menu ──────────────────────────────────────────────────────────────
 function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onSetPurpose, onPublish, onUnpublish, onDelete, onClose, canPublish, isOwner }) {
+  const menuRef = React.useRef(null);
+  const [pos, setPos] = React.useState({ top: y, left: x });
+
   useEffect(() => {
     const handler = () => onClose();
     window.addEventListener('click', handler);
     return () => window.removeEventListener('click', handler);
   }, []);
+
+  useEffect(() => {
+    if (menuRef.current) {
+      const rect = menuRef.current.getBoundingClientRect();
+      let top = y, left = x;
+      if (y + rect.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - rect.height - 8);
+      if (x + rect.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - rect.width - 8);
+      setPos({ top, left });
+    }
+  }, [x, y]);
 
   const isPublishedNotMine = page.role_id && !isOwner;
   const items = [];
@@ -719,7 +740,7 @@ function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onSe
   }
 
   return (
-    <div style={{ position: 'fixed', top: y, left: x, background: 'var(--brand-surface)',
+    <div ref={menuRef} style={{ position: 'fixed', top: pos.top, left: pos.left, background: 'var(--brand-surface)',
                   border: '1px solid var(--brand-border)', borderRadius: 8, padding: '4px 0',
                   zIndex: 999, minWidth: 160, boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}
          onClick={e => e.stopPropagation()}>
@@ -869,6 +890,7 @@ function App() {
   const [builderNotes, setBuilderNotes] = useState(null); // kept for media copy feedback
   const [drawerOpen, setDrawerOpen]     = useState(false);
   const [drawerTab, setDrawerTab]       = useState('settings');
+  const [promptHeight, setPromptHeight] = useState(null); // null = default, number = dragged height
   const [infoUserPromptOpen, setInfoUserPromptOpen] = useState(false);
   const [infoAiNotesOpen, setInfoAiNotesOpen] = useState(false);
   const [infoPromptOpen, setInfoPromptOpen] = useState(false);
@@ -1346,8 +1368,18 @@ function App() {
       return;
     }
 
+    // Handle clarification response — AI is asking a question instead of building
+    if (parsed.clarify) {
+      let clarifyText = parsed.clarify;
+      if (parsed.suggestions && parsed.suggestions.length > 0) {
+        clarifyText += '\n\n' + parsed.suggestions.map((s, i) => `${i + 1}. ${s}`).join('\n');
+      }
+      setPrompt(clarifyText);
+      setGen(false);
+      return;
+    }
+
     const { code, nav_path, title, version_label, notes } = parsed;
-    console.log('[CONJURE] AI response keys:', Object.keys(parsed), 'notes:', notes);
 
     // Determine purpose and nav_path for new pages
     const effectivePurpose = !pageId ? (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal')) : undefined;
@@ -2204,6 +2236,26 @@ function App() {
 
         {/* Prompt bar — only for builders, and only if they own the active page (or no page selected) */}
         {user.can_build && (!activePage || !activePage.role_id || String(activePage.user_id) === String(user.id)) && (
+          <>
+          {/* Drag handle to resize prompt area */}
+          <div
+            style={{ height: 6, cursor: 'row-resize', background: 'var(--brand-surface)', borderTop: '1px solid var(--brand-border)',
+                     display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+            onMouseDown={e => {
+              e.preventDefault();
+              const startY = e.clientY;
+              const startHeight = promptHeight || 120;
+              const onMove = (ev) => {
+                const delta = startY - ev.clientY;
+                setPromptHeight(Math.max(80, Math.min(500, startHeight + delta)));
+              };
+              const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
+              document.addEventListener('mousemove', onMove);
+              document.addEventListener('mouseup', onUp);
+            }}
+          >
+            <div style={{ width: 32, height: 3, borderRadius: 2, background: 'var(--brand-border)' }} />
+          </div>
           <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
             {/* Summary info line */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 2, flexWrap: 'wrap' }}>
@@ -2273,7 +2325,7 @@ function App() {
                   onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
               </div>
             )}
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flex: promptHeight ? 1 : undefined }}>
               <textarea
                 value={prompt} onChange={e => setPrompt(e.target.value)}
                 onKeyDown={e => {
@@ -2283,11 +2335,11 @@ function App() {
                   }
                 }}
                 placeholder={promptImage ? 'Optionally describe what to build from this image…' : (activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…')}
-                rows={2}
+                rows={promptHeight ? undefined : 2}
                 disabled={generating}
                 className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2
                            text-sm focus:outline-none focus:border-blue-500 resize-none"
-                style={{ color: 'var(--brand-text)' }}
+                style={{ color: 'var(--brand-text)', height: promptHeight ? promptHeight + 'px' : undefined }}
               />
               <button
                 onClick={() => { if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt); }}
@@ -2299,6 +2351,7 @@ function App() {
               </button>
             </div>
           </div>
+          </>
         )}
       </div>
       {/* Page Settings Drawer */}
@@ -3150,7 +3203,15 @@ function App() {
         />
       )}
       {groupContextMenu && (
-        <div style={{ position: 'fixed', top: groupContextMenu.y, left: groupContextMenu.x, background: 'var(--brand-surface)',
+        <div ref={el => {
+          if (el) {
+            const rect = el.getBoundingClientRect();
+            const maxTop = window.innerHeight - rect.height - 8;
+            const maxLeft = window.innerWidth - rect.width - 8;
+            if (parseFloat(el.style.top) > maxTop) el.style.top = Math.max(8, maxTop) + 'px';
+            if (parseFloat(el.style.left) > maxLeft) el.style.left = Math.max(8, maxLeft) + 'px';
+          }
+        }} style={{ position: 'fixed', top: groupContextMenu.y, left: groupContextMenu.x, background: 'var(--brand-surface)',
                       border: '1px solid var(--brand-border)', borderRadius: 8, padding: '4px 0',
                       zIndex: 999, minWidth: 160, boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}
              onClick={e => e.stopPropagation()}>
