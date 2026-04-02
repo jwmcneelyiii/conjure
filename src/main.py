@@ -8,12 +8,43 @@ from src.conjure.router import router as conjure_router
 from src.admin.router import router as admin_router
 from src.data.router import router as data_router
 from src.sso import router as sso_router
+from src.uploads.router import router as uploads_router
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+async def ensure_uploads_system():
+    """Ensure the uploads schema and hidden system connection exist."""
+    from src.db import get_conjure_pool
+    pool = await get_conjure_pool()
+    # Create the uploads schema if it doesn't exist
+    await pool.execute("CREATE SCHEMA IF NOT EXISTS uploads")
+    # Ensure the system connection row exists
+    existing = await pool.fetchrow("SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'")
+    if not existing:
+        import json, os
+        # Parse DATABASE_URL to build config
+        db_url = os.getenv("DATABASE_URL", "")
+        # asyncpg URL format: postgresql://user:pass@host:port/database
+        from urllib.parse import urlparse, unquote
+        parsed = urlparse(db_url)
+        config = {
+            "host": parsed.hostname or "localhost",
+            "port": str(parsed.port or 5432),
+            "database": parsed.path.lstrip("/") if parsed.path else "",
+            "username": unquote(parsed.username or ""),
+            "password": unquote(parsed.password or ""),
+        }
+        await pool.execute(
+            """INSERT INTO connections (name, conn_type, config, is_system)
+               VALUES ('Uploads', 'postgres', $1::jsonb, true)""",
+            json.dumps(config)
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await ensure_uploads_system()
     yield
     await close_pools()
 
@@ -46,6 +77,7 @@ app.include_router(conjure_router)
 app.include_router(admin_router)
 app.include_router(data_router)
 app.include_router(sso_router)
+app.include_router(uploads_router)
 
 
 @app.get("/health")

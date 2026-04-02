@@ -43,6 +43,7 @@ class SuggestRequest(BaseModel):
     user_id: str
     target_type: str = "self"
     target_role_id: str | None = None
+    connection_ids: list[str] | None = None
 
 
 class EmbedRef(BaseModel):
@@ -57,6 +58,7 @@ class GenerateRequest(BaseModel):
     target_type: str = "self"        # 'self', 'role', 'everyone'
     target_role_id: str | None = None
     embeds: list[EmbedRef] = []
+    connection_ids: list[str] | None = None
 
 
 class CreateUserRequest(BaseModel):
@@ -142,7 +144,7 @@ async def suggest(body: SuggestRequest):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, body.connection_ids)
 
     # If no data sources are available for this target, short-circuit — don't ask Claude
     has_data_sources = "--- Data Source:" in capability_context
@@ -156,14 +158,60 @@ async def suggest(body: SuggestRequest):
             yield no_data_msg
         return StreamingResponse(no_data_stream(), media_type="text/plain")
 
-    # Get existing pages so suggestions are fresh
+    # Get existing pages so suggestions are fresh — include rich metadata
     existing_pages = await q.get_pages_for_user(pool, body.user_id)
     pages_summary = ""
     if existing_pages:
-        page_list = "\n".join(f"- {p['title']} ({p['nav_path']})" for p in existing_pages)
-        pages_summary = f"\n\nThe user has already built these pages:\n{page_list}\n\nDo NOT suggest things they've already built. Suggest complementary pages that would add value alongside what they already have."
+        # Build a richer summary of each page
+        connections = await pool.fetch("SELECT id, name FROM connections")
+        conn_names = {str(c["id"]): c["name"] for c in connections}
+        page_lines = []
+        for p in existing_pages:
+            parts = [f"- \"{p['title']}\""]
+            if p.get("purpose") and p["purpose"] != "internal":
+                parts.append(f"[{p['purpose']}]")
+            if p.get("description"):
+                parts.append(f"— {p['description']}")
+            # Detect which data sources the page uses
+            code = p.get("code", "") or ""
+            used_conns = [name for cid, name in conn_names.items() if cid in code]
+            if used_conns:
+                parts.append(f"(uses: {', '.join(used_conns)})")
+            page_lines.append(" ".join(parts))
+        page_list = "\n".join(page_lines)
+        pages_summary = (
+            f"\n\nThe user has already built these {len(existing_pages)} pages:\n{page_list}\n\n"
+            "CRITICAL: Do NOT suggest anything similar to what they already have. "
+            "Study the list above carefully. Suggest genuinely DIFFERENT pages that fill gaps — "
+            "different data sources, different use cases, different perspectives on the data."
+        )
     else:
         pages_summary = "\n\nThis user has no pages yet — suggest foundational things they'd want to build first."
+
+    # Get available widgets for context
+    widgets = await pool.fetch("SELECT title, description FROM pages WHERE purpose = 'widget'")
+    widget_summary = ""
+    if widgets:
+        widget_list = ", ".join(f'"{w["title"]}"' + (f' ({w["description"]})' if w.get("description") else '') for w in widgets)
+        widget_summary = f"\n\nAvailable widgets that can be embedded: {widget_list}. You can suggest pages that use these widgets."
+
+    # Get media for context
+    media = await pool.fetch("SELECT name FROM media LIMIT 20")
+    media_summary = ""
+    if media:
+        media_summary = f"\n\nUploaded media available: {', '.join(m['name'] for m in media)}. You can suggest pages that showcase these."
+
+    import random
+    variety_hint = random.choice([
+        "Focus on analytical dashboards and reports.",
+        "Focus on operational workflows and task management.",
+        "Focus on data entry forms and editing interfaces.",
+        "Focus on overview summaries and KPI displays.",
+        "Think creatively — suggest something unexpected but useful.",
+        "Focus on pages that combine data from multiple sources.",
+        "Suggest pages that would help new users get started.",
+        "Think about what a manager would want to see.",
+    ])
 
     async def stream():
         async with _claude.messages.stream(
@@ -181,10 +229,13 @@ async def suggest(body: SuggestRequest):
                     "one sentence each, phrased as actions. "
                     "Draw suggestions from ALL available data sources, not just one. "
                     "Tailor suggestions to the target audience's capabilities and permissions. "
+                    f"Style hint: {variety_hint} "
                     "Format as a short greeting paragraph followed by a numbered list. "
                     "Respond in PLAIN TEXT only — no HTML, no markdown, no formatting tags. "
                     "Keep the whole response under 150 words."
                     + pages_summary
+                    + widget_summary
+                    + media_summary
                 )
             }]
         ) as stream:
@@ -214,7 +265,7 @@ async def debug_prompt(body: DebugPromptRequest):
         if page:
             existing_code = page["code"]
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, body.connection_ids)
 
     # Include embed context in debug output
     import json as _json
@@ -334,7 +385,7 @@ CRITICAL RULES:
 - Your entire response must start with {{ and end with }} — nothing else
 - JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<optional builder notes>"}}
 - version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
-- notes is an optional field for you to communicate with the builder — explain design decisions, flag concerns, suggest improvements, or explain why something couldn't be done as requested. Keep it concise (1-3 sentences).
+- notes: ALWAYS include this field. Use it to communicate with the builder — explain your design decisions, flag any concerns or limitations, suggest next steps or improvements, or explain why something couldn't be done as requested. Keep it concise (1-3 sentences). This is your voice — use it.
 - nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy)
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
@@ -343,6 +394,7 @@ CRITICAL RULES:
 - Define the component as: function App() {{ ... }}
 - React and ReactDOM are available as globals — do not import them
 - Use React.useState, React.useEffect, etc.
+- CRITICAL: ALL React hooks (useState, useEffect, useMemo, useCallback, useRef) MUST be declared at the TOP LEVEL of the App function — NEVER inside conditionals, loops, early returns, or nested functions. This is a React rule that CANNOT be violated. If you need conditional logic, put the condition INSIDE the hook, not around it.
 - Use Tailwind CSS classes for all styling
 - Fetch data from the data proxy URLs listed above
 - EVERY fetch request MUST include these headers:
@@ -491,6 +543,47 @@ async def delete_annotation_field(body: DeleteAnnotationFieldRequest):
             await aq.update_catalog(pool, body.connection_id, _json.dumps(catalog))
             return {"status": "deleted", "field": body.name}
     raise HTTPException(status_code=404, detail="Table not found in catalog")
+
+
+@router.get("/available-connections/{user_id}")
+async def available_connections(user_id: str):
+    """Return connections the user has access to, for the data source picker."""
+    import json as _json
+    from src.data.permissions import get_user_roles
+    pool = await get_conjure_pool()
+    roles = await get_user_roles(user_id)
+    if not roles:
+        return []
+    role_names = [r["name"] for r in roles]
+    connections = await pool.fetch("SELECT id, name, conn_type, catalog, is_system FROM connections")
+    result = []
+    for conn in connections:
+        catalog = conn["catalog"]
+        if isinstance(catalog, str):
+            catalog = _json.loads(catalog)
+        if not catalog or not catalog.get("schemas"):
+            continue
+        # Collect accessible table names
+        table_names = []
+        table_descriptions = []
+        for schema in catalog.get("schemas", []):
+            for table in schema.get("tables", []):
+                perms = table.get("permissions", {})
+                if any(perms.get(rn, {}).get("read") for rn in role_names):
+                    table_names.append(table["name"])
+                    if table.get("description"):
+                        table_descriptions.append({"name": table["name"], "description": table["description"]})
+        if table_names:
+            result.append({
+                "id": str(conn["id"]),
+                "name": conn["name"],
+                "conn_type": conn["conn_type"],
+                "is_upload_store": bool(conn["is_system"]),
+                "table_count": len(table_names),
+                "tables": table_names,
+                "table_descriptions": table_descriptions,
+            })
+    return result
 
 
 @router.get("/available-tables/{user_id}")

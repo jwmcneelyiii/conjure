@@ -251,9 +251,23 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Welcome / Suggestions Screen ──────────────────────────────────────────────
-function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId }) {
+function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onConnIdsChange }) {
   const [text, setText]   = useState('');
   const [done, setDone]   = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [uploadPreview, setUploadPreview] = useState(null);
+  const [uploadFile, setUploadFile] = useState(null);
+  const [uploadTableName, setUploadTableName] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [availConns, setAvailConns] = useState([]);
+  const fileInputRef = React.useRef(null);
+
+  // Load available connections
+  useEffect(() => {
+    fetch(`/conjure/available-connections/${user.id}`)
+      .then(r => r.json())
+      .then(conns => setAvailConns(conns));
+  }, [user.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -263,7 +277,8 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId }) {
       const res = await fetch('/conjure/suggest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.id, target_type: targetType, target_role_id: targetRoleId })
+        body: JSON.stringify({ user_id: user.id, target_type: targetType, target_role_id: targetRoleId,
+                               connection_ids: selectedConnIds })
       });
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -276,16 +291,157 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId }) {
     }
     fetchSuggestions();
     return () => { cancelled = true; };
-  }, [user.id, targetType, targetRoleId]);
+  }, [user.id, targetType, targetRoleId, refreshKey, selectedConnIds]);
+
+  async function handleFileSelect(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    setUploadFile(file);
+    const formData = new FormData();
+    formData.append('file', file);
+    const token = localStorage.getItem('conjure_token');
+    const res = await fetch('/uploads/preview', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}` },
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      alert(err.detail || 'Upload failed');
+      return;
+    }
+    const preview = await res.json();
+    setUploadPreview(preview);
+    setUploadTableName(preview.suggested_table);
+  }
+
+  async function handleConfirmUpload() {
+    setUploading(true);
+    const formData = new FormData();
+    formData.append('file', uploadFile);
+    formData.append('table_name', uploadTableName);
+    formData.append('columns_json', JSON.stringify(uploadPreview.columns));
+    const token = localStorage.getItem('conjure_token');
+    const res = await fetch('/uploads/confirm', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}` },
+      body: formData,
+    });
+    setUploading(false);
+    if (!res.ok) {
+      let msg = 'Upload failed';
+      try { const err = await res.json(); msg = err.detail || msg; } catch(e) {}
+      alert(msg);
+      return;
+    }
+    let result;
+    try { result = await res.json(); } catch(e) { alert('Failed to parse response'); return; }
+    setUploadPreview(null);
+    setUploadFile(null);
+    const colNames = uploadPreview.columns.map(c => c.original || c.name).join(', ');
+    onSuggestionClick(
+      `I just uploaded a spreadsheet called "${uploadTableName}" with ${result.rows_inserted} rows. ` +
+      `Columns: ${colNames}. Build me a page to view and manage this data.`
+    );
+  }
 
   // Parse numbered suggestions for clickable buttons, and separate greeting from numbered items
   const lines = text.split('\n');
   const suggestions = lines.filter(l => /^\d+\./.test(l.trim()));
   const greeting = lines.filter(l => !(/^\d+\./.test(l.trim())) && l.trim()).join('\n');
 
+  function toggleConn(connId) {
+    if (!selectedConnIds) {
+      onConnIdsChange([connId]);
+    } else if (selectedConnIds.includes(connId)) {
+      const next = selectedConnIds.filter(id => id !== connId);
+      onConnIdsChange(next.length > 0 ? next : null);
+    } else {
+      onConnIdsChange([...selectedConnIds, connId]);
+    }
+  }
+
+  // Split connections into regular and upload store
+  const regularConns = availConns.filter(c => !c.is_upload_store);
+  const uploadConn = availConns.find(c => c.is_upload_store);
+  // Strip username prefix from upload table names for display
+  const uploadTables = uploadConn ? uploadConn.tables.map(t => {
+    const parts = t.split('_');
+    const display = parts.length > 1 ? parts.slice(1).join('_') : t;
+    return { raw: t, display: display.replace(/_/g, ' ') };
+  }) : [];
+
   return (
-    <div className="flex flex-col h-full px-8 py-6 max-w-4xl mx-auto w-full">
-      <div className="w-full flex-1 overflow-y-auto">
+    <div style={{ display: 'flex', height: '100%', gap: 0 }}>
+      {/* Left panel — Data Sources */}
+      <div style={{ width: 300, flexShrink: 0, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflowY: 'auto', padding: '16px 0' }}>
+        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0 16px', marginBottom: 8 }}>
+          Data Sources
+        </div>
+        {regularConns.map(c => {
+          const active = !selectedConnIds || selectedConnIds.includes(c.id);
+          return (
+            <div key={c.id} onClick={() => toggleConn(c.id)}
+              style={{
+                padding: '10px 16px', cursor: 'pointer', transition: 'all 0.15s',
+                borderLeft: active ? '3px solid var(--brand-primary)' : '3px solid transparent',
+                background: active ? 'color-mix(in srgb, var(--brand-primary) 8%, var(--brand-bg) 92%)' : 'transparent',
+              }}
+              onMouseEnter={e => { if (!active) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-surface) 50%, var(--brand-bg) 50%)'; }}
+              onMouseLeave={e => { if (!active) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 600, color: active ? 'var(--brand-primary)' : 'var(--brand-text)' }}>{c.name}</div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
+                {c.tables.join(', ')}
+              </div>
+            </div>
+          );
+        })}
+
+        {uploadTables.length > 0 && (
+          <>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '16px 16px 8px' }}>
+              Uploaded Spreadsheets
+            </div>
+            {uploadTables.map(t => {
+              const active = !selectedConnIds || selectedConnIds.includes(uploadConn.id);
+              return (
+                <div key={t.raw} onClick={() => toggleConn(uploadConn.id)}
+                  style={{
+                    padding: '8px 16px', cursor: 'pointer', transition: 'all 0.15s',
+                    borderLeft: active ? '3px solid var(--brand-primary)' : '3px solid transparent',
+                    background: active ? 'color-mix(in srgb, var(--brand-primary) 8%, var(--brand-bg) 92%)' : 'transparent',
+                  }}
+                  onMouseEnter={e => { if (!active) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-surface) 50%, var(--brand-bg) 50%)'; }}
+                  onMouseLeave={e => { if (!active) e.currentTarget.style.background = 'transparent'; }}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 500, color: active ? 'var(--brand-primary)' : 'var(--brand-text)', textTransform: 'capitalize' }}>{t.display}</div>
+                </div>
+              );
+            })}
+          </>
+        )}
+
+        <div style={{ padding: '16px', marginTop: 'auto' }}>
+          <input type="file" ref={fileInputRef} accept=".csv,.xlsx" style={{ display: 'none' }}
+            onChange={handleFileSelect} />
+          <button onClick={() => fileInputRef.current?.click()}
+            style={{ width: '100%', fontSize: 13, fontWeight: 600, color: 'var(--brand-text-on-primary)', background: 'var(--brand-primary)',
+                     border: 'none', borderRadius: 'var(--brand-radius)', padding: '10px 16px', cursor: 'pointer',
+                     transition: 'filter 0.15s', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+            onMouseEnter={e => e.currentTarget.style.filter = 'brightness(1.15)'}
+            onMouseLeave={e => e.currentTarget.style.filter = 'none'}>
+            {React.createElement('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+              React.createElement('path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }),
+              React.createElement('polyline', { points: '17 8 12 3 7 8' }),
+              React.createElement('line', { x1: 12, y1: 3, x2: 12, y2: 15 })
+            )} Upload a Spreadsheet
+          </button>
+        </div>
+      </div>
+
+      {/* Right panel — Suggestions */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 24, overflowY: 'auto' }}>
         <div className="w-full bg-slate-800 p-6 border border-slate-700 mb-4"
           style={{ borderRadius: 'var(--brand-radius)' }}>
           {text ? (
@@ -311,7 +467,92 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId }) {
             ))}
           </div>
         )}
+        {done && (
+          <div style={{ marginTop: 12, textAlign: 'center' }}>
+            <span onClick={() => setRefreshKey(k => k + 1)}
+              style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
+              onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+              onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
+              &#8635; Show me different suggestions
+            </span>
+          </div>
+        )}
       </div>
+
+      {uploadPreview && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex',
+                      alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
+          onClick={() => { setUploadPreview(null); setUploadFile(null); }}>
+          <div style={{ background: 'var(--brand-surface)', borderRadius: 12, padding: 24, width: 560, maxHeight: '80vh',
+                        border: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column' }}
+            onClick={e => e.stopPropagation()}>
+            <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
+              Upload Spreadsheet
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+              {uploadPreview.total_rows} rows detected. Review the table name and column types below.
+            </div>
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12, display: 'block' }}>
+              Table Name
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>{uploadPreview.prefix}_</span>
+                <input value={uploadTableName}
+                  onChange={e => setUploadTableName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+                  className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </div>
+            </label>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              Columns
+            </div>
+            <div style={{ flex: 1, overflowY: 'auto', marginBottom: 16 }}>
+              <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--brand-border)' }}>
+                    <th style={{ textAlign: 'left', padding: '6px 8px', color: 'var(--brand-text-secondary)' }}>Column</th>
+                    <th style={{ textAlign: 'left', padding: '6px 8px', color: 'var(--brand-text-secondary)' }}>Original</th>
+                    <th style={{ textAlign: 'left', padding: '6px 8px', color: 'var(--brand-text-secondary)' }}>Type</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {uploadPreview.columns.map((col, i) => (
+                    <tr key={i} style={{ borderBottom: '1px solid var(--brand-border)' }}>
+                      <td style={{ padding: '6px 8px', color: 'var(--brand-text)' }}>{col.name}</td>
+                      <td style={{ padding: '6px 8px', color: 'var(--brand-text-secondary)' }}>{col.original}</td>
+                      <td style={{ padding: '6px 8px' }}>
+                        <select value={col.type}
+                          onChange={e => {
+                            const updated = [...uploadPreview.columns];
+                            updated[i] = { ...col, type: e.target.value };
+                            setUploadPreview({ ...uploadPreview, columns: updated });
+                          }}
+                          style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
+                                   color: 'var(--brand-text)', fontSize: 12, padding: '2px 6px' }}>
+                          <option value="text">text</option>
+                          <option value="bigint">bigint</option>
+                          <option value="numeric">numeric</option>
+                          <option value="boolean">boolean</option>
+                          <option value="date">date</option>
+                          <option value="timestamptz">timestamp</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button onClick={() => { setUploadPreview(null); setUploadFile(null); }}
+                className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded-lg transition-colors">
+                Cancel
+              </button>
+              <button onClick={handleConfirmUpload} disabled={uploading || !uploadTableName.trim()}
+                className="text-sm bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white px-4 py-2 rounded-lg transition-colors">
+                {uploading ? 'Creating…' : `Upload ${uploadPreview.total_rows} rows`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -529,6 +770,7 @@ function App() {
   const [welcome, setWelcome]     = useState(false);
   const [appReady, setAppReady]   = useState(false);
   const [prompt, setPrompt]       = useState('');
+  const [selectedConnIds, setSelectedConnIds] = useState(null);  // null = all, [] = none selected yet
   const [generating, setGen]      = useState(false);
   const [restoring, setRestoring] = useState(true);
   const iframeRef                 = useRef(null);
@@ -971,7 +1213,8 @@ function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: userId, page_id: pageId, prompt: text,
                              target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
-                             embeds: pageEmbeds.length > 0 ? pageEmbeds : undefined })
+                             embeds: pageEmbeds.length > 0 ? pageEmbeds : undefined,
+                             connection_ids: selectedConnIds })
     });
 
     const reader = res.body.getReader();
@@ -1003,6 +1246,7 @@ function App() {
     }
 
     const { code, nav_path, title, version_label, notes } = parsed;
+    console.log('[CONJURE] AI response keys:', Object.keys(parsed), 'notes:', notes);
     if (notes) setBuilderNotes(notes);
 
     // Determine purpose and nav_path for new pages
@@ -1750,7 +1994,8 @@ function App() {
 
           {welcome && !generating ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
-              targetType={targetType} targetRoleId={targetRoleId} />
+              targetType={targetType} targetRoleId={targetRoleId}
+              selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds} />
           ) : (
             <div style={{ position: 'relative', width: '100%', height: '100%' }}>
               <iframe ref={iframeRef}
@@ -1987,10 +2232,10 @@ function App() {
                   </select>
                 </div>
 
-                {(currentPurpose === 'internal' || (!activePage && !isPublicTarget && !isWidget)) && (
+                {(currentPurpose === 'internal' || currentPurpose === 'widget' || (!activePage && !isPublicTarget && !isWidget)) && (
                   <div>
                     <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Target Audience</div>
-                    <TargetPicker roles={publishableRoles.filter(r => r.name !== 'Public')} targetType={targetType}
+                    <TargetPicker roles={currentPurpose === 'widget' ? publishableRoles : publishableRoles.filter(r => r.name !== 'Public')} targetType={targetType}
                       targetRoleId={targetRoleId}
                       onChange={(type, roleId) => {
                         setTargetType(type); setTargetRoleId(roleId);

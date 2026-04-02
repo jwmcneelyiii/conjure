@@ -778,7 +778,7 @@ function ConnectionsPanel() {
           </button>
         </div>
         <div style={{ flex: 1, overflowY: 'auto' }}>
-          {connections.map(c => (
+          {connections.filter(c => !c.is_system).map(c => (
             <div key={c.id}
               onClick={() => handleSelect(c)}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',

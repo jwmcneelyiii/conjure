@@ -71,6 +71,7 @@ CREATE TABLE connections (
   conn_type   varchar(50) NOT NULL,   -- postgres, mysql, aws, api, etc.
   config      jsonb NOT NULL,          -- host, port, database, credentials — shape varies by conn_type
   catalog     jsonb NOT NULL DEFAULT '{}',  -- introspected hierarchy: schemas/tables/fields, descriptions, permissions per role
+  is_system   boolean DEFAULT NULL,  -- true = system connection (e.g. uploads), hidden from admin UI
   created_at  timestamptz DEFAULT now(),
   updated_at  timestamptz DEFAULT now()
 );
