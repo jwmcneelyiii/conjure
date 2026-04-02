@@ -110,7 +110,7 @@ async def read_rows(
     connection_id: str, schema: str, table: str,
     x_user_id: str = Header(..., alias="x-user-id"),
     x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(100, ge=1, le=10000),
     offset: int = Query(0, ge=0),
     order_by: Optional[str] = Query(None),
     order_dir: Optional[str] = Query("asc"),
