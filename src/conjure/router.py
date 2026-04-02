@@ -87,6 +87,7 @@ class CreatePageRequest(BaseModel):
     purpose: str = "internal"  # 'internal', 'web_page', 'widget'
     public_path: str | None = None
     embeds: list[dict] = []  # [{page_id, placement}]
+    connection_ids: list[str] | None = None
 
 
 class UpdatePageRequest(BaseModel):
@@ -323,12 +324,20 @@ async def generate(body: GenerateRequest):
         raise HTTPException(status_code=404, detail="User not found")
 
     existing_code = None
+    effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
             existing_code = page["code"]
+            # Use page's stored connection_ids if not overridden by request
+            if not effective_conn_ids and page.get("connection_ids"):
+                import json as _json2
+                stored = page["connection_ids"]
+                if isinstance(stored, str):
+                    stored = _json2.loads(stored)
+                effective_conn_ids = stored
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids)
 
     # Build embed context — use request embeds, or fall back to page's saved embeds
     import json as _json
@@ -682,8 +691,9 @@ async def create_page(body: CreatePageRequest):
     # Save purpose and embeds, return fresh page data
     import json as _json
     page = await pool.fetchrow(
-        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3 WHERE id = $4 RETURNING *",
-        body.purpose, _json.dumps(body.embeds or []), body.public_path, page["id"]
+        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb WHERE id = $5 RETURNING *",
+        body.purpose, _json.dumps(body.embeds or []), body.public_path,
+        _json.dumps(body.connection_ids) if body.connection_ids else None, page["id"]
     )
     return dict(page)
 
@@ -716,6 +726,21 @@ async def update_page(page_id: str, body: UpdatePageRequest):
         *params
     )
     return dict(page)
+
+
+class SetConnectionIdsRequest(BaseModel):
+    connection_ids: list[str]
+
+
+@router.post("/pages/{page_id}/set-connection-ids")
+async def set_connection_ids(page_id: str, body: SetConnectionIdsRequest):
+    pool = await get_conjure_pool()
+    import json as _json
+    await pool.execute(
+        "UPDATE pages SET connection_ids = $1::jsonb WHERE id = $2",
+        _json.dumps(body.connection_ids), page_id
+    )
+    return {"status": "ok"}
 
 
 class SetEmbedsRequest(BaseModel):

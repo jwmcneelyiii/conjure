@@ -30,6 +30,7 @@ CREATE TABLE pages (
   public_path          text DEFAULT NULL,    -- public URL path for web_page purpose, NULL for others
   favicon_media_id     uuid REFERENCES media(id),  -- favicon for this page (web_page purpose)
   embeds               jsonb DEFAULT '[]',   -- [{page_id, placement}] pages to embed in this page
+  connection_ids       jsonb DEFAULT NULL,   -- ["uuid",...] selected data connections, NULL = all
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
 );

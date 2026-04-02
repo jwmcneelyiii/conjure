@@ -804,6 +804,7 @@ function App() {
   const homeConflictResolved = !isPublicTarget || !isHome || !homeConflict || homeConflict.resolved;
   const [showAddField, setShowAddField]     = useState(false);
   const [availTables, setAvailTables]       = useState([]);
+  const [availConnections, setAvailConnections] = useState([]);
   const [addFieldForm, setAddFieldForm]     = useState({ table: '', name: '', data_type: 'text', description: '' });
 
   // Nav management state
@@ -1279,7 +1280,8 @@ function App() {
                                public_path: effectivePurpose === 'web_page' ? publicPath : null,
                                embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
                                version_label: version_label || null,
-                               notes: notes || null })
+                               notes: notes || null,
+                               connection_ids: selectedConnIds })
       });
       savedPage = await r.json();
     }
@@ -1575,6 +1577,12 @@ function App() {
     setReportSent(true);
   }
 
+  async function loadAvailConnections() {
+    const res = await fetch(`/conjure/available-connections/${user.id}`);
+    if (!res.ok) return;
+    setAvailConnections(await res.json());
+  }
+
   async function loadAvailTables() {
     const res = await fetch(`/conjure/available-tables/${user.id}`);
     if (!res.ok) return;
@@ -1624,8 +1632,16 @@ function App() {
       setPageDescription(activePage.description || '');
       setTargetType(activePage.target_type || 'self');
       setTargetRoleId(activePage.target_role_id || null);
+      // Restore stored connection_ids
+      const stored = activePage.connection_ids;
+      if (stored) {
+        setSelectedConnIds(typeof stored === 'string' ? JSON.parse(stored) : stored);
+      } else {
+        setSelectedConnIds(null);
+      }
     } else {
       setPublicSlug('');
+      setSelectedConnIds(null);
     }
     // Load page's embeds into state for the UI pills
     if (activePage) {
@@ -2166,9 +2182,9 @@ function App() {
           </div>
           {/* Tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
-            {['settings', 'embeds', 'media', 'versions', 'annotations', 'prompt'].map(tab => (
+            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'prompt'].map(tab => (
               <div key={tab}
-                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); }}
+                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); }}
                 style={{
                   padding: '10px 14px', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
                   fontWeight: drawerTab === tab ? 600 : 400,
@@ -2370,6 +2386,86 @@ function App() {
                   </div>
                 </div>
               </div>
+              );
+            })()}
+
+            {/* Data tab */}
+            {drawerTab === 'data' && (() => {
+              // Detect which connections are used in the page code
+              const code = activePage ? activePage.code || '' : '';
+              const storedIds = activePage?.connection_ids ? (typeof activePage.connection_ids === 'string' ? JSON.parse(activePage.connection_ids) : activePage.connection_ids) : null;
+              // Active connections: stored or auto-detected from code
+              const activeIds = storedIds || availConnections.filter(c => code.includes(c.id)).map(c => c.id);
+              const activeConns = availConnections.filter(c => activeIds.includes(c.id));
+              const inactiveConns = availConnections.filter(c => !activeIds.includes(c.id));
+              const uploadConn = availConnections.find(c => c.is_upload_store);
+
+              async function addConnection(connId) {
+                const newIds = [...activeIds, connId];
+                setSelectedConnIds(newIds);
+                if (activePage) {
+                  await fetch(`/conjure/pages/${activePage.id}/set-connection-ids`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ connection_ids: newIds })
+                  });
+                  setActive({ ...activePage, connection_ids: newIds });
+                }
+              }
+
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                  {!activePage ? (
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Select a page to view its data sources.</div>
+                  ) : (
+                    <>
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                          Active Data Sources
+                        </div>
+                        {activeConns.length === 0 ? (
+                          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No data sources detected.</div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {activeConns.map(c => (
+                              <div key={c.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px' }}>
+                                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{c.name}</div>
+                                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
+                                  {c.tables.join(', ')}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {inactiveConns.length > 0 && (
+                        <div>
+                          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                            Add a Data Source
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            {inactiveConns.map(c => (
+                              <div key={c.id} onClick={() => addConnection(c.id)}
+                                style={{ padding: '8px 12px', cursor: 'pointer', borderRadius: 'var(--brand-radius)',
+                                         border: '1px dashed var(--brand-border)', transition: 'all 0.15s',
+                                         display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                                onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--brand-primary)'; e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 5%, var(--brand-bg) 95%)'; }}
+                                onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--brand-border)'; e.currentTarget.style.background = 'transparent'; }}
+                              >
+                                <div>
+                                  <div style={{ fontSize: 12, color: 'var(--brand-text)' }}>{c.name}</div>
+                                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{c.tables.join(', ')}</div>
+                                </div>
+                                <span style={{ fontSize: 16, color: 'var(--brand-primary)', fontWeight: 600 }}>+</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               );
             })()}
 
