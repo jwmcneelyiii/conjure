@@ -1862,12 +1862,12 @@ function App() {
       setPageDescription(activePage.description || '');
       setTargetType(activePage.target_type || 'self');
       setTargetRoleId(activePage.target_role_id || null);
-      // Restore stored connection_ids
+      // Restore stored connection_ids — null means page never had them set, [] means explicitly none
       const stored = activePage.connection_ids;
       if (stored) {
         setSelectedConnIds(typeof stored === 'string' ? JSON.parse(stored) : stored);
       } else {
-        setSelectedConnIds(null);
+        setSelectedConnIds([]);
       }
     } else {
       setPublicSlug('');
@@ -2316,7 +2316,7 @@ function App() {
           <>
           {/* Drag handle to resize prompt area */}
           <div
-            style={{ height: 6, cursor: 'row-resize', background: 'var(--brand-surface)', borderTop: '1px solid var(--brand-border)',
+            style={{ height: 6, cursor: 'row-resize', background: 'color-mix(in srgb, var(--brand-surface) 50%, black 50%)', borderTop: '1px solid color-mix(in srgb, var(--brand-surface) 30%, black 70%)',
                      display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
             onMouseDown={e => {
               e.preventDefault();
@@ -2326,12 +2326,21 @@ function App() {
                 const delta = startY - ev.clientY;
                 setPromptHeight(Math.max(80, Math.min(500, startHeight + delta)));
               };
-              const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
+              const onUp = () => {
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onUp);
+                document.body.style.pointerEvents = '';
+                const iframe = document.querySelector('iframe');
+                if (iframe) iframe.style.pointerEvents = '';
+              };
               document.addEventListener('mousemove', onMove);
               document.addEventListener('mouseup', onUp);
+              document.body.style.pointerEvents = 'auto';
+              const iframe = document.querySelector('iframe');
+              if (iframe) iframe.style.pointerEvents = 'none';
             }}
           >
-            <div style={{ width: 32, height: 3, borderRadius: 2, background: 'var(--brand-border)' }} />
+            <div style={{ width: 40, height: 4, borderRadius: 2, background: 'color-mix(in srgb, var(--brand-surface) 30%, black 70%)' }} />
           </div>
           <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
             {/* Summary info line */}

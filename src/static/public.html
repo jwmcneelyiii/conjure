@@ -77,7 +77,10 @@
         ? "@import url('https://fonts.googleapis.com/css2?" + [...new Set(fonts)].map(f => 'family=' + f.replace(/ /g, '+')).join('&') + "&display=swap');"
         : '';
 
-      // 4. Build full HTML and load into iframe
+      // 4. Extract initial hash from URL to pass into iframe
+      const initialHash = window.location.hash.replace(/^#/, '');
+
+      // 5. Build full HTML and load into iframe
       const origin = window.location.origin;
 
       // Build embed scripts — each embed's code defines a uniquely named function
@@ -100,8 +103,20 @@
         'const _parentOrigin="' + origin + '";\n' +
         'window.__CONJURE_USER_ID__="__public__";\n' +
         'window.__CONJURE_GROUP_ANNOTATIONS__=false;\n' +
+        'window.__CONJURE_INITIAL_HASH__="' + initialHash.replace(/"/g, '\\"') + '";\n' +
         'const _origFetch=window.fetch;\n' +
         'window.fetch=async function(...args){if(typeof args[0]==="string"&&args[0].startsWith("/"))args[0]=_parentOrigin+args[0];return _origFetch(...args);};\n' +
+        '\n' +
+        '// URL sync: notify parent of hash/route changes\n' +
+        'window.__conjureNavigate = function(hash) {\n' +
+        '  window.parent.postMessage({ type: "conjure:hashchange", hash: hash || "" }, _parentOrigin);\n' +
+        '};\n' +
+        '// Listen for navigation from parent (back/forward buttons)\n' +
+        'window.addEventListener("message", function(e) {\n' +
+        '  if (e.data && e.data.type === "conjure:navigate" && typeof e.data.hash === "string") {\n' +
+        '    window.dispatchEvent(new CustomEvent("conjure:navigate", { detail: { hash: e.data.hash } }));\n' +
+        '  }\n' +
+        '});\n' +
         '<\/script>\n' +
         embedScripts +
         '<script>\n' + page.code + '\n' +
@@ -111,6 +126,25 @@
 
       const blob = new Blob([html], { type: 'text/html' });
       document.getElementById('frame').src = URL.createObjectURL(blob);
+
+      // 6. Listen for hashchange messages from iframe → update parent URL
+      window.addEventListener('message', function(e) {
+        if (!e.data || e.data.type !== 'conjure:hashchange') return;
+        const hash = e.data.hash || '';
+        const newUrl = '/' + pagePath + (hash ? '#' + hash : '');
+        if (window.location.pathname + window.location.hash !== newUrl) {
+          history.pushState({ hash: hash }, '', newUrl);
+        }
+      });
+
+      // 7. Browser back/forward → send navigate message to iframe
+      window.addEventListener('popstate', function(e) {
+        const hash = window.location.hash.replace(/^#/, '');
+        var frame = document.getElementById('frame');
+        if (frame && frame.contentWindow) {
+          frame.contentWindow.postMessage({ type: 'conjure:navigate', hash: hash }, '*');
+        }
+      });
     })();
   </script>
 </body>

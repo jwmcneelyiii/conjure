@@ -302,7 +302,7 @@ async def debug_prompt(body: DebugPromptRequest):
         if page:
             existing_code = page["code"]
             # Use page's stored connection_ids if not overridden
-            if not effective_conn_ids and page.get("connection_ids"):
+            if effective_conn_ids is None and page.get("connection_ids"):
                 import json as _json3
                 stored = page["connection_ids"]
                 if isinstance(stored, str):
@@ -399,7 +399,7 @@ async def chat(body: ChatRequest):
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
             existing_code = page["code"]
-            if not effective_conn_ids and page.get("connection_ids"):
+            if effective_conn_ids is None and page.get("connection_ids"):
                 import json as _json_chat
                 stored = page["connection_ids"]
                 if isinstance(stored, str):
@@ -477,7 +477,8 @@ async def generate(body: GenerateRequest):
         if page:
             existing_code = page["code"]
             # Use page's stored connection_ids if not overridden by request
-            if not effective_conn_ids and page.get("connection_ids"):
+            # None means "not specified" — fall back to stored. [] means "explicitly none".
+            if effective_conn_ids is None and page.get("connection_ids"):
                 import json as _json2
                 stored = page["connection_ids"]
                 if isinstance(stored, str):
@@ -577,6 +578,11 @@ CRITICAL RULES:
   {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}
 - window.__CONJURE_USER_ID__ and window.__CONJURE_GROUP_ANNOTATIONS__ are global variables injected at runtime — NEVER hardcode values
 - Example: fetch(url, {{ headers: {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }})
+- URL NAVIGATION API (for public web pages with in-page sections/routes):
+  - window.__CONJURE_INITIAL_HASH__ — string containing the URL hash on page load (e.g. "about-us" from /page#about-us). Use this to scroll to or display the correct section on initial render.
+  - window.__conjureNavigate(hash) — call this when the user clicks an in-page nav link to update the browser URL bar. Example: __conjureNavigate('about-us') updates the URL to /page#about-us
+  - Listen for the "conjure:navigate" custom event on window to handle browser back/forward: window.addEventListener("conjure:navigate", function(e) {{ /* e.detail.hash contains the section */ }})
+  - Only use these if the page has multi-section navigation. Simple single-view pages do not need them.
 - Only use API endpoints and operations that the user's role permits (listed above)
 - Only display fields that are visible to the user's role
 - Handle loading and error states

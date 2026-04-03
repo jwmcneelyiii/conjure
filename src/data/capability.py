@@ -64,7 +64,7 @@ async def build_capability_context(user_id: str, target_type: str = "self",
             target_description = target_role["description"]
 
     connections = await pool.fetch("SELECT id, name, conn_type, catalog FROM connections")
-    if connection_ids:
+    if connection_ids is not None:
         connections = [c for c in connections if str(c["id"]) in connection_ids]
 
     sections = []
