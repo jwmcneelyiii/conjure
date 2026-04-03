@@ -98,6 +98,8 @@
         '</head>\n<body>\n<div id="app"></div>\n' +
         '<script>\n' +
         'const _parentOrigin="' + origin + '";\n' +
+        'window.__CONJURE_USER_ID__="__public__";\n' +
+        'window.__CONJURE_GROUP_ANNOTATIONS__=false;\n' +
         'const _origFetch=window.fetch;\n' +
         'window.fetch=async function(...args){if(typeof args[0]==="string"&&args[0].startsWith("/"))args[0]=_parentOrigin+args[0];return _origFetch(...args);};\n' +
         '<\/script>\n' +

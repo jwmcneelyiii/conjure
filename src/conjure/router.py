@@ -56,6 +56,21 @@ class EmbedRef(BaseModel):
     placement: str = ""  # e.g. "header", "footer", "sidebar"
 
 
+class ChatMessage(BaseModel):
+    role: str  # 'user' or 'assistant'
+    content: str
+
+
+class ChatRequest(BaseModel):
+    user_id: str
+    page_id: str | None = None
+    messages: list[ChatMessage]
+    target_type: str = "self"
+    target_role_id: str | None = None
+    connection_ids: list[str] | None = None
+    selected_tables: dict[str, list[str]] | None = None
+
+
 class GenerateRequest(BaseModel):
     user_id: str
     page_id: str | None = None
@@ -369,6 +384,83 @@ async def debug_prompt(body: DebugPromptRequest):
         embed_debug = "\n".join(embed_lines) + "\n"
 
     return {"system_prompt": capability_context + embed_debug, "existing_code": existing_code, "user_prompt": user_prompt, "ai_notes": ai_notes}
+
+
+@router.post("/chat")
+async def chat(body: ChatRequest):
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, body.user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    existing_code = None
+    effective_conn_ids = body.connection_ids
+    if body.page_id:
+        page = await q.get_page_by_id(pool, body.page_id)
+        if page:
+            existing_code = page["code"]
+            if not effective_conn_ids and page.get("connection_ids"):
+                import json as _json_chat
+                stored = page["connection_ids"]
+                if isinstance(stored, str):
+                    stored = _json_chat.loads(stored)
+                effective_conn_ids = stored
+
+    # Auto-detect selected_tables for upload connections from existing code
+    effective_selected_tables = body.selected_tables
+    if not effective_selected_tables and existing_code:
+        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+        if upload_conn:
+            import json as _json_st2
+            catalog = upload_conn["catalog"]
+            if isinstance(catalog, str):
+                catalog = _json_st2.loads(catalog)
+            if catalog:
+                all_upload_tables = []
+                for s in catalog.get("schemas", []):
+                    for t in s.get("tables", []):
+                        all_upload_tables.append(t["name"])
+                used_tables = [t for t in all_upload_tables if t in existing_code]
+                if used_tables and len(used_tables) < len(all_upload_tables):
+                    effective_selected_tables = {str(upload_conn["id"]): used_tables}
+
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables)
+
+    system = capability_context + """
+
+You are a page-building advisor inside Conjure, an enterprise platform where business users build frontend interfaces using natural language prompts.
+
+Your role is to DISCUSS and ADVISE — never generate code. Help the user:
+- Refine what they want to build before they execute
+- Think through layout, responsiveness, and UX approaches
+- Understand what's possible with their available data sources
+- Consider edge cases (mobile, empty states, large datasets)
+- Arrive at a clear, well-crafted prompt they can use to build
+
+RULES:
+- Keep responses concise and conversational (2-4 short paragraphs max)
+- Reference their actual data sources and fields when relevant
+- When you think the idea is well-formed, suggest a ready-to-use prompt they could paste into the builder — wrap it in a "Suggested prompt:" section
+- Do NOT generate code, HTML, CSS, or React components
+- Do NOT discuss topics unrelated to building pages, data visualization, UI/UX, or the user's data. If asked about anything off-topic (personal advice, general knowledge, etc.), politely redirect: "I'm here to help you plan your page builds — what are you working on?"
+"""
+
+    if existing_code:
+        system += f"\nThe user is editing an existing page. Here is the current code for context (do not reproduce it, just reference what it does):\n\n{existing_code[:5000]}"
+
+    messages = [{"role": m.role, "content": m.content} for m in body.messages]
+
+    async def stream():
+        async with _claude.messages.stream(
+            model="us.anthropic.claude-opus-4-6-v1",
+            max_tokens=2000,
+            system=system,
+            messages=messages
+        ) as s:
+            async for text in s.text_stream:
+                yield text
+
+    return StreamingResponse(stream(), media_type="text/plain")
 
 
 @router.post("/generate")

@@ -51,7 +51,12 @@ async def _resolve_request(connection_id: str, schema: str, table: str,
     if not user_id:
         raise HTTPException(status_code=401, detail="Missing x-user-id header")
 
-    roles = await get_user_roles(user_id)
+    # Anonymous public visitors use a sentinel value instead of a real user ID
+    if user_id == "__public__":
+        roles = [{"id": None, "name": "Public", "description": "Unauthenticated public visitors",
+                  "can_build": False, "can_publish_to": None}]
+    else:
+        roles = await get_user_roles(user_id)
     if not roles:
         raise HTTPException(status_code=403, detail="User has no roles assigned")
 

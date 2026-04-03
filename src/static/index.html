@@ -902,11 +902,14 @@ function App() {
   const [retryCount, setRetryCount]     = useState(0);
   const [retrying, setRetrying]         = useState(false);
   const [reportSent, setReportSent]     = useState(false);
-  const MAX_RETRIES = 3;
   const RESERVED_PATHS = ['admin', 'internal', 'portal', 'sso', 'data', 'conjure', 'health', 'branding'];
   const isPublicTarget = targetType === 'role' && allRoles.find(r => r.id === targetRoleId)?.name === 'Public';
   const publicSlugValid = !isPublicTarget || isWidget || isHome || (publicSlug.trim() && !RESERVED_PATHS.includes(publicSlug.split('/')[0]));
   const homeConflictResolved = !isPublicTarget || !isHome || !homeConflict || homeConflict.resolved;
+  const [chatMode, setChatMode]             = useState(false);
+  const [chatMessages, setChatMessages]   = useState([]);  // [{role, content}]
+  const [chatStreaming, setChatStreaming] = useState(false);
+  const chatEndRef = useRef(null);
   const [showAddField, setShowAddField]     = useState(false);
   const [availTables, setAvailTables]       = useState([]);
   const [availConnections, setAvailConnections] = useState([]);
@@ -1043,6 +1046,21 @@ function App() {
     });
     if (res.ok) {
       const cloned = await res.json();
+      // Insert clone into nav tree next to the source page
+      const t = cloneTree(navTree);
+      function findAndInsert(arr) {
+        for (let i = 0; i < arr.length; i++) {
+          if (arr[i].page_id === page.id) {
+            arr.splice(i + 1, 0, { page_id: cloned.id });
+            return true;
+          }
+          if (arr[i].children && findAndInsert(arr[i].children)) return true;
+        }
+        return false;
+      }
+      if (findAndInsert(t)) {
+        saveNavTree(t);
+      }
       await loadPages(user.id);
       setActivePage(cloned);
       setWelcome(false);
@@ -1307,6 +1325,65 @@ function App() {
   }
 
   // handleDrop is replaced by handlePageDrop above
+
+  async function handleChat(text) {
+    if (!text.trim() || chatStreaming) return;
+    const userMsg = { role: 'user', content: text.trim() };
+    const newMessages = [...chatMessages, userMsg];
+    setChatMessages(newMessages);
+    setPrompt('');
+    setChatStreaming(true);
+
+    // Build selected_tables same as generate
+    const uploadConnForChat = availConnections.find(c => c.is_upload_store);
+    const selectedTablesForChat = (selectedUploadTables && uploadConnForChat)
+      ? { [uploadConnForChat.id]: selectedUploadTables }
+      : undefined;
+
+    try {
+      const res = await fetch('/conjure/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: user.id,
+          page_id: activePage ? activePage.id : null,
+          messages: newMessages,
+          target_type: activePage ? (activePage.target_type || 'self') : targetType,
+          target_role_id: activePage ? (activePage.target_role_id || null) : targetRoleId,
+          connection_ids: selectedConnIds,
+          selected_tables: selectedTablesForChat
+        })
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        setChatMessages(prev => [...prev, { role: 'assistant', content: 'Error: ' + (errText || res.statusText) }]);
+        setChatStreaming(false);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let assistantText = '';
+      // Add placeholder assistant message
+      setChatMessages(prev => [...prev, { role: 'assistant', content: '' }]);
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        assistantText += decoder.decode(value);
+        const snapshot = assistantText;
+        setChatMessages(prev => {
+          const updated = [...prev];
+          updated[updated.length - 1] = { role: 'assistant', content: snapshot };
+          return updated;
+        });
+      }
+    } catch (err) {
+      setChatMessages(prev => [...prev, { role: 'assistant', content: 'Sorry, something went wrong. Try again.' }]);
+    }
+    setChatStreaming(false);
+  }
 
   async function handlePrompt(text) {
     const buildStart = Date.now();
@@ -1653,7 +1730,7 @@ function App() {
   }, [activePage]);
 
   async function handleAutoFix() {
-    if (!activePage || retryCount >= MAX_RETRIES) return;
+    if (!activePage) return;
     setRetrying(true);
     const attempt = retryCount + 1;
     setRetryCount(attempt);
@@ -1777,6 +1854,7 @@ function App() {
     setRetryCount(0);
     setReportSent(false);
     setBuilderNotes(null);
+    setChatMessages([]);
     // Sync local slug state with active page
     if (activePage) {
       setPublicSlug(activePage.nav_path || '');
@@ -2204,20 +2282,15 @@ function App() {
                         </div>
                       )}
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {pageError.detail.errorType !== 'admin' && user.can_build && retryCount < MAX_RETRIES && (
+                        {pageError.detail.errorType !== 'admin' && user.can_build && (
                           <button onClick={handleAutoFix} disabled={retrying || generating}
                             className="text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg transition-colors">
-                            {retrying ? `Fixing (attempt ${retryCount}/${MAX_RETRIES})…` : `Auto-fix (${MAX_RETRIES - retryCount} attempts left)`}
+                            {retrying ? 'Fixing…' : 'Auto-fix'}
                           </button>
-                        )}
-                        {pageError.detail.errorType !== 'admin' && retryCount >= MAX_RETRIES && !reportSent && (
-                          <span style={{ color: '#f59e0b', fontSize: 12, alignSelf: 'center' }}>
-                            Auto-fix exhausted.
-                          </span>
                         )}
                         {!reportSent ? (
                           <button onClick={handleSendReport}
-                            className="text-xs bg-red-600/30 hover:bg-red-600/50 text-red-300 px-3 py-1.5 rounded-lg transition-colors">
+                            className="text-xs bg-red-600/30 hover:bg-red-600/50 text-red-100 px-3 py-1.5 rounded-lg transition-colors">
                             Send Report to Admin
                           </button>
                         ) : (
@@ -2330,30 +2403,89 @@ function App() {
               </div>
             )}
             <div style={{ display: 'flex', gap: 8, flex: promptHeight ? 1 : undefined }}>
-              <textarea
-                value={prompt} onChange={e => setPrompt(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
+              <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
+                <button
+                  onClick={() => { setChatMode(!chatMode); if (!chatMode) setChatMessages([]); }}
+                  className="bg-blue-600 hover:bg-blue-500 text-white text-xs px-2 rounded transition-colors"
+                  style={{ position: 'absolute', top: -18, right: 0, height: 16, fontSize: 10, lineHeight: '16px', padding: '0 6px' }}
+                  title={chatMode ? 'Return to build mode' : 'Discuss your idea with AI before building'}
+                >
+                  {chatMode ? 'Exit chat' : 'Enter chat'}
+                </button>
+                <textarea
+                  value={prompt} onChange={e => setPrompt(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      if (chatMode) {
+                        if (prompt.trim() && !chatStreaming) handleChat(prompt);
+                      } else {
+                        if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt);
+                      }
+                    }
+                  }}
+                  placeholder={chatMode ? 'Discuss your idea before building…' : (promptImage ? 'Optionally describe what to build from this image…' : (activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'))}
+                  rows={promptHeight ? undefined : 2}
+                  disabled={generating || chatStreaming}
+                  className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2
+                             text-sm focus:outline-none focus:border-blue-500 resize-none"
+                  style={{ color: 'var(--brand-text)', height: promptHeight ? promptHeight + 'px' : undefined }}
+                />
+              </div>
+              <button
+                onClick={() => {
+                  if (chatMode) {
+                    if (prompt.trim() && !chatStreaming) handleChat(prompt);
+                  } else {
                     if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt);
                   }
                 }}
-                placeholder={promptImage ? 'Optionally describe what to build from this image…' : (activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…')}
-                rows={promptHeight ? undefined : 2}
-                disabled={generating}
-                className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2
-                           text-sm focus:outline-none focus:border-blue-500 resize-none"
-                style={{ color: 'var(--brand-text)', height: promptHeight ? promptHeight + 'px' : undefined }}
-              />
-              <button
-                onClick={() => { if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt); }}
-                disabled={generating || (!prompt.trim() && !promptImage) || !publicSlugValid || !homeConflictResolved}
+                disabled={chatMode ? (chatStreaming || !prompt.trim()) : (generating || (!prompt.trim() && !promptImage) || !publicSlugValid || !homeConflictResolved)}
                 className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
                            font-medium px-4 py-2 rounded-lg text-sm transition-colors"
               >
-                {generating ? '…' : activePage ? 'Update' : 'Build'}
+                {chatMode ? 'Send' : (activePage ? 'Update' : 'Build')}
               </button>
             </div>
+            {/* AI response panel — always visible in chat mode */}
+            {chatMode && (
+              <div style={{ borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)',
+                           background: 'var(--brand-bg)', fontSize: 13 }}>
+                <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--brand-text-secondary)',
+                             padding: '4px 12px', borderBottom: '1px solid var(--brand-border)' }}>
+                  AI response
+                </div>
+                <div ref={el => { if (el) el.scrollTop = el.scrollHeight; }}
+                  style={{ maxHeight: '150px', overflowY: 'auto', padding: '8px 12px', minHeight: 40 }}>
+                  {chatMessages.length === 0 && (
+                    <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, fontStyle: 'italic' }}>
+                      Describe your idea above and the advisor will help you refine it…
+                    </span>
+                  )}
+                  {chatMessages.map((m, i) => (
+                    <div key={i} style={{ marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <div style={{ fontSize: 10, fontWeight: 600,
+                        color: m.role === 'user' ? 'var(--brand-primary)' : '#10b981' }}>
+                        {m.role === 'user' ? 'You' : 'Advisor'}
+                      </div>
+                      <div style={{ color: 'var(--brand-text)', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{m.content}</div>
+                      {m.role === 'assistant' && m.content && !chatStreaming && (
+                        <button onClick={() => {
+                          const sugMatch = m.content.match(/[Ss]uggested prompt[:\s]*\n+([\s\S]+?)(?:\n\n|$)/);
+                          const textToUse = sugMatch ? sugMatch[1].trim() : m.content;
+                          setPrompt(textToUse);
+                          setChatMode(false);
+                        }}
+                        style={{ alignSelf: 'flex-start', fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer',
+                                 background: 'none', border: 'none', padding: '2px 0', textDecoration: 'underline' }}>
+                          Use as prompt
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           </>
         )}
@@ -2604,6 +2736,19 @@ function App() {
                 }
               }
 
+              async function removeConnection(connId) {
+                const newIds = activeIds.filter(id => id !== connId);
+                setSelectedConnIds(newIds);
+                if (activePage) {
+                  await fetch(`/conjure/pages/${activePage.id}/set-connection-ids`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ connection_ids: newIds })
+                  });
+                  setActive({ ...activePage, connection_ids: newIds });
+                }
+              }
+
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                   {!activePage ? (
@@ -2624,11 +2769,19 @@ function App() {
                                 ? c.tables.filter(t => code.includes(t))
                                 : c.tables;
                               return (
-                              <div key={c.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px' }}>
-                                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{c.name}</div>
-                                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
-                                  {displayTables.join(', ')}
+                              <div key={c.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <div>
+                                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{c.name}</div>
+                                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
+                                    {displayTables.join(', ')}
+                                  </div>
                                 </div>
+                                <span onClick={() => removeConnection(c.id)}
+                                  style={{ fontSize: 14, color: 'var(--brand-text-secondary)', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brand-radius)', lineHeight: 1 }}
+                                  onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'color-mix(in srgb, #ef4444 10%, transparent 90%)'; }}
+                                  onMouseLeave={e => { e.currentTarget.style.color = 'var(--brand-text-secondary)'; e.currentTarget.style.background = 'transparent'; }}
+                                  title="Remove data source"
+                                >×</span>
                               </div>
                               );
                             })}
