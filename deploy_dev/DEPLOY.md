@@ -87,4 +87,3 @@ sudo journalctl -u conjure --since "10 min ago"
 # Test the endpoint manually (without signature — only works if DEPLOY_SECRET is unset)
 curl -X POST https://demo.envisiondata.com/deploy -H "Content-Type: application/json" -d '{"ref":"refs/heads/production"}'
 ```
-testiclees.
