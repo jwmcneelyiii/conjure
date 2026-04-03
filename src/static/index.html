@@ -1862,12 +1862,12 @@ function App() {
       setPageDescription(activePage.description || '');
       setTargetType(activePage.target_type || 'self');
       setTargetRoleId(activePage.target_role_id || null);
-      // Restore stored connection_ids
+      // Restore stored connection_ids — null means page never had them set, [] means explicitly none
       const stored = activePage.connection_ids;
       if (stored) {
         setSelectedConnIds(typeof stored === 'string' ? JSON.parse(stored) : stored);
       } else {
-        setSelectedConnIds(null);
+        setSelectedConnIds([]);
       }
     } else {
       setPublicSlug('');
