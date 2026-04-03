@@ -19,20 +19,33 @@ git checkout -b production
 git push -u origin production
 ```
 
-### 2. Allow passwordless restart of Conjure
+### 2. Switch the EC2 instance to the production branch
 
-The deploy script needs `sudo systemctl restart conjure` without a password prompt.
-Run `sudo visudo` and add this line (replace `ubuntu` with your EC2 user):
+```bash
+cd /opt/conjure
+git fetch origin
+git checkout production
+```
+
+### 3. Allow passwordless restart of Conjure (if needed)
+
+Test whether your EC2 user can already restart without a prompt:
+
+```bash
+sudo systemctl restart conjure
+```
+
+If that works without asking for a password, skip this step. Otherwise, run `sudo visudo` and add this line (replace `ubuntu` with your EC2 user):
 
 ```
 ubuntu ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart conjure
 ```
 
-### 3. Install the webhook service
+### 4. Install the webhook service
 
 ```bash
 # Copy the service file
-sudo cp /opt/conjure/deploy/conjure-deploy.service /etc/systemd/system/
+sudo cp /opt/conjure/deploy_dev/conjure-deploy.service /etc/systemd/system/
 
 # Edit the service to set your real secret
 sudo vim /etc/systemd/system/conjure-deploy.service
@@ -47,7 +60,7 @@ sudo systemctl start conjure-deploy
 sudo systemctl status conjure-deploy
 ```
 
-### 4. Open port 9000
+### 5. Open port 9000
 
 In your EC2 security group, add an inbound rule:
 - **Type**: Custom TCP
@@ -57,7 +70,7 @@ In your EC2 security group, add an inbound rule:
 You can find the current GitHub webhook IP ranges at:
 https://api.github.com/meta (look under the `hooks` key)
 
-### 5. Configure the GitHub webhook
+### 6. Configure the GitHub webhook
 
 1. Go to your repo on GitHub > Settings > Webhooks > Add webhook
 2. **Payload URL**: `http://your-ec2-ip:9000/deploy`
@@ -66,7 +79,7 @@ https://api.github.com/meta (look under the `hooks` key)
 5. **Events**: Just the `push` event
 6. Save
 
-### 6. Test it
+### 7. Test it
 
 Push a commit to `production` and check the webhook service logs:
 

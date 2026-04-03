@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/conjure/deploy
-ExecStart=/usr/bin/python3 /opt/conjure/deploy/webhook.py
+WorkingDirectory=/opt/conjure/deploy_dev
+ExecStart=/usr/bin/python3 /opt/conjure/deploy_dev/webhook.py
 Restart=always
 RestartSec=5
 
