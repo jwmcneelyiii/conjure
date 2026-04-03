@@ -1,0 +1,21 @@
+[Unit]
+Description=Conjure Deploy Webhook
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/conjure/deploy
+ExecStart=/usr/bin/python3 /opt/conjure/deploy/webhook.py
+Restart=always
+RestartSec=5
+
+# Set your GitHub webhook secret here
+Environment=DEPLOY_SECRET=changeme
+Environment=DEPLOY_PORT=9000
+Environment=DEPLOY_BRANCH=production
+
+# Allow the deploy script to restart conjure without a password
+# (requires sudoers entry — see DEPLOY.md)
+
+[Install]
+WantedBy=multi-user.target

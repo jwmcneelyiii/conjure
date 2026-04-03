@@ -1,4 +1,5 @@
 import json
+import re
 from fastapi import APIRouter, HTTPException, Header, Query, Request
 from typing import Optional
 from src.data.permissions import (
@@ -12,6 +13,19 @@ from src.data.handlers import aws as aws_handler
 from src.data.handlers import script as script_handler
 
 router = APIRouter(prefix="/data", tags=["data"])
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _sanitize_strings(data: dict) -> dict:
+    """Strip HTML tags from all string values to prevent stored XSS."""
+    sanitized = {}
+    for k, v in data.items():
+        if isinstance(v, str):
+            sanitized[k] = _TAG_RE.sub("", v)
+        else:
+            sanitized[k] = v
+    return sanitized
 
 # Handler dispatch by connection type
 HANDLERS = {
@@ -170,7 +184,7 @@ async def create_row(
 ):
     handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "create")
     source_fields, annotation_fields = _split_fields(table_meta)
-    body = await request.json()
+    body = _sanitize_strings(await request.json())
 
     # Split body into source and annotation data
     source_data = {k: v for k, v in body.items() if k not in annotation_fields}
@@ -202,7 +216,7 @@ async def update_row(
     x_user_id: str = Header(..., alias="x-user-id"),
     x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
 ):
-    body = await request.json()
+    body = _sanitize_strings(await request.json())
 
     # Determine if this request touches source fields, annotation fields, or both
     # Annotations only require "read" permission — they're the user's own notes

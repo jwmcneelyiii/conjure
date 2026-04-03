@@ -54,18 +54,22 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 
-class PermissionsPolicyMiddleware(BaseHTTPMiddleware):
-    """Disable FedCM so browsers don't show an 'access other apps' prompt on login."""
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Add standard security headers to all responses."""
 
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
         response.headers["Permissions-Policy"] = "identity-credentials-get=(), publickey-credentials-get=()"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
         return response
 
 
 app = FastAPI(title="Conjure", lifespan=lifespan)
 
-app.add_middleware(PermissionsPolicyMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
