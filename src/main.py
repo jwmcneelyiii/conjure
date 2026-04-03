@@ -89,6 +89,38 @@ async def health():
     return {"status": "ok"}
 
 
+@app.post("/deploy")
+async def deploy_webhook(request: Request):
+    """GitHub webhook endpoint — verifies signature and triggers deploy."""
+    import hashlib, hmac, os, subprocess
+    secret = os.environ.get("DEPLOY_SECRET", "")
+    branch = os.environ.get("DEPLOY_BRANCH", "production")
+    deploy_script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy_dev", "deploy.sh")
+
+    body = await request.body()
+
+    # Verify GitHub HMAC signature
+    if secret:
+        signature = request.headers.get("x-hub-signature-256", "")
+        expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise HTTPException(status_code=403, detail="Invalid signature")
+
+    import json as _json
+    try:
+        payload = _json.loads(body)
+    except _json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    ref = payload.get("ref", "")
+    if ref != f"refs/heads/{branch}":
+        return {"status": "ignored", "ref": ref}
+
+    # Run deploy in background so we can respond before the restart kills us
+    subprocess.Popen(["bash", deploy_script])
+    return {"status": "deploying"}
+
+
 @app.get("/branding")
 async def public_branding():
     """Public endpoint — no auth required so login screen and shell can fetch branding."""
