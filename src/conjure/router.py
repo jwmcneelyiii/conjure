@@ -89,9 +89,11 @@ class CreatePageRequest(BaseModel):
     code: str
     target_type: str = "self"
     target_role_id: str | None = None
+    prompt: str | None = None
     version_label: str | None = None
     notes: str | None = None
     design_image: str | None = None
+    build_time_ms: int | None = None
     purpose: str = "internal"  # 'internal', 'web_page', 'widget'
     public_path: str | None = None
     embeds: list[dict] = []  # [{page_id, placement}]
@@ -104,6 +106,7 @@ class UpdatePageRequest(BaseModel):
     prompt: str = None
     version_label: str | None = None
     notes: str | None = None
+    build_time_ms: int | None = None
     embeds: list[dict] | None = None
     purpose: str | None = None
 
@@ -795,8 +798,8 @@ async def create_page(body: CreatePageRequest):
     pool = await get_conjure_pool()
     system_prompt = _pending_system_prompts.pop(body.user_id, None)
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
-                                body.target_type, body.target_role_id, body.version_label, body.notes,
-                                body.design_image, system_prompt)
+                                body.target_type, body.target_role_id, body.prompt, body.version_label, body.notes,
+                                body.design_image, system_prompt, body.build_time_ms)
     # Auto-detect connection_ids from generated code if not explicitly provided
     import json as _json
     conn_ids = body.connection_ids
@@ -831,7 +834,7 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     # Pull stashed system prompt from the generate call
     existing_page = await q.get_page_by_id(pool, page_id)
     system_prompt = _pending_system_prompts.pop(str(existing_page["user_id"]), None) if existing_page else None
-    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes, system_prompt)
+    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes, system_prompt, body.build_time_ms)
     set_parts = ["embeds = $1::jsonb"]
     params = [_json.dumps(embeds)]
     if body.purpose is not None:

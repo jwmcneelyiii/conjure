@@ -1309,6 +1309,7 @@ function App() {
   // handleDrop is replaced by handlePageDrop above
 
   async function handlePrompt(text) {
+    const buildStart = Date.now();
     setWelcome(false);
     setGen(true);
     setPrompt('');
@@ -1397,6 +1398,7 @@ function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code, prompt: text, version_label: version_label || null,
                                  notes: notes || null,
+                                 build_time_ms: Date.now() - buildStart,
                                  embeds: pageEmbeds.length > 0 ? pageEmbeds : [] })
         });
       } else {
@@ -1408,8 +1410,10 @@ function App() {
                                  purpose: effectivePurpose,
                                  public_path: effectivePurpose === 'web_page' ? publicPath : null,
                                  embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
+                                 prompt: text,
                                  version_label: version_label || null,
                                  notes: notes || null,
+                                 build_time_ms: Date.now() - buildStart,
                                  connection_ids: selectedConnIds,
                                  selected_tables: selectedTablesForGen,
                                  design_image: imageToSend || undefined })
@@ -2369,9 +2373,9 @@ function App() {
           </div>
           {/* Tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
-            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'info'].map(tab => (
+            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations'].map(tab => (
               <div key={tab}
-                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); if (tab === 'info') handleShowDebugPrompt(); }}
+                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); }}
                 style={{
                   padding: '10px 14px', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
                   fontWeight: drawerTab === tab ? 600 : 400,
@@ -2929,7 +2933,16 @@ function App() {
                             </div>
                           )}
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
-                            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{new Date(v.created_at).toLocaleString()}</span>
+                            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                              {new Date(v.created_at).toLocaleString()}
+                              {v.build_time_ms != null && (
+                                <span style={{ marginLeft: 8, color: 'var(--brand-primary)' }}>
+                                  {v.build_time_ms >= 60000
+                                    ? Math.floor(v.build_time_ms / 60000) + 'm ' + Math.round((v.build_time_ms % 60000) / 1000) + 's'
+                                    : (v.build_time_ms / 1000).toFixed(1) + 's'}
+                                </span>
+                              )}
+                            </span>
                             {i > 0 && (
                               <button onClick={() => { handleRestore(v.id); setDrawerOpen(false); }}
                                 className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-2 py-1 rounded transition-colors">
@@ -3072,112 +3085,6 @@ function App() {
               </div>
             )}
 
-            {/* Info tab */}
-            {drawerTab === 'info' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {!activePage ? (
-                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Select a page to view info.</div>
-                ) : (
-                  <>
-                    {/* Page title */}
-                    <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)' }}>
-                      {activePage.title || activePage.nav_path}
-                    </div>
-                    {activePage.description && (
-                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', lineHeight: 1.4 }}>{activePage.description}</div>
-                    )}
-
-                    {/* User Prompt to AI */}
-                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
-                      <div onClick={() => setInfoUserPromptOpen(p => !p)}
-                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
-                                       transform: infoUserPromptOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>User Prompt to AI</span>
-                      </div>
-                      {infoUserPromptOpen && (
-                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
-                          {debugUserPrompt ? (
-                            <div style={{ color: 'var(--brand-text)', fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
-                              {debugUserPrompt}
-                            </div>
-                          ) : (
-                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No user prompt recorded for this version.</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* System Prompt to AI */}
-                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
-                      <div onClick={() => setInfoPromptOpen(p => !p)}
-                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
-                                       transform: infoPromptOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>System Prompt to AI</span>
-                      </div>
-                      {infoPromptOpen && (
-                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
-                          {debugPrompt ? (
-                            <pre style={{ color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.5,
-                                          whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace',
-                                          margin: 0, maxHeight: 500, overflow: 'auto' }}>
-                              {debugPrompt}
-                            </pre>
-                          ) : (
-                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Loading...</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* AI Notes */}
-                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
-                      <div onClick={() => setInfoAiNotesOpen(p => !p)}
-                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
-                                       transform: infoAiNotesOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: '#f59e0b' }}>AI Notes</span>
-                      </div>
-                      {infoAiNotesOpen && (
-                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
-                          {debugAiNotes ? (
-                            <div style={{ color: 'var(--brand-text)', fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
-                              {debugAiNotes}
-                            </div>
-                          ) : (
-                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No AI notes for this version.</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* AI Generated Code */}
-                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
-                      <div onClick={() => setInfoResponseOpen(p => !p)}
-                        style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
-                                       transform: infoResponseOpen ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>AI Generated Code</span>
-                      </div>
-                      {infoResponseOpen && (
-                        <div style={{ borderTop: '1px solid var(--brand-border)', padding: 12 }}>
-                          {activePage.code ? (
-                            <pre style={{ color: 'var(--brand-text)', fontSize: 11, lineHeight: 1.5,
-                                          whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, monospace',
-                                          margin: 0, maxHeight: 500, overflow: 'auto' }}>
-                              {activePage.code}
-                            </pre>
-                          ) : (
-                            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No code generated yet.</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
 
           </div>
         </div>

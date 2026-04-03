@@ -28,8 +28,9 @@ async def get_user_by_id(pool: Pool, user_id: str):
 
 async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str,
                       target_type: str = "self", target_role_id: str = None,
-                      version_label: str = None, notes: str = None, design_image: str = None,
-                      system_prompt: str = None):
+                      prompt: str = None, version_label: str = None, notes: str = None,
+                      design_image: str = None, system_prompt: str = None,
+                      build_time_ms: int = None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             page = await conn.fetchrow(
@@ -42,10 +43,10 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
             )
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, label, notes, design_image, system_prompt)
-                VALUES ($1, 1, $2, $3, $4, $5, $6)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, design_image, system_prompt, build_time_ms)
+                VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)
                 """,
-                page["id"], code, version_label or "Initial version", notes, design_image, system_prompt
+                page["id"], code, prompt, version_label or "Initial version", notes, design_image, system_prompt, build_time_ms
             )
             return page
 
@@ -159,7 +160,8 @@ async def get_page_by_id(pool: Pool, page_id: str):
 
 
 async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None,
-                           label: str = None, notes: str = None, system_prompt: str = None):
+                           label: str = None, notes: str = None, system_prompt: str = None,
+                           build_time_ms: int = None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             next_version = await conn.fetchval(
@@ -168,10 +170,10 @@ async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = No
             )
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt, build_time_ms)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 """,
-                page_id, next_version, code, prompt, label, notes, system_prompt
+                page_id, next_version, code, prompt, label, notes, system_prompt, build_time_ms
             )
             return await conn.fetchrow(
                 """
