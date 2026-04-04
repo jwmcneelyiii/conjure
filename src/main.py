@@ -3,7 +3,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
 from pathlib import Path
-from src.db import close_pools
+from src.db import close_pools, load_tenants, set_current_tenant
 from src.conjure.router import router as conjure_router
 from src.admin.router import router as admin_router
 from src.data.router import router as data_router
@@ -44,6 +44,7 @@ async def ensure_uploads_system():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    load_tenants()
     await ensure_uploads_system()
     yield
     await close_pools()
@@ -52,6 +53,17 @@ async def lifespan(app: FastAPI):
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+
+
+class TenantMiddleware(BaseHTTPMiddleware):
+    """Set the current tenant based on the incoming Host header."""
+
+    async def dispatch(self, request: Request, call_next):
+        host = request.headers.get("host", "localhost").split(":")[0]
+        if host == "127.0.0.1":
+            host = "localhost"
+        set_current_tenant(host)
+        return await call_next(request)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -69,6 +81,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 app = FastAPI(title="Conjure", lifespan=lifespan)
 
+app.add_middleware(TenantMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
