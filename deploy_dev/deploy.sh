@@ -15,7 +15,7 @@ git reset --hard origin/production
 # Install/update dependencies
 poetry install --no-interaction --no-ansi
 
-# Restart the application
-sudo systemctl restart "$SERVICE_NAME"
+# Schedule restart in a detached process so it survives the service being stopped
+setsid bash -c "sleep 2 && sudo systemctl restart $SERVICE_NAME" &>/dev/null &
 
 echo "=== Deploy finished at $(date) ==="
