@@ -28,5 +28,15 @@
     "password_ssm": "/conjure/db/envisiondata/password",
     "display_name": "EnvisionData",
     "dns_control": "envisiondata"
+  },
+  "dev-non-local": {
+    "hostname": "dev.envisiondata.com",
+    "host": "conjure.db.internal",
+    "port": 5432,
+    "database": "conjure.db.internal",
+    "username": "postgres",
+    "password_ssm": "conjure/db/dev/password",
+    "display_name": "Dev non-local",
+    "dns_control": "envisiondata"
   }
 }

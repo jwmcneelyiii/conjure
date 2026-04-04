@@ -1,5 +1,72 @@
 import asyncpg
+import importlib
 import json
+
+
+async def introspect_script(config: dict) -> dict:
+    """Introspect a script connection by calling its list function and inferring schema.
+
+    Auto-discovers CRUD functions by convention:
+    - list function: configured (default 'list_all')
+    - create: any function starting with 'create_'
+    - update: any function starting with 'update_'
+    - delete: any function starting with 'delete_'
+    """
+    module_path = config["module"]
+    func_name = config.get("function", "list_all")
+    mod = importlib.import_module(module_path)
+    func = getattr(mod, func_name)
+    rows = func()
+
+    if not rows:
+        return {"schemas": []}
+
+    # Auto-discover CRUD functions from the module
+    import inspect
+    members = {name: obj for name, obj in inspect.getmembers(mod) if callable(obj)}
+    can_create = any(name.startswith("create_") for name in members)
+    can_update = any(name.startswith("update_") for name in members)
+    can_delete = any(name.startswith("delete_") for name in members)
+
+    # Infer field types from the first row
+    type_map = {str: "text", int: "integer", float: "numeric", bool: "boolean"}
+    fields = []
+    for key, value in rows[0].items():
+        fields.append({
+            "name": key,
+            "data_type": type_map.get(type(value), "text"),
+            "nullable": True,
+            "default": None,
+            "description": "",
+            "visibility": {},
+        })
+
+    # Derive table name from module name (e.g. src.scripts.tenants -> tenants)
+    table_name = module_path.rsplit(".", 1)[-1]
+
+    # Auto-detect row key from common ID field names
+    field_names = [f["name"] for f in fields]
+    row_key = None
+    for candidate in ["id", "Id", "ID"]:
+        if candidate in field_names:
+            row_key = candidate
+            break
+
+    return {
+        "schemas": [{
+            "name": "default",
+            "tables": [{
+                "name": table_name,
+                "description": "",
+                "permissions": {},
+                "row_key": row_key,
+                "can_create": can_create,
+                "can_update": can_update,
+                "can_delete": can_delete,
+                "fields": fields,
+            }],
+        }]
+    }
 
 
 async def introspect_postgres(config: dict) -> dict:
@@ -74,6 +141,7 @@ async def introspect_postgres(config: dict) -> dict:
 
 INTROSPECTORS = {
     "postgres": introspect_postgres,
+    "script": introspect_script,
 }
 
 

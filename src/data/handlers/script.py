@@ -65,56 +65,46 @@ async def read_row(connection_id: str, config: dict, schema: str, table: str,
     return None
 
 
-async def create_row(connection_id: str, config: dict, schema: str, table: str,
-                     visible_fields: list[str], data: dict) -> dict | None:
-    # Check if the script provides a create function
+def _find_crud_func(config: dict, table: str, prefix: str):
+    """Find a CRUD function by convention: look for '{prefix}_{table}' or '{prefix}_row' in the module."""
     table_map = config.get("table_map", {})
     if table_map and table in table_map:
         func_config = {**config, **table_map[table]}
     else:
         func_config = config
 
-    create_func_name = func_config.get("create_function")
-    if not create_func_name:
-        raise ValueError("Create not supported for this script connection")
+    # Check explicit config first (backwards compat)
+    explicit_name = func_config.get(f"{prefix}_function")
+    if explicit_name:
+        mod = importlib.import_module(func_config["module"])
+        return getattr(mod, explicit_name)
 
+    # Auto-discover by convention
     mod = importlib.import_module(func_config["module"])
-    func = getattr(mod, create_func_name)
-    allowed = {k: v for k, v in data.items() if k in visible_fields}
-    return await _call_function(func, data=allowed)
+    # Try: prefix_table, prefix_table_singular, prefix_row
+    singular = table.rstrip("s") if table.endswith("s") else table
+    for candidate in [f"{prefix}_{table}", f"{prefix}_{singular}", f"{prefix}_row"]:
+        if hasattr(mod, candidate):
+            return getattr(mod, candidate)
+
+    raise ValueError(f"{prefix.capitalize()} not supported for this script connection")
+
+
+async def create_row(connection_id: str, config: dict, schema: str, table: str,
+                     visible_fields: list[str], data: dict) -> dict | None:
+    func = _find_crud_func(config, table, "create")
+    # Script functions receive all submitted data — the function decides what's valid
+    return await _call_function(func, data=data)
 
 
 async def update_row(connection_id: str, config: dict, schema: str, table: str,
                      visible_fields: list[str], row_id: str, data: dict) -> dict | None:
-    table_map = config.get("table_map", {})
-    if table_map and table in table_map:
-        func_config = {**config, **table_map[table]}
-    else:
-        func_config = config
-
-    update_func_name = func_config.get("update_function")
-    if not update_func_name:
-        raise ValueError("Update not supported for this script connection")
-
-    mod = importlib.import_module(func_config["module"])
-    func = getattr(mod, update_func_name)
-    allowed = {k: v for k, v in data.items() if k in visible_fields}
-    return await _call_function(func, row_id=row_id, data=allowed)
+    func = _find_crud_func(config, table, "update")
+    return await _call_function(func, row_id=row_id, data=data)
 
 
 async def delete_row(connection_id: str, config: dict, schema: str, table: str,
                      row_id: str) -> str | None:
-    table_map = config.get("table_map", {})
-    if table_map and table in table_map:
-        func_config = {**config, **table_map[table]}
-    else:
-        func_config = config
-
-    delete_func_name = func_config.get("delete_function")
-    if not delete_func_name:
-        raise ValueError("Delete not supported for this script connection")
-
-    mod = importlib.import_module(func_config["module"])
-    func = getattr(mod, delete_func_name)
+    func = _find_crud_func(config, table, "delete")
     result = await _call_function(func, row_id=row_id)
     return str(row_id) if result else None
