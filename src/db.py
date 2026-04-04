@@ -1,30 +1,95 @@
 import asyncpg
+import boto3
+import json
 import os
+from contextvars import ContextVar
+from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
 
-_conjure_pool = None
-_callcenter_pool = None
+# Contextvar set by middleware on each request — holds the tenant hostname
+_current_tenant: ContextVar[str] = ContextVar("current_tenant", default="")
+
+# Pool cache: hostname -> asyncpg.Pool
+_pools: dict[str, asyncpg.Pool] = {}
+
+# Loaded tenant config: hostname -> {host, port, database, username, password_ssm, ...}
+_tenants: dict = {}
+
+# SSM parameter cache: parameter_path -> value
+_ssm_cache: dict[str, str] = {}
+
+
+def _get_ssm_parameter(path: str) -> str:
+    """Fetch a parameter from AWS SSM Parameter Store, with caching."""
+    if path in _ssm_cache:
+        return _ssm_cache[path]
+    ssm = boto3.client("ssm")
+    resp = ssm.get_parameter(Name=path, WithDecryption=True)
+    value = resp["Parameter"]["Value"]
+    _ssm_cache[path] = value
+    return value
+
+
+def load_tenants():
+    """Load tenants.json from project root."""
+    global _tenants
+    tenants_path = Path(__file__).parent.parent / "tenants.json"
+    if tenants_path.exists():
+        with open(tenants_path) as f:
+            _tenants = json.load(f)
+    else:
+        _tenants = {}
+
+
+def _build_connect_kwargs(tenant_config: dict) -> dict:
+    """Build asyncpg connection kwargs from tenant config, fetching password from SSM."""
+    return {
+        "host": tenant_config["host"],
+        "port": tenant_config.get("port", 5432),
+        "database": tenant_config["database"],
+        "user": tenant_config["username"],
+        "password": _get_ssm_parameter(tenant_config["password_ssm"]),
+    }
+
+
+def set_current_tenant(hostname: str):
+    """Set the current tenant for this request context."""
+    _current_tenant.set(hostname)
+
+
+def get_current_tenant() -> str:
+    """Get the current tenant hostname."""
+    return _current_tenant.get()
 
 
 async def get_conjure_pool() -> asyncpg.Pool:
-    global _conjure_pool
-    if _conjure_pool is None:
-        _conjure_pool = await asyncpg.create_pool(os.getenv("DATABASE_URL"))
-    return _conjure_pool
+    """Return the connection pool for the current tenant."""
+    hostname = _current_tenant.get()
+    if not hostname:
+        # No tenant context (startup, background tasks) — use DATABASE_URL
+        hostname = "__default__"
+        if hostname not in _pools:
+            url = os.getenv("DATABASE_URL", "")
+            if not url:
+                raise RuntimeError("No tenant context and no DATABASE_URL set")
+            _pools[hostname] = await asyncpg.create_pool(url)
+        return _pools[hostname]
 
-
-async def get_callcenter_pool() -> asyncpg.Pool:
-    global _callcenter_pool
-    if _callcenter_pool is None:
-        _callcenter_pool = await asyncpg.create_pool(os.getenv("CALLCENTER_DATABASE_URL"))
-    return _callcenter_pool
+    if hostname not in _pools:
+        if not _tenants:
+            load_tenants()
+        tenant_config = _tenants.get(hostname)
+        if not tenant_config:
+            raise RuntimeError(f"Unknown tenant: {hostname}")
+        kwargs = _build_connect_kwargs(tenant_config)
+        _pools[hostname] = await asyncpg.create_pool(**kwargs)
+    return _pools[hostname]
 
 
 async def close_pools():
-    global _conjure_pool, _callcenter_pool
-    if _conjure_pool:
-        await _conjure_pool.close()
-    if _callcenter_pool:
-        await _callcenter_pool.close()
+    """Close all tenant connection pools."""
+    for pool in _pools.values():
+        await pool.close()
+    _pools.clear()
