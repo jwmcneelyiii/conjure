@@ -21,22 +21,6 @@ _claude = anthropic.AsyncAnthropicBedrock(
     aws_profile=os.getenv("AWS_PROFILE") or None,
 )
 
-CALLCENTER_CONTEXT = """
-You are the AI engine inside Conjure, an enterprise platform that lets business users build
-their own frontend interfaces using natural language prompts.
-
-The user is a call center agent. Their connected data source is a call center inquiry management
-system with the following tables:
-
-- agents: call center staff (id, name, email, phone, active)
-- customers: people who contact the call center (id, name, email, phone, company)
-- inquiries: support cases (id, customer_id, agent_id, subject, description, status, priority,
-  sla_due_at, opened_at, resolved_at)
-
-Status values: open, in_progress, resolved, closed
-Priority values: low, normal, high, urgent
-"""
-
 
 class LoginRequest(BaseModel):
     username: str

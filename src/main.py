@@ -3,31 +3,33 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
 from pathlib import Path
-from src.db import close_pools
+from src.db import close_pools, get_tenants, get_pool_for_tenant, set_current_tenant
 from src.conjure.router import router as conjure_router
 from src.admin.router import router as admin_router
 from src.data.router import router as data_router
 from src.sso import router as sso_router
 from src.uploads.router import router as uploads_router
+from src.superadmin.router import router as superadmin_router
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-async def ensure_uploads_system():
-    """Ensure the uploads schema and hidden system connection exist."""
+async def ensure_uploads_system(db_url: str = None):
+    """Ensure the uploads schema and hidden system connection exist.
+
+    Uses the provided db_url for the connection config, or falls back to DATABASE_URL.
+    """
     from src.db import get_conjure_pool
+    import json, os
+    from urllib.parse import urlparse, unquote
+
     pool = await get_conjure_pool()
-    # Create the uploads schema if it doesn't exist
     await pool.execute("CREATE SCHEMA IF NOT EXISTS uploads")
-    # Ensure the system connection row exists
+
     existing = await pool.fetchrow("SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'")
     if not existing:
-        import json, os
-        # Parse DATABASE_URL to build config
-        db_url = os.getenv("DATABASE_URL", "")
-        # asyncpg URL format: postgresql://user:pass@host:port/database
-        from urllib.parse import urlparse, unquote
-        parsed = urlparse(db_url)
+        url = db_url or os.getenv("DATABASE_URL", "")
+        parsed = urlparse(url)
         config = {
             "host": parsed.hostname or "localhost",
             "port": str(parsed.port or 5432),
@@ -44,7 +46,24 @@ async def ensure_uploads_system():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await ensure_uploads_system()
+    from src.migrations import apply_migrations
+
+    tenants = get_tenants()
+    if tenants:
+        for hostname, cfg in tenants.items():
+            set_current_tenant(hostname)
+            pool = await get_pool_for_tenant(hostname)
+            applied = await apply_migrations(pool)
+            if applied:
+                print(f"[{hostname}] Applied migrations: {', '.join(applied)}")
+            await ensure_uploads_system(cfg["database_url"])
+    else:
+        from src.db import get_conjure_pool
+        pool = await get_conjure_pool()
+        applied = await apply_migrations(pool)
+        if applied:
+            print(f"Applied migrations: {', '.join(applied)}")
+        await ensure_uploads_system()
     yield
     await close_pools()
 
@@ -52,6 +71,39 @@ async def lifespan(app: FastAPI):
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+from starlette.responses import Response as StarletteResponse
+
+
+class TenantMiddleware(BaseHTTPMiddleware):
+    """Route requests to the correct tenant database based on Host header."""
+
+    async def dispatch(self, request: Request, call_next):
+        # Super-admin panel is tenant-independent
+        if request.url.path.startswith("/super-admin"):
+            return await call_next(request)
+
+        tenants = get_tenants()
+        if tenants:
+            host = request.headers.get("host", "").split(":")[0]
+            # Try exact match, then with port
+            host_with_port = request.headers.get("host", "")
+            tenant_key = None
+            if host in tenants:
+                tenant_key = host
+            elif host_with_port in tenants:
+                tenant_key = host_with_port
+            else:
+                # Allow localhost variants to match
+                for key in tenants:
+                    if key.startswith("localhost") and host in ("localhost", "127.0.0.1"):
+                        tenant_key = key
+                        break
+
+            if tenant_key is None:
+                return StarletteResponse("Unknown tenant", status_code=404)
+
+            set_current_tenant(tenant_key)
+        return await call_next(request)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -70,6 +122,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 app = FastAPI(title="Conjure", lifespan=lifespan)
 
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(TenantMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -82,6 +135,7 @@ app.include_router(admin_router)
 app.include_router(data_router)
 app.include_router(sso_router)
 app.include_router(uploads_router)
+app.include_router(superadmin_router)
 
 
 @app.get("/health")
