@@ -1,26 +1,32 @@
 {
-  "localhost": {
+  "dev": {
+    "hostname": "localhost",
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_dev",
     "username": "postgres",
     "password_ssm": "/conjure/db/localhost/password",
-    "display_name": "Dev"
+    "display_name": "Dev",
+    "dns_control": "envisiondata"
   },
-  "demo.envisiondata.com": {
+  "demo": {
+    "hostname": "demo.envisiondata.com",
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_demo",
     "username": "postgres",
     "password_ssm": "/conjure/db/demo/password",
-    "display_name": "Demo"
+    "display_name": "Demo",
+    "dns_control": "envisiondata"
   },
-  "envisiondata.com": {
+  "envisiondata": {
+    "hostname": "envisiondata.com",
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_envisiondata",
     "username": "postgres",
     "password_ssm": "/conjure/db/envisiondata/password",
-    "display_name": "EnvisionData"
+    "display_name": "EnvisionData",
+    "dns_control": "envisiondata"
   }
 }

@@ -14,8 +14,11 @@ _current_tenant: ContextVar[str] = ContextVar("current_tenant", default="")
 # Pool cache: hostname -> asyncpg.Pool
 _pools: dict[str, asyncpg.Pool] = {}
 
-# Loaded tenant config: hostname -> {host, port, database, username, password_ssm, ...}
-_tenants: dict = {}
+# Loaded tenant config: id -> {hostname, host, port, database, ...}
+_tenants_by_id: dict = {}
+
+# Reverse lookup: hostname -> tenant config (built at load time)
+_tenants_by_host: dict = {}
 
 # SSM parameter cache: parameter_path -> value
 _ssm_cache: dict[str, str] = {}
@@ -33,14 +36,22 @@ def _get_ssm_parameter(path: str) -> str:
 
 
 def load_tenants():
-    """Load tenants.json from project root."""
-    global _tenants
+    """Load tenants.json from project root and build hostname lookup."""
+    global _tenants_by_id, _tenants_by_host
     tenants_path = Path(__file__).parent.parent / "tenants.json"
     if tenants_path.exists():
         with open(tenants_path) as f:
-            _tenants = json.load(f)
+            _tenants_by_id = json.load(f)
     else:
-        _tenants = {}
+        _tenants_by_id = {}
+    _tenants_by_host = {}
+    for tenant_id, config in _tenants_by_id.items():
+        config["id"] = tenant_id
+        hostnames = config["hostname"]
+        if isinstance(hostnames, str):
+            hostnames = [hostnames]
+        for h in hostnames:
+            _tenants_by_host[h] = config
 
 
 def _build_connect_kwargs(tenant_config: dict) -> dict:
@@ -78,9 +89,9 @@ async def get_conjure_pool() -> asyncpg.Pool:
         return _pools[hostname]
 
     if hostname not in _pools:
-        if not _tenants:
+        if not _tenants_by_host:
             load_tenants()
-        tenant_config = _tenants.get(hostname)
+        tenant_config = _tenants_by_host.get(hostname)
         if not tenant_config:
             raise RuntimeError(f"Unknown tenant: {hostname}")
         kwargs = _build_connect_kwargs(tenant_config)
