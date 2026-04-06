@@ -9,6 +9,26 @@ import shutil
 import subprocess
 from src.db import _get_ssm_parameter, load_tenants, _tenants_by_id
 
+_meta = {
+    "description": (
+        "Database management for the Conjure multi-tenant platform. Lists all conjure_* "
+        "databases on the RDS instance with their sizes. Supports cloning a database from "
+        "a template — this is how new tenant databases are provisioned. Cloning copies all "
+        "schemas, tables, data, pages, and connections from the template. After cloning, "
+        "connection configs are automatically updated to point at the new database. "
+        "Delete is intentionally not supported — dropping databases is a manual-only operation. "
+        "Build this as a table with a clone/create form."
+    ),
+    "hints": [
+        "The clone form needs two fields: 'name' (new database name) and 'template' (source database to copy from)",
+        "If the name doesn't start with 'conjure_' it will be prefixed automatically",
+        "The 'template' field should be a dropdown populated from the existing database list",
+        "The 'size' and 'size_bytes' fields are read-only — display but don't allow editing",
+        "There is no update or delete operation — only list and create (clone)",
+        "After a successful clone, show a message reminding the admin to: 1) Create an SSM parameter for the new database password, 2) Add a tenant entry in the tenant management screen",
+    ],
+}
+
 # Default RDS connection info — reads from the first tenant entry
 _DB_HOST = "conjure.db.internal"
 _DB_PORT = 5432
@@ -102,24 +122,19 @@ def create_database(data: dict):
     """Clone a new database from a template database using pg_dump | psql.
 
     After cloning, updates all postgres connection configs so the database
-    field and credentials point at the new database instead of the template.
+    field points at the new database instead of the template. System connections
+    get stripped to minimal config. Regular connections keep the template's
+    password_ssm path (same RDS host, same credentials).
 
-    Required fields: name, template, db_user, db_password
-    The password is stored in SSM at /conjure/db/{name}/password.
+    Required fields: name, template
     """
     name = data.get("name", "").strip().lower()
     template = data.get("template", "").strip()
-    db_user = data.get("db_user", "").strip()
-    db_password = data.get("db_password", "").strip()
 
     if not name:
         raise ValueError("Database name is required")
     if not template:
         raise ValueError("Template database is required")
-    if not db_user:
-        raise ValueError("Database user is required")
-    if not db_password:
-        raise ValueError("Database password is required")
     if not name.startswith("conjure_"):
         name = f"conjure_{name}"
 
@@ -160,22 +175,19 @@ def create_database(data: dict):
     if restore.returncode != 0:
         raise RuntimeError(f"Restore failed: {restore.stderr.strip()}")
 
-    # ── Store password in SSM and fix connection configs ─────────────────
-    from src.db import _put_ssm_parameter
-    password_ssm = f"/conjure/db/{name}/password"
-    _put_ssm_parameter(password_ssm, db_password)
-
-    _fix_cloned_connections(conn, host_args, env, name, template, password_ssm)
+    # ── Fix connection configs in the cloned DB ─────────────────────────
+    _fix_cloned_connections(conn, host_args, env, name, template)
 
     return {"id": name, "name": name, "template": template, "size": "new"}
 
 
-def _fix_cloned_connections(conn, host_args, env, new_db, template_db, password_ssm):
+def _fix_cloned_connections(conn, host_args, env, new_db, template_db):
     """Update all postgres connection configs in the cloned DB.
 
-    - System connections (Uploads): replace config with minimal {"schema": "uploads"}
+    - System connections (Uploads): replace config with minimal {"schema": "..."}
       since they use the tenant pool at runtime — no credentials needed.
-    - Regular connections: update database name and password_ssm path.
+    - Regular connections: update database name, keep existing password_ssm
+      (same RDS host, same credentials). Migrate any plain-text passwords to SSM.
     """
     import json
     psql = _find_pg_tool("psql")
@@ -207,10 +219,6 @@ def _fix_cloned_connections(conn, host_args, env, new_db, template_db, password_
             # Update database name
             if config.get("database") == template_db:
                 config["database"] = new_db
-
-            # Update password_ssm if a new path was provided
-            if password_ssm and "password_ssm" in config:
-                config["password_ssm"] = password_ssm
 
             # Migrate any lingering plain-text password to SSM
             if "password" in config and "password_ssm" not in config:

@@ -474,17 +474,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>{selTable.name}</div>
             <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>Table — {selTable.fields.length} fields</div>
 
-            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>AI Description
-              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
-                Helps Claude understand what this table represents when generating pages.
-              </div>
-              <textarea value={selTable.description || ''} rows={3}
-                onChange={e => updateTableDesc(sel.schemaIdx, sel.tableIdx, e.target.value)}
-                onBlur={flushSave}
-                className={inputCls + ' resize-none'} />
-            </label>
-
-            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 12, display: 'block' }}>Row Key
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Row Key
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                 Which field uniquely identifies each row. Required for annotations.
               </div>
@@ -498,8 +488,10 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
               </select>
             </label>
 
+            <hr style={{ border: 'none', borderTop: '1px solid color-mix(in srgb, var(--brand-text-secondary) 30%, transparent)', margin: '16px 0' }} />
+
             {selTable.row_key && (
-              <div style={{ marginTop: 16 }}>
+              <div style={{ marginTop: 0 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)' }}>Annotation Fields</div>
                   <button onClick={() => {
@@ -528,7 +520,9 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
               </div>
             )}
 
-            <div style={{ marginTop: 20 }}>
+            <hr style={{ border: 'none', borderTop: '1px solid color-mix(in srgb, var(--brand-text-secondary) 30%, transparent)', margin: '16px 0' }} />
+
+            <div style={{ marginTop: 0 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>CRUD Permissions by Role</div>
               <div style={{ background: 'var(--brand-bg)', borderRadius: 8, overflow: 'hidden' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
@@ -561,6 +555,32 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                 </table>
               </div>
             </div>
+
+            <hr style={{ border: 'none', borderTop: '1px solid color-mix(in srgb, var(--brand-text-secondary) 30%, transparent)', margin: '16px 0' }} />
+
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'block' }}>Description
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+                Helps Claude understand what this table represents when generating pages.
+              </div>
+              <textarea value={selTable.description || ''} rows={3}
+                onChange={e => updateTableDesc(sel.schemaIdx, sel.tableIdx, e.target.value)}
+                onBlur={flushSave}
+                className={inputCls + ' resize-none'} />
+            </label>
+
+            {selTable.ai_hints && selTable.ai_hints.length > 0 && (
+              <div style={{ marginTop: 12, padding: 12, background: 'var(--brand-bg)', borderRadius: 8, border: '1px solid var(--brand-surface)' }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>Script AI Hints</div>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>
+                  Provided by the backend script to guide frontend page generation.
+                </div>
+                <ul style={{ margin: 0, paddingLeft: 16 }}>
+                  {selTable.ai_hints.map((hint, i) => (
+                    <li key={i} style={{ fontSize: 11, color: 'var(--brand-text)', marginBottom: 4 }}>{hint}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         ) : sel?.type === 'field' && selField ? (
           <div>
@@ -578,7 +598,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
               {selField.source === 'annotation' ? ' · writable (stored in Conjure)' : ' · read from source'}
             </div>
 
-            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>AI Description
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Description
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                 Helps Claude understand what this field represents.
               </div>

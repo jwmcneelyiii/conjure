@@ -52,19 +52,26 @@ async def introspect_script(config: dict) -> dict:
             row_key = candidate
             break
 
+    # Pick up optional _meta from the module for AI frontend hints
+    meta = getattr(mod, "_meta", None)
+
+    table_def = {
+        "name": table_name,
+        "description": meta.get("description", "") if meta else "",
+        "permissions": {},
+        "row_key": row_key,
+        "can_create": can_create,
+        "can_update": can_update,
+        "can_delete": can_delete,
+        "fields": fields,
+    }
+    if meta and meta.get("hints"):
+        table_def["ai_hints"] = meta["hints"]
+
     return {
         "schemas": [{
             "name": "default",
-            "tables": [{
-                "name": table_name,
-                "description": "",
-                "permissions": {},
-                "row_key": row_key,
-                "can_create": can_create,
-                "can_update": can_update,
-                "can_delete": can_delete,
-                "fields": fields,
-            }],
+            "tables": [table_def],
         }]
     }
 

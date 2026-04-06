@@ -374,6 +374,8 @@ async def introspect(connection_id: str):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
+        import logging, traceback
+        logging.error(f"Introspect failed for {connection_id}: {e}\n{traceback.format_exc()}")
         raise HTTPException(status_code=502, detail=f"Failed to connect: {e}")
 
     # Merge: preserve existing permissions and visibility from the old catalog
