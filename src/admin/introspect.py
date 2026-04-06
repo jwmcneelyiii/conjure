@@ -80,21 +80,39 @@ async def introspect_postgres(config: dict) -> dict:
     )
 
     try:
-        rows = await conn.fetch("""
-            SELECT
-                c.table_schema,
-                c.table_name,
-                c.column_name,
-                c.data_type,
-                c.is_nullable,
-                c.column_default
-            FROM information_schema.columns c
-            JOIN information_schema.tables t
-                ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-            WHERE t.table_type = 'BASE TABLE'
-              AND c.table_schema NOT IN ('pg_catalog', 'information_schema')
-            ORDER BY c.table_schema, c.table_name, c.ordinal_position
-        """)
+        schema_filter = config.get("schema", "").strip()
+        if schema_filter:
+            rows = await conn.fetch("""
+                SELECT
+                    c.table_schema,
+                    c.table_name,
+                    c.column_name,
+                    c.data_type,
+                    c.is_nullable,
+                    c.column_default
+                FROM information_schema.columns c
+                JOIN information_schema.tables t
+                    ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+                WHERE t.table_type = 'BASE TABLE'
+                  AND c.table_schema = $1
+                ORDER BY c.table_schema, c.table_name, c.ordinal_position
+            """, schema_filter)
+        else:
+            rows = await conn.fetch("""
+                SELECT
+                    c.table_schema,
+                    c.table_name,
+                    c.column_name,
+                    c.data_type,
+                    c.is_nullable,
+                    c.column_default
+                FROM information_schema.columns c
+                JOIN information_schema.tables t
+                    ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+                WHERE t.table_type = 'BASE TABLE'
+                  AND c.table_schema NOT IN ('pg_catalog', 'information_schema')
+                ORDER BY c.table_schema, c.table_name, c.ordinal_position
+            """)
 
         schemas = {}
         for row in rows:

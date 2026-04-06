@@ -14,32 +14,47 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 async def ensure_uploads_system():
-    """Ensure the uploads schema and hidden system connection exist."""
-    from src.db import get_conjure_pool
-    pool = await get_conjure_pool()
-    # Create the uploads schema if it doesn't exist
-    await pool.execute("CREATE SCHEMA IF NOT EXISTS uploads")
-    # Ensure the system connection row exists
-    existing = await pool.fetchrow("SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'")
-    if not existing:
-        import json, os
-        # Parse DATABASE_URL to build config
-        db_url = os.getenv("DATABASE_URL", "")
-        # asyncpg URL format: postgresql://user:pass@host:port/database
-        from urllib.parse import urlparse, unquote
-        parsed = urlparse(db_url)
-        config = {
-            "host": parsed.hostname or "localhost",
-            "port": str(parsed.port or 5432),
-            "database": parsed.path.lstrip("/") if parsed.path else "",
-            "username": unquote(parsed.username or ""),
-            "password": unquote(parsed.password or ""),
-        }
-        await pool.execute(
-            """INSERT INTO connections (name, conn_type, config, is_system)
-               VALUES ('Uploads', 'postgres', $1::jsonb, true)""",
-            json.dumps(config)
-        )
+    """Ensure the uploads schema and hidden system connection exist for every tenant."""
+    import json
+    from src.db import (
+        _tenants_by_host, _get_ssm_parameter,
+        set_current_tenant, get_conjure_pool,
+    )
+
+    seen = set()
+    for hostname, tenant_config in _tenants_by_host.items():
+        # Skip duplicate databases (multiple hostnames can map to the same DB)
+        db_name = tenant_config["database"]
+        if db_name in seen:
+            continue
+        seen.add(db_name)
+
+        set_current_tenant(hostname)
+        try:
+            pool = await get_conjure_pool()
+            await pool.execute("CREATE SCHEMA IF NOT EXISTS uploads")
+            existing = await pool.fetchrow(
+                "SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'"
+            )
+            if not existing:
+                config = {
+                    "host": tenant_config["host"],
+                    "port": str(tenant_config.get("port", 5432)),
+                    "database": db_name,
+                    "username": tenant_config["username"],
+                    "password": _get_ssm_parameter(tenant_config["password_ssm"]),
+                }
+                await pool.execute(
+                    """INSERT INTO connections (name, conn_type, config, is_system)
+                       VALUES ('Uploads', 'postgres', $1::jsonb, true)""",
+                    json.dumps(config)
+                )
+        except (OSError, Exception) as e:
+            import logging
+            logging.warning(f"Skipping uploads setup for {hostname} ({db_name}): {e}")
+
+    # Clear tenant context so it doesn't leak into first request
+    set_current_tenant("")
 
 
 @asynccontextmanager

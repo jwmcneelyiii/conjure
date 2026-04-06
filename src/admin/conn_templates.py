@@ -11,6 +11,7 @@ TEMPLATES = {
             {"key": "database", "label": "Database", "type": "text", "required": True},
             {"key": "username", "label": "Username", "type": "text", "required": True},
             {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "schema", "label": "Schema", "type": "text", "placeholder": "all schemas", "help": "Limit to a single schema (optional)"},
         ],
     },
     "api": {
