@@ -35,7 +35,7 @@
     "port": 5432,
     "database": "conjure_dev",
     "username": "postgres",
-    "password_ssm": "conjure/db/dev/password",
+    "password_ssm": "conjure/db/localhost/password",
     "display_name": "Dev non-local",
     "dns_control": "envisiondata"
   }
