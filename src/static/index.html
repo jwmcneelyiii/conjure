@@ -37,7 +37,7 @@
     .nav-item.active { background: color-mix(in srgb, var(--brand-primary, #2563eb) 15%, var(--brand-bg, #0f172a) 85%); color: var(--brand-primary); }
     .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase;
                         letter-spacing: 0.08em; color: var(--brand-text-secondary); padding: 12px 12px 4px; }
-    .prompt-bar { display: flex; gap: 8px; padding: 12px 16px; background: var(--brand-surface, #1e293b);
+    .prompt-bar { display: flex; gap: 8px; padding: 12px 16px 16px; background: var(--brand-surface, #1e293b);
                   border-top: 1px solid var(--brand-border, #334155); }
     textarea { resize: none; color: var(--brand-text); }
     ::placeholder { color: var(--brand-text-secondary) !important; opacity: 0.7; }
@@ -2324,7 +2324,7 @@ function App() {
               const startHeight = promptHeight || 120;
               const onMove = (ev) => {
                 const delta = startY - ev.clientY;
-                setPromptHeight(Math.max(80, Math.min(500, startHeight + delta)));
+                setPromptHeight(Math.max(80, Math.min(window.innerHeight - 150, startHeight + delta)));
               };
               const onUp = () => {
                 document.removeEventListener('mousemove', onMove);
@@ -2342,7 +2342,7 @@ function App() {
           >
             <div style={{ width: 40, height: 4, borderRadius: 2, background: 'color-mix(in srgb, var(--brand-surface) 30%, black 70%)' }} />
           </div>
-          <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4 }}>
+          <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4, height: promptHeight ? promptHeight + 'px' : undefined, maxHeight: 'calc(100vh - 100px)', overflow: 'hidden' }}>
             {/* Summary info line */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 2, flexWrap: 'wrap' }}>
               {activePage ? (
@@ -2411,7 +2411,41 @@ function App() {
                   onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
               </div>
             )}
-            <div style={{ display: 'flex', gap: 8, flex: promptHeight ? 1 : undefined }}>
+            {/* Chat message history — above input in chat mode, takes all the flex space */}
+            {chatMode && (
+              <div ref={el => { if (el) el.scrollTop = el.scrollHeight; }}
+                style={{ flex: 1, overflowY: 'auto', borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)',
+                         background: 'var(--brand-bg)', fontSize: 13, padding: '8px 12px', minHeight: 60 }}>
+                {chatMessages.length === 0 && (
+                  <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, fontStyle: 'italic' }}>
+                    Discuss your idea with the advisor before building…
+                  </span>
+                )}
+                {chatMessages.map((m, i) => (
+                  <div key={i} style={{ marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <div style={{ fontSize: 10, fontWeight: 600,
+                      color: m.role === 'user' ? 'var(--brand-primary)' : '#10b981' }}>
+                      {m.role === 'user' ? 'You' : 'Advisor'}
+                    </div>
+                    <div style={{ color: 'var(--brand-text)', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{m.content}</div>
+                    {m.role === 'assistant' && m.content && !chatStreaming && (
+                      <button onClick={() => {
+                        const blocks = [...m.content.matchAll(/```prompt\s*\n([\s\S]*?)```/g)];
+                        const textToUse = blocks.length > 0 ? blocks[blocks.length - 1][1].trim() : m.content;
+                        setPrompt(textToUse);
+                        setChatMode(false);
+                      }}
+                      style={{ alignSelf: 'flex-start', fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer',
+                               background: 'none', border: 'none', padding: '2px 0', textDecoration: 'underline' }}>
+                        Use as prompt
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {/* Input row */}
+            <div style={{ display: 'flex', gap: 8, flex: (promptHeight && !chatMode) ? 1 : undefined, minHeight: 0 }}>
               <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
                 <button
                   onClick={() => { setChatMode(!chatMode); if (!chatMode) setChatMessages([]); }}
@@ -2433,12 +2467,12 @@ function App() {
                       }
                     }
                   }}
-                  placeholder={chatMode ? 'Discuss your idea before building…' : (promptImage ? 'Optionally describe what to build from this image…' : (activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'))}
-                  rows={promptHeight ? undefined : 2}
+                  placeholder={chatMode ? 'Type a message…' : (promptImage ? 'Optionally describe what to build from this image…' : (activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'))}
+                  rows={chatMode ? 2 : (promptHeight ? undefined : 2)}
                   disabled={generating || chatStreaming}
                   className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2
                              text-sm focus:outline-none focus:border-blue-500 resize-none"
-                  style={{ color: 'var(--brand-text)', height: promptHeight ? promptHeight + 'px' : undefined }}
+                  style={{ color: 'var(--brand-text)', flex: promptHeight ? 1 : undefined, overflowY: 'auto' }}
                 />
               </div>
               <button
@@ -2450,51 +2484,12 @@ function App() {
                   }
                 }}
                 disabled={chatMode ? (chatStreaming || !prompt.trim()) : (generating || (!prompt.trim() && !promptImage) || !publicSlugValid || !homeConflictResolved)}
-                className="self-end bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
+                className="self-start bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
                            font-medium px-4 py-2 rounded-lg text-sm transition-colors"
               >
                 {chatMode ? 'Send' : (activePage ? 'Update' : 'Build')}
               </button>
             </div>
-            {/* AI response panel — always visible in chat mode */}
-            {chatMode && (
-              <div style={{ borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)',
-                           background: 'var(--brand-bg)', fontSize: 13 }}>
-                <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--brand-text-secondary)',
-                             padding: '4px 12px', borderBottom: '1px solid var(--brand-border)' }}>
-                  AI response
-                </div>
-                <div ref={el => { if (el) el.scrollTop = el.scrollHeight; }}
-                  style={{ maxHeight: '150px', overflowY: 'auto', padding: '8px 12px', minHeight: 40 }}>
-                  {chatMessages.length === 0 && (
-                    <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, fontStyle: 'italic' }}>
-                      Describe your idea above and the advisor will help you refine it…
-                    </span>
-                  )}
-                  {chatMessages.map((m, i) => (
-                    <div key={i} style={{ marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                      <div style={{ fontSize: 10, fontWeight: 600,
-                        color: m.role === 'user' ? 'var(--brand-primary)' : '#10b981' }}>
-                        {m.role === 'user' ? 'You' : 'Advisor'}
-                      </div>
-                      <div style={{ color: 'var(--brand-text)', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{m.content}</div>
-                      {m.role === 'assistant' && m.content && !chatStreaming && (
-                        <button onClick={() => {
-                          const sugMatch = m.content.match(/[Ss]uggested prompt[:\s]*\n+([\s\S]+?)(?:\n\n|$)/);
-                          const textToUse = sugMatch ? sugMatch[1].trim() : m.content;
-                          setPrompt(textToUse);
-                          setChatMode(false);
-                        }}
-                        style={{ alignSelf: 'flex-start', fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer',
-                                 background: 'none', border: 'none', padding: '2px 0', textDecoration: 'underline' }}>
-                          Use as prompt
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
           </>
         )}
