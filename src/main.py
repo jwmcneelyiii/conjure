@@ -14,16 +14,16 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 async def ensure_uploads_system():
-    """Ensure the uploads schema and hidden system connection exist for every tenant."""
+    """Ensure the uploads schema and hidden system connection exist for every tenant.
+
+    The Uploads connection stores no credentials — it uses the tenant pool
+    at query time (any config without a 'host' key uses the tenant pool).
+    """
     import json
-    from src.db import (
-        _tenants_by_host, set_current_tenant, get_conjure_pool,
-        store_connection_secrets,
-    )
+    from src.db import _tenants_by_host, set_current_tenant, get_conjure_pool
 
     seen = set()
     for hostname, tenant_config in _tenants_by_host.items():
-        # Skip duplicate databases (multiple hostnames can map to the same DB)
         db_name = tenant_config["database"]
         if db_name in seen:
             continue
@@ -37,29 +37,15 @@ async def ensure_uploads_system():
                 "SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'"
             )
             if not existing:
-                # Insert with placeholder config to get the ID
-                row = await pool.fetchrow(
-                    """INSERT INTO connections (name, conn_type, config, is_system)
-                       VALUES ('Uploads', 'postgres', '{}'::jsonb, true)
-                       RETURNING id""",
-                )
-                # Build config with the tenant's SSM password path directly
-                config = {
-                    "host": tenant_config["host"],
-                    "port": str(tenant_config.get("port", 5432)),
-                    "database": db_name,
-                    "username": tenant_config["username"],
-                    "password_ssm": tenant_config["password_ssm"],
-                }
                 await pool.execute(
-                    "UPDATE connections SET config = $1::jsonb WHERE id = $2",
-                    json.dumps(config), row["id"]
+                    """INSERT INTO connections (name, conn_type, config, is_system)
+                       VALUES ('Uploads', 'postgres', $1::jsonb, true)""",
+                    json.dumps({"schema": "uploads"})
                 )
         except Exception as e:
             import logging
             logging.warning(f"Skipping uploads setup for {hostname} ({db_name}): {e}")
 
-    # Clear tenant context so it doesn't leak into first request
     set_current_tenant("")
 
 

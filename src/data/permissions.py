@@ -16,19 +16,23 @@ async def get_user_roles(user_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def get_connection_catalog(connection_id: str) -> tuple[dict, dict]:
-    """Return (config, catalog) for a connection, both as dicts.
-    Secret fields in config are resolved from SSM."""
+async def get_connection_catalog(connection_id: str) -> tuple[dict, dict, str]:
+    """Return (config, catalog, conn_type) for a connection, both as dicts.
+    Secret fields in config are resolved from SSM.
+    System connections get a '_system' flag in config so handlers can use the tenant pool."""
     from src.db import resolve_connection_secrets
     pool = await get_conjure_pool()
     row = await pool.fetchrow(
-        "SELECT config, catalog, conn_type FROM connections WHERE id = $1",
+        "SELECT config, catalog, conn_type, is_system FROM connections WHERE id = $1",
         connection_id
     )
     if not row:
         return None, None, None
     config = row["config"] if isinstance(row["config"], dict) else json.loads(row["config"])
-    config = resolve_connection_secrets(row["conn_type"], config)
+    if row["is_system"]:
+        config["_system"] = True
+    else:
+        config = resolve_connection_secrets(row["conn_type"], config)
     catalog = row["catalog"] if isinstance(row["catalog"], dict) else json.loads(row["catalog"])
     return config, catalog, row["conn_type"]
 

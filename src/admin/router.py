@@ -365,7 +365,10 @@ async def introspect(connection_id: str):
     config = conn["config"]
     if isinstance(config, str):
         config = json.loads(config)
-    config = resolve_connection_secrets(conn["conn_type"], config)
+    if conn["is_system"]:
+        config["_system"] = True
+    else:
+        config = resolve_connection_secrets(conn["conn_type"], config)
     try:
         new_catalog = await introspect_connection(conn["conn_type"], config)
     except ValueError as e:

@@ -6,6 +6,10 @@ _pools: dict[str, asyncpg.Pool] = {}
 
 async def get_pool(connection_id: str, config: dict) -> asyncpg.Pool:
     if connection_id not in _pools:
+        if config.get("_system"):
+            # System connection — use the tenant's existing pool
+            from src.db import get_conjure_pool
+            return await get_conjure_pool()
         _pools[connection_id] = await asyncpg.create_pool(
             host=config["host"],
             port=config.get("port", 5432),

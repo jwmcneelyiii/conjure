@@ -135,7 +135,7 @@ def list_all() -> list[dict]:
 
 
 def _get_tenant_conn(tenant_id: str) -> dict:
-    """Return {host, port, user, password, database} for a tenant."""
+    """Return {host, port, user, password, password_ssm, database} for a tenant."""
     tenants = _load_tenants()
     config = tenants.get(tenant_id)
     if not config:
@@ -145,6 +145,7 @@ def _get_tenant_conn(tenant_id: str) -> dict:
         "port": config.get("port", 5432),
         "user": config["username"],
         "password": _get_ssm_parameter(config["password_ssm"]),
+        "password_ssm": config["password_ssm"],
         "database": config["database"],
     }
 
@@ -259,12 +260,12 @@ def create_module_copy(data: dict) -> dict:
             log.append(f"Data copied for {schema_name}.{table}")
 
     # ── 3. Create connection record in target DB ─────────────────────────
-    conn_config = json.dumps({
+    # Config without password — will be updated with SSM path after insert
+    placeholder_config = json.dumps({
         "host": tgt["host"],
         "port": str(tgt["port"]),
         "database": tgt["database"],
         "username": tgt["user"],
-        "password": tgt["password"],
         "schema": schema_name,
     })
 
@@ -307,12 +308,29 @@ def create_module_copy(data: dict) -> dict:
         tgt["host"], tgt["port"], tgt["user"], tgt["password"], tgt["database"],
         f"""
         INSERT INTO connections (name, conn_type, config, catalog)
-        VALUES ('{schema_name}', 'postgres', '{conn_config}'::jsonb, '{catalog}'::jsonb)
+        VALUES ('{schema_name}', 'postgres', '{placeholder_config}'::jsonb, '{catalog}'::jsonb)
         RETURNING id::text
         """
     )
     new_conn_id = new_conn_rows[0][0]
-    log.append(f"Connection created: {new_conn_id}")
+
+    # Store password in SSM and update config with SSM path
+    from src.db import _connection_ssm_path, _put_ssm_parameter
+    ssm_path = _connection_ssm_path(new_conn_id, "password")
+    _put_ssm_parameter(ssm_path, tgt["password"])
+    final_config = json.dumps({
+        "host": tgt["host"],
+        "port": str(tgt["port"]),
+        "database": tgt["database"],
+        "username": tgt["user"],
+        "password_ssm": ssm_path,
+        "schema": schema_name,
+    })
+    _run_sql_strict(
+        tgt["host"], tgt["port"], tgt["user"], tgt["password"], tgt["database"],
+        f"UPDATE connections SET config = '{final_config}'::jsonb WHERE id = '{new_conn_id}'::uuid"
+    )
+    log.append(f"Connection created: {new_conn_id} (password in SSM)")
 
     # ── 4. Copy pages ────────────────────────────────────────────────────
     if page_ids:

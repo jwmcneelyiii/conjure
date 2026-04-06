@@ -243,11 +243,10 @@ async def _refresh_uploads_catalog(pool):
     if not conn_row:
         return
 
-    from src.db import resolve_connection_secrets
     config = conn_row["config"]
     if isinstance(config, str):
         config = json.loads(config)
-    config = resolve_connection_secrets("postgres", config)
+    config["_system"] = True
 
     new_catalog = await introspect_connection("postgres", config)
 

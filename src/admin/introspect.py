@@ -71,13 +71,19 @@ async def introspect_script(config: dict) -> dict:
 
 async def introspect_postgres(config: dict) -> dict:
     """Connect to a Postgres database and return the full schema hierarchy as a dict."""
-    conn = await asyncpg.connect(
-        host=config["host"],
-        port=config.get("port", 5432),
-        database=config["database"],
-        user=config["username"],
-        password=config["password"],
-    )
+    use_tenant_pool = config.get("_system", False)
+    if use_tenant_pool:
+        from src.db import get_conjure_pool
+        pool = await get_conjure_pool()
+        conn = await pool.acquire()
+    else:
+        conn = await asyncpg.connect(
+            host=config["host"],
+            port=config.get("port", 5432),
+            database=config["database"],
+            user=config["username"],
+            password=config["password"],
+        )
 
     try:
         schema_filter = config.get("schema", "").strip()
@@ -154,7 +160,10 @@ async def introspect_postgres(config: dict) -> dict:
         return catalog
 
     finally:
-        await conn.close()
+        if use_tenant_pool:
+            await pool.release(conn)
+        else:
+            await conn.close()
 
 
 INTROSPECTORS = {

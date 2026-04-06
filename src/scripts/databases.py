@@ -99,14 +99,27 @@ def list_all():
 
 
 def create_database(data: dict):
-    """Clone a new database from a template database using pg_dump | psql."""
+    """Clone a new database from a template database using pg_dump | psql.
+
+    After cloning, updates all postgres connection configs so the database
+    field and credentials point at the new database instead of the template.
+
+    Required fields: name, template, db_user, db_password
+    The password is stored in SSM at /conjure/db/{name}/password.
+    """
     name = data.get("name", "").strip().lower()
     template = data.get("template", "").strip()
+    db_user = data.get("db_user", "").strip()
+    db_password = data.get("db_password", "").strip()
 
     if not name:
         raise ValueError("Database name is required")
     if not template:
         raise ValueError("Template database is required")
+    if not db_user:
+        raise ValueError("Database user is required")
+    if not db_password:
+        raise ValueError("Database password is required")
     if not name.startswith("conjure_"):
         name = f"conjure_{name}"
 
@@ -147,4 +160,70 @@ def create_database(data: dict):
     if restore.returncode != 0:
         raise RuntimeError(f"Restore failed: {restore.stderr.strip()}")
 
+    # ── Store password in SSM and fix connection configs ─────────────────
+    from src.db import _put_ssm_parameter
+    password_ssm = f"/conjure/db/{name}/password"
+    _put_ssm_parameter(password_ssm, db_password)
+
+    _fix_cloned_connections(conn, host_args, env, name, template, password_ssm)
+
     return {"id": name, "name": name, "template": template, "size": "new"}
+
+
+def _fix_cloned_connections(conn, host_args, env, new_db, template_db, password_ssm):
+    """Update all postgres connection configs in the cloned DB.
+
+    - System connections (Uploads): replace config with minimal {"schema": "uploads"}
+      since they use the tenant pool at runtime — no credentials needed.
+    - Regular connections: update database name and password_ssm path.
+    """
+    import json
+    psql = _find_pg_tool("psql")
+
+    # Get all postgres connections from the new database
+    result = subprocess.run(
+        [psql] + host_args + ["-d", new_db, "-t", "-A", "-F", "\t", "-c",
+         "SELECT id::text, is_system, config::text FROM connections WHERE conn_type = 'postgres'"],
+        capture_output=True, text=True, env=env,
+    )
+    if result.returncode != 0:
+        return
+
+    for line in result.stdout.strip().split("\n"):
+        if not line:
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        conn_id, is_system, config_str = parts
+
+        if is_system == "t":
+            # System connection — strip credentials, use minimal config
+            config = json.loads(config_str)
+            new_config = {"schema": config.get("schema", "uploads")}
+        else:
+            config = json.loads(config_str)
+
+            # Update database name
+            if config.get("database") == template_db:
+                config["database"] = new_db
+
+            # Update password_ssm if a new path was provided
+            if password_ssm and "password_ssm" in config:
+                config["password_ssm"] = password_ssm
+
+            # Migrate any lingering plain-text password to SSM
+            if "password" in config and "password_ssm" not in config:
+                from src.db import _connection_ssm_path, _put_ssm_parameter
+                ssm_path = _connection_ssm_path(conn_id, "password")
+                _put_ssm_parameter(ssm_path, config.pop("password"))
+                config["password_ssm"] = ssm_path
+
+            new_config = config
+
+        safe_config = json.dumps(new_config).replace("'", "''")
+        subprocess.run(
+            [psql] + host_args + ["-d", new_db, "-c",
+             f"UPDATE connections SET config = '{safe_config}'::jsonb WHERE id = '{conn_id}'::uuid"],
+            capture_output=True, text=True, env=env,
+        )
