@@ -10,7 +10,7 @@ TEMPLATES = {
             {"key": "port", "label": "Port", "type": "text", "default": "5432"},
             {"key": "database", "label": "Database", "type": "text", "required": True},
             {"key": "username", "label": "Username", "type": "text", "required": True},
-            {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "password", "label": "Password", "type": "password", "required": True, "secret": True},
             {"key": "schema", "label": "Schema", "type": "text", "placeholder": "all schemas", "help": "Limit to a single schema (optional)"},
         ],
     },
@@ -19,9 +19,9 @@ TEMPLATES = {
         "fields": [
             {"key": "base_url", "label": "Base URL", "type": "text", "required": True, "placeholder": "https://api.example.com"},
             {"key": "path_template", "label": "Path Template", "type": "text", "default": "/{table}", "help": "Use {schema} and {table} as placeholders"},
-            {"key": "bearer_token", "label": "Bearer Token", "type": "password"},
+            {"key": "bearer_token", "label": "Bearer Token", "type": "password", "secret": True},
             {"key": "api_key_header", "label": "API Key Header", "type": "text", "placeholder": "X-API-Key"},
-            {"key": "api_key", "label": "API Key", "type": "password"},
+            {"key": "api_key", "label": "API Key", "type": "password", "secret": True},
         ],
     },
     "aws": {

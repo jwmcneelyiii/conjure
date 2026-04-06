@@ -35,6 +35,80 @@ def _get_ssm_parameter(path: str) -> str:
     return value
 
 
+def _put_ssm_parameter(path: str, value: str):
+    """Store a SecureString parameter in SSM and update the cache."""
+    ssm = boto3.client("ssm")
+    ssm.put_parameter(Name=path, Value=value, Type="SecureString", Overwrite=True)
+    _ssm_cache[path] = value
+
+
+def _delete_ssm_parameter(path: str):
+    """Delete a parameter from SSM and clear it from cache."""
+    ssm = boto3.client("ssm")
+    try:
+        ssm.delete_parameter(Name=path)
+    except ssm.exceptions.ParameterNotFound:
+        pass
+    _ssm_cache.pop(path, None)
+
+
+def _connection_ssm_path(connection_id: str, field_key: str) -> str:
+    """Build the SSM path for a connection secret field."""
+    return f"/conjure/connections/{connection_id}/{field_key}"
+
+
+def get_secret_keys(conn_type: str) -> list[str]:
+    """Return the config field keys that are secrets for a given connection type."""
+    from src.admin.conn_templates import TEMPLATES
+    template = TEMPLATES.get(conn_type, {})
+    return [f["key"] for f in template.get("fields", []) if f.get("secret")]
+
+
+def store_connection_secrets(connection_id: str, conn_type: str, config: dict) -> dict:
+    """Extract secret fields from config, store in SSM, replace with SSM paths.
+    Returns the sanitized config (secrets replaced with ssm_path references)."""
+    secret_keys = get_secret_keys(conn_type)
+    sanitized = dict(config)
+    for key in secret_keys:
+        value = sanitized.pop(key, None)
+        if value and not value.startswith("/conjure/"):
+            # It's a real secret value, store it
+            ssm_path = _connection_ssm_path(connection_id, key)
+            _put_ssm_parameter(ssm_path, value)
+            sanitized[f"{key}_ssm"] = ssm_path
+        elif value and value.startswith("/conjure/"):
+            # Already an SSM path, keep as-is
+            sanitized[f"{key}_ssm"] = value
+    return sanitized
+
+
+def resolve_connection_secrets(conn_type: str, config: dict) -> dict:
+    """Hydrate a config dict by resolving SSM paths back to real values."""
+    secret_keys = get_secret_keys(conn_type)
+    resolved = dict(config)
+    for key in secret_keys:
+        ssm_key = f"{key}_ssm"
+        ssm_path = resolved.pop(ssm_key, None)
+        if ssm_path:
+            resolved[key] = _get_ssm_parameter(ssm_path)
+        # If the key already exists with a plain value (legacy), leave it
+    return resolved
+
+
+def mask_connection_secrets(conn_type: str, config: dict) -> dict:
+    """Return config with secret values masked for the admin UI."""
+    secret_keys = get_secret_keys(conn_type)
+    masked = dict(config)
+    for key in secret_keys:
+        ssm_key = f"{key}_ssm"
+        if ssm_key in masked:
+            masked.pop(ssm_key)
+            masked[key] = "••••••••"
+        elif key in masked and masked[key]:
+            masked[key] = "••••••••"
+    return masked
+
+
 def load_tenants():
     """Load tenants.json from project root and build hostname lookup."""
     global _tenants_by_id, _tenants_by_host

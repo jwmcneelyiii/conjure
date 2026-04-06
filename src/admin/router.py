@@ -277,33 +277,69 @@ async def create_annotation_field(body: CreateAnnotationFieldRequest):
 
 @router.get("/connections")
 async def get_connections():
+    from src.db import mask_connection_secrets
     pool = await get_conjure_pool()
     conns = await q.get_connections(pool)
-    return [dict(c) for c in conns]
+    result = []
+    for c in conns:
+        d = dict(c)
+        cfg = d.get("config") or {}
+        if isinstance(cfg, str):
+            cfg = json.loads(cfg)
+        d["config"] = mask_connection_secrets(d["conn_type"], cfg)
+        result.append(d)
+    return result
 
 
 @router.get("/connections/{connection_id}")
 async def get_connection(connection_id: str):
+    from src.db import mask_connection_secrets
     pool = await get_conjure_pool()
     conn = await q.get_connection_by_id(pool, connection_id)
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found")
-    return dict(conn)
+    d = dict(conn)
+    cfg = d.get("config") or {}
+    if isinstance(cfg, str):
+        cfg = json.loads(cfg)
+    d["config"] = mask_connection_secrets(d["conn_type"], cfg)
+    return d
 
 
 @router.post("/connections")
 async def create_connection(body: CreateConnectionRequest):
+    from src.db import store_connection_secrets
     pool = await get_conjure_pool()
+    # First create the row to get the ID
     conn = await q.create_connection(pool, body.name, body.conn_type, json.dumps(body.config))
+    # Now store secrets in SSM and update config with SSM paths
+    sanitized = store_connection_secrets(str(conn["id"]), body.conn_type, body.config)
+    conn = await q.update_connection(pool, str(conn["id"]), body.name, body.conn_type, json.dumps(sanitized))
     return dict(conn)
 
 
 @router.put("/connections/{connection_id}")
 async def update_connection(connection_id: str, body: UpdateConnectionRequest):
+    from src.db import store_connection_secrets
     pool = await get_conjure_pool()
-    conn = await q.update_connection(
-        pool, connection_id, body.name, body.conn_type, json.dumps(body.config)
-    )
+    # If the user didn't change a secret field, it'll come back as "••••••••" — preserve existing SSM path
+    existing = await q.get_connection_by_id(pool, connection_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    old_cfg = existing["config"] or {}
+    if isinstance(old_cfg, str):
+        old_cfg = json.loads(old_cfg)
+    # Restore SSM paths for masked fields the user didn't change
+    from src.db import get_secret_keys
+    for key in get_secret_keys(body.conn_type):
+        if body.config.get(key) == "••••••••":
+            # User didn't change it — carry over the existing SSM path
+            body.config.pop(key)
+            ssm_key = f"{key}_ssm"
+            if ssm_key in old_cfg:
+                body.config[ssm_key] = old_cfg[ssm_key]
+    sanitized = store_connection_secrets(connection_id, body.conn_type, body.config)
+    conn = await q.update_connection(pool, connection_id, body.name, body.conn_type, json.dumps(sanitized))
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found")
     return dict(conn)
@@ -325,9 +361,11 @@ async def introspect(connection_id: str):
     conn = await q.get_connection_by_id(pool, connection_id)
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found")
+    from src.db import resolve_connection_secrets
     config = conn["config"]
     if isinstance(config, str):
         config = json.loads(config)
+    config = resolve_connection_secrets(conn["conn_type"], config)
     try:
         new_catalog = await introspect_connection(conn["conn_type"], config)
     except ValueError as e:
@@ -591,3 +629,32 @@ async def delete_media(media_id: str):
     if not deleted:
         raise HTTPException(status_code=404, detail="Media not found")
     return {"deleted": str(deleted)}
+
+
+@router.post("/migrate-secrets", dependencies=[Depends(require_admin)])
+async def migrate_secrets_to_ssm():
+    """One-time migration: move plain-text passwords from connection configs into SSM."""
+    from src.db import get_secret_keys, store_connection_secrets
+    pool = await get_conjure_pool()
+    conns = await q.get_connections(pool)
+    migrated = []
+    for c in conns:
+        cfg = c["config"] or {}
+        if isinstance(cfg, str):
+            cfg = json.loads(cfg)
+        conn_type = c["conn_type"]
+        secret_keys = get_secret_keys(conn_type)
+        # Check if any secret is still stored as a plain value (not yet migrated)
+        needs_migration = any(
+            k in cfg and not cfg.get(f"{k}_ssm")
+            for k in secret_keys
+        )
+        if not needs_migration:
+            continue
+        sanitized = store_connection_secrets(str(c["id"]), conn_type, cfg)
+        await pool.execute(
+            "UPDATE connections SET config = $1::jsonb WHERE id = $2",
+            json.dumps(sanitized), c["id"]
+        )
+        migrated.append({"id": str(c["id"]), "name": c["name"]})
+    return {"migrated": migrated, "count": len(migrated)}

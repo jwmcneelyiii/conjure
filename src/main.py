@@ -17,8 +17,8 @@ async def ensure_uploads_system():
     """Ensure the uploads schema and hidden system connection exist for every tenant."""
     import json
     from src.db import (
-        _tenants_by_host, _get_ssm_parameter,
-        set_current_tenant, get_conjure_pool,
+        _tenants_by_host, set_current_tenant, get_conjure_pool,
+        store_connection_secrets,
     )
 
     seen = set()
@@ -37,19 +37,25 @@ async def ensure_uploads_system():
                 "SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'"
             )
             if not existing:
+                # Insert with placeholder config to get the ID
+                row = await pool.fetchrow(
+                    """INSERT INTO connections (name, conn_type, config, is_system)
+                       VALUES ('Uploads', 'postgres', '{}'::jsonb, true)
+                       RETURNING id""",
+                )
+                # Build config with the tenant's SSM password path directly
                 config = {
                     "host": tenant_config["host"],
                     "port": str(tenant_config.get("port", 5432)),
                     "database": db_name,
                     "username": tenant_config["username"],
-                    "password": _get_ssm_parameter(tenant_config["password_ssm"]),
+                    "password_ssm": tenant_config["password_ssm"],
                 }
                 await pool.execute(
-                    """INSERT INTO connections (name, conn_type, config, is_system)
-                       VALUES ('Uploads', 'postgres', $1::jsonb, true)""",
-                    json.dumps(config)
+                    "UPDATE connections SET config = $1::jsonb WHERE id = $2",
+                    json.dumps(config), row["id"]
                 )
-        except (OSError, Exception) as e:
+        except Exception as e:
             import logging
             logging.warning(f"Skipping uploads setup for {hostname} ({db_name}): {e}")
 
@@ -57,10 +63,53 @@ async def ensure_uploads_system():
     set_current_tenant("")
 
 
+async def migrate_connection_secrets():
+    """Migrate any plain-text passwords in connection configs to SSM. Idempotent."""
+    import json, logging
+    from src.db import (
+        _tenants_by_host, set_current_tenant, get_conjure_pool,
+        get_secret_keys, store_connection_secrets,
+    )
+
+    seen = set()
+    for hostname, tenant_config in _tenants_by_host.items():
+        db_name = tenant_config["database"]
+        if db_name in seen:
+            continue
+        seen.add(db_name)
+
+        set_current_tenant(hostname)
+        try:
+            pool = await get_conjure_pool()
+            conns = await pool.fetch("SELECT * FROM connections ORDER BY name")
+            for c in conns:
+                cfg = c["config"] or {}
+                if isinstance(cfg, str):
+                    cfg = json.loads(cfg)
+                secret_keys = get_secret_keys(c["conn_type"])
+                needs_migration = any(
+                    k in cfg and not cfg.get(f"{k}_ssm")
+                    for k in secret_keys
+                )
+                if not needs_migration:
+                    continue
+                sanitized = store_connection_secrets(str(c["id"]), c["conn_type"], cfg)
+                await pool.execute(
+                    "UPDATE connections SET config = $1::jsonb WHERE id = $2",
+                    json.dumps(sanitized), c["id"]
+                )
+                logging.info(f"Migrated secrets for connection '{c['name']}' in {db_name}")
+        except Exception as e:
+            logging.warning(f"Skipping secret migration for {hostname} ({db_name}): {e}")
+
+    set_current_tenant("")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load_tenants()
     await ensure_uploads_system()
+    await migrate_connection_secrets()
     yield
     await close_pools()
 
