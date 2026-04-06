@@ -780,6 +780,10 @@ async def available_connections(user_id: str):
     if not roles:
         return []
     role_names = [r["name"] for r in roles]
+
+    # Ensure the Uploads catalog matches what's actually in the database
+    await _sync_uploads_catalog(pool)
+
     connections = await pool.fetch("SELECT id, name, conn_type, catalog, is_system FROM connections")
     result = []
     for conn in connections:
@@ -809,6 +813,46 @@ async def available_connections(user_id: str):
                 "table_descriptions": table_descriptions,
             })
     return result
+
+
+async def _sync_uploads_catalog(pool):
+    """Ensure the Uploads connection catalog reflects what actually exists in the uploads schema."""
+    import json as _json
+
+    conn_row = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+    if not conn_row:
+        return
+
+    # What tables actually exist in the uploads schema right now?
+    live_tables = await pool.fetch(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'uploads' AND table_type = 'BASE TABLE'"
+    )
+    live_names = {r["table_name"] for r in live_tables}
+
+    if not live_names:
+        return
+
+    # What does the catalog think exists?
+    catalog = conn_row["catalog"] or {}
+    if isinstance(catalog, str):
+        catalog = _json.loads(catalog)
+
+    catalog_names = set()
+    for s in catalog.get("schemas", []):
+        if s["name"] == "uploads":
+            for t in s.get("tables", []):
+                catalog_names.add(t["name"])
+
+    # If they match, nothing to do
+    if live_names == catalog_names:
+        return
+
+    # Out of sync — do a full refresh
+    from src.uploads.router import _refresh_uploads_catalog
+    try:
+        await _refresh_uploads_catalog(pool)
+    except Exception as e:
+        print(f"[available-connections] uploads catalog sync failed: {e}")
 
 
 @router.get("/available-tables/{user_id}")
