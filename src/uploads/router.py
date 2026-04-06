@@ -203,7 +203,12 @@ async def confirm_upload(
         full_table_name
     )
     if exists:
-        raise HTTPException(status_code=409, detail=f"Table '{safe_table}' already exists. Choose a different name.")
+        # Table exists in DB but may be missing from the catalog — try to resync
+        try:
+            await _refresh_uploads_catalog(pool)
+        except Exception:
+            pass
+        raise HTTPException(status_code=409, detail=f"Table '{safe_table}' already exists. Choose a different name or check your data sources — the catalog has been refreshed.")
 
     await pool.execute(create_sql)
 
@@ -221,11 +226,13 @@ async def confirm_upload(
                 values.append(_cast_value(raw, col_type))
             await pool.execute(insert_sql, *values)
 
-    # Update the system connection's catalog (non-fatal if this fails)
+    # Update the system connection's catalog — if this fails, drop the table to avoid split-brain
     try:
         await _refresh_uploads_catalog(pool)
     except Exception as e:
-        print(f"[uploads] Warning: catalog refresh failed: {e}")
+        print(f"[uploads] Catalog refresh failed, rolling back table: {e}")
+        await pool.execute(f'DROP TABLE IF EXISTS "uploads"."{full_table_name}"')
+        raise HTTPException(status_code=500, detail=f"Upload failed: could not update data catalog. Please try again.")
 
     return {
         "status": "created",

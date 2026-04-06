@@ -389,6 +389,13 @@ async def introspect(connection_id: str):
         for t in s.get("tables", []):
             old_tables[(s["name"], t["name"])] = t
 
+    # For system connections (Uploads), auto-grant new tables to all roles
+    full_crud = None
+    if conn["is_system"]:
+        all_roles = await pool.fetch("SELECT name FROM roles")
+        all_role_names = [r["name"] for r in all_roles]
+        full_crud = {rn: {"read": True, "create": True, "update": True, "delete": True} for rn in all_role_names}
+
     for s in new_catalog.get("schemas", []):
         for t in s.get("tables", []):
             old_t = old_tables.get((s["name"], t["name"]))
@@ -406,6 +413,10 @@ async def introspect(connection_id: str):
                     old_f = old_fields.get(f["name"])
                     if old_f and old_f.get("visibility"):
                         f["visibility"] = old_f["visibility"]
+            elif full_crud:
+                # New table on system connection — auto-grant full CRUD to all roles
+                t["permissions"] = full_crud
+                t["row_key"] = "id"
 
     updated = await q.update_catalog(pool, connection_id, json.dumps(new_catalog))
     return dict(updated)
