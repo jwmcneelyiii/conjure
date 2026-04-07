@@ -81,20 +81,21 @@ async def clone_page(pool: Pool, page_id: str, user_id: str):
 async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = None):
     """Get personal pages + published pages for the user's roles, deduplicated.
     Author sees their personal draft (for editing). Consumers see published pages.
-    If a published page exists at the same nav_path as a personal page by a DIFFERENT user, show published.
+    Published pages only appear if the user has no personal page at the same nav_path.
     """
     if role_ids:
         return await pool.fetch(
             """
-            SELECT DISTINCT ON (nav_path) * FROM (
-                -- Personal pages (author's drafts)
-                SELECT * FROM pages WHERE user_id = $1
-                UNION ALL
-                -- Published pages for user's roles, excluding ones authored by this user
-                -- (they see their own draft instead)
-                SELECT * FROM pages WHERE role_id = ANY($2) AND user_id != $1
-            ) combined
-            ORDER BY nav_path, role_id NULLS LAST
+            -- All personal pages (no dedup — user may have multiple at same nav_path)
+            SELECT * FROM pages WHERE user_id = $1
+            UNION ALL
+            -- Published pages for user's roles, only where this user has no draft at that nav_path
+            SELECT p.* FROM pages p
+            WHERE p.role_id = ANY($2) AND p.user_id != $1
+              AND NOT EXISTS (
+                SELECT 1 FROM pages p2 WHERE p2.user_id = $1 AND p2.nav_path = p.nav_path
+              )
+            ORDER BY nav_path
             """,
             user_id, role_ids
         )
