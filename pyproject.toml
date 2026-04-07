@@ -6,7 +6,7 @@ authors = [
     {name = "Jim McNeely",email = "jim@envisiondata.com"}
 ]
 license = {text = "All Rights Reserved"}
-readme = "README.md"
+readme = "docs/README.md"
 requires-python = "^3.12"
 dependencies = [
     "fastapi (>=0.135.2,<0.136.0)",
