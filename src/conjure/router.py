@@ -1113,8 +1113,13 @@ async def clone_page(page_id: str, body: ClonePageRequest):
 
 
 @router.delete("/pages/{page_id}")
-async def delete_page(page_id: str):
+async def delete_page(page_id: str, user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()
+    row = await pool.fetchrow("SELECT user_id FROM pages WHERE id = $1", page_id)
+    if not row:
+        return {"deleted": page_id}
+    if str(row["user_id"]) != str(user_id):
+        raise HTTPException(status_code=403, detail="Only the page owner can delete this page")
     await q.delete_page(pool, page_id)
     return {"deleted": page_id}
 

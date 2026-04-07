@@ -1243,10 +1243,32 @@ function App() {
     await loadPages(user.id);
   }
 
-  function handleGroupDelete(path, idx) {
+  async function handleGroupDelete(path, idx) {
+    // Collect every page_id contained in this folder (recursively) so we can
+    // actually delete those rows from the DB. Without this, the pages survive
+    // and reappear as orphan buttons after reload.
+    const arr = getChildrenAtPath(navTree, path);
+    const folder = arr && arr[idx];
+    const pageIds = [];
+    function collectPageIds(nodes) {
+      for (const n of (nodes || [])) {
+        if (n.page_id) pageIds.push(n.page_id);
+        if (n.children) collectPageIds(n.children);
+      }
+    }
+    if (folder && folder.children) collectPageIds(folder.children);
+    const token = localStorage.getItem('conjure_token');
+    for (const pid of pageIds) {
+      await fetch(`/conjure/pages/${pid}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+    }
     const [t] = removeAtPath(navTree, path, idx);
     setDeleteGroupTarget(null);
+    if (activePage && pageIds.includes(activePage.id)) { setActive(null); setWelcome(true); }
     saveNavTree(t);
+    await loadPages(user.id);
   }
 
   async function handleDelete(page) {
@@ -1257,7 +1279,18 @@ function App() {
       );
     }
     const tree = removePageFromTree(navTree);
-    await fetch(`/conjure/pages/${page.id}`, { method: 'DELETE' });
+    const token = localStorage.getItem('conjure_token');
+    const delRes = await fetch(`/conjure/pages/${page.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!delRes.ok) {
+      let msg = `Delete failed (${delRes.status})`;
+      try { const b = await delRes.json(); msg = b.detail || msg; } catch {}
+      alert(msg);
+      setDeleteTarget(null);
+      return;
+    }
     setDeleteTarget(null);
     if (activePage?.id === page.id) { setActive(null); setWelcome(true); }
     saveNavTree(tree);
@@ -3342,10 +3375,9 @@ function App() {
                 Delete Section
               </div>
               <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 16, lineHeight: 1.5 }}>
-                This will remove the <strong style={{ color: 'var(--brand-text)' }}>
-                {folder.label}</strong> section header
-                and orphan all {folder.children ? folder.children.length : 0} item(s) within it.
-                The pages will not be deleted.
+                This will permanently delete the <strong style={{ color: 'var(--brand-text)' }}>
+                {folder.label}</strong> section and all {folder.children ? folder.children.length : 0} page(s) within it.
+                This cannot be undone.
               </div>
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 <button onClick={() => setDeleteGroupTarget(null)}

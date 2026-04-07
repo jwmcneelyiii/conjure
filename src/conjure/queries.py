@@ -205,8 +205,29 @@ async def update_page_meta(pool: Pool, page_id: str, title: str, nav_path: str):
 
 
 async def delete_page(pool: Pool, page_id: str):
-    await pool.execute("DELETE FROM page_versions WHERE page_id = $1", page_id)
-    await pool.execute("DELETE FROM pages WHERE id = $1", page_id)
+    # Always deletes the exact row by UUID. If that row is a personal draft
+    # (role_id IS NULL), also delete any *published copies of that same page
+    # owned by the same user* (same user_id + nav_path, role_id IS NOT NULL)
+    # so "delete" really means "gone for everyone the owner shared it with."
+    # Other personal drafts (role_id IS NULL) at the same nav_path are NEVER
+    # touched — they're independent pages that just happen to share a path.
+    row = await pool.fetchrow(
+        "SELECT user_id, nav_path, role_id FROM pages WHERE id = $1", page_id
+    )
+    if not row:
+        return
+    ids = [page_id]
+    if row["role_id"] is None:
+        published = await pool.fetch(
+            """
+            SELECT id FROM pages
+            WHERE user_id = $1 AND nav_path = $2 AND role_id IS NOT NULL
+            """,
+            row["user_id"], row["nav_path"]
+        )
+        ids.extend(r["id"] for r in published)
+    await pool.execute("DELETE FROM page_versions WHERE page_id = ANY($1)", ids)
+    await pool.execute("DELETE FROM pages WHERE id = ANY($1)", ids)
 
 
 async def get_page_versions(pool: Pool, page_id: str):
