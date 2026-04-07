@@ -289,6 +289,12 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     let cancelled = false;
     setText('');
     setDone(false);
+    // Only fetch suggestions when at least one connection (or upload table) is selected
+    const hasSelection = (selectedConnIds && selectedConnIds.length > 0) || (selectedUploadTables && selectedUploadTables.length > 0);
+    if (!hasSelection) {
+      setDone(true);
+      return;
+    }
     async function fetchSuggestions() {
       const res = await fetch('/conjure/suggest', {
         method: 'POST',
@@ -387,10 +393,10 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     const multi = e.metaKey || e.ctrlKey;
     if (multi) {
       // Toggle this connection additively
-      const current = selectedConnIds || regularConns.map(c => c.id).concat(uploadConn ? [uploadConn.id] : []);
+      const current = selectedConnIds && selectedConnIds.length > 0 ? selectedConnIds : [];
       if (current.includes(connId)) {
         const next = current.filter(id => id !== connId);
-        onConnIdsChange(next.length > 0 ? next : null);
+        onConnIdsChange(next);
       } else {
         onConnIdsChange([...current, connId]);
       }
@@ -523,41 +529,58 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
 
       {/* Right panel — Suggestions */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 24, overflowY: 'auto' }}>
-        <div className="w-full bg-slate-800 p-6 border border-slate-700 mb-4"
-          style={{ borderRadius: 'var(--brand-radius)' }}>
-          {text ? (
-            <div className="suggestions-text text-slate-200 text-sm">{greeting || text}</div>
-          ) : (
-            <div className="flex gap-1 items-center text-slate-400 text-sm">
-              <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
-              <span className="ml-2">Conjure is thinking…</span>
-            </div>
-          )}
-        </div>
+        {(() => {
+          const hasSelection = (selectedConnIds && selectedConnIds.length > 0) || (selectedUploadTables && selectedUploadTables.length > 0);
+          if (!hasSelection) {
+            return (
+              <div className="w-full bg-slate-800 p-6 border border-slate-700 mb-4"
+                style={{ borderRadius: 'var(--brand-radius)' }}>
+                <div className="text-slate-200 text-sm">
+                  Choose a data connection on the left to see a list of suggestions for new pages.
+                </div>
+              </div>
+            );
+          }
+          return (
+            <>
+              <div className="w-full bg-slate-800 p-6 border border-slate-700 mb-4"
+                style={{ borderRadius: 'var(--brand-radius)' }}>
+                {text ? (
+                  <div className="suggestions-text text-slate-200 text-sm">{greeting || text}</div>
+                ) : (
+                  <div className="flex gap-1 items-center text-slate-400 text-sm">
+                    <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
+                    <span className="ml-2">Conjure is thinking…</span>
+                  </div>
+                )}
+              </div>
 
-        {done && suggestions.length > 0 && (
-          <div className="w-full grid grid-cols-1 gap-2">
-            {suggestions.map((s, i) => (
-              <button key={i}
-                onClick={() => onSuggestionClick(s.replace(/^\d+\.\s*/, '').trim())}
-                className="text-left bg-slate-700 hover:bg-slate-600 border border-slate-600
-                           rounded-lg px-4 py-3 text-sm text-slate-200 transition-colors"
-              >
-                {s.replace(/^\d+\.\s*/, '')}
-              </button>
-            ))}
-          </div>
-        )}
-        {done && (
-          <div style={{ marginTop: 12, textAlign: 'center' }}>
-            <span onClick={() => setRefreshKey(k => k + 1)}
-              style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
-              onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
-              onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
-              &#8635; Show me different suggestions
-            </span>
-          </div>
-        )}
+              {done && suggestions.length > 0 && (
+                <div className="w-full grid grid-cols-1 gap-2">
+                  {suggestions.map((s, i) => (
+                    <button key={i}
+                      onClick={() => onSuggestionClick(s.replace(/^\d+\.\s*/, '').trim())}
+                      className="text-left bg-slate-700 hover:bg-slate-600 border border-slate-600
+                                 rounded-lg px-4 py-3 text-sm text-slate-200 transition-colors"
+                    >
+                      {s.replace(/^\d+\.\s*/, '')}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {done && suggestions.length > 0 && (
+                <div style={{ marginTop: 12, textAlign: 'center' }}>
+                  <span onClick={() => setRefreshKey(k => k + 1)}
+                    style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
+                    onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+                    onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
+                    &#8635; Show me different suggestions
+                  </span>
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {uploadPreview && (
@@ -866,7 +889,7 @@ function App() {
   const [prompt, setPrompt]       = useState('');
   const [promptImage, setPromptImage] = useState(null);  // base64 data URL
   const promptImageRef = React.useRef(null);
-  const [selectedConnIds, setSelectedConnIds] = useState(null);  // null = all, [] = none selected yet
+  const [selectedConnIds, setSelectedConnIds] = useState([]);  // [] = none selected, [...ids] = specific connections
   const [selectedUploadTables, setSelectedUploadTables] = useState(null);  // null = none, [names] = specific tables
   const [generating, setGen]      = useState(false);
   const [restoring, setRestoring] = useState(true);
@@ -1871,7 +1894,7 @@ function App() {
       }
     } else {
       setPublicSlug('');
-      setSelectedConnIds(null);
+      setSelectedConnIds([]);
     }
     // Load page's embeds into state for the UI pills
     if (activePage) {

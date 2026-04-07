@@ -4,12 +4,19 @@ import os
 import json
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
-
+from src.db import get_conjure_pool
 
 _claude = anthropic.AsyncAnthropicBedrock(
     aws_region="us-west-2",
     aws_profile=os.getenv("AWS_PROFILE") or None,
 )
+
+DEFAULT_MODEL = "us.anthropic.claude-sonnet-4-6"
+
+async def _get_ai_model():
+    pool = await get_conjure_pool()
+    val = await pool.fetchval("SELECT value FROM settings WHERE key = 'ai_model'")
+    return val or DEFAULT_MODEL
 
 
 async def scrape_branding(url: str) -> dict:
@@ -115,8 +122,9 @@ Extract the following and return as a JSON object. Use hex color codes. If you c
 
 Return ONLY the JSON object, no markdown, no explanation."""
 
+    ai_model = await _get_ai_model()
     response = await _claude.messages.create(
-        model="us.anthropic.claude-opus-4-6-v1",
+        model=ai_model,
         max_tokens=1000,
         messages=[{"role": "user", "content": prompt}],
     )

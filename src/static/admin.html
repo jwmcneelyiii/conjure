@@ -223,6 +223,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
     { key: 'media', label: 'Media Library' },
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
     { key: 'branding', label: 'Branding' },
+    { key: 'settings', label: 'Settings' },
   ];
   return (
     <div style={{ width: 200, flexShrink: 0, background: 'var(--brand-bg)',
@@ -2484,6 +2485,112 @@ function BrandingPanel() {
   );
 }
 
+// ── Settings ────────────────────────────────────────────────────────────────
+function SettingsPanel() {
+  const [settings, setSettings] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  const AI_MODELS = [
+    { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
+    { value: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', label: 'Claude Sonnet 4.5' },
+    { value: 'us.anthropic.claude-opus-4-6-v1', label: 'Claude Opus 4.6 (most capable, expensive)' },
+    { value: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', label: 'Claude Haiku 4.5 (fastest, cheapest)' },
+  ];
+
+  const defaults = {
+    ai_model: 'us.anthropic.claude-sonnet-4-6',
+  };
+
+  async function load() {
+    const res = await adminFetch(`${API}/admin/settings`);
+    const data = await res.json();
+    setSettings({ ...defaults, ...data });
+  }
+
+  useEffect(() => { load(); }, []);
+
+  function update(key, value) {
+    setSettings(prev => ({ ...prev, [key]: value }));
+    setDirty(true);
+  }
+
+  async function handleSave() {
+    setSaving(true);
+    const res = await adminFetch(`${API}/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setSettings({ ...defaults, ...data });
+      setDirty(false);
+    }
+    setSaving(false);
+  }
+
+  if (!settings) return React.createElement('div', { style: { padding: 24, color: 'var(--brand-text-secondary)' } }, 'Loading...');
+
+  const inputStyle = {
+    width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+    borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
+  };
+  const labelStyle = { fontSize: 12, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 12 };
+  const sectionStyle = { fontSize: 14, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12, marginTop: 24 };
+
+  const currentModel = AI_MODELS.find(m => m.value === settings.ai_model);
+
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', padding: 24, maxWidth: 640 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Settings</div>
+        <button onClick={handleSave} disabled={!dirty || saving}
+          style={{ padding: '6px 14px', fontSize: 12, background: dirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                   color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: dirty ? 'pointer' : 'default',
+                   opacity: dirty ? 1 : 0.5 }}>
+          {saving ? 'Saving...' : 'Save'}
+        </button>
+      </div>
+      <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+        Configure AI model and platform behavior.
+      </div>
+
+      <div style={sectionStyle}>AI Model</div>
+      <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
+                    padding: 16, marginBottom: 16 }}>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+          Choose the Claude model used for page generation, suggestions, chat, and branding analysis.
+          Smaller models are faster and cheaper but may produce simpler output.
+        </div>
+        <label style={labelStyle}>
+          Model
+          <select value={settings.ai_model || ''} onChange={e => update('ai_model', e.target.value)}
+            style={{ ...inputStyle, marginTop: 4 }}>
+            {AI_MODELS.map(m => (
+              <option key={m.value} value={m.value}>{m.label}</option>
+            ))}
+          </select>
+        </label>
+        {currentModel && (
+          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', padding: '8px 12px',
+                        background: 'var(--brand-surface)', borderRadius: 6, marginTop: 4 }}>
+            {settings.ai_model === 'us.anthropic.claude-opus-4-6-v1'
+              ? 'Opus is the most capable model — best for complex pages with intricate logic. Significantly more expensive per request.'
+              : settings.ai_model === 'us.anthropic.claude-haiku-4-5-v1'
+              ? 'Haiku is the fastest and cheapest model — good for simple pages and rapid iteration. May struggle with complex layouts.'
+              : settings.ai_model === 'us.anthropic.claude-sonnet-4-5-v2'
+              ? 'Sonnet 4.5 offers strong code generation at a moderate cost. A solid all-around choice.'
+              : 'Sonnet 4.6 is the latest balanced model — excellent code generation at a fraction of Opus cost. Recommended for most use cases.'}
+          </div>
+        )}
+      </div>
+
+      <div style={{ height: 40 }} />
+    </div>
+  );
+}
+
 // ── App Shell ────────────────────────────────────────────────────────────────
 function App() {
   const [user, setUser] = useState(null);
@@ -2543,6 +2650,7 @@ function App() {
         {page === 'media' && <MediaPanel />}
         {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
         {page === 'branding' && <BrandingPanel />}
+        {page === 'settings' && <SettingsPanel />}
       </div>
     </div>
   );

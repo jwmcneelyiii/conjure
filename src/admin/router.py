@@ -522,6 +522,26 @@ async def upload_branding_image(field: str, file: UploadFile = File(...)):
     return {"url": data_url}
 
 
+# ── Settings ───────────────────────────────────────────────────────────────
+
+class UpdateSettingsRequest(BaseModel):
+    settings: dict[str, str]
+
+
+@router.get("/settings")
+async def get_settings():
+    pool = await get_conjure_pool()
+    return await q.get_all_settings(pool)
+
+
+@router.put("/settings")
+async def update_settings(body: UpdateSettingsRequest):
+    pool = await get_conjure_pool()
+    for key, value in body.settings.items():
+        await q.upsert_setting(pool, key, value)
+    return await q.get_all_settings(pool)
+
+
 class ScrapeRequest(BaseModel):
     url: str
 

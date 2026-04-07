@@ -21,6 +21,14 @@ _claude = anthropic.AsyncAnthropicBedrock(
     aws_profile=os.getenv("AWS_PROFILE") or None,
 )
 
+DEFAULT_MODEL = "us.anthropic.claude-sonnet-4-6"
+
+async def _get_ai_model():
+    """Read the configured AI model from the settings table, with fallback."""
+    pool = await get_conjure_pool()
+    val = await pool.fetchval("SELECT value FROM settings WHERE key = 'ai_model'")
+    return val or DEFAULT_MODEL
+
 CALLCENTER_CONTEXT = """
 You are the AI engine inside Conjure, an enterprise platform that lets business users build
 their own frontend interfaces using natural language prompts.
@@ -243,9 +251,11 @@ async def suggest(body: SuggestRequest):
         "Think about what a manager would want to see.",
     ])
 
+    ai_model = await _get_ai_model()
+
     async def stream():
         async with _claude.messages.stream(
-            model="us.anthropic.claude-opus-4-6-v1",
+            model=ai_model,
             max_tokens=1024,
             system=capability_context,
             messages=[{
@@ -455,10 +465,11 @@ The user can click "Use as prompt" to extract this directly into the build input
         system += f"\nThe user is editing an existing page. Here is the current code for context (do not reproduce it, just reference what it does):\n\n{existing_code[:5000]}"
 
     messages = [{"role": m.role, "content": m.content} for m in body.messages]
+    ai_model = await _get_ai_model()
 
     async def stream():
         async with _claude.messages.stream(
-            model="us.anthropic.claude-opus-4-6-v1",
+            model=ai_model,
             max_tokens=2000,
             system=system,
             messages=messages
@@ -593,6 +604,12 @@ CRITICAL RULES:
 - Only display fields that are visible to the user's role
 - Handle loading and error states
 - Make it look professional and production-quality
+- LAYOUT DISCIPLINE — the data is the star, not the chrome:
+  - Headers should be compact and functional, not hero banners. Avoid tall header sections that push content below the fold.
+  - Avoid oversized graphics, decorative icons, or illustrations that dominate the screen. Icons should be modest and proportional to surrounding text.
+  - Summary tiles / KPI cards: use sparingly. Prefer 3-4 focused tiles over a wall of cards. Don't let tiles consume more than ~25% of vertical space.
+  - Prefer dense, information-rich layouts over airy spacing. Tables, lists, and data views should be the primary content.
+  - Reserve large visual elements for cases where the user explicitly asks for them.
 - The component MUST be named App
 - The main heading of the page (h1 or equivalent) MUST exactly match the title value in the JSON response
 - Keep code concise — avoid over-engineering, do not add unnecessary features
@@ -651,10 +668,11 @@ Return a clarification response with this JSON shape:
 
     # Stash system prompt so it can be saved with the version
     _pending_system_prompts[body.user_id] = context
+    ai_model = await _get_ai_model()
 
     async def stream():
         async with _claude.messages.stream(
-            model="us.anthropic.claude-opus-4-6-v1",
+            model=ai_model,
             max_tokens=32000,
             system=context,
             messages=messages

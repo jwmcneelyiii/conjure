@@ -126,6 +126,13 @@ CREATE TABLE branding (
 );
 
 
+CREATE TABLE settings (
+  key         text PRIMARY KEY,
+  value       text NOT NULL,
+  updated_at  timestamptz DEFAULT now()
+);
+
+
 CREATE TABLE media (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name        text NOT NULL,

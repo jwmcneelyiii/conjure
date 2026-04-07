@@ -237,3 +237,25 @@ async def delete_branding(pool: Pool, branding_id: str):
         "DELETE FROM branding WHERE id = $1 RETURNING id",
         branding_id
     )
+
+
+# ── Settings ───────────────────────────────────────────────────────────────
+
+async def get_all_settings(pool: Pool):
+    rows = await pool.fetch("SELECT key, value FROM settings ORDER BY key")
+    return {r["key"]: r["value"] for r in rows}
+
+
+async def get_setting(pool: Pool, key: str):
+    return await pool.fetchval("SELECT value FROM settings WHERE key = $1", key)
+
+
+async def upsert_setting(pool: Pool, key: str, value: str):
+    await pool.execute(
+        """
+        INSERT INTO settings (key, value, updated_at)
+        VALUES ($1, $2, now())
+        ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()
+        """,
+        key, value
+    )
