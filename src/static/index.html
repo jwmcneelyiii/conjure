@@ -894,6 +894,7 @@ function App() {
   const [generating, setGen]      = useState(false);
   const [restoring, setRestoring] = useState(true);
   const iframeRef                 = useRef(null);
+  const promptInputRef            = useRef(null);
   const [allRoles, setAllRoles]   = useState([]);
   const [targetType, setTargetType]     = useState('self');
   const [targetRoleId, setTargetRoleId] = useState(null);
@@ -1389,6 +1390,8 @@ function App() {
     setChatMessages(newMessages);
     setPrompt('');
     setChatStreaming(true);
+    // Keep focus in the input so the user can keep typing while the AI streams
+    setTimeout(() => { if (promptInputRef.current) promptInputRef.current.focus(); }, 0);
 
     // Build selected_tables same as generate
     const uploadConnForChat = availConnections.find(c => c.is_upload_store);
@@ -1701,6 +1704,12 @@ function App() {
             status: res.status,
             responseBody: body.slice(0, 2000)
           }, '*');
+        } else {
+          // Tell parent that a fetch succeeded so it can cancel any pending
+          // error dialog (handles transient initial-load race conditions
+          // where a fetch fires with bad/empty state and then re-fires
+          // correctly once state populates).
+          window.parent.postMessage({ type: 'conjure-page-ok-794523br0' }, '*');
         }
         return res;
       } catch (err) {
@@ -1759,9 +1768,14 @@ function App() {
 
   // Listen for errors from iframe
   useEffect(() => {
-    function handleIframeError(e) {
-      if (!e.data || e.data.type !== 'conjure-page-err-794523br0') return;
-      const err = e.data;
+    // Pending fetch errors are held briefly so a subsequent successful
+    // fetch from the same iframe can cancel them. This swallows transient
+    // races on initial load (e.g. a useEffect fires a fetch with empty
+    // state, then re-fires correctly once state populates).
+    let pendingErrorTimer = null;
+    let pendingError = null;
+
+    function commitError(err) {
       console.warn('[Conjure page error]', err);
       setPageError({
         message: err.message,
@@ -1781,8 +1795,39 @@ function App() {
         }
       });
     }
+
+    function handleIframeError(e) {
+      if (!e.data) return;
+      // Success ping — cancel any pending fetch error.
+      if (e.data.type === 'conjure-page-ok-794523br0') {
+        if (pendingErrorTimer && pendingError && pendingError.errorType === 'fetch') {
+          clearTimeout(pendingErrorTimer);
+          pendingErrorTimer = null;
+          pendingError = null;
+        }
+        return;
+      }
+      if (e.data.type !== 'conjure-page-err-794523br0') return;
+      const err = e.data;
+      // Only fetch errors are deferrable; runtime/render/admin errors show immediately.
+      if (err.errorType === 'fetch') {
+        if (pendingErrorTimer) clearTimeout(pendingErrorTimer);
+        pendingError = err;
+        pendingErrorTimer = setTimeout(() => {
+          pendingErrorTimer = null;
+          const e2 = pendingError;
+          pendingError = null;
+          if (e2) commitError(e2);
+        }, 700);
+      } else {
+        commitError(err);
+      }
+    }
     window.addEventListener('message', handleIframeError);
-    return () => window.removeEventListener('message', handleIframeError);
+    return () => {
+      window.removeEventListener('message', handleIframeError);
+      if (pendingErrorTimer) clearTimeout(pendingErrorTimer);
+    };
   }, [activePage]);
 
   async function handleAutoFix() {
@@ -2444,6 +2489,14 @@ function App() {
                 </span>
               )}
               <span style={{ marginLeft: 'auto' }} />
+              <button
+                onClick={() => { setChatMode(!chatMode); if (!chatMode) setChatMessages([]); }}
+                className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
+                style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
+                title={chatMode ? 'Return to build mode' : 'Discuss your idea with AI before building'}
+              >
+                {chatMode ? 'Exit chat' : 'Enter chat'}
+              </button>
               <span onClick={() => openDrawer('settings')}
                 style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
                 onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
@@ -2470,8 +2523,8 @@ function App() {
             {/* Chat message history — above input in chat mode, takes all the flex space */}
             {chatMode && (
               <div ref={el => { if (el) el.scrollTop = el.scrollHeight; }}
-                style={{ flex: 1, overflowY: 'auto', borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)',
-                         background: 'var(--brand-bg)', fontSize: 13, padding: '8px 12px', minHeight: 60 }}>
+                style={{ flex: 1, overflowY: 'auto', background: 'transparent', border: 'none',
+                         fontSize: 13, padding: '4px 2px', minHeight: 60 }}>
                 {chatMessages.length === 0 && (
                   <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, fontStyle: 'italic' }}>
                     Discuss your idea with the advisor before building…
@@ -2503,15 +2556,8 @@ function App() {
             {/* Input row */}
             <div style={{ display: 'flex', gap: 8, flex: (promptHeight && !chatMode) ? 1 : undefined, minHeight: 0 }}>
               <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
-                <button
-                  onClick={() => { setChatMode(!chatMode); if (!chatMode) setChatMessages([]); }}
-                  className="bg-blue-600 hover:bg-blue-500 text-white text-xs px-2 rounded transition-colors"
-                  style={{ position: 'absolute', top: -18, right: 0, height: 16, fontSize: 10, lineHeight: '16px', padding: '0 6px' }}
-                  title={chatMode ? 'Return to build mode' : 'Discuss your idea with AI before building'}
-                >
-                  {chatMode ? 'Exit chat' : 'Enter chat'}
-                </button>
                 <textarea
+                  ref={promptInputRef}
                   value={prompt} onChange={e => setPrompt(e.target.value)}
                   onKeyDown={e => {
                     if (e.key === 'Enter' && !e.shiftKey) {
@@ -2525,7 +2571,7 @@ function App() {
                   }}
                   placeholder={chatMode ? 'Type a message…' : (promptImage ? 'Optionally describe what to build from this image…' : (activePage ? 'Describe a change to this page…' : 'Describe the page you want to build…'))}
                   rows={chatMode ? 2 : (promptHeight ? undefined : 2)}
-                  disabled={generating || chatStreaming}
+                  disabled={generating || (chatStreaming && !chatMode)}
                   className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2
                              text-sm focus:outline-none focus:border-blue-500 resize-none"
                   style={{ color: 'var(--brand-text)', flex: promptHeight ? 1 : undefined, overflowY: 'auto' }}
