@@ -161,9 +161,47 @@ Conjure is an enterprise software platform that lets non-developer business user
 **Embed & Widget System**
 - Pages with `purpose = 'widget'` can be embedded into other pages
 - Embeds configured per page: `[{page_id, placement}]` with placements: header, footer, sidebar, content
-- Content embeds support navigation with `window.location.hash` for multi-page sites
 - Websites can have `default_embeds` applied to all pages on that domain
 - Widget code injected as global React functions in the iframe before the main page loads
+
+**Navigation Contract — `window.Conjure.router`**
+The shell injects a router into every page and embed iframe. Page code and embed
+code MUST use this router for in-page navigation. Never touch `window.location.hash`
+directly, never hide/show sibling embeds from your own code — the shell is the
+only router.
+
+API:
+- `Conjure.router.go(name)` — navigate to a route. Routes are slash-separated
+  strings (e.g. `"home"`, `"about"`, `"whiteboard/abc-123-uuid"`).
+- `Conjure.router.current()` — returns the current route string.
+- `Conjure.router.params()` — returns an object of params extracted from a
+  matched parameterized route (see below).
+- `Conjure.router.onChange(fn)` — subscribe; `fn(route, params)` is called on
+  every route change. Returns an unsubscribe function.
+- `Conjure.router.register(name, element)` — register a DOM element to be
+  shown only when its route is active. Used by routed embeds, but page code
+  can also call it directly to declare in-page views.
+
+Declarative click triggers — any element with `data-conjure-route="name"`
+navigates to that route on click automatically. No JavaScript needed:
+```html
+<a data-conjure-route="services">Services</a>
+<button data-conjure-route="whiteboard/abc-123">Open whiteboard</button>
+```
+
+Parameterized routes — register a view with a `:param` segment to capture
+dynamic values:
+```js
+// In a whiteboard editor embed:
+Conjure.router.register('whiteboard/:id', myRootEl);
+Conjure.router.onChange(function(route, params) {
+  if (params.id) loadWhiteboard(params.id);
+});
+```
+Then `Conjure.router.go('whiteboard/abc-123-uuid')` shows the editor and
+exposes `params().id === 'abc-123-uuid'`.
+
+Special routes: an empty route (`''`) shows views registered as `'home'`.
 
 **Media Library**
 - Upload images via admin or user interface (2MB max, stored as base64 data URLs)

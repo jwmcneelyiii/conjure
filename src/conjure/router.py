@@ -23,6 +23,166 @@ _claude = anthropic.AsyncAnthropicBedrock(
 
 DEFAULT_MODEL = "us.anthropic.claude-sonnet-4-6"
 
+# Navigation contract — shared by all generation prompts. The shell injects
+# window.Conjure.router into every iframe (internal pages, public pages, and
+# embed widgets). Page code and embed code MUST use this router for in-page
+# navigation. Never touch window.location.hash directly. Never hide/show
+# sibling embeds from your own code — the shell is the only router.
+ROUTER_CONTRACT = """
+--- Navigation Contract: window.Conjure.router ---
+The shell injects a router into the iframe BEFORE your code runs. Use it for
+ALL in-page navigation. Do NOT touch window.location.hash. Do NOT manage view
+visibility yourself with useState — the router does it.
+
+THE STANDARD CONVENTION (use this AUTOMATICALLY for any widget that has a
+clear primary table — see the WIDGET NAVIGATION CONTRACT section below for
+the full rules):
+  - List/grid/table view of <table>: each row clicks via
+      data-conjure-route="<table>/" + row.id
+  - Detail/edit view of <table>: nav_path = "<table>/:id", load via
+      Conjure.router.params().id inside an onChange subscription.
+  - "New record" button: data-conjure-route="<table>/new"
+This means a list widget and a detail widget for the same table snap together
+automatically when embedded on the same page. Build order doesn't matter.
+The user never specifies routes.
+
+API:
+  Conjure.router.go(name)        navigate to a route, e.g. "home", "about",
+                                 or parameterized: "whiteboard/abc-123-uuid"
+  Conjure.router.current()       returns the current route string
+  Conjure.router.params()        returns {} of params from a parameterized route
+  Conjure.router.onChange(fn)    subscribe; fn(route, params) called on changes.
+                                 Returns an unsubscribe function.
+  Conjure.router.register(name, el)
+                                 register a DOM element to be shown only when
+                                 its route is active. Supports ":param" segments
+                                 in the name, e.g. "whiteboard/:id".
+
+Declarative click triggers — preferred for static navigation. ANY element with
+a data-conjure-route attribute navigates on click automatically. No JavaScript:
+  React.createElement('a',  { 'data-conjure-route': 'services' }, 'Services')
+  React.createElement('button', { 'data-conjure-route': 'whiteboard/' + row.id }, 'Open')
+
+Parameterized routes — for list→detail patterns (gallery → editor, etc.):
+  // In an editor widget that should appear when route matches "whiteboard/<id>":
+  React.useEffect(function() {
+    var rootEl = document.getElementById('my-editor-root');
+    Conjure.router.register('whiteboard/:id', rootEl);
+    var unsub = Conjure.router.onChange(function(route, params) {
+      if (params.id) loadBoard(params.id);
+    });
+    return unsub;
+  }, []);
+
+Special routes: an empty route ('') shows views registered as 'home'.
+
+window.Conjure.embeds — read-only array of embed metadata for the current page.
+Each entry: { funcName, navPath, placement }. A navigation widget reads this
+list at runtime to draw its own buttons. Example minimal nav widget:
+
+  function App() {
+    var embeds = (window.Conjure && window.Conjure.embeds) || [];
+    var landing = embeds.filter(function(e) {
+      return e.placement === 'content' && e.navPath && e.navPath.indexOf(':') === -1;
+    });
+    var [active, setActive] = React.useState(window.Conjure.router.current());
+    React.useEffect(function() {
+      return window.Conjure.router.onChange(function(r) { setActive(r); });
+    }, []);
+    return React.createElement('nav', { className: 'flex gap-2 p-3' },
+      landing.map(function(e) {
+        var isActive = active === e.navPath || (active === '' && e === landing[0]);
+        return React.createElement('a', {
+          key: e.navPath,
+          'data-conjure-route': e.navPath,
+          className: 'px-3 py-2 rounded cursor-pointer'
+        }, e.funcName);
+      })
+    );
+  }
+
+A navigation widget should filter to placement === 'content' and exclude
+parameterized routes (containing ':') so detail views aren't shown as tabs.
+
+When to use what:
+- Static menus / multi-page sites: use data-conjure-route on links + register
+  each content embed (or each in-page section) with a route name.
+- List → detail navigation (gallery to editor): use data-conjure-route with a
+  parameterized value on the list items, register the detail view with the
+  ":param" pattern, and load data inside onChange.
+- A single-page widget with no navigation: ignore the router entirely.
+""".strip() + "\n"
+
+# Rules for hosting content embeds. The shell auto-wraps each content embed
+# in a router-registered HOC keyed on its widget nav_path, so the host page
+# does NOT need to call Conjure.router.register itself. Each widget already
+# follows the table-based navigation contract on its own — list widgets emit
+# clicks, detail widgets listen for them. The host page just renders them.
+def _content_embed_rules(content_embeds, nav_embeds=None):
+    """Return rules for hosting content-placement embeds.
+
+    nav_embeds is an optional list of embeds with placement='navigation'. If
+    present, the host page should render them above the content area; the nav
+    widgets themselves read window.Conjure.embeds at runtime to draw their
+    buttons. If absent, the host page renders no nav bar at all — the gallery
+    or list embeds drive navigation through their own clickable items.
+    """
+    nav_embeds = nav_embeds or []
+    bullets = []
+    for c in content_embeds:
+        np = c.get("nav_path") or ""
+        bullets.append(f"  • {c['func_name']}() — \"{c['title']}\" — route: {np}")
+    nav_bullets = [
+        f"  • {n['func_name']}() — \"{n['title']}\""
+        for n in nav_embeds
+    ]
+    lines = [
+        "",
+        "HOSTING CONTENT EMBEDS — read this carefully:",
+        "",
+        "Each content embed is a self-contained widget that already knows how to",
+        "navigate. List widgets emit clicks following the <table>/<id> convention.",
+        "Detail widgets listen for those routes and load the matching record. The",
+        "shell wires them together automatically based on their nav_paths. Your",
+        "job as the host page is ALMOST NOTHING — just render every content embed",
+        "into the DOM and let the shell handle visibility.",
+        "",
+        "DO:",
+        "- Render every content embed into the DOM using React.createElement(Embed_xxx).",
+        "- Render them ALL at the same time. The shell shows the one matching the",
+        "  current route and hides the rest. There is no need to choose, no need",
+        "  to track 'which one is active', no need to conditionally render.",
+        "- Wrap them in a single container div for layout.",
+        "- The widget with no parameters in its nav_path (e.g. 'project-gallery')",
+        "  is typically the default landing view; the widget WITH parameters",
+        "  (e.g. 'projects/:id') is typically the detail view that appears when",
+        "  the user clicks something in the landing view.",
+        "",
+        "DO NOT:",
+        "- DO NOT add a navigation bar with buttons for each embed UNLESS a",
+        "  navigation-placement embed is listed below. The gallery's own tiles",
+        "  already drive navigation; adding a hand-coded nav bar duplicates that.",
+        "- DO NOT useState to track which embed is active.",
+        "- DO NOT call Conjure.router.register — the shell does it automatically.",
+        "- DO NOT useRef on the embed wrappers — not needed.",
+        "- DO NOT touch window.location.hash.",
+        "- DO NOT add onClick handlers anywhere for navigation purposes.",
+        "",
+        "Content embeds available on this page:",
+    ] + bullets
+    if nav_embeds:
+        lines += [
+            "",
+            "NAVIGATION embeds on this page (render these above the content area):",
+        ] + nav_bullets + [
+            "",
+            "These navigation widgets are self-contained — they read the embed list",
+            "from window.Conjure.embeds at runtime and render their own buttons.",
+            "Just render them with React.createElement in a slot above the content",
+            "embeds. Do NOT pass them props. Do NOT build your own nav bar.",
+        ]
+    return lines
+
 async def _get_ai_model():
     """Read the configured AI model from the settings table, with fallback."""
     pool = await get_conjure_pool()
@@ -369,31 +529,34 @@ async def debug_prompt(body: DebugPromptRequest):
                        "Do NOT redefine these functions — they are already loaded.\n"]
         has_content = False
         content_list = []
+        nav_list = []
         for emb in debug_embeds:
             emb_page = await q.get_page_by_id(pool, emb["page_id"])
             if emb_page:
                 func_name = "Embed_" + emb["page_id"].replace("-", "_")
-                placement_hint = f" — placement: {emb.get('placement', '')}" if emb.get('placement') else ""
+                nav_path = emb_page.get("nav_path") or ""
+                placement = emb.get("placement", "")
+                placement_hint = f" — placement: {placement}" if placement else ""
+                route_hint = f" — route: {nav_path}" if (placement == "content" and nav_path) else ""
                 desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
-                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{desc_hint}")
-                if emb.get('placement') == 'content':
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{route_hint}{desc_hint}")
+                if placement == 'content':
                     has_content = True
-                    content_list.append({"func_name": func_name, "title": emb_page["title"]})
+                    content_list.append({
+                        "func_name": func_name,
+                        "title": emb_page["title"],
+                        "nav_path": nav_path,
+                    })
+                elif placement == 'navigation':
+                    nav_list.append({
+                        "func_name": func_name,
+                        "title": emb_page["title"],
+                    })
         if has_content:
-            embed_lines.append("")
-            embed_lines.append("CONTENT EMBED RULES:")
-            embed_lines.append("- Embeds with placement 'content' are NAVIGABLE PAGES within this shell.")
-            embed_lines.append("- Build a navigation bar (inside the header area or below it) with a button/link for each content embed.")
-            embed_lines.append("- Use the embed's title as the nav button label.")
-            embed_lines.append("- Use React.useState to track which content page is active. Default to the first content embed.")
-            embed_lines.append("- Only render the ACTIVE content embed. Show/hide based on state — do NOT render all at once.")
-            embed_lines.append("- Highlight the active nav button using var(--brand-primary).")
-            embed_lines.append("- Update window.location.hash when switching (e.g. #about, #services) so URLs are shareable.")
-            embed_lines.append("- On load, check window.location.hash to restore the correct content page.")
-            embed_lines.append("- Content nav buttons: " + ", ".join(f'"{c["title"]}" → {c["func_name"]}' for c in content_list))
+            embed_lines.extend(_content_embed_rules(content_list, nav_list))
         embed_debug = "\n".join(embed_lines) + "\n"
 
-    return {"system_prompt": capability_context + embed_debug, "existing_code": existing_code, "user_prompt": user_prompt, "ai_notes": ai_notes}
+    return {"system_prompt": capability_context + "\n" + ROUTER_CONTRACT + embed_debug, "existing_code": existing_code, "user_prompt": user_prompt, "ai_notes": ai_notes}
 
 
 @router.post("/chat")
@@ -436,7 +599,7 @@ async def chat(body: ChatRequest):
 
     capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables)
 
-    system = capability_context + """
+    system = capability_context + "\n" + ROUTER_CONTRACT + """
 
 You are a page-building advisor inside Conjure, an enterprise platform where business users build frontend interfaces using natural language prompts.
 
@@ -542,33 +705,35 @@ async def generate(body: GenerateRequest):
                        "Do NOT redefine these functions — they are already loaded.\n"]
         has_content_embeds = False
         content_embeds = []
+        nav_embeds_list = []
         for emb in effective_embeds:
             emb_page = await q.get_page_by_id(pool, emb.page_id)
             if emb_page:
                 func_name = "Embed_" + emb.page_id.replace("-", "_")
+                nav_path = emb_page.get("nav_path") or ""
                 placement_hint = f" — placement: {emb.placement}" if emb.placement else ""
+                route_hint = f" — route: {nav_path}" if (emb.placement == "content" and nav_path) else ""
                 desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
-                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{desc_hint}")
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{route_hint}{desc_hint}")
                 if emb.placement == "content":
                     has_content_embeds = True
-                    content_embeds.append({"func_name": func_name, "title": emb_page["title"]})
+                    content_embeds.append({
+                        "func_name": func_name,
+                        "title": emb_page["title"],
+                        "nav_path": nav_path,
+                    })
+                elif emb.placement == "navigation":
+                    nav_embeds_list.append({
+                        "func_name": func_name,
+                        "title": emb_page["title"],
+                    })
 
         if has_content_embeds:
-            embed_lines.append("")
-            embed_lines.append("CONTENT EMBED RULES:")
-            embed_lines.append("- Embeds with placement 'content' are NAVIGABLE PAGES within this shell.")
-            embed_lines.append("- Build a navigation bar (inside the header area or below it) with a button/link for each content embed.")
-            embed_lines.append("- Use the embed's title as the nav button label.")
-            embed_lines.append("- Use React.useState to track which content page is active. Default to the first content embed.")
-            embed_lines.append("- Only render the ACTIVE content embed. Show/hide based on state — do NOT render all at once.")
-            embed_lines.append("- Highlight the active nav button using var(--brand-primary).")
-            embed_lines.append("- Update window.location.hash when switching (e.g. #about, #services) so URLs are shareable.")
-            embed_lines.append("- On load, check window.location.hash to restore the correct content page.")
-            embed_lines.append("- Content nav buttons: " + ", ".join(f'"{c["title"]}" → {c["func_name"]}' for c in content_embeds))
+            embed_lines.extend(_content_embed_rules(content_embeds, nav_embeds_list))
 
         embed_context = "\n".join(embed_lines) + "\n"
 
-    context = capability_context + f"""
+    context = capability_context + "\n" + ROUTER_CONTRACT + f"""
 
 The current user's ID is: {body.user_id}
 
@@ -581,6 +746,71 @@ CRITICAL RULES:
 - version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
 - notes: ALWAYS include this field. Use it to communicate with the builder — explain your design decisions, flag any concerns or limitations, suggest next steps or improvements, or explain why something couldn't be done as requested. Keep it concise (1-3 sentences). This is your voice — use it.
 - nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy)
+- nav_path is ALSO the route name for this page when used as an embed.
+
+============================================================
+WIDGET NAVIGATION CONTRACT (read this carefully — it is automatic)
+============================================================
+Every widget operates on data. Identify the PRIMARY TABLE this widget is about:
+- For a list / grid / table view: the table you are iterating over.
+- For a detail / edit / form view: the table whose individual record this view
+  represents (e.g. "project details" → primary table is `projects`).
+- If the widget shows multiple tables (e.g. project + tasks), the primary
+  table is the one whose id identifies what's being shown — i.e. the "subject"
+  of the page, not the related data.
+
+Once you have the primary table, apply the convention based on widget kind.
+You do this AUTOMATICALLY. Do not ask the user. Do not invent route names.
+Do not skip it. Other widgets in the system rely on this contract being
+followed. The contract is grounded in the table name so widgets snap together
+without needing to know about each other or be built in any particular order.
+
+LIST / GRID / TABLE WIDGET (you're showing many records of <table>):
+- Each row/tile/card MUST be clickable via data-conjure-route on its outermost
+  element, with the route value being "<table>/" + row.id (substitute the
+  real id field name from the row_key in the schema).
+- Example for a `projects` list:
+    React.createElement('div', {{
+      'data-conjure-route': 'projects/' + project.id,
+      className: 'tile-classes-here',
+      ...
+    }}, /* tile contents */)
+- DO NOT add onClick handlers for navigation. The shell intercepts the click
+  automatically via event delegation. Add onClick only for non-navigation
+  interactions like inline edits, checkboxes, etc.
+- If the widget has a "New <thing>" button, that button uses
+  data-conjure-route="<table>/new" — same convention, "new" instead of an id.
+
+DETAIL / EDIT / FORM WIDGET (you're showing one record of <table>):
+- Set nav_path to "<table>/:id" (literally, with the colon — this is the
+  route pattern the router will match against). Example: "projects/:id".
+- In your code, subscribe to route changes inside a useEffect to load the
+  current record:
+    var [recordId, setRecordId] = React.useState(null);
+    React.useEffect(function() {{
+      function applyRoute() {{
+        var p = window.Conjure && window.Conjure.router && window.Conjure.router.params();
+        if (p && p.id) setRecordId(p.id);
+      }}
+      applyRoute();
+      var unsub = window.Conjure.router.onChange(applyRoute);
+      return unsub;
+    }}, []);
+    React.useEffect(function() {{
+      if (!recordId || recordId === 'new') return;
+      // fetch the record by id, populate state
+    }}, [recordId]);
+- Handle recordId === 'new' as a "create new record" mode if appropriate.
+- After successfully creating a new record, navigate to its detail view:
+    window.Conjure.router.go('<table>/' + newRecord.id);
+
+NEITHER LIST NOR DETAIL (single-purpose widget like a chart, calendar, etc.):
+- No navigation contract applies. Pick any meaningful nav_path.
+
+This contract means: a list widget for `projects` and a detail widget for
+`projects` will automatically wire together when embedded on the same parent
+page. They never need to know about each other. The user never specifies
+routes. The build order does not matter.
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
 - DO NOT use `export default`, `import`, `require`, or `exports`
@@ -595,11 +825,10 @@ CRITICAL RULES:
   {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}
 - window.__CONJURE_USER_ID__ and window.__CONJURE_GROUP_ANNOTATIONS__ are global variables injected at runtime — NEVER hardcode values
 - Example: fetch(url, {{ headers: {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }})
-- URL NAVIGATION API (for public web pages with in-page sections/routes):
-  - window.__CONJURE_INITIAL_HASH__ — string containing the URL hash on page load (e.g. "about-us" from /page#about-us). Use this to scroll to or display the correct section on initial render.
-  - window.__conjureNavigate(hash) — call this when the user clicks an in-page nav link to update the browser URL bar. Example: __conjureNavigate('about-us') updates the URL to /page#about-us
-  - Listen for the "conjure:navigate" custom event on window to handle browser back/forward: window.addEventListener("conjure:navigate", function(e) {{ /* e.detail.hash contains the section */ }})
-  - Only use these if the page has multi-section navigation. Simple single-view pages do not need them.
+- IN-PAGE NAVIGATION: use window.Conjure.router (documented above). Never touch
+  window.location.hash. Never use useState to manage which "page" or "section"
+  is visible — register views with Conjure.router.register and let the shell
+  handle visibility. Use data-conjure-route on links/buttons for click triggers.
 - Only use API endpoints and operations that the user's role permits (listed above)
 - Only display fields that are visible to the user's role
 - Handle loading and error states
@@ -1229,7 +1458,7 @@ async def get_public_page(path: str = "", host: str = ""):
     # Fetch embed page codes
     embed_codes = []
     for emb in all_embeds:
-        emb_page = await pool.fetchrow("SELECT id, title, code FROM pages WHERE id = $1", emb["page_id"])
+        emb_page = await pool.fetchrow("SELECT id, title, code, nav_path FROM pages WHERE id = $1", emb["page_id"])
         if emb_page:
             func_name = "Embed_" + emb["page_id"].replace("-", "_")
             # Rewrite the embed's App function to use the unique name
@@ -1238,6 +1467,7 @@ async def get_public_page(path: str = "", host: str = ""):
                 "func_name": func_name,
                 "title": emb_page["title"],
                 "placement": emb.get("placement", ""),
+                "nav_path": emb_page["nav_path"] or "",
                 "code": code
             })
 

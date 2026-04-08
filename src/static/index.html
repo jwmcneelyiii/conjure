@@ -1520,8 +1520,14 @@ function App() {
 
     // Determine purpose and nav_path for new pages
     const effectivePurpose = !pageId ? (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal')) : undefined;
+    // For widgets, the AI's nav_path is the route name (may include :params
+    // like "projects/:id"). Only fall back to a slugified title when the AI
+    // didn't provide one. For public pages use the public slug; otherwise
+    // use the AI's nav_path verbatim.
     const effectiveNavPath = !pageId
-      ? (isWidget ? 'widget-' + (title || 'embed').toLowerCase().replace(/\s+/g, '-') : (isPublicTarget ? publicSlug : nav_path))
+      ? (isWidget
+          ? (nav_path || ('widget-' + (title || 'embed').toLowerCase().replace(/\s+/g, '-')))
+          : (isPublicTarget ? publicSlug : nav_path))
       : undefined;
 
     // Save or update the page
@@ -1611,8 +1617,11 @@ function App() {
       } catch {}
     }
 
-    // Build embed scripts
+    // Build embed scripts. For each embed we also remember its nav_path and
+    // placement so that, after the embed function loads, the bootstrap can
+    // wrap content embeds in a router-registered HOC keyed on nav_path.
     let embedScripts = '';
+    const embedMeta = []; // [{funcName, navPath, placement}]
     if (currentEmbeds.length > 0) {
       for (const emb of currentEmbeds) {
         const embPage = pages.find(p => p.id === emb.page_id);
@@ -1620,9 +1629,16 @@ function App() {
           const funcName = 'Embed_' + emb.page_id.replace(/-/g, '_');
           const embCode = embPage.code.replace('function App()', 'function ' + funcName + '()');
           embedScripts += `<script id="__embed_${funcName}" type="text/plain">${embCode.replace(/<\//g, '<\\/')}<\/script>\n`;
+          embedMeta.push({
+            funcName,
+            title: embPage.title || '',
+            navPath: embPage.nav_path || '',
+            placement: emb.placement || ''
+          });
         }
       }
     }
+    const embedMetaJson = JSON.stringify(embedMeta);
     const b = _brandingCache || BRANDING_DEFAULTS;
     const textOnPrimary = textOnColor(b.color_primary || '#2563eb');
     const brandCSS = `:root {
@@ -1727,6 +1743,88 @@ function App() {
 
     window.__CONJURE_USER_ID__ = '${user.id}';
     window.__CONJURE_GROUP_ANNOTATIONS__ = ${activePage?.group_annotations ? 'true' : 'false'};
+
+    // ---- Conjure router ----
+    // Shell-level coordinator for embed navigation. Embeds and page code must
+    // use window.Conjure.router instead of touching location.hash directly.
+    //   Conjure.router.go(name)        navigate to a named view (supports "thing/the-id")
+    //   Conjure.router.current()       returns current route string
+    //   Conjure.router.params()        returns {} of params from a matched pattern route
+    //   Conjure.router.onChange(fn)    subscribe to route changes
+    //   Conjure.router.register(n, el) register an element to show/hide based on route
+    // Any element with data-conjure-route="name" navigates on click automatically.
+    window.Conjure = window.Conjure || {};
+    (function() {
+      var subs = new Set();
+      var views = new Map();
+      var current = window.__CONJURE_INITIAL_HASH__ || '';
+      var currentParams = {};
+
+      function parseRoute(pattern, route) {
+        var pSegs = pattern.split('/').filter(Boolean);
+        var rSegs = route.split('/').filter(Boolean);
+        if (pSegs.length !== rSegs.length) return null;
+        var params = {};
+        for (var i = 0; i < pSegs.length; i++) {
+          if (pSegs[i].charAt(0) === ':') {
+            params[pSegs[i].slice(1)] = decodeURIComponent(rSegs[i]);
+          } else if (pSegs[i] !== rSegs[i]) {
+            return null;
+          }
+        }
+        return params;
+      }
+      function findMatch(route) {
+        if (views.has(route)) return { name: route, params: {} };
+        var match = null;
+        views.forEach(function(_, pattern) {
+          if (match) return;
+          if (pattern.indexOf(':') === -1) return;
+          var p = parseRoute(pattern, route);
+          if (p) match = { name: pattern, params: p };
+        });
+        return match;
+      }
+      function applyVisibility() {
+        var matched = findMatch(current);
+        var matchedName = matched ? matched.name : null;
+        currentParams = matched ? matched.params : {};
+        views.forEach(function(els, name) {
+          var show = (name === matchedName) || (matchedName === null && current === '' && name === 'home');
+          els.forEach(function(el) { el.style.display = show ? '' : 'none'; });
+        });
+      }
+      function setRoute(next, opts) {
+        next = (next || '').replace(/^#/, '');
+        if (next === current) return;
+        current = next;
+        if (!opts || opts.push !== false) {
+          try { window.parent.postMessage({ type: 'conjure:hashchange', hash: current }, '*'); } catch(e){}
+        }
+        applyVisibility();
+        subs.forEach(function(fn) { try { fn(current, currentParams); } catch(e){} });
+      }
+      window.Conjure.router = {
+        go: function(name) { setRoute(name); },
+        current: function() { return current; },
+        params: function() { return Object.assign({}, currentParams); },
+        onChange: function(fn) { subs.add(fn); return function() { subs.delete(fn); }; },
+        register: function(name, el) {
+          if (!views.has(name)) views.set(name, []);
+          views.get(name).push(el);
+          applyVisibility();
+        }
+      };
+      window.addEventListener('conjure:navigate', function(e) {
+        setRoute(e.detail && e.detail.hash, { push: false });
+      });
+      document.addEventListener('click', function(e) {
+        var trigger = e.target.closest && e.target.closest('[data-conjure-route]');
+        if (!trigger) return;
+        e.preventDefault();
+        window.Conjure.router.go(trigger.getAttribute('data-conjure-route'));
+      });
+    })();
   <\/script>
   ${embedScripts}
   <script>
@@ -1742,6 +1840,35 @@ function App() {
         }
       } catch(e) { console.warn('Embed load error:', e); }
     });
+
+    // Expose embed metadata so widgets (like a nav bar) can introspect what's
+    // on the page at runtime — titles, nav_paths, placements.
+    window.Conjure = window.Conjure || {};
+    window.Conjure.embeds = ${embedMetaJson};
+
+    // Auto-wrap each content embed in a router-registered HOC keyed on its
+    // widget nav_path. The host page just renders the embed normally and the
+    // shell handles show/hide based on the current route.
+    (function() {
+      var meta = window.Conjure.embeds;
+      meta.forEach(function(m) {
+        if (m.placement !== 'content' || !m.navPath) return;
+        var Inner = window[m.funcName];
+        if (typeof Inner !== 'function') return;
+        var routeName = m.navPath;
+        function Wrapped(props) {
+          var ref = React.useRef(null);
+          React.useEffect(function() {
+            if (ref.current && window.Conjure && window.Conjure.router) {
+              window.Conjure.router.register(routeName, ref.current);
+            }
+          }, []);
+          return React.createElement('div', { ref: ref, 'data-conjure-embed-route': routeName },
+            React.createElement(Inner, props));
+        }
+        window[m.funcName] = Wrapped;
+      });
+    })();
   <\/script>
   <script id="__conjure_page_code" type="text/plain">${code.replace(/<\//g, '<\\/')}<\/script>
   <script>
@@ -2689,6 +2816,30 @@ function App() {
                       disabled={generating} />
                   </div>
                 )}
+
+                {currentPurpose === 'widget' && <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Route Name</div>
+                  <input type="text" value={publicSlug}
+                    onChange={e => setPublicSlug(e.target.value)}
+                    onBlur={() => {
+                      if (activePage && publicSlug !== activePage.nav_path) {
+                        fetch(`/conjure/pages/${activePage.id}/meta`, {
+                          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ title: activePage.title, nav_path: publicSlug })
+                        }).then(() => {
+                          setActive({ ...activePage, nav_path: publicSlug });
+                          loadPages(user.id);
+                        });
+                      }
+                    }}
+                    onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
+                    placeholder="e.g. projects/:id"
+                    disabled={generating}
+                    style={{ width: '100%', fontSize: 13, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '8px 12px', color: 'var(--brand-text)', outline: 'none' }} />
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 6, lineHeight: 1.4 }}>
+                    The route this widget responds to when embedded. Use the table name for list/gallery widgets (e.g. <code style={{ fontFamily: 'monospace' }}>projects</code>) and a parameterized pattern for detail/edit widgets (e.g. <code style={{ fontFamily: 'monospace' }}>projects/:id</code>). A list widget and a detail widget for the same table snap together automatically when embedded on the same page.
+                  </div>
+                </div>}
 
                 {currentPurpose !== 'widget' && <div>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Internal Path</div>

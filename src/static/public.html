@@ -85,11 +85,123 @@
 
       // Build embed scripts — each embed's code defines a uniquely named function
       let embedScripts = '';
+      const embedMeta = []; // [{funcName, navPath, placement}]
       if (page.embed_codes && page.embed_codes.length > 0) {
         for (const emb of page.embed_codes) {
           embedScripts += '<script>\n' + emb.code + '\n<\/script>\n';
+          embedMeta.push({
+            funcName: emb.func_name,
+            title: emb.title || '',
+            navPath: emb.nav_path || '',
+            placement: emb.placement || ''
+          });
         }
       }
+      // Script that exposes embed metadata and wraps content embeds in
+      // router-registered HOCs. window.Conjure.embeds lets widgets (like a nav
+      // bar) introspect what's on the page at runtime.
+      const embedWrapScript = '<script>\n' +
+        'window.Conjure = window.Conjure || {};\n' +
+        'window.Conjure.embeds = ' + JSON.stringify(embedMeta) + ';\n' +
+        '(function(){\n' +
+        '  var meta = window.Conjure.embeds;\n' +
+        '  meta.forEach(function(m){\n' +
+        '    if (m.placement !== "content" || !m.navPath) return;\n' +
+        '    var Inner = window[m.funcName];\n' +
+        '    if (typeof Inner !== "function") return;\n' +
+        '    var routeName = m.navPath;\n' +
+        '    function Wrapped(props){\n' +
+        '      var ref = React.useRef(null);\n' +
+        '      React.useEffect(function(){\n' +
+        '        if (ref.current && window.Conjure && window.Conjure.router) {\n' +
+        '          window.Conjure.router.register(routeName, ref.current);\n' +
+        '        }\n' +
+        '      }, []);\n' +
+        '      return React.createElement("div", { ref: ref, "data-conjure-embed-route": routeName },\n' +
+        '        React.createElement(Inner, props));\n' +
+        '    }\n' +
+        '    window[m.funcName] = Wrapped;\n' +
+        '  });\n' +
+        '})();\n' +
+        '<\/script>\n';
+
+      // Conjure router shim — shell-level coordinator for embed navigation.
+      // Embeds and page code MUST use window.Conjure.router instead of touching
+      // location.hash directly. Supports parameterized routes like "thing/:id".
+      const routerScript = `<script>
+window.Conjure = window.Conjure || {};
+(function() {
+  var subs = new Set();
+  var views = new Map();
+  var current = window.__CONJURE_INITIAL_HASH__ || '';
+  var currentParams = {};
+  function parseRoute(pattern, route) {
+    var pSegs = pattern.split('/').filter(Boolean);
+    var rSegs = route.split('/').filter(Boolean);
+    if (pSegs.length !== rSegs.length) return null;
+    var params = {};
+    for (var i = 0; i < pSegs.length; i++) {
+      if (pSegs[i].charAt(0) === ':') {
+        params[pSegs[i].slice(1)] = decodeURIComponent(rSegs[i]);
+      } else if (pSegs[i] !== rSegs[i]) {
+        return null;
+      }
+    }
+    return params;
+  }
+  function findMatch(route) {
+    if (views.has(route)) return { name: route, params: {} };
+    var match = null;
+    views.forEach(function(_, pattern) {
+      if (match) return;
+      if (pattern.indexOf(':') === -1) return;
+      var p = parseRoute(pattern, route);
+      if (p) match = { name: pattern, params: p };
+    });
+    return match;
+  }
+  function applyVisibility() {
+    var matched = findMatch(current);
+    var matchedName = matched ? matched.name : null;
+    currentParams = matched ? matched.params : {};
+    views.forEach(function(els, name) {
+      var show = (name === matchedName) || (matchedName === null && current === '' && name === 'home');
+      els.forEach(function(el) { el.style.display = show ? '' : 'none'; });
+    });
+  }
+  function setRoute(next, opts) {
+    next = (next || '').replace(/^#/, '');
+    if (next === current) return;
+    current = next;
+    if (!opts || opts.push !== false) {
+      try { window.parent.postMessage({ type: 'conjure:hashchange', hash: current }, '*'); } catch(e){}
+    }
+    applyVisibility();
+    subs.forEach(function(fn) { try { fn(current, currentParams); } catch(e){} });
+  }
+  window.Conjure.router = {
+    go: function(name) { setRoute(name); },
+    current: function() { return current; },
+    params: function() { return Object.assign({}, currentParams); },
+    onChange: function(fn) { subs.add(fn); return function() { subs.delete(fn); }; },
+    register: function(name, el) {
+      if (!views.has(name)) views.set(name, []);
+      views.get(name).push(el);
+      applyVisibility();
+    }
+  };
+  window.addEventListener('conjure:navigate', function(e) {
+    setRoute(e.detail && e.detail.hash, { push: false });
+  });
+  document.addEventListener('click', function(e) {
+    var trigger = e.target.closest && e.target.closest('[data-conjure-route]');
+    if (!trigger) return;
+    e.preventDefault();
+    window.Conjure.router.go(trigger.getAttribute('data-conjure-route'));
+  });
+})();
+<\/script>
+`;
 
       const html = '<!DOCTYPE html>\n<html>\n<head>\n' +
         '<meta charset="UTF-8"/>\n' +
@@ -118,7 +230,9 @@
         '  }\n' +
         '});\n' +
         '<\/script>\n' +
+        routerScript +
         embedScripts +
+        embedWrapScript +
         '<script>\n' + page.code + '\n' +
         'if(typeof App!=="undefined"&&!document.getElementById("app").hasChildNodes()){ReactDOM.createRoot(document.getElementById("app")).render(React.createElement(App));}\n' +
         '<\/script>\n' +
