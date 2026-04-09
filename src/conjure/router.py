@@ -77,8 +77,10 @@ Parameterized routes — for list→detail patterns (gallery → editor, etc.):
 Special routes: an empty route ('') shows views registered as 'home'.
 
 window.Conjure.embeds — read-only array of embed metadata for the current page.
-Each entry: { funcName, navPath, placement }. A navigation widget reads this
-list at runtime to draw its own buttons. Example minimal nav widget:
+Each entry: { funcName, title, navPath, placement }. The `title` field is the
+human-readable widget title — USE THIS for nav button labels, never funcName.
+A navigation widget reads this list at runtime to draw its own buttons.
+Example minimal nav widget:
 
   function App() {
     var embeds = (window.Conjure && window.Conjure.embeds) || [];
@@ -96,7 +98,7 @@ list at runtime to draw its own buttons. Example minimal nav widget:
           key: e.navPath,
           'data-conjure-route': e.navPath,
           className: 'px-3 py-2 rounded cursor-pointer'
-        }, e.funcName);
+        }, e.title);
       })
     );
   }
@@ -747,6 +749,10 @@ CRITICAL RULES:
 - notes: ALWAYS include this field. Use it to communicate with the builder — explain your design decisions, flag any concerns or limitations, suggest next steps or improvements, or explain why something couldn't be done as requested. Keep it concise (1-3 sentences). This is your voice — use it.
 - nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy)
 - nav_path is ALSO the route name for this page when used as an embed.
+- WIDGETS CANNOT EMBED OTHER WIDGETS. If you are building a widget (purpose=widget),
+  do not reference any Embed_xxx functions in your code — they will not exist in
+  the widget's scope. Widgets are flat, self-contained, reusable units. To compose
+  multiple widgets together, embed them on a regular page instead.
 
 ============================================================
 WIDGET NAVIGATION CONTRACT (read this carefully — it is automatic)
@@ -1190,6 +1196,9 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest):
 
 @router.post("/pages")
 async def create_page(body: CreatePageRequest):
+    # Widgets cannot embed other widgets — they're meant to be flat reusable units.
+    if body.purpose == 'widget' and body.embeds:
+        raise HTTPException(status_code=400, detail="Widgets cannot embed other widgets. Embed widgets on a regular page instead.")
     pool = await get_conjure_pool()
     system_prompt = _pending_system_prompts.pop(body.user_id, None)
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
@@ -1226,6 +1235,13 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     pool = await get_conjure_pool()
     import json as _json
     embeds = body.embeds if body.embeds is not None else []
+    # Widgets cannot embed other widgets. Check the page's effective purpose
+    # (the request may be changing it, otherwise use the stored value).
+    if embeds:
+        effective_purpose = body.purpose if body.purpose is not None else \
+            await pool.fetchval("SELECT purpose FROM pages WHERE id = $1", page_id)
+        if effective_purpose == 'widget':
+            raise HTTPException(status_code=400, detail="Widgets cannot embed other widgets. Embed widgets on a regular page instead.")
     # Pull stashed system prompt from the generate call
     existing_page = await q.get_page_by_id(pool, page_id)
     system_prompt = _pending_system_prompts.pop(str(existing_page["user_id"]), None) if existing_page else None
@@ -1286,6 +1302,12 @@ class SetEmbedsRequest(BaseModel):
 async def set_embeds(page_id: str, body: SetEmbedsRequest):
     pool = await get_conjure_pool()
     import json as _json
+    # Widgets cannot embed other widgets — they're meant to be flat reusable units.
+    # Reject any attempt to set non-empty embeds on a widget page.
+    if body.embeds:
+        purpose = await pool.fetchval("SELECT purpose FROM pages WHERE id = $1", page_id)
+        if purpose == 'widget':
+            raise HTTPException(status_code=400, detail="Widgets cannot embed other widgets. Embed widgets on a regular page instead.")
     await pool.execute(
         "UPDATE pages SET embeds = $1::jsonb WHERE id = $2",
         _json.dumps(body.embeds), page_id
