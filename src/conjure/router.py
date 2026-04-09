@@ -310,7 +310,7 @@ async def login(body: LoginRequest):
     user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
     # Collect all role IDs and publishable role IDs
     user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
-    user_dict["token"] = create_token(str(user["id"]))
+    user_dict["token"] = await create_token(str(user["id"]))
     return user_dict
 
 

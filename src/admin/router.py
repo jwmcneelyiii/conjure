@@ -542,6 +542,63 @@ async def update_settings(body: UpdateSettingsRequest):
     return await q.get_all_settings(pool)
 
 
+# ── SSO settings (per-tenant SAML config) ──────────────────────────────────
+
+class UpdateSSOSettingsRequest(BaseModel):
+    saml_sp_entity_id: Optional[str] = None
+    saml_idp_entity_id: Optional[str] = None
+    saml_idp_sso_url: Optional[str] = None
+    saml_idp_cert: Optional[str] = None
+
+
+@router.get("/sso-settings")
+async def get_sso_settings():
+    """Return the per-tenant SAML config and the read-only ACS URL for the IdP."""
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        """SELECT saml_sp_entity_id, saml_idp_entity_id, saml_idp_sso_url, saml_idp_cert
+           FROM tenant_settings WHERE id = 1"""
+    )
+    return dict(row) if row else {
+        "saml_sp_entity_id": None,
+        "saml_idp_entity_id": None,
+        "saml_idp_sso_url": None,
+        "saml_idp_cert": None,
+    }
+
+
+@router.put("/sso-settings")
+async def update_sso_settings(body: UpdateSSOSettingsRequest):
+    pool = await get_conjure_pool()
+    # Strip BEGIN/END markers and whitespace from cert if present — common admin mistake
+    cert = body.saml_idp_cert
+    if cert:
+        cert = cert.strip()
+        if "BEGIN CERTIFICATE" in cert:
+            lines = [l.strip() for l in cert.splitlines() if l.strip() and "CERTIFICATE" not in l]
+            cert = "".join(lines)
+    await pool.execute(
+        """UPDATE tenant_settings
+           SET saml_sp_entity_id  = $1,
+               saml_idp_entity_id = $2,
+               saml_idp_sso_url   = $3,
+               saml_idp_cert      = $4
+           WHERE id = 1""",
+        body.saml_sp_entity_id or None,
+        body.saml_idp_entity_id or None,
+        body.saml_idp_sso_url or None,
+        cert or None,
+    )
+    # Bust the in-process cache so the next /sso/login picks up the new values
+    from src.db import _tenant_settings_cache
+    _tenant_settings_cache.clear()
+    row = await pool.fetchrow(
+        """SELECT saml_sp_entity_id, saml_idp_entity_id, saml_idp_sso_url, saml_idp_cert
+           FROM tenant_settings WHERE id = 1"""
+    )
+    return dict(row)
+
+
 class ScrapeRequest(BaseModel):
     url: str
 

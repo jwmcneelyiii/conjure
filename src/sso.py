@@ -3,30 +3,37 @@
 Flow:
   1. GET  /sso/login       → redirect user to IdP
   2. POST /sso/acs         → receive SAML assertion, issue JWT, redirect to app
-  3. GET  /sso/metadata     → SP metadata XML for IdP configuration
+  3. GET  /sso/metadata    → SP metadata XML for IdP configuration
 
-Env vars:
-  SAML_IDP_ENTITY_ID      — IdP entity ID (from IdP metadata)
-  SAML_IDP_SSO_URL         — IdP single sign-on URL
-  SAML_IDP_CERT            — IdP x509 certificate (PEM, single line or multiline)
-  SAML_SP_ENTITY_ID        — SP entity ID (default: "conjure")
-  SAML_SP_BASE_URL         — Base URL of this app (e.g. "http://localhost:8000")
+Per-tenant configuration lives in the tenant_settings table:
+  saml_sp_entity_id    — SP entity ID (unique per tenant)
+  saml_idp_entity_id   — IdP entity ID
+  saml_idp_sso_url     — IdP single sign-on URL
+  saml_idp_cert_ssm    — SSM path to IdP x509 cert (PEM)
+
+The SP base URL is derived from the incoming request's scheme + host header,
+so a single process can serve any number of tenant hostnames.
 """
 
-import os
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from onelogin.saml2.settings import OneLogin_Saml2_Settings
 from src.auth import create_token
-from src.db import get_conjure_pool
+from src.db import get_conjure_pool, get_tenant_settings
 
 router = APIRouter(prefix="/sso", tags=["sso"])
 
 
-def _get_saml_settings() -> dict:
-    base_url = os.getenv("SAML_SP_BASE_URL", "http://localhost:8000")
-    sp_entity_id = os.getenv("SAML_SP_ENTITY_ID", "conjure")
+def _base_url(request: Request) -> str:
+    return f"{request.url.scheme}://{request.headers.get('host', 'localhost:8000')}"
+
+
+async def _get_saml_settings(request: Request) -> dict:
+    ts = await get_tenant_settings()
+    if not ts.get("saml_idp_entity_id") or not ts.get("saml_idp_sso_url") or not ts.get("saml_idp_cert"):
+        raise HTTPException(status_code=404, detail="SSO is not configured for this tenant")
+    base_url = _base_url(request)
     return {
         "strict": False,
         "debug": True,
@@ -39,7 +46,7 @@ def _get_saml_settings() -> dict:
             "requestedAuthnContext": False,
         },
         "sp": {
-            "entityId": sp_entity_id,
+            "entityId": ts.get("saml_sp_entity_id") or "conjure",
             "assertionConsumerService": {
                 "url": f"{base_url}/sso/acs",
                 "binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST",
@@ -47,12 +54,12 @@ def _get_saml_settings() -> dict:
             "NameIDFormat": "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress",
         },
         "idp": {
-            "entityId": os.getenv("SAML_IDP_ENTITY_ID", ""),
+            "entityId": ts["saml_idp_entity_id"],
             "singleSignOnService": {
-                "url": os.getenv("SAML_IDP_SSO_URL", ""),
+                "url": ts["saml_idp_sso_url"],
                 "binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
             },
-            "x509cert": os.getenv("SAML_IDP_CERT", ""),
+            "x509cert": ts["saml_idp_cert"],
         },
     }
 
@@ -75,8 +82,7 @@ async def _prepare_saml_request(request: Request) -> dict:
 async def sso_login(request: Request, admin: str = ""):
     """Redirect user to the IdP for authentication."""
     req = await _prepare_saml_request(request)
-    auth = OneLogin_Saml2_Auth(req, _get_saml_settings())
-    # Pass relay_state so ACS knows where to redirect after auth
+    auth = OneLogin_Saml2_Auth(req, await _get_saml_settings(request))
     relay_state = "admin" if admin else "internal"
     redirect_url = auth.login(return_to=relay_state)
     return RedirectResponse(redirect_url)
@@ -86,7 +92,7 @@ async def sso_login(request: Request, admin: str = ""):
 async def sso_acs(request: Request):
     """Assertion Consumer Service — receives SAML response from IdP."""
     req = await _prepare_saml_request(request)
-    auth = OneLogin_Saml2_Auth(req, _get_saml_settings())
+    auth = OneLogin_Saml2_Auth(req, await _get_saml_settings(request))
     auth.process_response()
     errors = auth.get_errors()
 
@@ -138,22 +144,20 @@ async def sso_acs(request: Request):
             email,
         )
 
-    token = create_token(str(user["id"]))
+    token = await create_token(str(user["id"]))
 
-    # Redirect to the appropriate app with the token
-    base_url = os.getenv("SAML_SP_BASE_URL", "http://localhost:8000")
     relay_state = (await request.form()).get("RelayState", "internal")
     target = "/admin" if relay_state == "admin" else "/internal"
     return RedirectResponse(
-        f"{base_url}{target}?sso_token={token}",
+        f"{_base_url(request)}{target}?sso_token={token}",
         status_code=303,
     )
 
 
 @router.get("/metadata")
-async def sso_metadata():
+async def sso_metadata(request: Request):
     """Serve SP metadata XML for IdP configuration."""
-    settings = OneLogin_Saml2_Settings(_get_saml_settings(), sp_validation_only=True)
+    settings = OneLogin_Saml2_Settings(await _get_saml_settings(request), sp_validation_only=True)
     metadata = settings.get_sp_metadata()
     errors = settings.validate_metadata(metadata)
     if errors:

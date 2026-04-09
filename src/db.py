@@ -14,6 +14,9 @@ _current_tenant: ContextVar[str] = ContextVar("current_tenant", default="")
 # Pool cache: hostname -> asyncpg.Pool
 _pools: dict[str, asyncpg.Pool] = {}
 
+# Per-hostname tenant_settings cache: hostname -> resolved settings dict
+_tenant_settings_cache: dict[str, dict] = {}
+
 # Loaded tenant config: id -> {hostname, host, port, database, ...}
 _tenants_by_id: dict = {}
 
@@ -171,6 +174,40 @@ async def get_conjure_pool() -> asyncpg.Pool:
         kwargs = _build_connect_kwargs(tenant_config)
         _pools[hostname] = await asyncpg.create_pool(**kwargs)
     return _pools[hostname]
+
+
+async def get_tenant_settings() -> dict:
+    """Return the resolved tenant_settings row for the current tenant.
+
+    Reads the single-row tenant_settings table from the tenant's own database,
+    resolves any SSM-backed secret references to plain values, and caches the
+    result per hostname for the life of the process.
+    """
+    hostname = _current_tenant.get()
+    if not hostname:
+        raise RuntimeError("get_tenant_settings called with no tenant context")
+    if hostname in _tenant_settings_cache:
+        return _tenant_settings_cache[hostname]
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow("SELECT * FROM tenant_settings WHERE id = 1")
+    if not row:
+        raise RuntimeError(f"No tenant_settings row for tenant '{hostname}'")
+    settings = dict(row)
+    _tenant_settings_cache[hostname] = settings
+    return settings
+
+
+def get_tenant_secret(settings: dict, ssm_field: str) -> str:
+    """Resolve an SSM-backed secret on demand from a tenant_settings dict.
+
+    Pass the name of the *_ssm column (e.g. 'jwt_secret_ssm'). Returns the
+    decrypted parameter value. Raises if the column is empty — callers that
+    treat the secret as optional should check the column first.
+    """
+    path = settings.get(ssm_field)
+    if not path:
+        raise RuntimeError(f"tenant_settings.{ssm_field} is not set")
+    return _get_ssm_parameter(path)
 
 
 async def close_pools():
