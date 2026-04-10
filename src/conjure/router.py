@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import base64
-from src.db import get_conjure_pool
+from src.db import get_conjure_pool, get_current_tenant
 import src.conjure.queries as q
 import bcrypt
 from src.auth import create_token, require_user
@@ -902,7 +902,7 @@ Return a clarification response with this JSON shape:
         messages.append({"role": "user", "content": body.prompt})
 
     # Stash system prompt so it can be saved with the version
-    _pending_system_prompts[body.user_id] = context
+    _pending_system_prompts[f"{get_current_tenant()}:{body.user_id}"] = context
     ai_model = await _get_ai_model()
 
     async def stream():
@@ -1200,7 +1200,7 @@ async def create_page(body: CreatePageRequest):
     if body.purpose == 'widget' and body.embeds:
         raise HTTPException(status_code=400, detail="Widgets cannot embed other widgets. Embed widgets on a regular page instead.")
     pool = await get_conjure_pool()
-    system_prompt = _pending_system_prompts.pop(body.user_id, None)
+    system_prompt = _pending_system_prompts.pop(f"{get_current_tenant()}:{body.user_id}", None)
     page = await q.create_page(pool, body.user_id, body.title, body.nav_path, body.code,
                                 body.target_type, body.target_role_id, body.prompt, body.version_label, body.notes,
                                 body.design_image, system_prompt, body.build_time_ms)
@@ -1244,7 +1244,7 @@ async def update_page(page_id: str, body: UpdatePageRequest):
             raise HTTPException(status_code=400, detail="Widgets cannot embed other widgets. Embed widgets on a regular page instead.")
     # Pull stashed system prompt from the generate call
     existing_page = await q.get_page_by_id(pool, page_id)
-    system_prompt = _pending_system_prompts.pop(str(existing_page["user_id"]), None) if existing_page else None
+    system_prompt = _pending_system_prompts.pop(f"{get_current_tenant()}:{existing_page['user_id']}", None) if existing_page else None
     page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes, system_prompt, body.build_time_ms)
     set_parts = ["embeds = $1::jsonb"]
     params = [_json.dumps(embeds)]

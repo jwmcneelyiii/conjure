@@ -156,13 +156,19 @@ async def get_conjure_pool() -> asyncpg.Pool:
     """Return the connection pool for the current tenant."""
     hostname = _current_tenant.get()
     if not hostname:
-        # No tenant context (startup, background tasks) — use DATABASE_URL
+        # No tenant context (startup, background tasks) — resolve via DEFAULT_TENANT
         hostname = "__default__"
         if hostname not in _pools:
-            url = os.getenv("DATABASE_URL", "")
-            if not url:
-                raise RuntimeError("No tenant context and no DATABASE_URL set")
-            _pools[hostname] = await asyncpg.create_pool(url)
+            if not _tenants_by_host:
+                load_tenants()
+            default_id = os.getenv("DEFAULT_TENANT", "dev")
+            tenant_config = _tenants_by_id.get(default_id)
+            if not tenant_config:
+                raise RuntimeError(
+                    f"DEFAULT_TENANT '{default_id}' not found in tenants.json"
+                )
+            kwargs = _build_connect_kwargs(tenant_config)
+            _pools[hostname] = await asyncpg.create_pool(**kwargs)
         return _pools[hostname]
 
     if hostname not in _pools:
