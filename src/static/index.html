@@ -2631,7 +2631,9 @@ RULES FOR THIS REBUILD:
                   ? 'This page couldn\'t display properly.'
                   : 'Something went wrong with this page.';
                 const prior = retrying ? 0 : retryCount;
-                const friendlyMessage = prior === 0
+                const friendlyMessage = et === 'admin'
+                  ? baseFriendly + ' This is a data connection issue that needs to be resolved by an administrator.'
+                  : prior === 0
                   ? baseFriendly
                   : prior === 1
                   ? baseFriendly + ' That didn\'t fix things — let me broaden the scope and try again.'
