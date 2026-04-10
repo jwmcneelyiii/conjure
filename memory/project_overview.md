@@ -23,20 +23,17 @@ Conjure is an enterprise platform where business users build their own frontend 
 - `conjure_demo` — platform tables: users, pages, page_versions
 - `callcenter_demo` — demo data: agents, customers, inquiries (separate DB, mirrors real product architecture)
 
-## DB Connection (.env)
-```
-DATABASE_URL=postgresql://postgres:Josh%23%24%23%24%233304@localhost:5432/conjure_demo
-CALLCENTER_DATABASE_URL=postgresql://postgres:Josh%23%24%23%24%233304@localhost:5432/callcenter_demo
-AWS_PROFILE=conjure
-```
-Password is URL-encoded: Josh#$#$#3304 → Josh%23%24%23%24%233304 (asyncpg URL parsing issue with special chars)
+## DB Connection
+- DB passwords stored in AWS SSM Parameter Store (SecureString), referenced via `password_ssm` in `tenants.json`
+- `.env` contains only `AWS_PROFILE` and `DEFAULT_TENANT` (no secrets)
+- Tenant routing: hostname → `tenants.json` → SSM fetch → asyncpg pool (cached per tenant)
 
 ## Key Files
 - `src/static/index.html` — entire frontend (single file, React, no build step)
 - `src/conjure/router.py` — Conjure API endpoints + Claude streaming
 - `src/conjure/queries.py` — raw SQL queries
 - `src/callcenter/router.py` / `queries.py` — call center data API
-- `src/db.py` — two asyncpg connection pools
+- `src/db.py` — multi-tenant pool registry (hostname → asyncpg pool, SSM for secrets)
 - `schema.sql` — all table definitions (both DBs)
 - `migrate.py` — run migrations directly via asyncpg (use instead of TablePlus)
 - `seed.py` — seeds callcenter_demo

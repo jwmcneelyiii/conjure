@@ -4,7 +4,7 @@
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_dev",
-    "username": "postgres",
+    "username": "conjure_app",
     "password_ssm": "/conjure/db/localhost/password",
     "display_name": "Dev",
     "dns_control": "envisiondata"
@@ -14,7 +14,7 @@
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_demo",
-    "username": "postgres",
+    "username": "conjure_app",
     "password_ssm": "/conjure/db/demo/password",
     "display_name": "Demo",
     "dns_control": "envisiondata"
@@ -24,7 +24,7 @@
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_ed_production",
-    "username": "postgres",
+    "username": "conjure_app",
     "password_ssm": "/conjure/db/envisiondata/password",
     "display_name": "EnvisionData",
     "dns_control": "envisiondata"
@@ -34,7 +34,7 @@
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_dev",
-    "username": "postgres",
+    "username": "conjure_app",
     "password_ssm": "/conjure/db/localhost/password",
     "display_name": "Dev non-local",
     "dns_control": "envisiondata"
