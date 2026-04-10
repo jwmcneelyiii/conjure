@@ -1,4 +1,7 @@
 import asyncpg
+import logging
+
+logger = logging.getLogger(__name__)
 
 # Connection pool cache — keyed by connection_id
 _pools: dict[str, asyncpg.Pool] = {}
@@ -10,6 +13,9 @@ async def get_pool(connection_id: str, config: dict) -> asyncpg.Pool:
             # System connection — use the tenant's existing pool
             from src.db import get_conjure_pool
             return await get_conjure_pool()
+        logger.warning("POOL DEBUG: id=%s host=%s db=%s user=%s password=%s",
+                       connection_id, config["host"], config["database"],
+                       config["username"], repr(config.get("password")))
         _pools[connection_id] = await asyncpg.create_pool(
             host=config["host"],
             port=config.get("port", 5432),
