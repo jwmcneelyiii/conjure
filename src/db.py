@@ -139,6 +139,7 @@ def _build_connect_kwargs(tenant_config: dict) -> dict:
         "database": tenant_config["database"],
         "user": tenant_config["username"],
         "password": _get_ssm_parameter(tenant_config["password_ssm"]),
+        "ssl": "require",
     }
 
 

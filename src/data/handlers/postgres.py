@@ -18,6 +18,7 @@ async def get_pool(connection_id: str, config: dict) -> asyncpg.Pool:
             password=config["password"],
             min_size=1,
             max_size=5,
+            ssl="require",
         )
     return _pools[connection_id]
 
