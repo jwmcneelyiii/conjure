@@ -106,10 +106,19 @@ async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = Non
 
 
 async def publish_page(pool: Pool, page_id: str, role_id: str, group_annotations: bool = False):
-    """Publish a page to a role. Creates a copy with role_id set."""
+    """Publish a page to a role. Creates a copy with role_id set.
+    Uses published_version_id to serve a pinned version's code (or latest if NULL).
+    """
     source = await pool.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
     if not source:
         return None
+    # Determine which code to publish: pinned version or latest
+    pub_vid = source["published_version_id"]
+    if pub_vid:
+        ver = await pool.fetchrow("SELECT code FROM page_versions WHERE id = $1", pub_vid)
+        pub_code = ver["code"] if ver else source["code"]
+    else:
+        pub_code = source["code"]
     # Check if already published to this role at this nav_path
     existing = await pool.fetchrow(
         "SELECT id FROM pages WHERE role_id = $1 AND nav_path = $2",
@@ -128,7 +137,7 @@ async def publish_page(pool: Pool, page_id: str, role_id: str, group_annotations
             WHERE id = $4
             RETURNING *
             """,
-            source["code"], source["title"], group_annotations, existing["id"]
+            pub_code, source["title"], group_annotations, existing["id"]
         )
     else:
         return await pool.fetchrow(
@@ -137,7 +146,7 @@ async def publish_page(pool: Pool, page_id: str, role_id: str, group_annotations
             VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING *
             """,
-            source["user_id"], source["title"], source["nav_path"], source["code"], role_id, group_annotations
+            source["user_id"], source["title"], source["nav_path"], pub_code, role_id, group_annotations
         )
 
 
@@ -267,6 +276,26 @@ async def restore_version(pool: Pool, page_id: str, version_id: str):
                 """,
                 version["code"], page_id
             )
+
+
+async def set_published_version(pool: Pool, page_id: str, version_id: str = None):
+    """Pin a specific version as the published version, or NULL to publish latest."""
+    if version_id:
+        # Verify version belongs to this page
+        ver = await pool.fetchrow(
+            "SELECT id FROM page_versions WHERE id = $1 AND page_id = $2",
+            version_id, page_id
+        )
+        if not ver:
+            return None
+    return await pool.fetchrow(
+        """
+        UPDATE pages SET published_version_id = $1, updated_at = now()
+        WHERE id = $2
+        RETURNING *
+        """,
+        version_id, page_id
+    )
 
 
 async def create_page_error(pool: Pool, page_id: str, user_id: str,

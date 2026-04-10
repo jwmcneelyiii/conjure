@@ -908,6 +908,7 @@ function App() {
   const [versions, setVersions]         = useState([]);
   const [expandedVersions, setExpandedVersions] = useState({});
   const [expandedVersionDetails, setExpandedVersionDetails] = useState({});
+  const [viewingPublished, setViewingPublished] = useState(false); // toggle: show published vs draft
   const [debugPrompt, setDebugPrompt]   = useState(null);
   const [debugUserPrompt, setDebugUserPrompt] = useState(null);
   const [debugAiNotes, setDebugAiNotes] = useState(null);
@@ -1365,6 +1366,20 @@ function App() {
     setActive(updated);
     setShowVersions(false);
     renderPage(updated.code);
+  }
+
+  async function handleSetPublishedVersion(versionId) {
+    if (!activePage) return;
+    const res = await fetch(`/conjure/pages/${activePage.id}/set-published-version`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version_id: versionId || null })
+    });
+    if (!res.ok) return;
+    const updated = await res.json();
+    await loadPages(user.id);
+    setActive({ ...activePage, published_version_id: updated.published_version_id });
+    handleShowVersions();
   }
 
   async function handlePublish(page, roleId, groupAnnotations) {
@@ -2233,6 +2248,8 @@ RULES FOR THIS REBUILD:
       setPublicSlug('');
       setSelectedConnIds([]);
     }
+    // Reset published preview toggle when switching pages
+    setViewingPublished(false);
     // Load page's embeds into state for the UI pills
     if (activePage) {
       const freshPage = pages.find(p => p.id === activePage.id);
@@ -2610,9 +2627,36 @@ RULES FOR THIS REBUILD:
               selectedUploadTables={selectedUploadTables} onUploadTablesChange={setSelectedUploadTables}
               onDesignImage={(img) => { setPromptImage(img); setWelcome(false); }} />
           ) : (
-            <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+            <div style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
+              {/* Published / Draft toggle — always rendered to avoid DOM insertion conflicts with iframe */}
+              <div style={{ display: activePage && activePage.published_version_id ? 'flex' : 'none',
+                            alignItems: 'center', gap: 0, padding: '4px 8px', background: 'var(--brand-surface)',
+                            borderBottom: '1px solid var(--brand-border)', flexShrink: 0, fontSize: 11 }}>
+                {(() => {
+                  const pubVer = versions.find(v => v.id === (activePage && activePage.published_version_id));
+                  const pubNum = pubVer ? pubVer.version_num : '?';
+                  const latestNum = versions.length > 0 ? versions[0].version_num : '?';
+                  const hasDrift = activePage && activePage.published_version_id && pubNum !== latestNum;
+                  return React.createElement(React.Fragment, null,
+                    React.createElement('button', { onClick: () => { setViewingPublished(true); if (pubVer) renderPage(pubVer.code); },
+                      style: { padding: '3px 10px', borderRadius: '4px 0 0 4px', border: '1px solid var(--brand-border)',
+                               background: viewingPublished ? '#22c55e' : 'var(--brand-bg)',
+                               color: viewingPublished ? '#fff' : 'var(--brand-text)', fontWeight: viewingPublished ? 600 : 400,
+                               cursor: 'pointer', fontSize: 11 } }, 'Published v' + pubNum),
+                    React.createElement('button', { onClick: () => { setViewingPublished(false); renderPage(activePage.code); },
+                      style: { padding: '3px 10px', borderRadius: '0 4px 4px 0', border: '1px solid var(--brand-border)', borderLeft: 'none',
+                               background: !viewingPublished ? 'var(--brand-primary)' : 'var(--brand-bg)',
+                               color: !viewingPublished ? '#fff' : 'var(--brand-text)', fontWeight: !viewingPublished ? 600 : 400,
+                               cursor: 'pointer', fontSize: 11 } }, 'Draft v' + latestNum),
+                    hasDrift && !viewingPublished && React.createElement('span', { style: { marginLeft: 8, fontSize: 10, color: '#f59e0b' },
+                      title: 'Published version differs from latest draft' }, '\u25CF unpublished changes'),
+                    viewingPublished && React.createElement('span', { style: { marginLeft: 8, fontSize: 10, color: '#22c55e', fontStyle: 'italic' } },
+                      'Viewing live version (read-only preview)')
+                  );
+                })()}
+              </div>
               <iframe ref={iframeRef}
-                style={{ width: '100%', height: '100%', border: 'none', background: 'white' }}
+                style={{ width: '100%', flex: 1, border: 'none', background: 'white' }}
                 sandbox="allow-scripts allow-same-origin allow-downloads"
               />
               {pageError && (() => {
@@ -3460,8 +3504,9 @@ RULES FOR THIS REBUILD:
                       const expanded = expandedVersions[v.id] !== undefined ? expandedVersions[v.id] : (i === 0);
                       const vd = expandedVersionDetails || {};
                       const toggleDetail = (key) => setExpandedVersionDetails(prev => ({ ...prev, [v.id + '_' + key]: !(prev || {})[v.id + '_' + key] }));
+                      const isPublished = activePage && activePage.published_version_id === v.id;
                       return (
-                        <div key={v.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                        <div key={v.id} style={{ background: 'var(--brand-bg)', border: isPublished ? '1px solid #22c55e' : '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
                                                   padding: '10px 12px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
                             onClick={() => setExpandedVersions(prev => ({ ...prev, [v.id]: !expanded }))}>
@@ -3469,6 +3514,7 @@ RULES FOR THIS REBUILD:
                                            transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
                             <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontWeight: 600 }}>v{v.version_num}</span>
                             <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>{v.label || 'No label'}</span>
+                            {isPublished && <span style={{ fontSize: 9, color: '#fff', background: '#22c55e', padding: '1px 5px', borderRadius: 3, flexShrink: 0, fontWeight: 600 }}>LIVE</span>}
                             {i === 0 && <span style={{ fontSize: 9, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 5px', borderRadius: 3, flexShrink: 0 }}>current</span>}
                           </div>
                           {expanded && (
@@ -3558,12 +3604,28 @@ RULES FOR THIS REBUILD:
                                 </span>
                               )}
                             </span>
-                            {i > 0 && (
-                              <button onClick={() => { handleRestore(v.id); setDrawerOpen(false); }}
-                                className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-2 py-1 rounded transition-colors">
-                                Restore
-                              </button>
-                            )}
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              {isPublished ? (
+                                <button onClick={(e) => { e.stopPropagation(); handleSetPublishedVersion(null); }}
+                                  className="text-xs text-white px-2 py-1 rounded transition-colors"
+                                  style={{ background: '#22c55e', fontSize: 10 }}>
+                                  Unpin
+                                </button>
+                              ) : (
+                                <button onClick={(e) => { e.stopPropagation(); handleSetPublishedVersion(v.id); }}
+                                  className="text-xs text-white px-2 py-1 rounded transition-colors"
+                                  style={{ background: '#6b7280', fontSize: 10 }}
+                                  title="Pin this version as the live published version">
+                                  Set Live
+                                </button>
+                              )}
+                              {i > 0 && (
+                                <button onClick={() => { handleRestore(v.id); setDrawerOpen(false); }}
+                                  className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-2 py-1 rounded transition-colors">
+                                  Restore
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );

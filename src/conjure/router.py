@@ -1,3 +1,4 @@
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -1442,18 +1443,24 @@ async def get_public_page(path: str = "", host: str = ""):
         raise HTTPException(status_code=404, detail="Public role not configured")
     if not path:
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
+            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id, published_version_id FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
             public_role["id"]
         )
     else:
         page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
+            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id, published_version_id FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
             path, public_role["id"]
         )
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
 
     result = dict(page)
+    # If a published version is pinned, serve that version's code instead of latest
+    if page["published_version_id"]:
+        pub_ver = await pool.fetchrow("SELECT code FROM page_versions WHERE id = $1", page["published_version_id"])
+        if pub_ver:
+            result["code"] = pub_ver["code"]
+    result.pop("published_version_id", None)
 
     # Collect embeds: page-level embeds + website default embeds
     import json as _json
@@ -1605,9 +1612,21 @@ async def get_versions(page_id: str):
     return [dict(v) for v in versions]
 
 
+class SetPublishedVersionRequest(BaseModel):
+    version_id: Optional[str] = None  # None = clear pin, serve latest
+
+
+@router.post("/pages/{page_id}/set-published-version")
+async def set_published_version(page_id: str, body: SetPublishedVersionRequest):
+    pool = await get_conjure_pool()
+    page = await q.set_published_version(pool, page_id, body.version_id)
+    if not page:
+        raise HTTPException(status_code=404, detail="Page or version not found")
+    return dict(page)
+
+
 class RestoreVersionRequest(BaseModel):
     version_id: str
-
 
 
 @router.post("/pages/{page_id}/restore")
