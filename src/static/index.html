@@ -1670,6 +1670,35 @@ function App() {
 <body>
   <div id="app"></div>
   <script>
+    // Capture console.error and console.warn output so the parent can
+    // include it in auto-fix prompts — this is the #1 source of
+    // diagnostic info that was previously invisible to self-healing.
+    (function() {
+      var _origError = console.error;
+      var _origWarn  = console.warn;
+      var _origLog   = console.log;
+      window.__conjure_console_log = [];
+      var MAX_ENTRIES = 50;
+      function capture(level, args) {
+        var msg = Array.prototype.map.call(args, function(a) {
+          if (typeof a === 'string') return a;
+          try { return JSON.stringify(a, null, 0); } catch(e) { return String(a); }
+        }).join(' ');
+        if (msg.length > 1000) msg = msg.slice(0, 1000) + '…';
+        window.__conjure_console_log.push({ level: level, message: msg, ts: Date.now() });
+        if (window.__conjure_console_log.length > MAX_ENTRIES) window.__conjure_console_log.shift();
+        // Relay to parent for real-time collection
+        window.parent.postMessage({
+          type: 'conjure-console-794523br0',
+          level: level,
+          message: msg
+        }, '*');
+      }
+      console.error = function() { capture('error', arguments); return _origError.apply(console, arguments); };
+      console.warn  = function() { capture('warn',  arguments); return _origWarn.apply(console, arguments); };
+      console.log   = function() { capture('log',   arguments); return _origLog.apply(console, arguments); };
+    })();
+
     // Catch runtime errors
     window.onerror = function(msg, source, line, col, err) {
       window.parent.postMessage({
@@ -1679,7 +1708,8 @@ function App() {
         stack: err ? err.stack : '',
         source: source || '',
         line: line || 0,
-        col: col || 0
+        col: col || 0,
+        consoleLogs: (window.__conjure_console_log || []).slice(-20)
       }, '*');
     };
 
@@ -1690,7 +1720,8 @@ function App() {
         errorType: 'runtime',
         message: String(e.reason),
         stack: e.reason && e.reason.stack ? e.reason.stack : '',
-        source: '', line: 0, col: 0
+        source: '', line: 0, col: 0,
+        consoleLogs: (window.__conjure_console_log || []).slice(-20)
       }, '*');
     });
 
@@ -1718,7 +1749,8 @@ function App() {
             message: friendlyMsg,
             url: typeof args[0] === 'string' ? args[0] : args[0]?.url || '',
             status: res.status,
-            responseBody: body.slice(0, 2000)
+            responseBody: body.slice(0, 2000),
+            consoleLogs: (window.__conjure_console_log || []).slice(-20)
           }, '*');
         } else {
           // Tell parent that a fetch succeeded so it can cancel any pending
@@ -1735,7 +1767,8 @@ function App() {
           message: 'Network error: ' + String(err),
           url: typeof args[0] === 'string' ? args[0] : args[0]?.url || '',
           status: 0,
-          responseBody: ''
+          responseBody: '',
+          consoleLogs: (window.__conjure_console_log || []).slice(-20)
         }, '*');
         throw err;
       }
@@ -1883,15 +1916,38 @@ function App() {
         errorType: 'render',
         message: String(err),
         stack: err.stack || '',
-        source: '', line: 0, col: 0
+        source: '', line: 0, col: 0,
+        consoleLogs: (window.__conjure_console_log || []).slice(-20)
       }, '*');
     }
   <\/script>
 </body>
 </html>`;
+    // Destroy and recreate the iframe to guarantee a completely fresh
+    // JS context. Simply swapping blob URLs leaves the old page's error
+    // handlers alive, which fire stale errors into the new render.
+    const oldSrc = iframeRef.current.src;
+    if (oldSrc && oldSrc.startsWith('blob:')) {
+      URL.revokeObjectURL(oldSrc);
+    }
+    const parent = iframeRef.current.parentNode;
+    const oldIframe = iframeRef.current;
+    const newIframe = document.createElement('iframe');
+    newIframe.style.cssText = oldIframe.style.cssText;
+    newIframe.setAttribute('sandbox', oldIframe.getAttribute('sandbox'));
+    parent.replaceChild(newIframe, oldIframe);
+    iframeRef.current = newIframe;
+    iframeConsoleRef.current = [];
     const blob = new Blob([html], { type: 'text/html' });
-    iframeRef.current.src = URL.createObjectURL(blob);
+    newIframe.src = URL.createObjectURL(blob);
   }
+
+  // Collect console output relayed from the iframe in real-time.
+  // This supplements the snapshot sent with the error event — it
+  // captures logs that happen *after* the initial error too.
+  const iframeConsoleRef = useRef([]);
+  const fixAttemptsRef = useRef(0);
+  const prevPageIdRef = useRef(null);
 
   // Listen for errors from iframe
   useEffect(() => {
@@ -1904,8 +1960,14 @@ function App() {
 
     function commitError(err) {
       console.warn('[Conjure page error]', err);
+      // Merge console logs: prefer the snapshot sent with the error
+      // (it's timestamped and ordered), but fall back to the relay buffer.
+      const consoleLogs = (err.consoleLogs && err.consoleLogs.length)
+        ? err.consoleLogs
+        : iframeConsoleRef.current.slice(-30);
       setPageError({
         message: err.message,
+        priorFixAttempts: fixAttemptsRef.current,
         detail: {
           errorType: err.errorType,
           message: err.message,
@@ -1916,6 +1978,7 @@ function App() {
           url: err.url || null,
           status: err.status || null,
           responseBody: err.responseBody || null,
+          consoleLogs: consoleLogs,
           pageId: activePage?.id || null,
           pageTitle: activePage?.title || null,
           timestamp: new Date().toISOString()
@@ -1923,8 +1986,16 @@ function App() {
       });
     }
 
-    function handleIframeError(e) {
+    function handleIframeMessage(e) {
       if (!e.data) return;
+
+      // Console relay — collect continuously
+      if (e.data.type === 'conjure-console-794523br0') {
+        iframeConsoleRef.current.push({ level: e.data.level, message: e.data.message });
+        if (iframeConsoleRef.current.length > 50) iframeConsoleRef.current.shift();
+        return;
+      }
+
       // Success ping — cancel any pending fetch error.
       if (e.data.type === 'conjure-page-ok-794523br0') {
         if (pendingErrorTimer && pendingError && pendingError.errorType === 'fetch') {
@@ -1950,9 +2021,11 @@ function App() {
         commitError(err);
       }
     }
-    window.addEventListener('message', handleIframeError);
+    // Reset console buffer when page changes
+    iframeConsoleRef.current = [];
+    window.addEventListener('message', handleIframeMessage);
     return () => {
-      window.removeEventListener('message', handleIframeError);
+      window.removeEventListener('message', handleIframeMessage);
       if (pendingErrorTimer) clearTimeout(pendingErrorTimer);
     };
   }, [activePage]);
@@ -1960,29 +2033,72 @@ function App() {
   async function handleAutoFix() {
     if (!activePage) return;
     setRetrying(true);
+    fixAttemptsRef.current++;
     const attempt = retryCount + 1;
     setRetryCount(attempt);
 
-    const res = await fetch('/conjure/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        user_id: user.id,
-        page_id: activePage.id,
-        prompt: `The page produced this error and needs to be fixed:\n\nError type: ${pageError.detail.errorType}\nMessage: ${pageError.detail.message}\n${pageError.detail.stack ? 'Stack: ' + pageError.detail.stack : ''}${pageError.detail.url ? '\nFailed URL: ' + pageError.detail.url : ''}${pageError.detail.status ? '\nHTTP Status: ' + pageError.detail.status : ''}${pageError.detail.responseBody ? '\nResponse: ' + pageError.detail.responseBody : ''}\n\nCRITICAL RULES FOR THIS FIX:\n- Fix the code so this error does not occur\n- Do NOT change which data sources, connection IDs, or API endpoints the page uses\n- Do NOT switch to a different table or connection as a workaround\n- Do NOT remove features or functionality to avoid the error\n- Do NOT change the overall design — only fix the specific error\n- If the error is a type mismatch (e.g. sending a string where a UUID is expected), fix the data format\n- If the error is a missing field, check the available fields listed in your context and use the correct ones`,
-        target_type: activePage.target_type || 'self',
-        target_role_id: activePage.target_role_id || null
-      })
-    });
+    // Build console log context for the fix prompt
+    const logs = pageError.detail.consoleLogs || iframeConsoleRef.current.slice(-30) || [];
+    const consoleSection = logs.length > 0
+      ? '\n\nBrowser console output (this is critical diagnostic info):\n' +
+        logs.map(l => `[${l.level}] ${l.message}`).join('\n')
+      : '';
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
+    const errorContext = `Error type: ${pageError.detail.errorType}\nMessage: ${pageError.detail.message}\n${pageError.detail.stack ? 'Stack: ' + pageError.detail.stack : ''}${pageError.detail.url ? '\nFailed URL: ' + pageError.detail.url : ''}${pageError.detail.status ? '\nHTTP Status: ' + pageError.detail.status : ''}${pageError.detail.responseBody ? '\nResponse: ' + pageError.detail.responseBody : ''}${consoleSection}`;
+
+    const conservativeRules = `CRITICAL RULES FOR THIS FIX:
+- Fix the code so this error does not occur
+- The browser console output above is the most important diagnostic information — read it carefully
+- Do NOT change which data sources, connection IDs, or API endpoints the page uses
+- Do NOT switch to a different table or connection as a workaround
+- Do NOT remove features or functionality to avoid the error
+- Do NOT change the overall design — only fix the specific error
+- If the error is a type mismatch (e.g. sending a string where a UUID is expected), fix the data format
+- If the error is a missing field, check the available fields listed in your context and use the correct ones`;
+
+    const rebuildRules = `A previous auto-fix attempt did NOT resolve this error. The code is likely too broken to patch — rebuild the component from scratch.
+
+RULES FOR THIS REBUILD:
+- Use the SAME data sources, connection IDs, and API endpoints as the current code
+- Preserve the same purpose and functionality — this should look and behave like the same page
+- Read the browser console output above carefully — it explains exactly what went wrong
+- Write clean, straightforward code rather than trying to work around the old code's problems
+- If a field name or column doesn't exist, check the available fields in your context and use the correct ones`;
+
+    const prompt = fixAttemptsRef.current <= 1
+      ? `The page produced this error and needs to be fixed:\n\n${errorContext}\n\n${conservativeRules}`
+      : `The page produced this error and a previous fix attempt failed:\n\n${errorContext}\n\n${rebuildRules}`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 120000); // 2 min max
     let raw = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      raw += decoder.decode(value);
+    try {
+      const res = await fetch('/conjure/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          user_id: user.id,
+          page_id: activePage.id,
+          prompt,
+          target_type: activePage.target_type || 'self',
+          target_role_id: activePage.target_role_id || null
+        })
+      });
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        raw += decoder.decode(value);
+      }
+    } catch (e) {
+      clearTimeout(timeout);
+      setRetrying(false);
+      return;
     }
+    clearTimeout(timeout);
 
     let cleaned = raw.trim();
     const jsonStart = cleaned.indexOf('{');
@@ -2007,9 +2123,17 @@ function App() {
                              version_label: version_label || `Auto-fix attempt ${attempt}` })
     });
 
-    await loadPages(user.id);
+    // Reload pages from DB. The useEffect on activePage will re-render
+    // the page automatically once pages state updates with the fixed code.
+    // This mirrors exactly what a browser refresh does.
+    const freshRes = await fetch(`/conjure/users/${user.id}/pages`);
+    if (freshRes.ok) {
+      const freshList = await freshRes.json();
+      const freshPage = freshList.find(p => p.id === activePage.id);
+      setPages(freshList);
+      if (freshPage) setActive(freshPage);
+    }
     setPageError(null);
-    renderPage(code);
     setRetrying(false);
   }
 
@@ -2025,6 +2149,7 @@ function App() {
         message: pageError.message,
         detail: {
           ...pageError.detail,
+          consoleLogs: pageError.detail.consoleLogs || iframeConsoleRef.current.slice(-30) || [],
           generatedCode: activePage?.code?.slice(0, 10000) || null,
           retryAttempts: retryCount,
           userAgent: navigator.userAgent
@@ -2077,10 +2202,17 @@ function App() {
   }
 
   useEffect(() => {
+    const pageChanged = activePage?.id !== prevPageIdRef.current;
+    prevPageIdRef.current = activePage?.id || null;
     setShowVersions(false);
-    setPageError(null);
-    setRetryCount(0);
-    setReportSent(false);
+    // Only reset error/retry state when switching to a different page,
+    // not when the same page is reloaded after an auto-fix attempt.
+    if (pageChanged) {
+      setPageError(null);
+      setRetryCount(0);
+      fixAttemptsRef.current = 0;
+      setReportSent(false);
+    }
     setBuilderNotes(null);
     setChatMessages([]);
     // Sync local slug state with active page
@@ -2483,58 +2615,105 @@ function App() {
                 style={{ width: '100%', height: '100%', border: 'none', background: 'white' }}
                 sandbox="allow-scripts allow-same-origin allow-downloads"
               />
-              {pageError && (
+              {pageError && (() => {
+                const et = pageError.detail.errorType;
+                const raw = pageError.message || '';
+                // Short, calm, one-line friendly message
+                const baseFriendly = et === 'admin'
+                  ? (pageError.detail.status === 403
+                    ? 'You don\'t have permission to view this data.'
+                    : pageError.detail.status === 404
+                    ? 'This page can\'t load its data right now.'
+                    : 'This page needs administrator attention.')
+                  : et === 'fetch'
+                  ? 'This page had trouble loading its data.'
+                  : et === 'render'
+                  ? 'This page couldn\'t display properly.'
+                  : 'Something went wrong with this page.';
+                const prior = retrying ? 0 : retryCount;
+                const friendlyMessage = prior === 0
+                  ? baseFriendly
+                  : prior === 1
+                  ? baseFriendly + ' That didn\'t fix things — let me broaden the scope and try again.'
+                  : baseFriendly + ' I can keep trying, but you might want to send the details to an administrator.';
+
+                // Collect all technical details for the Details panel
+                const techDetails = [];
+                if (et) techDetails.push({ label: 'Error type', value: et });
+                if (pageError.detail.status) techDetails.push({ label: 'HTTP status', value: String(pageError.detail.status) });
+                if (raw && raw !== friendlyMessage) techDetails.push({ label: 'Message', value: raw });
+                if (pageError.detail.stack) techDetails.push({ label: 'Stack trace', value: pageError.detail.stack });
+                if (pageError.detail.url) techDetails.push({ label: 'Request URL', value: pageError.detail.url });
+                if (pageError.detail.responseBody) techDetails.push({ label: 'Response', value: pageError.detail.responseBody });
+                const consoleLogs = pageError.detail.consoleLogs || [];
+
+                return (
                 <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0,
                               background: 'var(--brand-surface)',
-                              borderTop: pageError.detail.errorType === 'admin' ? '2px solid #f59e0b' : '2px solid #ef4444',
-                              padding: '16px 24px', maxHeight: '40%', overflowY: 'auto' }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                        <span style={{ color: pageError.detail.errorType === 'admin' ? '#f59e0b' : '#ef4444', fontSize: 16 }}>&#9888;</span>
-                        <span style={{ color: 'var(--brand-text)', fontSize: 14, fontWeight: 600 }}>
-                          {pageError.detail.errorType === 'admin'
-                            ? 'This page needs administrator attention'
-                            : 'This page encountered a problem'}
-                        </span>
-                        <span style={{ color: 'var(--brand-text-secondary)', fontSize: 11, background: 'var(--brand-surface)', padding: '2px 8px', borderRadius: 4 }}>
-                          {pageError.detail.errorType === 'admin' ? `HTTP ${pageError.detail.status}` : pageError.detail.errorType}
-                        </span>
-                      </div>
-                      <div style={{ color: 'var(--brand-text-secondary)', fontSize: 13, marginBottom: 12 }}>
-                        {pageError.message.length > 300 ? pageError.message.slice(0, 300) + '…' : pageError.message}
-                      </div>
-                      {pageError.detail.errorType === 'admin' && pageError.detail.url && (
-                        <div style={{ color: 'var(--brand-text-secondary)', fontSize: 11, marginBottom: 12, fontFamily: 'ui-monospace, monospace' }}>
-                          {pageError.detail.url}
-                        </div>
-                      )}
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {pageError.detail.errorType !== 'admin' && user.can_build && (
-                          <button onClick={handleAutoFix} disabled={retrying || generating}
-                            className="text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg transition-colors">
-                            {retrying ? 'Fixing…' : 'Auto-fix'}
-                          </button>
-                        )}
-                        {!reportSent ? (
-                          <button onClick={handleSendReport}
-                            className="text-xs bg-red-600/30 hover:bg-red-600/50 text-red-100 px-3 py-1.5 rounded-lg transition-colors">
-                            Send Report to Admin
-                          </button>
-                        ) : (
-                          <span style={{ color: '#10b981', fontSize: 12, alignSelf: 'center' }}>
-                            Report sent to admin.
-                          </span>
-                        )}
-                        <button onClick={() => setPageError(null)}
-                          className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 px-3 py-1.5 rounded-lg transition-colors">
-                          Dismiss
+                              borderTop: et === 'admin' ? '2px solid #f59e0b' : '2px solid #ef4444',
+                              padding: '12px 20px', maxHeight: '50%', overflowY: 'auto' }}>
+                  {/* Top row: icon + friendly message + buttons */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span style={{ color: et === 'admin' ? '#f59e0b' : '#ef4444', fontSize: 15, flexShrink: 0 }}>&#9888;</span>
+                    <span style={{ color: 'var(--brand-text)', fontSize: 13, fontWeight: 500, flex: 1, minWidth: 200 }}>
+                      {friendlyMessage}
+                    </span>
+                    <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                      {et !== 'admin' && user.can_build && (
+                        <button onClick={handleAutoFix} disabled={retrying || generating}
+                          className="text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg transition-colors">
+                          {retrying ? 'Fixing…' : retryCount >= 1 ? 'Rebuild' : 'Auto-fix'}
                         </button>
-                      </div>
+                      )}
+                      <button onClick={() => setPageError(null)}
+                        className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 px-3 py-1.5 rounded-lg transition-colors">
+                        Dismiss
+                      </button>
                     </div>
                   </div>
+                  {/* Collapsible technical details */}
+                  {(techDetails.length > 0 || consoleLogs.length > 0) && (
+                    <details style={{ marginTop: 10 }}>
+                      <summary style={{ color: 'var(--brand-text-secondary)', fontSize: 11, cursor: 'pointer', userSelect: 'none' }}>
+                        Details
+                      </summary>
+                      <div style={{ marginTop: 8, padding: '10px 12px', background: 'rgba(0,0,0,0.25)', borderRadius: 6,
+                                    fontFamily: 'ui-monospace, monospace', fontSize: 11, lineHeight: 1.5,
+                                    maxHeight: 200, overflowY: 'auto', wordBreak: 'break-word' }}>
+                        {techDetails.map((d, i) => (
+                          <div key={i} style={{ marginBottom: 4 }}>
+                            <span style={{ color: 'var(--brand-text-secondary)', opacity: 0.7 }}>{d.label}: </span>
+                            <span style={{ color: 'var(--brand-text-secondary)' }}>{d.value.length > 500 ? d.value.slice(0, 500) + '…' : d.value}</span>
+                          </div>
+                        ))}
+                        {consoleLogs.length > 0 && (
+                          <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+                            <div style={{ color: 'var(--brand-text-secondary)', opacity: 0.7, marginBottom: 4 }}>Console output:</div>
+                            {consoleLogs.map((l, i) => (
+                              <div key={i} style={{ color: l.level === 'error' ? '#f87171' : l.level === 'warn' ? '#fbbf24' : 'var(--brand-text-secondary)' }}>
+                                [{l.level}] {l.message.length > 200 ? l.message.slice(0, 200) + '…' : l.message}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {!reportSent ? (
+                          <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+                            <button onClick={handleSendReport}
+                              className="text-xs bg-white/10 hover:bg-white/20 text-white px-3 py-1.5 rounded-lg transition-colors">
+                              Send report to admin
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.1)', color: '#10b981', fontSize: 11 }}>
+                            Report sent to admin.
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                  )}
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
         </div>
