@@ -1856,28 +1856,15 @@ function MediaPanel() {
 // ── Websites Panel ─────────────────────────────────────────────────────────
 function WebsitesPanel() {
   const [websites, setWebsites] = useState([]);
-  const [allPages, setAllPages] = useState([]);
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(null);
   const [creating, setCreating] = useState(false);
   const [newSite, setNewSite] = useState({ domain: '', name: '' });
-  const [publicRoleId, setPublicRoleId] = useState(null);
 
   async function load() {
-    const [wRes, pRes, rRes] = await Promise.all([
-      adminFetch(`${API}/admin/websites`),
-      adminFetch(`${API}/admin/all-pages`),
-      adminFetch(`${API}/admin/roles`),
-    ]);
+    const wRes = await adminFetch(`${API}/admin/websites`);
     setWebsites(await wRes.json());
-    const pages = await pRes.json();
-    setAllPages(pages);
-    const roles = await rRes.json();
-    const pubRole = roles.find(r => r.name === 'Public' && r.is_system);
-    if (pubRole) setPublicRoleId(pubRole.id);
   }
-
-  const publicPages = allPages.filter(p => p.target_role_id === publicRoleId);
 
   useEffect(() => { load(); }, []);
 
@@ -1899,7 +1886,6 @@ function WebsitesPanel() {
       body: JSON.stringify({
         domain: editing.domain,
         name: editing.name,
-        default_embeds: editing.default_embeds || [],
       })
     });
     const saved = { ...editing };
@@ -1913,12 +1899,6 @@ function WebsitesPanel() {
     await adminFetch(`${API}/admin/websites/${site.id}`, { method: 'DELETE' });
     if (selected?.id === site.id) setSelected(null);
     await load();
-  }
-
-  function parseEmbeds(val) {
-    if (Array.isArray(val)) return val;
-    if (typeof val === 'string') try { return JSON.parse(val); } catch { return []; }
-    return [];
   }
 
   return (
@@ -1991,48 +1971,6 @@ function WebsitesPanel() {
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
               </label>
 
-              <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 8 }}>Default Embeds
-                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 8 }}>
-                  These pages will be embedded in every page on this site (e.g. shared header, footer).
-                </div>
-                {parseEmbeds(editing.default_embeds).map((emb, i) => {
-                  const p = allPages.find(pg => pg.id === emb.page_id);
-                  return (
-                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6,
-                                          background: 'var(--brand-bg)', padding: '6px 10px', borderRadius: 6 }}>
-                      <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>{p ? p.title : emb.page_id.slice(0, 8)}</span>
-                      <input value={emb.placement || ''} onChange={e => {
-                        const embeds = parseEmbeds(editing.default_embeds);
-                        embeds[i] = { ...embeds[i], placement: e.target.value };
-                        setEditing({ ...editing, default_embeds: embeds });
-                      }}
-                        placeholder="placement (header, footer...)"
-                        style={{ fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4,
-                                 padding: '2px 6px', color: 'var(--brand-text)', width: 140, outline: 'none' }} />
-                      <span onClick={() => {
-                        const embeds = parseEmbeds(editing.default_embeds).filter((_, j) => j !== i);
-                        setEditing({ ...editing, default_embeds: embeds });
-                      }}
-                        style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 14 }}
-                        onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
-                        onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
-                    </div>
-                  );
-                })}
-                <select value="" onChange={e => {
-                  if (!e.target.value) return;
-                  const embeds = parseEmbeds(editing.default_embeds);
-                  embeds.push({ page_id: e.target.value, placement: '' });
-                  setEditing({ ...editing, default_embeds: embeds });
-                }}
-                  style={{ fontSize: 11, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4,
-                           padding: '4px 8px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none', marginTop: 4 }}>
-                  <option value="">+ Add embed</option>
-                  {publicPages.filter(p => p.purpose === 'widget' && !parseEmbeds(editing.default_embeds).some(em => em.page_id === p.id))
-                    .map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
-                </select>
-              </div>
-
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                 <button onClick={handleSave}
                   className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
@@ -2053,7 +1991,7 @@ function WebsitesPanel() {
                 <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginTop: 4, fontFamily: 'ui-monospace, monospace' }}>{selected.domain}</div>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button onClick={() => setEditing({ ...selected, default_embeds: parseEmbeds(selected.default_embeds) })}
+                <button onClick={() => setEditing({ ...selected })}
                   className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
                   Edit
                 </button>
@@ -2064,34 +2002,15 @@ function WebsitesPanel() {
               </div>
             </div>
 
-            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16, marginBottom: 16 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
-                Default Embeds
-              </div>
-              {(() => {
-                const embeds = parseEmbeds(selected.default_embeds);
-                if (embeds.length === 0) return <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No default embeds. Click Edit to add header, footer, etc.</div>;
-                return embeds.map((emb, i) => {
-                  const p = allPages.find(pg => pg.id === emb.page_id);
-                  return (
-                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                      <span style={{ fontSize: 13, color: 'var(--brand-text)' }}>{p ? p.title : emb.page_id.slice(0, 8)}</span>
-                      {emb.placement && <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', background: 'var(--brand-bg)', padding: '1px 6px', borderRadius: 4 }}>{emb.placement}</span>}
-                    </div>
-                  );
-                });
-              })()}
-            </div>
-
             <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
                 Quick Start
               </div>
               <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', lineHeight: 1.6 }}>
-                1. Create pages for your header, footer, and content<br/>
-                2. Add the header and footer as default embeds above<br/>
-                3. Point your domain's DNS to this server<br/>
-                4. Content pages will automatically include the embedded header and footer
+                1. Point your domain's DNS to this server<br/>
+                2. Create pages in the builder and set their purpose to "Public Web Page"<br/>
+                3. Assign each page to this website in the page settings<br/>
+                4. Pages will be served when visitors hit this domain
               </div>
             </div>
           </div>

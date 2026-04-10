@@ -1384,6 +1384,7 @@ class UpdatePageMetaRequest(BaseModel):
     public_path: str | None = None
     favicon_media_id: str | None = None
     description: str | None = None
+    website_id: str | None = None
 
 
 @router.patch("/pages/{page_id}/meta")
@@ -1407,6 +1408,9 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
     if body.description is not None:
         extra_sets.append(f"description = ${len(extra_params)+1}")
         extra_params.append(body.description)
+    if body.website_id is not None:
+        extra_sets.append(f"website_id = ${len(extra_params)+1}")
+        extra_params.append(body.website_id if body.website_id else None)
     if extra_sets and page:
         extra_params.append(page_id)
         page = await pool.fetchrow(
@@ -1441,16 +1445,36 @@ async def get_public_page(path: str = "", host: str = ""):
     public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
     if not public_role:
         raise HTTPException(status_code=404, detail="Public role not configured")
-    if not path:
-        page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id, published_version_id FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
-            public_role["id"]
-        )
+    # Resolve website from host to filter pages by website_id
+    website_id = None
+    if host:
+        website_row = await pool.fetchrow("SELECT id FROM websites WHERE domain = $1", host)
+        if website_row:
+            website_id = website_row["id"]
+
+    cols = "id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id, published_version_id"
+    if website_id:
+        if not path:
+            page = await pool.fetchrow(
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1 AND (website_id = $2 OR website_id IS NULL) ORDER BY website_id NULLS LAST LIMIT 1",
+                public_role["id"], website_id
+            )
+        else:
+            page = await pool.fetchrow(
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2 AND (website_id = $3 OR website_id IS NULL) ORDER BY website_id NULLS LAST LIMIT 1",
+                path, public_role["id"], website_id
+            )
     else:
-        page = await pool.fetchrow(
-            "SELECT id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id, published_version_id FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
-            path, public_role["id"]
-        )
+        if not path:
+            page = await pool.fetchrow(
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
+                public_role["id"]
+            )
+        else:
+            page = await pool.fetchrow(
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
+                path, public_role["id"]
+            )
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
 
@@ -1504,17 +1528,36 @@ async def get_public_page(path: str = "", host: str = ""):
     return result
 
 
+@router.get("/websites")
+async def list_websites():
+    """List all websites for the builder UI website selector."""
+    pool = await get_conjure_pool()
+    rows = await pool.fetch("SELECT id, domain, name FROM websites ORDER BY name")
+    return [dict(r) for r in rows]
+
+
 @router.get("/public-pages")
-async def list_public_pages():
+async def list_public_pages(host: str = ""):
     """List all public pages (title + path). No auth required. Used by AI for navigation links."""
     pool = await get_conjure_pool()
     public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
     if not public_role:
         return []
-    pages = await pool.fetch(
-        "SELECT id, title, nav_path, public_path, purpose FROM pages WHERE purpose = 'web_page' AND target_role_id = $1 ORDER BY public_path",
-        public_role["id"]
-    )
+    website_id = None
+    if host:
+        website_row = await pool.fetchrow("SELECT id FROM websites WHERE domain = $1", host)
+        if website_row:
+            website_id = website_row["id"]
+    if website_id:
+        pages = await pool.fetch(
+            "SELECT id, title, nav_path, public_path, purpose FROM pages WHERE purpose = 'web_page' AND target_role_id = $1 AND (website_id = $2 OR website_id IS NULL) ORDER BY public_path",
+            public_role["id"], website_id
+        )
+    else:
+        pages = await pool.fetch(
+            "SELECT id, title, nav_path, public_path, purpose FROM pages WHERE purpose = 'web_page' AND target_role_id = $1 ORDER BY public_path",
+            public_role["id"]
+        )
     return [dict(p) for p in pages]
 
 
