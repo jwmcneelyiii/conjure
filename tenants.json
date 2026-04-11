@@ -30,7 +30,7 @@
     "dns_control": "envisiondata"
   },
   "dev-non-local": {
-    "hostname": "dev.envisiondata.com",
+    "hostname": ["dev.envisiondata.com", "dev2.envisiondata.com"],
     "host": "conjure.db.internal",
     "port": 5432,
     "database": "conjure_dev",
