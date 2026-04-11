@@ -33,7 +33,7 @@ _meta = {
 _DB_HOST = "conjure.db.internal"
 _DB_PORT = 5432
 _DB_USER = "postgres"
-_DB_PASSWORD_SSM = "/conjure/db/envisiondata/password"
+_DB_PASSWORD_SSM = "/conjure/db/_admin/postgres_password"
 
 
 def _get_connection_info() -> dict:
