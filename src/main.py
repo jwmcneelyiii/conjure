@@ -189,11 +189,12 @@ async def public_branding():
     """Public endpoint — no auth required so login screen and shell can fetch branding."""
     from src.db import get_conjure_pool
     from fastapi.responses import JSONResponse
+    from fastapi.encoders import jsonable_encoder
     import src.admin.queries as admin_q
     pool = await get_conjure_pool()
     row = await admin_q.get_branding(pool)
     return JSONResponse(
-        content=dict(row) if row else {},
+        content=jsonable_encoder(dict(row) if row else {}),
         headers={"Cache-Control": "no-store"},
     )
 
