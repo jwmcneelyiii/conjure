@@ -37,21 +37,23 @@ _DB_PASSWORD_SSM = "/conjure/db/envisiondata/password"
 
 
 def _get_connection_info() -> dict:
-    """Get RDS connection info from the envisiondata tenant config."""
+    """Get RDS admin connection info.
+
+    Always uses the postgres superuser — tenant app roles (conjure_app) lack
+    CREATEDB. Host/port are taken from the first tenant so we hit the same RDS
+    instance; credentials come from the dedicated admin SSM parameter.
+    """
     if not _tenants_by_id:
         load_tenants()
-    # Use the envisiondata tenant's connection info as the admin connection
+    host = _DB_HOST
+    port = _DB_PORT
     for config in _tenants_by_id.values():
-        return {
-            "host": config.get("host", _DB_HOST),
-            "port": config.get("port", _DB_PORT),
-            "user": config.get("username", _DB_USER),
-            "password": _get_ssm_parameter(config.get("password_ssm", _DB_PASSWORD_SSM)),
-        }
-    # Fallback
+        host = config.get("host", _DB_HOST)
+        port = config.get("port", _DB_PORT)
+        break
     return {
-        "host": _DB_HOST,
-        "port": _DB_PORT,
+        "host": host,
+        "port": port,
         "user": _DB_USER,
         "password": _get_ssm_parameter(_DB_PASSWORD_SSM),
     }

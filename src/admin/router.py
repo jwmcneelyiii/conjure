@@ -631,6 +631,13 @@ class UpdateWebsiteRequest(BaseModel):
     branding_id: Optional[str] = None
 
 
+async def _resync_tenant_hostnames(pool):
+    """Sync current tenant's hostname list in tenants.json from the websites table."""
+    from src.db import sync_tenant_hostnames, get_current_tenant_id
+    rows = await pool.fetch("SELECT domain FROM websites")
+    sync_tenant_hostnames(get_current_tenant_id(), [r["domain"] for r in rows])
+
+
 @router.get("/websites")
 async def get_websites():
     pool = await get_conjure_pool()
@@ -645,6 +652,7 @@ async def create_website(body: CreateWebsiteRequest):
         "INSERT INTO websites (domain, name, branding_id, default_embeds) VALUES ($1, $2, $3, $4::jsonb) RETURNING *",
         body.domain, body.name, body.branding_id, json.dumps(body.default_embeds)
     )
+    await _resync_tenant_hostnames(pool)
     return dict(row)
 
 
@@ -668,6 +676,8 @@ async def update_website(website_id: str, body: UpdateWebsiteRequest):
         json.dumps(body.default_embeds) if body.default_embeds is not None else None,
         body.branding_id, website_id
     )
+    if body.domain is not None and body.domain != existing["domain"]:
+        await _resync_tenant_hostnames(pool)
     return dict(row)
 
 
@@ -677,6 +687,7 @@ async def delete_website(website_id: str):
     deleted = await pool.fetchval("DELETE FROM websites WHERE id = $1 RETURNING id", website_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Website not found")
+    await _resync_tenant_hostnames(pool)
     return {"deleted": str(deleted)}
 
 

@@ -131,6 +131,50 @@ def load_tenants():
             _tenants_by_host[h] = config
 
 
+def get_current_tenant_id() -> str:
+    """Resolve the current request's tenant hostname to its tenant id."""
+    hostname = _current_tenant.get()
+    if not hostname:
+        raise RuntimeError("get_current_tenant_id called with no tenant context")
+    config = _tenants_by_host.get(hostname)
+    if not config:
+        raise RuntimeError(f"Unknown tenant for hostname: {hostname}")
+    return config["id"]
+
+
+def sync_tenant_hostnames(tenant_id: str, website_domains: list[str]):
+    """Rewrite a tenant's hostname list in tenants.json as [primary] + website_domains.
+
+    The primary hostname (the first entry in the existing list) is preserved as the
+    canonical admin domain and is never removed by sync. Website domains from the
+    websites table become aliases on top of it. After writing, the in-memory tenant
+    cache is reloaded so new routing takes effect immediately on this instance.
+
+    Single-box only: writes a local file, no cross-instance propagation. When moving
+    to multi-instance, replace with a Postgres control DB write + LISTEN/NOTIFY
+    broadcast. See project_multitenant_design memory.
+    """
+    tenants_path = Path(__file__).parent.parent / "tenants.json"
+    with open(tenants_path) as f:
+        data = json.load(f)
+    if tenant_id not in data:
+        raise RuntimeError(f"sync_tenant_hostnames: unknown tenant id {tenant_id}")
+    config = data[tenant_id]
+    existing = config.get("hostname", [])
+    if isinstance(existing, str):
+        existing = [existing]
+    if not existing:
+        raise RuntimeError(f"sync_tenant_hostnames: tenant {tenant_id} has no primary hostname")
+    primary = existing[0]
+    extras = sorted(set(website_domains) - {primary})
+    new_hostnames = [primary] + extras
+    config["hostname"] = new_hostnames if len(new_hostnames) > 1 else primary
+    with open(tenants_path, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    load_tenants()
+
+
 def _build_connect_kwargs(tenant_config: dict) -> dict:
     """Build asyncpg connection kwargs from tenant config, fetching password from SSM.
 
