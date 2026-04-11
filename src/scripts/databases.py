@@ -59,6 +59,11 @@ def _get_connection_info() -> dict:
     }
 
 
+def _subprocess_env(password: str) -> dict:
+    import os
+    return {**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"}
+
+
 def _find_pg_tool(name: str) -> str:
     """Find a Postgres CLI tool, checking common install locations."""
     found = shutil.which(name)
@@ -75,7 +80,7 @@ def _find_pg_tool(name: str) -> str:
 def _run_sql(sql: str) -> list[dict]:
     """Run a SQL query via psql and return rows as dicts."""
     conn = _get_connection_info()
-    env = {**__import__("os").environ, "PGPASSWORD": conn["password"]}
+    env = _subprocess_env(conn["password"])
     psql = _find_pg_tool("psql")
     result = subprocess.run(
         [
@@ -148,7 +153,7 @@ def create_database(data: dict):
         raise ValueError(f"Database '{name}' already exists")
 
     conn = _get_connection_info()
-    env = {**__import__("os").environ, "PGPASSWORD": conn["password"]}
+    env = _subprocess_env(conn["password"])
     host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
 
     createdb = _find_pg_tool("createdb")
