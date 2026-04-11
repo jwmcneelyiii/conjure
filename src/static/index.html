@@ -2828,14 +2828,18 @@ RULES FOR THIS REBUILD:
                         .reduce((sum, t) => sum + t.annotation_fields.length, 0);
                     })()}</span>
                   </span>
-                  {activePage.purpose === 'web_page' && (
-                    <a href={'/' + (activePage.public_path || '')} target="_blank" rel="noopener"
-                      style={{ fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer', textDecoration: 'none' }}
-                      onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
-                      onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
-                      Preview
-                    </a>
-                  )}
+                  {activePage.purpose === 'web_page' && (() => {
+                    const w = activePage.website_id && allWebsites.find(ws => ws.id === activePage.website_id);
+                    const base = w ? (location.protocol + '//' + w.domain) : '';
+                    return (
+                      <a href={base + '/' + (activePage.public_path || '')} target="_blank" rel="noopener"
+                        style={{ fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer', textDecoration: 'none' }}
+                        onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
+                        onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
+                        Preview
+                      </a>
+                    );
+                  })()}
                 </>
               ) : (
                 <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
@@ -3024,6 +3028,32 @@ RULES FOR THIS REBUILD:
                   </select>
                 </div>
 
+                {currentPurpose === 'web_page' && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Website</div>
+                    <select value={activePage?.website_id || ''}
+                      onChange={e => {
+                        const val = e.target.value || null;
+                        if (activePage) {
+                          fetch(`/conjure/pages/${activePage.id}/meta`, {
+                            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, website_id: val || '' })
+                          }).then(() => {
+                            setActive({ ...activePage, website_id: val });
+                            loadPages(user.id);
+                          });
+                        }
+                      }}
+                      style={{ width: '100%', fontSize: 13, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                               padding: '8px 12px', color: 'var(--brand-text)', outline: 'none' }}>
+                      <option value="">None</option>
+                      {allWebsites.map(w => (
+                        <option key={w.id} value={w.id}>{w.name} ({w.domain})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 {(currentPurpose === 'internal' || currentPurpose === 'widget' || (!activePage && !isPublicTarget && !isWidget)) && (
                   <div>
                     <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Target Audience</div>
@@ -3124,35 +3154,6 @@ RULES FOR THIS REBUILD:
                         Leave empty for the home page. Use "about", "services", etc. for other pages.
                       </div>
                     </>
-                  )}
-
-                  {currentPurpose === 'web_page' && (
-                    <div style={{ marginTop: 16 }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Website</div>
-                      <select value={activePage?.website_id || ''}
-                        onChange={e => {
-                          const val = e.target.value || null;
-                          if (activePage) {
-                            fetch(`/conjure/pages/${activePage.id}/meta`, {
-                              method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, website_id: val || '' })
-                            }).then(() => {
-                              setActive({ ...activePage, website_id: val });
-                              loadPages(user.id);
-                            });
-                          }
-                        }}
-                        style={{ width: '100%', fontSize: 13, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
-                                 padding: '8px 12px', color: 'var(--brand-text)', outline: 'none' }}>
-                        <option value="">All websites (no restriction)</option>
-                        {allWebsites.map(w => (
-                          <option key={w.id} value={w.id}>{w.name} ({w.domain})</option>
-                        ))}
-                      </select>
-                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 6 }}>
-                        Assign this page to a specific website. Pages without a website appear on all domains.
-                      </div>
-                    </div>
                   )}
 
                   {currentPurpose === 'web_page' && (
