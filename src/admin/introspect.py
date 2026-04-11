@@ -90,6 +90,7 @@ async def introspect_postgres(config: dict) -> dict:
             database=config["database"],
             user=config["username"],
             password=config["password"],
+            ssl="require",
         )
 
     try:
