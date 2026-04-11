@@ -34,7 +34,8 @@ def _field_visible_for(field: dict, role_names: list[str]) -> bool:
 async def build_capability_context(user_id: str, target_type: str = "self",
                                     target_role_id: str = None,
                                     connection_ids: list[str] = None,
-                                    selected_tables: dict = None) -> str:
+                                    selected_tables: dict = None,
+                                    page_id: str = None) -> str:
     """Build the AI context string for a user based on their roles and all connection catalogs.
 
     When target_type is 'role' or 'everyone', the context reflects the INTERSECTION of what the
@@ -231,6 +232,26 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         if branding['app_name']:
             brand_lines.append(f"- The application is branded as \"{branding['app_name']}\"")
         sections.append("\n".join(brand_lines))
+
+    # ── Website context ─────────────────────────────────────────────────────
+    # If this page belongs to a website, surface its id so forms and queries
+    # can scope writes/reads to that site when the target table has a
+    # website_id column.
+    if page_id:
+        page_row = await pool.fetchrow(
+            "SELECT website_id FROM pages WHERE id = $1", page_id
+        )
+        if page_row and page_row["website_id"]:
+            wid = str(page_row["website_id"])
+            site_lines = [
+                "\n--- Website Context ---",
+                f"This page belongs to website_id: {wid}",
+                "USAGE RULES:",
+                f"- When POSTing to any data table that has a website_id column, include \"website_id\": \"{wid}\" in the request body.",
+                f"- When reading/filtering data from tables that have a website_id column, filter by website_id = '{wid}' so records from other sites on the same tenant don't leak in.",
+                "- The server will also auto-inject website_id on writes as a safety net, but you should still send it explicitly so the generated code is readable and correct.",
+            ]
+            sections.append("\n".join(site_lines))
 
     # ── Media library context ──────────────────────────────────────────────
     media_rows = await pool.fetch("SELECT id, name, mime_type FROM media ORDER BY name")

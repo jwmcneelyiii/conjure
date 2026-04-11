@@ -190,6 +190,20 @@ async def create_row(
     source_data = {k: v for k, v in body.items() if k not in annotation_fields}
     ann_data = {k: v for k, v in body.items() if k in annotation_fields}
 
+    # Safety net: auto-inject website_id on writes to tables that have that
+    # column, so AI-generated forms don't have to remember to send it. Resolved
+    # from the incoming Host header against the websites.domain column.
+    if "website_id" in source_fields and not source_data.get("website_id"):
+        from src.db import get_conjure_pool
+        host = request.headers.get("host", "").split(":")[0]
+        if host:
+            pool = await get_conjure_pool()
+            website_row = await pool.fetchrow(
+                "SELECT id FROM websites WHERE domain = $1", host
+            )
+            if website_row:
+                source_data["website_id"] = str(website_row["id"])
+
     visible_source = [f for f in visible if f not in annotation_fields]
     row = await handler.create_row(connection_id, config, schema, table, visible_source, source_data)
     if not row:

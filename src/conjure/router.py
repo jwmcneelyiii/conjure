@@ -511,7 +511,7 @@ async def debug_prompt(body: DebugPromptRequest):
     if stored_system_prompt:
         capability_context = stored_system_prompt
     else:
-        capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables)
+        capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables, body.page_id)
 
     # Include embed context in debug output
     import json as _json
@@ -600,7 +600,7 @@ async def chat(body: ChatRequest):
                 if used_tables and len(used_tables) < len(all_upload_tables):
                     effective_selected_tables = {str(upload_conn["id"]): used_tables}
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables, body.page_id)
 
     system = capability_context + "\n" + ROUTER_CONTRACT + """
 
@@ -686,7 +686,7 @@ async def generate(body: GenerateRequest):
                 if used_tables and len(used_tables) < len(all_upload_tables):
                     effective_selected_tables = {str(upload_conn["id"]): used_tables}
 
-    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables)
+    capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables, body.page_id)
 
     # Build embed context — use request embeds, or fall back to page's saved embeds
     import json as _json

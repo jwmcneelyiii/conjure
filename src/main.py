@@ -188,10 +188,14 @@ async def deploy_webhook(request: Request):
 async def public_branding():
     """Public endpoint — no auth required so login screen and shell can fetch branding."""
     from src.db import get_conjure_pool
+    from fastapi.responses import JSONResponse
     import src.admin.queries as admin_q
     pool = await get_conjure_pool()
     row = await admin_q.get_branding(pool)
-    return dict(row) if row else {}
+    return JSONResponse(
+        content=dict(row) if row else {},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/media/{media_id}")
