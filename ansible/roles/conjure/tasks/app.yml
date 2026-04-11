@@ -1,0 +1,68 @@
+---
+- name: Ensure install directory exists and is owned by {{ conjure_user }}
+  file:
+    path: "{{ conjure_install_dir }}"
+    state: directory
+    owner: "{{ conjure_user }}"
+    group: "{{ conjure_group }}"
+    mode: "0755"
+
+- name: Clone Conjure repo
+  become: true
+  become_user: "{{ conjure_user }}"
+  git:
+    repo: "{{ conjure_repo_url }}"
+    dest: "{{ conjure_install_dir }}"
+    version: "{{ conjure_repo_branch }}"
+    update: true
+    force: true
+  notify: restart conjure
+
+- name: Install Python dependencies with poetry
+  become: true
+  become_user: "{{ conjure_user }}"
+  command: "/home/{{ conjure_user }}/.local/bin/poetry install --no-interaction --no-ansi"
+  args:
+    chdir: "{{ conjure_install_dir }}"
+  register: poetry_install
+  changed_when: "'Installing' in poetry_install.stdout or 'Updating' in poetry_install.stdout"
+  notify: restart conjure
+
+- name: Fetch tenants.json from S3
+  when: tenants_source == "s3"
+  become: true
+  become_user: "{{ conjure_user }}"
+  command: "aws s3 cp {{ tenants_s3_uri }} {{ conjure_install_dir }}/tenants.json"
+  changed_when: true
+  notify: restart conjure
+
+# TODO: if you decide to move tenants.json out of the repo entirely, remove the
+# 'repo' branch and make 's3' (or a Postgres-backed alternative) mandatory.
+
+- name: Fetch conjure_app password from SSM
+  become: true
+  become_user: "{{ conjure_user }}"
+  command: "aws ssm get-parameter --name {{ ssm_conjure_db_password }} --with-decryption --query Parameter.Value --output text"
+  register: conjure_db_password_result
+  changed_when: false
+  no_log: true
+
+- name: Fetch deploy webhook secret from SSM (optional)
+  become: true
+  become_user: "{{ conjure_user }}"
+  command: "aws ssm get-parameter --name {{ ssm_deploy_secret }} --with-decryption --query Parameter.Value --output text"
+  register: deploy_secret_result
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Render Conjure environment file
+  template:
+    src: conjure.env.j2
+    dest: "{{ conjure_install_dir }}/.env.conjure"
+    owner: "{{ conjure_user }}"
+    group: "{{ conjure_group }}"
+    mode: "0600"
+  vars:
+    deploy_secret_value: "{{ deploy_secret_result.stdout | default('') }}"
+  notify: restart conjure

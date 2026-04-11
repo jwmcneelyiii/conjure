@@ -1,0 +1,19 @@
+[Unit]
+Description=Conjure (FastAPI / uvicorn)
+After=network.target pgbouncer.service
+Wants=pgbouncer.service
+
+[Service]
+Type=simple
+User={{ conjure_user }}
+Group={{ conjure_group }}
+WorkingDirectory={{ conjure_install_dir }}
+EnvironmentFile={{ conjure_install_dir }}/.env.conjure
+ExecStart=/home/{{ conjure_user }}/.local/bin/poetry run uvicorn src.main:app --host {{ conjure_bind_host }} --port {{ conjure_bind_port }}
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

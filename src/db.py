@@ -132,7 +132,25 @@ def load_tenants():
 
 
 def _build_connect_kwargs(tenant_config: dict) -> dict:
-    """Build asyncpg connection kwargs from tenant config, fetching password from SSM."""
+    """Build asyncpg connection kwargs from tenant config, fetching password from SSM.
+
+    If PGBOUNCER_HOST is set, route through a local pgBouncer (plain TCP, no SSL,
+    statement cache disabled for transaction-pooling compatibility).
+    """
+    bouncer_host = os.getenv("PGBOUNCER_HOST")
+    if bouncer_host:
+        return {
+            "host": bouncer_host,
+            "port": int(os.getenv("PGBOUNCER_PORT", "6432")),
+            "database": tenant_config["database"],
+            "user": tenant_config["username"],
+            "password": _get_ssm_parameter(tenant_config["password_ssm"]),
+            "ssl": False,
+            "statement_cache_size": 0,
+            "min_size": 1,
+            "max_size": 5,
+            "max_inactive_connection_lifetime": 60,
+        }
     return {
         "host": tenant_config["host"],
         "port": tenant_config.get("port", 5432),
@@ -140,6 +158,9 @@ def _build_connect_kwargs(tenant_config: dict) -> dict:
         "user": tenant_config["username"],
         "password": _get_ssm_parameter(tenant_config["password_ssm"]),
         "ssl": "require",
+        "min_size": 1,
+        "max_size": 5,
+        "max_inactive_connection_lifetime": 60,
     }
 
 
@@ -178,8 +199,12 @@ async def get_conjure_pool() -> asyncpg.Pool:
         tenant_config = _tenants_by_host.get(hostname)
         if not tenant_config:
             raise RuntimeError(f"Unknown tenant: {hostname}")
-        kwargs = _build_connect_kwargs(tenant_config)
-        _pools[hostname] = await asyncpg.create_pool(**kwargs)
+        # Share pools across hostnames belonging to the same tenant
+        tenant_id = tenant_config["id"]
+        if tenant_id not in _pools:
+            kwargs = _build_connect_kwargs(tenant_config)
+            _pools[tenant_id] = await asyncpg.create_pool(**kwargs)
+        _pools[hostname] = _pools[tenant_id]
     return _pools[hostname]
 
 
@@ -218,7 +243,11 @@ def get_tenant_secret(settings: dict, ssm_field: str) -> str:
 
 
 async def close_pools():
-    """Close all tenant connection pools."""
+    """Close all tenant connection pools (deduped — one pool may be aliased under multiple keys)."""
+    closed = set()
     for pool in _pools.values():
+        if id(pool) in closed:
+            continue
         await pool.close()
+        closed.add(id(pool))
     _pools.clear()

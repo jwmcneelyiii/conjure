@@ -1,0 +1,40 @@
+---
+- name: Add deadsnakes PPA for Python {{ conjure_python_version }}
+  apt_repository:
+    repo: "ppa:deadsnakes/ppa"
+    state: present
+    update_cache: true
+
+- name: Install base apt packages
+  apt:
+    name: "{{ conjure_apt_packages }}"
+    state: present
+    update_cache: true
+
+- name: Install Python {{ conjure_python_version }} and venv
+  apt:
+    name:
+      - "python{{ conjure_python_version }}"
+      - "python{{ conjure_python_version }}-venv"
+      - "python{{ conjure_python_version }}-dev"
+    state: present
+
+- name: Check if poetry is installed
+  stat:
+    path: "/home/{{ conjure_user }}/.local/bin/poetry"
+  register: poetry_bin
+
+- name: Install poetry ({{ conjure_poetry_version }}) via official installer
+  become: true
+  become_user: "{{ conjure_user }}"
+  shell: |
+    curl -sSL https://install.python-poetry.org | POETRY_VERSION={{ conjure_poetry_version }} python{{ conjure_python_version }} -
+  args:
+    creates: "/home/{{ conjure_user }}/.local/bin/poetry"
+  when: not poetry_bin.stat.exists
+
+- name: Ensure poetry uses python{{ conjure_python_version }} by default
+  become: true
+  become_user: "{{ conjure_user }}"
+  command: "/home/{{ conjure_user }}/.local/bin/poetry config virtualenvs.in-project false"
+  changed_when: false

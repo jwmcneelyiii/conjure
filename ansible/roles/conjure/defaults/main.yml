@@ -1,0 +1,13 @@
+---
+# Role-level defaults. Override in group_vars/host_vars as needed.
+conjure_poetry_version: "1.8.3"
+conjure_apt_packages:
+  - git
+  - curl
+  - build-essential
+  - libssl-dev
+  - libffi-dev
+  - pkg-config
+  - pgbouncer
+  - awscli
+  - ca-certificates

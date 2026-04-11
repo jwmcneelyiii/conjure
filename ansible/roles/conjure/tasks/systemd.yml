@@ -1,0 +1,25 @@
+---
+- name: Render conjure.service
+  template:
+    src: conjure.service.j2
+    dest: /etc/systemd/system/conjure.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart conjure
+
+- name: Allow {{ conjure_user }} to restart conjure without password (for deploy webhook)
+  copy:
+    dest: /etc/sudoers.d/conjure-deploy
+    content: "{{ conjure_user }} ALL=(ALL) NOPASSWD: /bin/systemctl restart conjure\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+
+- name: Ensure conjure is enabled and running
+  systemd:
+    name: conjure
+    enabled: true
+    state: started
+    daemon_reload: true

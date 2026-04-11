@@ -1,0 +1,11 @@
+---
+- name: restart conjure
+  systemd:
+    name: conjure
+    state: restarted
+    daemon_reload: true
+
+- name: restart pgbouncer
+  systemd:
+    name: pgbouncer
+    state: restarted

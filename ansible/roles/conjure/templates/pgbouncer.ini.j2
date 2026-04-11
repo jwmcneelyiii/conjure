@@ -1,0 +1,19 @@
+; Rendered by Ansible — do not edit by hand.
+
+[databases]
+* = host={{ rds_host }} port={{ rds_port }}
+
+[pgbouncer]
+listen_addr = 127.0.0.1
+listen_port = {{ pgbouncer_listen_port }}
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+pool_mode = {{ pgbouncer_pool_mode }}
+max_client_conn = {{ pgbouncer_max_client_conn }}
+default_pool_size = {{ pgbouncer_default_pool_size }}
+reserve_pool_size = 5
+reserve_pool_timeout = 3
+server_tls_sslmode = require
+ignore_startup_parameters = extra_float_digits
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
