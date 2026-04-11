@@ -182,10 +182,54 @@ def create_database(data: dict):
     if restore.returncode != 0:
         raise RuntimeError(f"Restore failed: {restore.stderr.strip()}")
 
+    # ── Grant conjure_app access to the cloned DB ───────────────────────
+    _grant_app_role(host_args, env, name, "conjure_app")
+
     # ── Fix connection configs in the cloned DB ─────────────────────────
     _fix_cloned_connections(conn, host_args, env, name, template)
 
     return {"id": name, "name": name, "template": template, "size": "new"}
+
+
+def _grant_app_role(host_args, env, new_db: str, app_role: str):
+    """Grant the tenant app role broad CRUD privileges on every schema in the cloned DB.
+
+    Runs as postgres. After this, the app role can connect and the role/priv grid
+    in admin governs what tenant users can actually do.
+    """
+    psql = _find_pg_tool("psql")
+
+    # GRANT CONNECT must run against the 'postgres' maintenance DB
+    subprocess.run(
+        [psql] + host_args + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+         f'GRANT CONNECT ON DATABASE "{new_db}" TO {app_role}'],
+        capture_output=True, text=True, env=env, check=True,
+    )
+
+    grant_sql = f"""
+    DO $$
+    DECLARE s text;
+    BEGIN
+        FOR s IN
+            SELECT nspname FROM pg_namespace
+            WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+              AND nspname NOT LIKE 'pg_temp_%'
+              AND nspname NOT LIKE 'pg_toast_temp_%'
+        LOOP
+            EXECUTE format('GRANT USAGE ON SCHEMA %I TO {app_role}', s);
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO {app_role}', s);
+            EXECUTE format('GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA %I TO {app_role}', s);
+            EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO {app_role}', s);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {app_role}', s);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {app_role}', s);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO {app_role}', s);
+        END LOOP;
+    END $$;
+    """
+    subprocess.run(
+        [psql] + host_args + ["-d", new_db, "-v", "ON_ERROR_STOP=1", "-c", grant_sql],
+        capture_output=True, text=True, env=env, check=True,
+    )
 
 
 def _fix_cloned_connections(conn, host_args, env, new_db, template_db):
