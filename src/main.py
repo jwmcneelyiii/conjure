@@ -10,6 +10,7 @@ from src.data.router import router as data_router
 from src.sso import router as sso_router
 from src.uploads.router import router as uploads_router
 from src.email.router import router as email_router
+from src.store.router import router as store_router
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -147,6 +148,7 @@ app.include_router(data_router)
 app.include_router(sso_router)
 app.include_router(uploads_router)
 app.include_router(email_router)
+app.include_router(store_router)
 
 
 @app.get("/health")

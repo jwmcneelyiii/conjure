@@ -599,6 +599,159 @@ async def update_sso_settings(body: UpdateSSOSettingsRequest):
     return dict(row)
 
 
+# ── Store settings (Stripe keys, store email, schema activation) ─────────
+
+class UpdateStoreSettingsRequest(BaseModel):
+    stripe_publishable_key: Optional[str] = None
+    stripe_secret_key: Optional[str] = None
+    stripe_webhook_secret: Optional[str] = None
+    store_from_email: Optional[str] = None
+
+
+@router.get("/store-settings")
+async def get_store_settings():
+    """Return store/Stripe config for the settings UI. Secrets are masked."""
+    pool = await get_conjure_pool()
+
+    # Check if the store schema exists
+    activated = await pool.fetchval(
+        "SELECT EXISTS (SELECT FROM information_schema.schemata WHERE schema_name = 'module_cj_store')"
+    )
+
+    if not activated:
+        return {"stripe_publishable_key": "", "stripe_secret_key": "",
+                "stripe_webhook_secret": "", "store_from_email": "", "store_activated": False}
+
+    row = await pool.fetchrow(
+        """SELECT stripe_publishable_key, stripe_secret_key_ssm,
+                  stripe_webhook_secret_ssm, store_from_email
+           FROM module_cj_store.store_settings WHERE id = 1"""
+    )
+    if not row:
+        return {"stripe_publishable_key": "", "stripe_secret_key": "",
+                "stripe_webhook_secret": "", "store_from_email": "", "store_activated": True}
+
+    return {
+        "stripe_publishable_key": row["stripe_publishable_key"] or "",
+        "stripe_secret_key": "••••••••" if row["stripe_secret_key_ssm"] else "",
+        "stripe_webhook_secret": "••••••••" if row["stripe_webhook_secret_ssm"] else "",
+        "store_from_email": row["store_from_email"] or "",
+        "store_activated": True,
+    }
+
+
+@router.put("/store-settings")
+async def update_store_settings(body: UpdateStoreSettingsRequest):
+    """Save store/Stripe settings. Secrets go to SSM, keys to store_settings."""
+    from src.db import _put_ssm_parameter, get_current_tenant_id
+    pool = await get_conjure_pool()
+    tenant_id = get_current_tenant_id()
+
+    # Ensure the store is activated
+    activated = await pool.fetchval(
+        "SELECT EXISTS (SELECT FROM information_schema.schemata WHERE schema_name = 'module_cj_store')"
+    )
+    if not activated:
+        raise HTTPException(status_code=400, detail="Store is not activated. Activate it first.")
+
+    updates = []
+    params = []
+    idx = 1
+
+    # Publishable key — stored directly (it's public)
+    if body.stripe_publishable_key is not None:
+        updates.append(f"stripe_publishable_key = ${idx}")
+        params.append(body.stripe_publishable_key or None)
+        idx += 1
+
+    # Secret key — store in SSM
+    if body.stripe_secret_key and body.stripe_secret_key != "••••••••":
+        ssm_path = f"/conjure/stripe/{tenant_id}/secret_key"
+        _put_ssm_parameter(ssm_path, body.stripe_secret_key)
+        updates.append(f"stripe_secret_key_ssm = ${idx}")
+        params.append(ssm_path)
+        idx += 1
+
+    # Webhook secret — store in SSM
+    if body.stripe_webhook_secret and body.stripe_webhook_secret != "••••••••":
+        ssm_path = f"/conjure/stripe/{tenant_id}/webhook_secret"
+        _put_ssm_parameter(ssm_path, body.stripe_webhook_secret)
+        updates.append(f"stripe_webhook_secret_ssm = ${idx}")
+        params.append(ssm_path)
+        idx += 1
+
+    # From email — stored directly
+    if body.store_from_email is not None:
+        updates.append(f"store_from_email = ${idx}")
+        params.append(body.store_from_email or None)
+        idx += 1
+
+    if updates:
+        await pool.execute(
+            f"UPDATE module_cj_store.store_settings SET {', '.join(updates)} WHERE id = 1",
+            *params,
+        )
+
+    return await get_store_settings()
+
+
+class ActivateStoreRequest(BaseModel):
+    stripe_publishable_key: Optional[str] = None
+    stripe_secret_key: Optional[str] = None
+    stripe_webhook_secret: Optional[str] = None
+    store_from_email: Optional[str] = None
+
+
+@router.post("/store-activate")
+async def activate_store(body: ActivateStoreRequest):
+    """Create the module_cj_store schema, tables, and initial settings row."""
+    from pathlib import Path
+    from src.db import _put_ssm_parameter, get_current_tenant_id
+    pool = await get_conjure_pool()
+    tenant_id = get_current_tenant_id()
+
+    # Check if already activated
+    exists = await pool.fetchval(
+        "SELECT EXISTS (SELECT FROM information_schema.schemata WHERE schema_name = 'module_cj_store')"
+    )
+    if exists:
+        return {"status": "already_active"}
+
+    # Run the store migrations in order
+    migrations_dir = Path(__file__).parent.parent.parent / "migrations" / "cj_store"
+    for sql_file in sorted(migrations_dir.glob("*.sql")):
+        sql = sql_file.read_text()
+        await pool.execute(sql)
+
+    # Store secrets in SSM and build the settings row
+    secret_key_ssm = None
+    if body.stripe_secret_key:
+        ssm_path = f"/conjure/stripe/{tenant_id}/secret_key"
+        _put_ssm_parameter(ssm_path, body.stripe_secret_key)
+        secret_key_ssm = ssm_path
+
+    webhook_secret_ssm = None
+    if body.stripe_webhook_secret:
+        ssm_path = f"/conjure/stripe/{tenant_id}/webhook_secret"
+        _put_ssm_parameter(ssm_path, body.stripe_webhook_secret)
+        webhook_secret_ssm = ssm_path
+
+    # Insert the initial settings row
+    await pool.execute(
+        """
+        INSERT INTO module_cj_store.store_settings
+            (stripe_publishable_key, stripe_secret_key_ssm, stripe_webhook_secret_ssm, store_from_email)
+        VALUES ($1, $2, $3, $4)
+        """,
+        body.stripe_publishable_key or None,
+        secret_key_ssm,
+        webhook_secret_ssm,
+        body.store_from_email or None,
+    )
+
+    return {"status": "activated"}
+
+
 class ScrapeRequest(BaseModel):
     url: str
 

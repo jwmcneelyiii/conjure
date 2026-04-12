@@ -2413,6 +2413,10 @@ function SettingsPanel() {
   const [ssoDirty, setSsoDirty] = useState(false);
   const [ssoSaving, setSsoSaving] = useState(false);
   const [showSsoHelp, setShowSsoHelp] = useState(false);
+  const [store, setStore] = useState(null);
+  const [storeDirty, setStoreDirty] = useState(false);
+  const [storeSaving, setStoreSaving] = useState(false);
+  const [storeActivating, setStoreActivating] = useState(false);
 
   const AI_MODELS = [
     { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
@@ -2442,7 +2446,52 @@ function SettingsPanel() {
     });
   }
 
-  useEffect(() => { load(); loadSso(); }, []);
+  async function loadStore() {
+    const res = await adminFetch(`${API}/admin/store-settings`);
+    const data = await res.json();
+    setStore({
+      stripe_publishable_key: data.stripe_publishable_key || '',
+      stripe_secret_key: data.stripe_secret_key || '',
+      stripe_webhook_secret: data.stripe_webhook_secret || '',
+      store_from_email: data.store_from_email || '',
+      store_activated: data.store_activated || false,
+    });
+  }
+
+  function updateStore(key, value) {
+    setStore(prev => ({ ...prev, [key]: value }));
+    setStoreDirty(true);
+  }
+
+  async function handleSaveStore() {
+    setStoreSaving(true);
+    const res = await adminFetch(`${API}/admin/store-settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(store),
+    });
+    if (res.ok) {
+      await loadStore();
+      setStoreDirty(false);
+    }
+    setStoreSaving(false);
+  }
+
+  async function handleActivateStore() {
+    setStoreActivating(true);
+    const res = await adminFetch(`${API}/admin/store-activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(store),
+    });
+    if (res.ok) {
+      await loadStore();
+      setStoreDirty(false);
+    }
+    setStoreActivating(false);
+  }
+
+  useEffect(() => { load(); loadSso(); loadStore(); }, []);
 
   function updateSso(key, value) {
     setSso(prev => ({ ...prev, [key]: value }));
@@ -2631,6 +2680,99 @@ function SettingsPanel() {
       </div>
 
       {showSsoHelp && <SsoHelpModal onClose={() => setShowSsoHelp(false)} />}
+
+      <div style={sectionStyle}>Store / Stripe</div>
+      <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
+                    padding: 16, marginBottom: 16 }}>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+          Configure Stripe payment processing and order confirmation emails for the storefront.
+        </div>
+
+        {store && <>
+          {!store.store_activated && (
+            <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                          borderRadius: 6, padding: 12, marginBottom: 16, display: 'flex',
+                          alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 2 }}>
+                  Store not activated
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                  Create the store database tables for this tenant.
+                </div>
+              </div>
+              <button onClick={handleActivateStore} disabled={storeActivating}
+                style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)',
+                         color: 'var(--brand-text-on-primary)', border: 'none',
+                         borderRadius: 'var(--brand-radius)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                {storeActivating ? 'Activating...' : 'Activate Store'}
+              </button>
+            </div>
+          )}
+
+          {store.store_activated && (
+            <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                          borderRadius: 6, padding: 8, marginBottom: 16, fontSize: 11,
+                          color: 'var(--brand-text-secondary)' }}>
+              Store schema is active.
+            </div>
+          )}
+
+          <label style={labelStyle}>
+            Stripe Publishable Key
+            <input type="text" value={store.stripe_publishable_key}
+              placeholder="pk_live_..."
+              onChange={e => updateStore('stripe_publishable_key', e.target.value)}
+              style={{ ...inputStyle, marginTop: 4, fontFamily: 'monospace', fontSize: 12 }} />
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+              Public key — safe to expose to the frontend. Starts with pk_live_ or pk_test_.
+            </div>
+          </label>
+
+          <label style={labelStyle}>
+            Stripe Secret Key
+            <input type="password" value={store.stripe_secret_key}
+              placeholder="sk_live_..."
+              onChange={e => updateStore('stripe_secret_key', e.target.value)}
+              style={{ ...inputStyle, marginTop: 4, fontFamily: 'monospace', fontSize: 12 }} />
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+              Secret key — stored securely in AWS SSM Parameter Store.
+            </div>
+          </label>
+
+          <label style={labelStyle}>
+            Stripe Webhook Signing Secret
+            <input type="password" value={store.stripe_webhook_secret}
+              placeholder="whsec_..."
+              onChange={e => updateStore('stripe_webhook_secret', e.target.value)}
+              style={{ ...inputStyle, marginTop: 4, fontFamily: 'monospace', fontSize: 12 }} />
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+              From Stripe Dashboard &gt; Webhooks. Stored securely in AWS SSM.
+            </div>
+          </label>
+
+          <label style={labelStyle}>
+            Store &quot;From&quot; Email Address
+            <input type="email" value={store.store_from_email}
+              placeholder="orders@yourdomain.com"
+              onChange={e => updateStore('store_from_email', e.target.value)}
+              style={{ ...inputStyle, marginTop: 4 }} />
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+              Sender address for order confirmation emails. Domain must be verified in AWS SES.
+            </div>
+          </label>
+
+          <button onClick={handleSaveStore} disabled={!storeDirty || storeSaving}
+            style={{ padding: '6px 14px', fontSize: 12,
+                     background: storeDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                     color: storeDirty ? 'var(--brand-text-on-primary)' : 'var(--brand-text)',
+                     border: 'none',
+                     borderRadius: 'var(--brand-radius)', cursor: storeDirty ? 'pointer' : 'default',
+                     opacity: storeDirty ? 1 : 0.6, marginTop: 8 }}>
+            {storeSaving ? 'Saving...' : 'Save Store settings'}
+          </button>
+        </>}
+      </div>
 
       <div style={{ height: 40 }} />
     </div>

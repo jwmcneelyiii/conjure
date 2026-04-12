@@ -187,3 +187,20 @@ CREATE TRIGGER trg_cj_store_coupons_updated_at
 CREATE TRIGGER trg_cj_store_orders_updated_at
     BEFORE UPDATE ON module_cj_store.orders
     FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
+
+-- ------------------------------------------------------------
+-- store_settings (single-row config for this tenant's store)
+-- ------------------------------------------------------------
+CREATE TABLE module_cj_store.store_settings (
+    id                        integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    stripe_publishable_key    text,
+    stripe_secret_key_ssm     text,
+    stripe_webhook_secret_ssm text,
+    store_from_email           text,
+    created_at                timestamptz NOT NULL DEFAULT now(),
+    updated_at                timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TRIGGER trg_cj_store_settings_updated_at
+    BEFORE UPDATE ON module_cj_store.store_settings
+    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
