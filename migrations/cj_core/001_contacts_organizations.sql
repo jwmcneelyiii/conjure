@@ -5,6 +5,8 @@
 -- ============================================================
 
 CREATE SCHEMA IF NOT EXISTS module_cj_core;
+GRANT USAGE ON SCHEMA module_cj_core TO conjure_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA module_cj_core GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO conjure_app;
 
 -- ------------------------------------------------------------
 -- organizations

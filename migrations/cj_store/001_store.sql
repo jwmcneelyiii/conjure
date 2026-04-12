@@ -5,6 +5,8 @@
 -- ============================================================
 
 CREATE SCHEMA IF NOT EXISTS module_cj_store;
+GRANT USAGE ON SCHEMA module_cj_store TO conjure_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA module_cj_store GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO conjure_app;
 
 -- ------------------------------------------------------------
 -- updated_at trigger function

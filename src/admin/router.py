@@ -613,9 +613,9 @@ async def get_store_settings():
     """Return store/Stripe config for the settings UI. Secrets are masked."""
     pool = await get_conjure_pool()
 
-    # Check if the store schema exists
+    # Check if the store schema exists (use pg_namespace — information_schema filters by USAGE privilege)
     activated = await pool.fetchval(
-        "SELECT EXISTS (SELECT FROM information_schema.schemata WHERE schema_name = 'module_cj_store')"
+        "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'module_cj_store')"
     )
 
     if not activated:
@@ -649,7 +649,7 @@ async def update_store_settings(body: UpdateStoreSettingsRequest):
 
     # Ensure the store is activated
     activated = await pool.fetchval(
-        "SELECT EXISTS (SELECT FROM information_schema.schemata WHERE schema_name = 'module_cj_store')"
+        "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'module_cj_store')"
     )
     if not activated:
         raise HTTPException(status_code=400, detail="Store is not activated. Activate it first.")
@@ -712,7 +712,7 @@ async def activate_store(body: ActivateStoreRequest):
 
     # Check if already activated
     exists = await pool.fetchval(
-        "SELECT EXISTS (SELECT FROM information_schema.schemata WHERE schema_name = 'module_cj_store')"
+        "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'module_cj_store')"
     )
     if exists:
         return {"status": "already_active"}
