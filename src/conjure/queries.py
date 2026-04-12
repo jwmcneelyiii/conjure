@@ -61,12 +61,13 @@ async def clone_page(pool: Pool, page_id: str, user_id: str):
             title = source["title"] + " (Copy)"
             page = await conn.fetchrow(
                 """
-                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id, available_media)
+                VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
                 RETURNING *
                 """,
                 user_id, title, nav_path, source["code"],
-                source["target_type"], source["target_role_id"]
+                source["target_type"], source["target_role_id"],
+                source["available_media"] if source["available_media"] is not None else '[]'
             )
             await conn.execute(
                 """

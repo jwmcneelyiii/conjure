@@ -237,10 +237,19 @@ async def build_capability_context(user_id: str, target_type: str = "self",
     # If this page belongs to a website, surface its id so forms and queries
     # can scope writes/reads to that site when the target table has a
     # website_id column.
+    page_code = ""
+    available_media_ids = set()
     if page_id:
         page_row = await pool.fetchrow(
-            "SELECT website_id FROM pages WHERE id = $1", page_id
+            "SELECT website_id, code, available_media FROM pages WHERE id = $1", page_id
         )
+        if page_row and page_row["code"]:
+            page_code = page_row["code"]
+        if page_row and page_row["available_media"]:
+            import json as _json
+            raw = page_row["available_media"]
+            ids = _json.loads(raw) if isinstance(raw, str) else raw
+            available_media_ids = set(ids) if isinstance(ids, list) else set()
         if page_row and page_row["website_id"]:
             wid = str(page_row["website_id"])
             site_lines = [
@@ -253,15 +262,49 @@ async def build_capability_context(user_id: str, target_type: str = "self",
             ]
             sections.append("\n".join(site_lines))
 
-    # ── Media library context ──────────────────────────────────────────────
-    media_rows = await pool.fetch("SELECT id, name, mime_type FROM media ORDER BY name")
-    if media_rows:
-        media_lines = ["\n--- Available Media ---",
-                       "The following images/media are available via URL. Use them in <img> tags.",
-                       "Reference them by their URL path.\n"]
-        for m in media_rows:
-            media_lines.append(f"  /media/{m['id']}  — \"{m['name']}\" ({m['mime_type']})")
-        media_lines.append("\nUsage: <img src=\"/media/{id}\" /> or in inline styles as background-image: url('/media/{id}')")
-        sections.append("\n".join(media_lines))
+    # ── Media context ─────────────────────────────────────────────────────
+    # Two scopes only — never the full library:
+    #   1. Images already placed in the page code (keep them intact).
+    #   2. Images attached to this page via `available_media` but NOT yet placed
+    #      — these are available for use ONLY when the user explicitly asks.
+    # Surfacing the full library causes the model to invent <img> tags the user
+    # never asked for.
+    media_rows = await pool.fetch(
+        "SELECT id, name, mime_type FROM media WHERE deleted_at IS NULL ORDER BY name"
+    )
+    placed = []
+    available_not_placed = []
+    for m in media_rows or []:
+        mid = str(m["id"])
+        in_code = bool(page_code) and mid in page_code
+        attached = mid in available_media_ids
+        if in_code:
+            placed.append(m)
+        elif attached:
+            available_not_placed.append(m)
+
+    media_section_lines = ["\n--- Media ---"]
+    if placed:
+        media_section_lines.append("\nImages CURRENTLY PLACED on this page (leave these alone unless the user asks to change or remove them):")
+        for m in placed:
+            media_section_lines.append(f"  /media/{m['id']}  — \"{m['name']}\" ({m['mime_type']})")
+    if available_not_placed:
+        media_section_lines.append(
+            "\nImages ATTACHED to this page but NOT yet placed. Use these ONLY if the user's current request explicitly asks for an image, a specific filename, or obviously refers to one of these assets. Never insert them on your own initiative:"
+        )
+        for m in available_not_placed:
+            media_section_lines.append(f"  /media/{m['id']}  — \"{m['name']}\" ({m['mime_type']})")
+    if not placed and not available_not_placed:
+        media_section_lines.append(
+            "\nThis page has no images placed and none attached. Do NOT invent or reference any /media/... URLs. "
+            "If the user wants imagery, they must first upload it and attach it via the Media panel."
+        )
+    media_section_lines.append(
+        "\nHARD RULES:\n"
+        "- NEVER fabricate a /media/<uuid> URL. Only use IDs listed above.\n"
+        "- NEVER insert an attached-but-not-placed image unless the user's request clearly asks for it.\n"
+        "- If the user wants an image you don't see listed, tell them to upload it via the Media panel."
+    )
+    sections.append("\n".join(media_section_lines))
 
     return "\n\n".join(sections)

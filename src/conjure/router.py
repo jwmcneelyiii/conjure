@@ -397,7 +397,7 @@ async def suggest(body: SuggestRequest):
         widget_summary = f"\n\nAvailable widgets that can be embedded: {widget_list}. You can suggest pages that use these widgets."
 
     # Get media for context
-    media = await pool.fetch("SELECT name FROM media LIMIT 20")
+    media = await pool.fetch("SELECT name FROM media WHERE deleted_at IS NULL LIMIT 20")
     media_summary = ""
     if media:
         media_summary = f"\n\nUploaded media available: {', '.join(m['name'] for m in media)}. You can suggest pages that showcase these."
@@ -1264,6 +1264,58 @@ class SetConnectionIdsRequest(BaseModel):
     connection_ids: list[str]
 
 
+@router.post("/pages/{page_id}/available-media/{media_id}")
+async def attach_available_media(page_id: str, media_id: str, user_id: str = Depends(require_user)):
+    """Attach a media item to a page's `available_media` set.
+
+    Attached media is listed in the AI's capability context as "available for use"
+    but is NOT automatically placed in the page code — the model may only insert it
+    if the user explicitly asks. Idempotent.
+    """
+    pool = await get_conjure_pool()
+    # Verify the media exists and is not soft-deleted.
+    exists = await pool.fetchval("SELECT 1 FROM media WHERE id = $1 AND deleted_at IS NULL", media_id)
+    if not exists:
+        raise HTTPException(status_code=404, detail="Media not found")
+    row = await pool.fetchrow(
+        """
+        UPDATE pages
+        SET available_media = CASE
+            WHEN available_media @> $1::jsonb THEN available_media
+            ELSE COALESCE(available_media, '[]'::jsonb) || $1::jsonb
+        END
+        WHERE id = $2
+        RETURNING available_media
+        """,
+        f'["{media_id}"]', page_id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return {"available_media": row["available_media"]}
+
+
+@router.delete("/pages/{page_id}/available-media/{media_id}")
+async def detach_available_media(page_id: str, media_id: str, user_id: str = Depends(require_user)):
+    """Remove a media item from a page's `available_media` set.
+
+    This does NOT touch the page code. If the image is currently placed in the
+    code it will remain placed until the user explicitly asks to remove it.
+    """
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        """
+        UPDATE pages
+        SET available_media = COALESCE(available_media, '[]'::jsonb) - $1
+        WHERE id = $2
+        RETURNING available_media
+        """,
+        media_id, page_id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return {"available_media": row["available_media"]}
+
+
 @router.post("/pages/{page_id}/set-connection-ids")
 async def set_connection_ids(page_id: str, body: SetConnectionIdsRequest):
     pool = await get_conjure_pool()
@@ -1566,7 +1618,7 @@ async def list_public_pages(host: str = ""):
 @router.get("/media")
 async def list_media(user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()
-    rows = await pool.fetch("SELECT id, name, mime_type, size_bytes, created_at FROM media ORDER BY created_at DESC")
+    rows = await pool.fetch("SELECT id, name, mime_type, size_bytes, created_at FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC")
     return [dict(r) for r in rows]
 
 
@@ -1589,7 +1641,10 @@ async def upload_media(user_id: str = Depends(require_user), file: UploadFile = 
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: str, user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()
-    deleted = await pool.fetchval("DELETE FROM media WHERE id = $1 RETURNING id", media_id)
+    deleted = await pool.fetchval(
+        "UPDATE media SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id",
+        media_id,
+    )
     if not deleted:
         raise HTTPException(status_code=404, detail="Media not found")
     return {"deleted": str(deleted)}

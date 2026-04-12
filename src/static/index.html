@@ -1322,6 +1322,41 @@ function App() {
     await loadMedia();
   }
 
+  async function handleMediaDelete(item) {
+    if (!confirm('Permanently delete "' + item.name + '"?\n\nThis cannot be undone from the UI.')) return;
+    const token = localStorage.getItem('conjure_token');
+    const res = await fetch('/conjure/media/' + item.id, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+    if (res.ok) {
+      setMediaItems(prev => prev.filter(m => m.id !== item.id));
+    } else {
+      alert('Failed to delete media item.');
+    }
+  }
+
+  async function handleMediaAttach(item) {
+    if (!activePage) return;
+    const token = localStorage.getItem('conjure_token');
+    const res = await fetch('/conjure/pages/' + activePage.id + '/available-media/' + item.id, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setActive({ ...activePage, available_media: data.available_media });
+    }
+  }
+
+  async function handleMediaDetach(item) {
+    if (!activePage) return;
+    const token = localStorage.getItem('conjure_token');
+    const res = await fetch('/conjure/pages/' + activePage.id + '/available-media/' + item.id, {
+      method: 'DELETE', headers: { Authorization: 'Bearer ' + token }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setActive({ ...activePage, available_media: data.available_media });
+    }
+  }
+
   function openDrawer(tab) {
     setDrawerTab(tab || 'settings');
     setDrawerOpen(true);
@@ -3431,8 +3466,37 @@ RULES FOR THIS REBUILD:
             {/* Media tab */}
             {drawerTab === 'media' && (() => {
               const pageCode = activePage ? activePage.code || '' : '';
-              const usedOnPage = mediaItems.filter(m => pageCode.includes(m.id));
-              const notUsed = mediaItems.filter(m => !pageCode.includes(m.id));
+              const rawAM = activePage?.available_media;
+              const attachedIds = new Set(Array.isArray(rawAM) ? rawAM : (typeof rawAM === 'string' && rawAM ? JSON.parse(rawAM) : []));
+              const placed = mediaItems.filter(m => pageCode.includes(m.id));
+              const available = mediaItems.filter(m => attachedIds.has(m.id) && !pageCode.includes(m.id));
+              const library = mediaItems.filter(m => !attachedIds.has(m.id) && !pageCode.includes(m.id));
+              const sectionHeader = (label) => React.createElement('div', { style: { fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 } }, label);
+              const tileGrid = (items, opts) => React.createElement('div',
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8, marginBottom: 16 } },
+                ...items.map(item => React.createElement('div', {
+                  key: item.id,
+                  onClick: () => { if (opts.onClick) opts.onClick(item); },
+                  onMouseEnter: opts.hoverBorder ? (e => e.currentTarget.style.borderColor = 'var(--brand-primary)') : undefined,
+                  onMouseLeave: opts.hoverBorder ? (e => e.currentTarget.style.borderColor = 'var(--brand-border)') : undefined,
+                  title: opts.title ? opts.title(item) : item.name,
+                  style: { background: 'var(--brand-bg)', borderRadius: 6, overflow: 'hidden', cursor: 'pointer',
+                           border: opts.border || '1px solid var(--brand-border)', transition: 'border 0.15s', position: 'relative' }
+                },
+                  opts.badge ? React.createElement('button', {
+                    onClick: e => { e.stopPropagation(); opts.badge.action(item); },
+                    title: opts.badge.label,
+                    style: { position: 'absolute', top: 2, right: 2, width: 18, height: 18, borderRadius: '50%',
+                             border: 'none', background: opts.badge.bg || 'rgba(0,0,0,0.6)', color: '#fff', fontSize: 12,
+                             lineHeight: '18px', padding: 0, cursor: 'pointer', zIndex: 1 }
+                  }, opts.badge.icon) : null,
+                  React.createElement('div', { style: { height: 70, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' } },
+                    React.createElement('img', { src: '/media/' + item.id, alt: item.name, style: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' } })
+                  ),
+                  React.createElement('div', { style: { padding: '4px 6px', fontSize: 10, color: opts.nameColor || 'var(--brand-text-secondary)',
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name)
+                ))
+              );
               return (
               <div>
                 {/* Drop zone */}
@@ -3458,55 +3522,44 @@ RULES FOR THIS REBUILD:
                   <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', opacity: 0.6, marginTop: 2 }}>Max 2MB per file</div>
                 </div>
 
-                {/* Used on this page */}
-                {usedOnPage.length > 0 && (
-                  <div style={{ marginBottom: 16 }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
-                      Used on this page
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 }}>
-                      {usedOnPage.map(item => (
-                        <div key={item.id}
-                          onClick={() => { navigator.clipboard.writeText('/media/' + item.id); setBuilderNotes('Copied: /media/' + item.id); }}
-                          style={{ background: 'var(--brand-bg)', borderRadius: 6, overflow: 'hidden', cursor: 'pointer',
-                                   border: '2px solid var(--brand-primary)', transition: 'border 0.15s' }}
-                          title={'Used on this page · Click to copy URL'}
-                        >
-                          <div style={{ height: 70, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                            <img src={'/media/' + item.id} alt={item.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
-                          </div>
-                          <div style={{ padding: '4px 6px', fontSize: 10, color: 'var(--brand-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</div>
-                        </div>
-                      ))}
-                    </div>
+                {/* Placed on this page */}
+                {placed.length > 0 && (
+                  <div>
+                    {sectionHeader('Placed on this page')}
+                    {tileGrid(placed, {
+                      border: '2px solid var(--brand-primary)',
+                      nameColor: 'var(--brand-primary)',
+                      onClick: (item) => { navigator.clipboard.writeText('/media/' + item.id); setBuilderNotes('Copied: /media/' + item.id); },
+                      title: (item) => 'Placed in page code \u00b7 Click to copy URL',
+                    })}
                   </div>
                 )}
 
-                {/* All media */}
-                {notUsed.length > 0 && (
+                {/* Available for this page (attached but not placed) */}
+                {available.length > 0 && (
                   <div>
-                    {usedOnPage.length > 0 && (
-                      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
-                        All Media
-                      </div>
-                    )}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 }}>
-                      {notUsed.map(item => (
-                        <div key={item.id}
-                          onClick={() => { navigator.clipboard.writeText('/media/' + item.id); setBuilderNotes('Copied: /media/' + item.id); }}
-                          style={{ background: 'var(--brand-bg)', borderRadius: 6, overflow: 'hidden', cursor: 'pointer',
-                                   border: '1px solid var(--brand-border)', transition: 'border 0.15s' }}
-                          onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--brand-primary)'}
-                          onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--brand-border)'}
-                          title={'Click to copy URL: /media/' + item.id}
-                        >
-                          <div style={{ height: 70, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                            <img src={'/media/' + item.id} alt={item.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
-                          </div>
-                          <div style={{ padding: '4px 6px', fontSize: 10, color: 'var(--brand-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</div>
-                        </div>
-                      ))}
-                    </div>
+                    {sectionHeader('Available for this page')}
+                    {tileGrid(available, {
+                      border: '2px dashed #10b981',
+                      nameColor: '#10b981',
+                      hoverBorder: false,
+                      onClick: (item) => { navigator.clipboard.writeText('/media/' + item.id); setBuilderNotes('Copied: /media/' + item.id); },
+                      title: (item) => 'Attached \u2014 the AI can use this if you ask \u00b7 Click to copy URL',
+                      badge: { icon: '\u00d7', label: 'Detach from this page', bg: 'rgba(0,0,0,0.6)', action: handleMediaDetach },
+                    })}
+                  </div>
+                )}
+
+                {/* Library (not attached, not placed) */}
+                {library.length > 0 && (
+                  <div>
+                    {sectionHeader('Library')}
+                    {tileGrid(library, {
+                      hoverBorder: true,
+                      onClick: handleMediaAttach,
+                      title: (item) => 'Click to attach to this page',
+                      badge: { icon: '\u00d7', label: 'Delete permanently', bg: 'rgba(220,38,38,0.8)', action: handleMediaDelete },
+                    })}
                   </div>
                 )}
 
@@ -3517,7 +3570,7 @@ RULES FOR THIS REBUILD:
                 )}
 
                 <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 12, opacity: 0.6 }}>
-                  Click any image to copy its URL. The AI automatically knows about all uploaded media.
+                  Click a <b>Library</b> image to attach it to this page. Attached images are visible to the AI when you ask for them. The AI will never insert images on its own.
                 </div>
               </div>
               );

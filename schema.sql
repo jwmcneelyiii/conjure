@@ -31,6 +31,7 @@ CREATE TABLE pages (
   favicon_media_id     uuid REFERENCES media(id),  -- favicon for this page (web_page purpose)
   embeds               jsonb DEFAULT '[]',   -- [{page_id, placement}] pages to embed in this page
   connection_ids       jsonb DEFAULT NULL,   -- ["uuid",...] selected data connections, NULL = all
+  available_media      jsonb NOT NULL DEFAULT '[]',  -- ["media_id",...] images attached to this page but not necessarily placed in code
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
 );
@@ -139,7 +140,8 @@ CREATE TABLE media (
   mime_type   text NOT NULL,
   data_url    text NOT NULL,
   size_bytes  integer,
-  created_at  timestamptz DEFAULT now()
+  created_at  timestamptz DEFAULT now(),
+  deleted_at  timestamptz
 );
 
 

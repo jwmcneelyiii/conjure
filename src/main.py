@@ -205,7 +205,7 @@ async def public_media(media_id: str):
     from src.db import get_conjure_pool
     from fastapi.responses import Response
     pool = await get_conjure_pool()
-    row = await pool.fetchrow("SELECT data_url, mime_type FROM media WHERE id = $1", media_id)
+    row = await pool.fetchrow("SELECT data_url, mime_type FROM media WHERE id = $1 AND deleted_at IS NULL", media_id)
     if not row:
         raise HTTPException(status_code=404, detail="Media not found")
     # Decode the base64 data URL and serve as binary

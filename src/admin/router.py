@@ -696,7 +696,7 @@ async def delete_website(website_id: str):
 @router.get("/media")
 async def list_media():
     pool = await get_conjure_pool()
-    rows = await pool.fetch("SELECT id, name, mime_type, size_bytes, created_at FROM media ORDER BY created_at DESC")
+    rows = await pool.fetch("SELECT id, name, mime_type, size_bytes, created_at FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC")
     return [dict(r) for r in rows]
 
 
@@ -729,7 +729,7 @@ async def upload_media(file: UploadFile = File(...)):
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: str):
     pool = await get_conjure_pool()
-    deleted = await pool.fetchval("DELETE FROM media WHERE id = $1 RETURNING id", media_id)
+    deleted = await pool.fetchval("UPDATE media SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id", media_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Media not found")
     return {"deleted": str(deleted)}
