@@ -3,7 +3,7 @@
 # Copy this to your inventory's group_vars and adjust per environment.
 
 # --- App ---
-conjure_repo_url: "git@github.com:envisiondata/conjure.git"   # SSH clone URL
+conjure_repo_url: "git@github.com:jwmcneelyiii/conjure.git"   # SSH clone URL
 conjure_repo_branch: "production"
 conjure_install_dir: "/opt/conjure"
 conjure_user: "ubuntu"
