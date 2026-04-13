@@ -1163,9 +1163,12 @@ function App() {
     await fetch(`/conjure/pages/${page.id}/meta`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: renameVal.trim(), nav_path: page.nav_path })
+      body: JSON.stringify({ title: renameVal.trim() })
     });
     setRenamingId(null);
+    if (activePage && activePage.id === page.id) {
+      setActive({ ...activePage, title: renameVal.trim() });
+    }
     await loadPages(user.id);
   }
 
@@ -1653,6 +1656,7 @@ function App() {
 
   async function renderPage(code, embedsOverride, pageId) {
     if (!iframeRef.current) return;
+    if (!code) return;   // nothing to render (empty page / embedding shell)
     setPageError(null);
     setReportSent(false);
 
@@ -1875,8 +1879,14 @@ function App() {
         var matched = findMatch(current);
         var matchedName = matched ? matched.name : null;
         currentParams = matched ? matched.params : {};
+        var noRoute = matchedName === null && current === '';
         views.forEach(function(els, name) {
-          var show = (name === matchedName) || (matchedName === null && current === '' && name === 'home');
+          var show = (name === matchedName);
+          if (noRoute) {
+            // No active route: show all non-parameterized views (landing/list widgets)
+            // and hide parameterized ones (detail views like "projects/:id")
+            show = name.indexOf(':') === -1;
+          }
           els.forEach(function(el) { el.style.display = show ? '' : 'none'; });
         });
       }
@@ -2266,8 +2276,10 @@ RULES FOR THIS REBUILD:
       fixAttemptsRef.current = 0;
       setReportSent(false);
     }
-    setBuilderNotes(null);
-    setChatMessages([]);
+    if (pageChanged) {
+      setBuilderNotes(null);
+      setChatMessages([]);
+    }
     // Sync local slug state with active page
     if (activePage) {
       setPublicSlug(activePage.nav_path || '');
@@ -2288,8 +2300,10 @@ RULES FOR THIS REBUILD:
     }
     // Reset published preview toggle when switching pages
     setViewingPublished(false);
-    // Load page's embeds into state for the UI pills
-    if (activePage) {
+    // Load page's embeds into state — only when switching to a different page.
+    // Re-running on every activePage/pages change would overwrite embeds the
+    // user just added via the drawer (since the pages array may be stale).
+    if (activePage && pageChanged) {
       const freshPage = pages.find(p => p.id === activePage.id);
       const rawEmbeds = freshPage ? freshPage.embeds : activePage.embeds;
       if (rawEmbeds) {
@@ -2891,12 +2905,14 @@ RULES FOR THIS REBUILD:
               >
                 {chatMode ? 'Exit chat' : 'Enter chat'}
               </button>
+              {activePage && (
               <span onClick={() => openDrawer('settings')}
                 style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
                 onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
                 onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
                 <span style={{ fontSize: 14 }}>&#9881;</span> Settings
               </span>
+              )}
             </div>
             {promptImage && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
@@ -3072,7 +3088,7 @@ RULES FOR THIS REBUILD:
                         if (activePage) {
                           fetch(`/conjure/pages/${activePage.id}/meta`, {
                             method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, website_id: val || '' })
+                            body: JSON.stringify({ website_id: val || '' })
                           }).then(() => {
                             setActive({ ...activePage, website_id: val });
                             loadPages(user.id);
@@ -3099,7 +3115,7 @@ RULES FOR THIS REBUILD:
                         if (activePage) {
                           fetch(`/conjure/pages/${activePage.id}/meta`, {
                             method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, target_type: type, target_role_id: roleId })
+                            body: JSON.stringify({ target_type: type, target_role_id: roleId })
                           }).then(() => {
                             setActive({ ...activePage, target_type: type, target_role_id: roleId });
                             loadPages(user.id);
@@ -3118,7 +3134,7 @@ RULES FOR THIS REBUILD:
                       if (activePage && publicSlug !== activePage.nav_path) {
                         fetch(`/conjure/pages/${activePage.id}/meta`, {
                           method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ title: activePage.title, nav_path: publicSlug })
+                          body: JSON.stringify({ nav_path: publicSlug })
                         }).then(() => {
                           setActive({ ...activePage, nav_path: publicSlug });
                           loadPages(user.id);
@@ -3144,7 +3160,7 @@ RULES FOR THIS REBUILD:
                         if (activePage && publicSlug !== activePage.nav_path) {
                           fetch(`/conjure/pages/${activePage.id}/meta`, {
                             method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ title: activePage.title, nav_path: publicSlug })
+                            body: JSON.stringify({ nav_path: publicSlug })
                           }).then(() => {
                             setActive({ ...activePage, nav_path: publicSlug });
                             loadPages(user.id);
@@ -3169,7 +3185,7 @@ RULES FOR THIS REBUILD:
                             if (activePage && publicPath !== (activePage.public_path || '')) {
                               fetch(`/conjure/pages/${activePage.id}/meta`, {
                                 method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, public_path: publicPath })
+                                body: JSON.stringify({ public_path: publicPath })
                               }).then(() => {
                                 setActive({ ...activePage, public_path: publicPath });
                                 loadPages(user.id);
@@ -3205,7 +3221,7 @@ RULES FOR THIS REBUILD:
                             if (activePage) {
                               fetch(`/conjure/pages/${activePage.id}/meta`, {
                                 method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, favicon_media_id: val })
+                                body: JSON.stringify({ favicon_media_id: val })
                               }).then(() => {
                                 setActive({ ...activePage, favicon_media_id: val });
                                 loadPages(user.id);
@@ -3241,7 +3257,7 @@ RULES FOR THIS REBUILD:
                       if (activePage && pageDescription !== (activePage.description || '')) {
                         fetch(`/conjure/pages/${activePage.id}/meta`, {
                           method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ title: activePage.title, nav_path: activePage.nav_path, description: pageDescription })
+                          body: JSON.stringify({ description: pageDescription })
                         }).then(() => {
                           setActive({ ...activePage, description: pageDescription });
                           loadPages(user.id);

@@ -6,15 +6,70 @@ import json
 async def introspect_script(config: dict) -> dict:
     """Introspect a script connection by calling its list function and inferring schema.
 
-    Auto-discovers CRUD functions by convention:
-    - list function: configured (default 'list_all')
-    - create: any function starting with 'create_'
-    - update: any function starting with 'update_'
-    - delete: any function starting with 'delete_'
+    If the module declares a _tables dict, uses that for multi-table introspection
+    with explicit field definitions, CRUD capabilities, and AI hints.
+
+    Otherwise falls back to auto-discovery: calls list_all(), infers fields from
+    the first row, and discovers CRUD functions by naming convention.
     """
     module_path = config["module"]
-    func_name = config.get("function", "list_all")
     mod = importlib.import_module(module_path)
+
+    # Pick up optional _meta from the module for AI frontend hints
+    meta = getattr(mod, "_meta", None)
+
+    # ── Multi-table introspection via _tables ──
+    tables_def = getattr(mod, "_tables", None)
+    if tables_def:
+        tables = []
+        for table_name, tdef in tables_def.items():
+            fields = []
+            for f in tdef.get("fields", []):
+                fields.append({
+                    "name": f["name"],
+                    "data_type": f.get("data_type", "text"),
+                    "nullable": f.get("nullable", True),
+                    "default": f.get("default"),
+                    "description": f.get("description", ""),
+                    "visibility": f.get("visibility", {}),
+                })
+
+            field_names = [f["name"] for f in fields]
+            row_key = "id" if "id" in field_names else None
+
+            table = {
+                "name": table_name,
+                "description": tdef.get("description", ""),
+                "permissions": {},
+                "row_key": row_key,
+                "can_create": tdef.get("can_create", False),
+                "can_update": tdef.get("can_update", False),
+                "can_delete": tdef.get("can_delete", False),
+                "fields": fields,
+            }
+            if tdef.get("ai_hints"):
+                table["ai_hints"] = tdef["ai_hints"]
+            tables.append(table)
+
+        schema_name = module_path.rsplit(".", 1)[-1]
+        result = {"schemas": [{"name": schema_name, "tables": tables}]}
+        if meta:
+            result["description"] = meta.get("description", "")
+            if meta.get("hints"):
+                result["ai_hints"] = list(meta["hints"])
+
+        # Allow modules to contribute dynamic hints (e.g. config from DB)
+        get_dynamic = getattr(mod, "_get_dynamic_hints", None)
+        if get_dynamic:
+            import asyncio, inspect
+            dynamic = await get_dynamic() if inspect.iscoroutinefunction(get_dynamic) else get_dynamic()
+            if dynamic:
+                result.setdefault("ai_hints", []).extend(dynamic)
+
+        return result
+
+    # ── Single-table fallback (auto-discovery) ──
+    func_name = config.get("function", "list_all")
     func = getattr(mod, func_name)
     rows = func()
 
@@ -52,9 +107,6 @@ async def introspect_script(config: dict) -> dict:
             row_key = candidate
             break
 
-    # Pick up optional _meta from the module for AI frontend hints
-    meta = getattr(mod, "_meta", None)
-
     table_def = {
         "name": table_name,
         "description": meta.get("description", "") if meta else "",
@@ -68,12 +120,15 @@ async def introspect_script(config: dict) -> dict:
     if meta and meta.get("hints"):
         table_def["ai_hints"] = meta["hints"]
 
-    return {
+    result = {
         "schemas": [{
             "name": "default",
             "tables": [table_def],
         }]
     }
+    if meta:
+        result["description"] = meta.get("description", "")
+    return result
 
 
 async def introspect_postgres(config: dict) -> dict:

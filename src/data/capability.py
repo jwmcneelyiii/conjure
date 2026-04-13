@@ -102,6 +102,15 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         conn_section.append(f"Connection ID: {conn['id']}")
         conn_section.append(f"Data proxy base URL: {_data_base_url()}/data/{conn['id']}")
 
+        # Connection-level description and hints from the script module
+        if catalog.get("description"):
+            conn_section.append(f"Description: {catalog['description']}")
+        if catalog.get("ai_hints"):
+            hint_lines = ["Connection-level hints:"]
+            for hint in catalog["ai_hints"]:
+                hint_lines.append(f"  - {hint}")
+            conn_section.append("\n".join(hint_lines))
+
         has_any_access = False
 
         # If selected_tables specifies specific tables for this connection, filter to those
@@ -190,11 +199,39 @@ async def build_capability_context(user_id: str, target_type: str = "self",
                     conn_section.append(f"    NOTE: Annotation fields are always writable for any user who can read the table. "
                                         f"Send a PUT with annotation fields to update them — no update permission required.")
 
+                # Surface AI hints from the script module to guide page generation
+                if table.get("ai_hints"):
+                    hint_lines = ["    AI Hints:"]
+                    for hint in table["ai_hints"]:
+                        hint_lines.append(f"      - {hint}")
+                    conn_section.append("\n".join(hint_lines))
+
         if has_any_access:
             sections.append("\n".join(conn_section))
 
     sections.append("\nIMPORTANT: All data API requests MUST include the header: x-user-id: <user_id>")
     sections.append("The server enforces permissions — only request operations the user's role allows.")
+
+    sections.append("\nFORM SUBMISSION RULE: This page runs inside a sandboxed iframe that BLOCKS native HTML form "
+                     "submission. NEVER use <form> elements that rely on submit events. Instead:"
+                     "\n- Use <div> containers instead of <form> tags, OR use <form onsubmit=\"event.preventDefault()\">"
+                     "\n- Wire all save/create/update actions to button onClick handlers that call fetch()"
+                     "\n- NEVER use <button type=\"submit\"> or <input type=\"submit\"> — use <button type=\"button\" onclick=\"...\"> instead"
+                     "\n- NEVER set a form's action attribute"
+                     "\nViolating this rule causes silent failures where the user clicks a button and nothing happens.")
+
+    sections.append("\nINPUT FOCUS RULE — CRITICAL: Input fields that lose focus or only accept one keystroke "
+                     "are the #1 usability bug. Follow these rules strictly:"
+                     "\n- NEVER define a component (function) inside another component's render. This creates a "
+                     "new component identity on every render, causing React to unmount and remount it, which "
+                     "destroys input focus. Define ALL components at the top level of the script."
+                     "\n- For editable forms, prefer useRef over useState for field values. With refs, typing "
+                     "does not trigger a re-render, so focus is never lost. Read values from refs on submit."
+                     "\n- If you must use controlled inputs (value + onChange with useState), make sure the "
+                     "input element is NOT inside a component that gets redefined on each render."
+                     "\n- NEVER use Math.random() or Date.now() in a React key — keys must be stable."
+                     "\n- Test pattern: if you have a function keyword inside App() that returns JSX, you "
+                     "almost certainly have this bug. Move it outside App().")
 
     # ── Branding context ────────────────────────────────────────────────────
     branding = await pool.fetchrow("SELECT * FROM branding ORDER BY created_at LIMIT 1")

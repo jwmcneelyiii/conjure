@@ -419,6 +419,12 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             </button>
           </div>
         </div>
+        {catalog.description && (
+          <div style={{ padding: '6px 12px 8px', fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.5,
+                        borderBottom: '1px solid var(--brand-surface)', marginBottom: 4 }}>
+            {catalog.description}
+          </div>
+        )}
         {catalog.schemas.length === 0 && (
           <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--brand-text-secondary)' }}>No catalog data. Click the refresh icon above.</div>
         )}

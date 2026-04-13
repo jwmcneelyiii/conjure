@@ -48,7 +48,7 @@ automatically when embedded on the same page. Build order doesn't matter.
 The user never specifies routes.
 
 API:
-  Conjure.router.go(name)        navigate to a route, e.g. "home", "about",
+  Conjure.router.go(name)        navigate to a route, e.g. "about", "store",
                                  or parameterized: "whiteboard/abc-123-uuid"
   Conjure.router.current()       returns the current route string
   Conjure.router.params()        returns {} of params from a parameterized route
@@ -75,7 +75,11 @@ Parameterized routes — for list→detail patterns (gallery → editor, etc.):
     return unsub;
   }, []);
 
-Special routes: an empty route ('') shows views registered as 'home'.
+Default visibility: when no route is active (initial page load), the shell
+automatically shows ALL non-parameterized views and hides parameterized ones
+(like "projects/:id"). Once a user navigates to a route, only that route's
+view is shown. You do NOT need to set a special route name like 'home' — just
+render the embeds and the shell handles the rest.
 
 window.Conjure.embeds — read-only array of embed metadata for the current page.
 Each entry: { funcName, title, navPath, placement }. The `title` field is the
@@ -152,14 +156,12 @@ def _content_embed_rules(content_embeds, nav_embeds=None):
         "",
         "DO:",
         "- Render every content embed into the DOM using React.createElement(Embed_xxx).",
-        "- Render them ALL at the same time. The shell shows the one matching the",
-        "  current route and hides the rest. There is no need to choose, no need",
-        "  to track 'which one is active', no need to conditionally render.",
+        "- Render them ALL at the same time. The shell automatically shows all",
+        "  non-parameterized embeds on initial load, and hides parameterized detail",
+        "  views (like 'projects/:id') until navigated to. There is no need to",
+        "  choose, no need to track 'which one is active', no need to conditionally",
+        "  render. Just render them all and the shell handles the rest.",
         "- Wrap them in a single container div for layout.",
-        "- The widget with no parameters in its nav_path (e.g. 'project-gallery')",
-        "  is typically the default landing view; the widget WITH parameters",
-        "  (e.g. 'projects/:id') is typically the detail view that appears when",
-        "  the user clicks something in the landing view.",
         "",
         "DO NOT:",
         "- DO NOT add a navigation bar with buttons for each embed UNLESS a",
@@ -170,6 +172,8 @@ def _content_embed_rules(content_embeds, nav_embeds=None):
         "- DO NOT useRef on the embed wrappers — not needed.",
         "- DO NOT touch window.location.hash.",
         "- DO NOT add onClick handlers anywhere for navigation purposes.",
+        "- DO NOT call Conjure.router.go() on mount to 'activate' an embed.",
+        "  The shell shows content embeds by default — no kick-start needed.",
         "",
         "Content embeds available on this page:",
     ] + bullets
@@ -1429,8 +1433,8 @@ async def delete_page(page_id: str, user_id: str = Depends(require_user)):
 
 
 class UpdatePageMetaRequest(BaseModel):
-    title: str
-    nav_path: str
+    title: str | None = None
+    nav_path: str | None = None
     target_type: str | None = None
     target_role_id: str | None = None
     public_path: str | None = None
@@ -1442,32 +1446,39 @@ class UpdatePageMetaRequest(BaseModel):
 @router.patch("/pages/{page_id}/meta")
 async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
     pool = await get_conjure_pool()
-    page = await q.update_page_meta(pool, page_id, body.title, body.nav_path)
-    # Apply optional updates
-    extra_sets = []
-    extra_params = []
+    sets = []
+    params = []
+    if body.title is not None:
+        sets.append(f"title = ${len(params)+1}")
+        params.append(body.title)
+    if body.nav_path is not None:
+        sets.append(f"nav_path = ${len(params)+1}")
+        params.append(body.nav_path)
     if body.target_type is not None:
-        extra_sets.append(f"target_type = ${len(extra_params)+1}")
-        extra_params.append(body.target_type)
-        extra_sets.append(f"target_role_id = ${len(extra_params)+1}")
-        extra_params.append(body.target_role_id)
+        sets.append(f"target_type = ${len(params)+1}")
+        params.append(body.target_type)
+        sets.append(f"target_role_id = ${len(params)+1}")
+        params.append(body.target_role_id)
     if body.public_path is not None:
-        extra_sets.append(f"public_path = ${len(extra_params)+1}")
-        extra_params.append(body.public_path)
+        sets.append(f"public_path = ${len(params)+1}")
+        params.append(body.public_path)
     if body.favicon_media_id is not None:
-        extra_sets.append(f"favicon_media_id = ${len(extra_params)+1}")
-        extra_params.append(body.favicon_media_id if body.favicon_media_id else None)
+        sets.append(f"favicon_media_id = ${len(params)+1}")
+        params.append(body.favicon_media_id if body.favicon_media_id else None)
     if body.description is not None:
-        extra_sets.append(f"description = ${len(extra_params)+1}")
-        extra_params.append(body.description)
+        sets.append(f"description = ${len(params)+1}")
+        params.append(body.description)
     if body.website_id is not None:
-        extra_sets.append(f"website_id = ${len(extra_params)+1}")
-        extra_params.append(body.website_id if body.website_id else None)
-    if extra_sets and page:
-        extra_params.append(page_id)
+        sets.append(f"website_id = ${len(params)+1}")
+        params.append(body.website_id if body.website_id else None)
+    if not sets:
+        page = await pool.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
+    else:
+        sets.append("updated_at = now()")
+        params.append(page_id)
         page = await pool.fetchrow(
-            f"UPDATE pages SET {', '.join(extra_sets)} WHERE id = ${len(extra_params)} RETURNING *",
-            *extra_params
+            f"UPDATE pages SET {', '.join(sets)} WHERE id = ${len(params)} RETURNING *",
+            *params
         )
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")

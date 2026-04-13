@@ -6,6 +6,25 @@ Used as a Conjure script data connection in the EnvisionData admin instance.
 import json
 from pathlib import Path
 
+_meta = {
+    "description": (
+        "Tenant configuration manager. Each tenant maps a hostname to a database, "
+        "with SSM-backed password storage. This is the central registry that controls "
+        "which domains resolve to which databases in the multi-tenant system."
+    ),
+    "hints": [
+        "The 'id' is the tenant key (e.g. 'dev', 'demo') — it must be unique and is used in SSM paths",
+        "The 'hostname' field is what the browser sends — can be comma-separated for multiple hostnames on one tenant",
+        "The 'host' field is the RDS hostname (e.g. conjure.db.internal), not the public domain",
+        "The 'database' field is the Postgres database name (e.g. conjure_dev)",
+        "The 'password_ssm' field is the SSM parameter path for the database password — never display the actual password",
+        "The 'display_name' field is a human-friendly label shown in admin UIs",
+        "The 'dns_control' field indicates who manages the domain's DNS (e.g. 'envisiondata' or blank for client-managed)",
+        "After creating a tenant, remind the admin to: 1) create the SSM password parameter, 2) create or clone the database, 3) set up DNS",
+        "Changes to tenants.json require a service restart to take effect",
+    ],
+}
+
 TENANTS_PATH = Path(__file__).parent.parent.parent / "tenants.json"
 
 

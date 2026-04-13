@@ -165,7 +165,11 @@ window.Conjure = window.Conjure || {};
     var matchedName = matched ? matched.name : null;
     currentParams = matched ? matched.params : {};
     views.forEach(function(els, name) {
-      var show = (name === matchedName) || (matchedName === null && current === '' && name === 'home');
+      var show = (name === matchedName);
+      if (matchedName === null && current === '') {
+        // No active route: show all non-parameterized views, hide detail views
+        show = name.indexOf(':') === -1;
+      }
       els.forEach(function(el) { el.style.display = show ? '' : 'none'; });
     });
   }

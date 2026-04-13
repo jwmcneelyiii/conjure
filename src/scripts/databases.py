@@ -188,6 +188,9 @@ def create_database(data: dict):
     # ── Fix connection configs in the cloned DB ─────────────────────────
     _fix_cloned_connections(conn, host_args, env, name, template)
 
+    # ── Reset tenant-specific settings so the clone starts fresh ──────
+    _reset_tenant_settings(host_args, env, name)
+
     return {"id": name, "name": name, "template": template, "size": "new"}
 
 
@@ -286,3 +289,55 @@ def _fix_cloned_connections(conn, host_args, env, new_db, template_db):
              f"UPDATE connections SET config = '{safe_config}'::jsonb WHERE id = '{conn_id}'::uuid"],
             capture_output=True, text=True, env=env,
         )
+
+
+def _reset_tenant_settings(host_args, env, new_db: str):
+    """Clear tenant-specific settings in a cloned DB so it starts fresh.
+
+    Resets SSO config, generates a new JWT secret (stored in SSM), and
+    clears store settings if the module exists.
+    """
+    import secrets
+    from src.db import _put_ssm_parameter
+
+    psql = _find_pg_tool("psql")
+
+    # Generate a new JWT secret and store in SSM
+    jwt_secret = secrets.token_urlsafe(48)
+    jwt_ssm_path = f"/conjure/jwt/{new_db}/secret"
+    _put_ssm_parameter(jwt_ssm_path, jwt_secret)
+
+    # Reset tenant_settings: clear SSO, set new JWT secret path
+    reset_sql = """
+    UPDATE tenant_settings SET
+        saml_sp_entity_id   = NULL,
+        saml_idp_entity_id  = NULL,
+        saml_idp_sso_url    = NULL,
+        saml_idp_cert       = NULL,
+        jwt_secret_ssm      = '{jwt_ssm}'
+    WHERE id = 1
+    """.replace("{jwt_ssm}", jwt_ssm_path)
+
+    subprocess.run(
+        [psql] + host_args + ["-d", new_db, "-v", "ON_ERROR_STOP=1", "-c", reset_sql],
+        capture_output=True, text=True, env=env,
+    )
+
+    # Reset store settings if the schema exists
+    store_reset_sql = """
+    DO $$
+    BEGIN
+        IF EXISTS (SELECT FROM pg_namespace WHERE nspname = 'module_cj_store') THEN
+            UPDATE module_cj_store.store_settings SET
+                stripe_publishable_key    = NULL,
+                stripe_secret_key_ssm     = NULL,
+                stripe_webhook_secret_ssm = NULL,
+                store_from_email           = NULL
+            WHERE id = 1;
+        END IF;
+    END $$;
+    """
+    subprocess.run(
+        [psql] + host_args + ["-d", new_db, "-v", "ON_ERROR_STOP=1", "-c", store_reset_sql],
+        capture_output=True, text=True, env=env,
+    )

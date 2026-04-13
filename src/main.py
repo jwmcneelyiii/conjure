@@ -10,7 +10,6 @@ from src.data.router import router as data_router
 from src.sso import router as sso_router
 from src.uploads.router import router as uploads_router
 from src.email.router import router as email_router
-from src.store.router import router as store_router
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -148,7 +147,6 @@ app.include_router(data_router)
 app.include_router(sso_router)
 app.include_router(uploads_router)
 app.include_router(email_router)
-app.include_router(store_router)
 
 
 @app.get("/health")
@@ -186,6 +184,39 @@ async def deploy_webhook(request: Request):
     # Run deploy in background so we can respond before the restart kills us
     subprocess.Popen(["bash", deploy_script])
     return {"status": "deploying"}
+
+
+@app.post("/webhooks/{module}/{name}")
+async def module_webhook(module: str, name: str, request: Request):
+    """Generic webhook dispatcher — routes inbound webhooks to module scripts.
+
+    Modules export webhook handlers by convention: webhook_{name}(request_body, headers).
+    E.g. POST /webhooks/store/stripe -> src.scripts.store.webhook_stripe()
+    """
+    import importlib
+    try:
+        mod = importlib.import_module(f"src.scripts.{module}")
+    except ModuleNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Module '{module}' not found")
+
+    handler_name = f"webhook_{name}"
+    handler = getattr(mod, handler_name, None)
+    if not handler:
+        raise HTTPException(status_code=404, detail=f"Webhook '{name}' not found in module '{module}'")
+
+    import inspect
+    body = await request.body()
+    headers = dict(request.headers)
+
+    if inspect.iscoroutinefunction(handler):
+        result = await handler(body=body, headers=headers)
+    else:
+        from functools import partial
+        import asyncio
+        result = await asyncio.get_event_loop().run_in_executor(
+            None, partial(handler, body=body, headers=headers))
+
+    return result or {"status": "ok"}
 
 
 @app.get("/branding")

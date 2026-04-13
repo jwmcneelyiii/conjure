@@ -10,6 +10,23 @@ from datetime import datetime, timedelta
 
 import boto3
 
+_meta = {
+    "description": (
+        "AWS Cost Explorer — read-only view of monthly AWS spending broken down by service. "
+        "Shows the past 12 months of costs with usage quantities. Useful for monitoring "
+        "infrastructure costs and identifying spending trends."
+    ),
+    "hints": [
+        "This is read-only — no create, update, or delete operations",
+        "Each row is one service's cost for one month — there will be many rows",
+        "The 'cost' field is in USD, rounded to 2 decimals",
+        "The 'month' field is human-readable (e.g. 'Jan 2025'), 'period_start'/'period_end' are ISO dates",
+        "Group or pivot by 'month' for a monthly summary, or by 'service' for service-level trends",
+        "Consider a chart or graph visualization — cost data is ideal for bar/line charts by month",
+        "The 'id' field is just a row counter — not meaningful, don't display it",
+    ],
+}
+
 
 def _get_ce():
     return boto3.client("ce", region_name="us-east-1")

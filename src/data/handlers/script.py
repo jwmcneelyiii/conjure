@@ -8,6 +8,26 @@ def _filter_fields(row: dict, visible_fields: list[str]) -> dict:
     return {k: v for k, v in row.items() if k in visible_fields}
 
 
+def _resolve_table_config(config: dict, table: str) -> dict:
+    """Resolve the effective config for a given table.
+
+    Checks table_map in config first, then _tables on the module for
+    multi-table scripts that declare their own table definitions.
+    """
+    table_map = config.get("table_map", {})
+    if table_map and table in table_map:
+        return {**config, **table_map[table]}
+
+    # Auto-resolve from _tables on the module
+    mod = importlib.import_module(config["module"])
+    tables_def = getattr(mod, "_tables", None)
+    if tables_def and table in tables_def:
+        tdef = tables_def[table]
+        return {**config, "function": tdef.get("function", "list_all")}
+
+    return config
+
+
 def _load_function(config: dict):
     """Import the module and return the function specified in config."""
     module_path = config["module"]
@@ -29,14 +49,7 @@ async def _call_function(func, **kwargs):
 async def read_rows(connection_id: str, config: dict, schema: str, table: str,
                     visible_fields: list[str], limit: int, offset: int,
                     order_by: str = None, order_dir: str = "asc") -> list[dict]:
-    # Schema is the module group, table maps to a function via config
-    # Config can have a single function or a table_map for multiple "tables"
-    table_map = config.get("table_map", {})
-    if table_map and table in table_map:
-        func_config = {**config, **table_map[table]}
-    else:
-        func_config = config
-
+    func_config = _resolve_table_config(config, table)
     func = _load_function(func_config)
     rows = await _call_function(func)
 
@@ -57,7 +70,16 @@ async def read_rows(connection_id: str, config: dict, schema: str, table: str,
 
 async def read_row(connection_id: str, config: dict, schema: str, table: str,
                    visible_fields: list[str], row_id: str) -> dict | None:
-    # Read all and find by id
+    # Check for a custom read function (e.g. read_order_lookup)
+    func_config = _resolve_table_config(config, table)
+    mod = importlib.import_module(func_config["module"])
+    singular = table.rstrip("s") if table.endswith("s") else table
+    for candidate in [f"read_{table}", f"read_{singular}"]:
+        if hasattr(mod, candidate):
+            func = getattr(mod, candidate)
+            return await _call_function(func, row_id=row_id)
+
+    # Fallback: read all and find by id
     all_rows = await read_rows(connection_id, config, schema, table, visible_fields, 10000, 0)
     for row in all_rows:
         if str(row.get("id", "")) == row_id:
@@ -67,11 +89,7 @@ async def read_row(connection_id: str, config: dict, schema: str, table: str,
 
 def _find_crud_func(config: dict, table: str, prefix: str):
     """Find a CRUD function by convention: look for '{prefix}_{table}' or '{prefix}_row' in the module."""
-    table_map = config.get("table_map", {})
-    if table_map and table in table_map:
-        func_config = {**config, **table_map[table]}
-    else:
-        func_config = config
+    func_config = _resolve_table_config(config, table)
 
     # Check explicit config first (backwards compat)
     explicit_name = func_config.get(f"{prefix}_function")

@@ -8,6 +8,25 @@ Client-controlled DNS is always manual.
 
 import boto3
 
+_meta = {
+    "description": (
+        "DNS record manager for Route 53. Lists, creates, and deletes DNS records "
+        "in the envisiondata.com hosted zone. Used to point tenant hostnames at the "
+        "Conjure ALB. Also handles ACM certificate requests and ALB listener attachment "
+        "automatically when creating records."
+    ),
+    "hints": [
+        "The 'id' field is a composite of name|type — do not display it directly, use the 'name' field",
+        "The 'type' field is the DNS record type (A, CNAME, ALIAS, etc.) — display as read-only",
+        "The 'value' field shows the target (ALB alias or IP) — display as read-only",
+        "The 'ttl' field shows 'alias' for alias records or a number for standard records",
+        "When creating, only 'name' is required — the system auto-creates an ALIAS to the ALB",
+        "Creating a record also requests an ACM certificate and attaches it to the ALB",
+        "There is no update operation — delete and re-create to change a record",
+        "Only manages envisiondata.com zone records — client-controlled DNS is always manual",
+    ],
+}
+
 HOSTED_ZONE_ID = "Z01703832XW9Q9PI3AEJV"
 ALB_DNS_NAME = "envisiondata-954194276.us-west-2.elb.amazonaws.com"
 ALB_HOSTED_ZONE_ID = "Z1H1FL5HABSF5"  # ALB's canonical hosted zone (for alias records)

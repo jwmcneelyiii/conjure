@@ -13,6 +13,26 @@ import subprocess
 from pathlib import Path
 from src.db import _get_ssm_parameter
 
+_meta = {
+    "description": (
+        "Module schema browser and copier. Lists all module_* schemas across every tenant database, "
+        "showing table counts and associated pages. Supports copying a module schema (DDL, data, "
+        "connection config, and pages) from one tenant to another — used for provisioning modules "
+        "to new tenants."
+    ),
+    "hints": [
+        "The 'id' field is a composite of database.schema_name — do not display directly",
+        "The 'schema_name' field is the module schema (e.g. module_cj_core, module_crm)",
+        "The 'tenant' field shows which tenant ID owns this schema instance",
+        "The 'tables' field is a comma-separated list of tables in the schema",
+        "The 'pages' field is a JSON array of pages referencing this schema — show as a nested list if needed",
+        "The 'page_count' field is a quick indicator of how many pages use this module",
+        "Create (copy) requires 'source_tenant', 'target_tenant', and 'schema_name' — it copies the full module",
+        "The copy operation also copies associated pages and creates a connection record in the target tenant",
+        "There is no update or delete — module schemas are managed by migrations or manual DDL",
+    ],
+}
+
 
 def _find_pg_tool(name: str) -> str:
     found = shutil.which(name)
