@@ -66,7 +66,13 @@ async def build_capability_context(user_id: str, target_type: str = "self",
 
     connections = await pool.fetch("SELECT id, name, conn_type, catalog FROM connections")
     if connection_ids is not None:
-        connections = [c for c in connections if str(c["id"]) in connection_ids]
+        # Also include connections referenced by selected_tables so upload
+        # connections aren't silently excluded when the frontend hasn't added
+        # them to connection_ids yet.
+        allowed_ids = set(connection_ids)
+        if selected_tables:
+            allowed_ids.update(selected_tables.keys())
+        connections = [c for c in connections if str(c["id"]) in allowed_ids]
 
     sections = []
     sections.append("You are the AI engine inside Conjure, an enterprise platform that lets business users build "

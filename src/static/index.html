@@ -361,10 +361,17 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     try { result = await res.json(); } catch(e) { alert('Failed to parse response'); return; }
     setUploadPreview(null);
     setUploadFile(null);
-    // Refresh connections list and auto-select the newly uploaded table
+    // Refresh connections list and auto-select the newly uploaded table + its connection
     setConnRefreshKey(k => k + 1);
     if (result.table) {
       onUploadTablesChange([result.table]);
+      // Select the Uploads connection so it's included in connection_ids.
+      // Use the connection_id returned by the server (reliable even on first upload
+      // when uploadConn hasn't appeared in the connections list yet).
+      const uploadConnId = result.connection_id || (uploadConn && uploadConn.id);
+      if (uploadConnId) {
+        onConnIdsChange([uploadConnId]);
+      }
     }
     const colNames = uploadPreview.columns.map(c => c.original || c.name).join(', ');
     onSuggestionClick(
@@ -1451,8 +1458,10 @@ function App() {
 
     // Build selected_tables same as generate
     const uploadConnForChat = availConnections.find(c => c.is_upload_store);
-    const selectedTablesForChat = (selectedUploadTables && uploadConnForChat)
-      ? { [uploadConnForChat.id]: selectedUploadTables }
+    const uploadConnIdForChat = uploadConnForChat ? uploadConnForChat.id
+      : (selectedUploadTables && selectedConnIds ? selectedConnIds.find(id => id) : null);
+    const selectedTablesForChat = (selectedUploadTables && uploadConnIdForChat)
+      ? { [uploadConnIdForChat]: selectedUploadTables }
       : undefined;
 
     try {
@@ -1516,10 +1525,14 @@ function App() {
     const effectiveTargetType = pageId && activePage ? (activePage.target_type || 'self') : targetType;
     const effectiveTargetRoleId = pageId && activePage ? (activePage.target_role_id || null) : targetRoleId;
 
-    // Build selected_tables for upload table filtering
+    // Build selected_tables for upload table filtering.
+    // Try the loaded connections list first; fall back to selectedConnIds which
+    // the upload flow populates with the Uploads connection ID directly.
     const uploadConnForGen = availConnections.find(c => c.is_upload_store);
-    const selectedTablesForGen = (selectedUploadTables && uploadConnForGen)
-      ? { [uploadConnForGen.id]: selectedUploadTables }
+    const uploadConnIdForGen = uploadConnForGen ? uploadConnForGen.id
+      : (selectedUploadTables && selectedConnIds ? selectedConnIds.find(id => id) : null);
+    const selectedTablesForGen = (selectedUploadTables && uploadConnIdForGen)
+      ? { [uploadConnIdForGen]: selectedUploadTables }
       : undefined;
 
     const res = await fetch('/conjure/generate', {

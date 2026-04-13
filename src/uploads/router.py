@@ -222,16 +222,22 @@ async def confirm_upload(
             await pool.execute(insert_sql, *values)
 
     # Update the system connection's catalog (non-fatal — listing endpoint self-heals)
+    connection_id = None
     try:
         await _refresh_uploads_catalog(pool)
     except Exception as e:
         print(f"[uploads] Warning: catalog refresh failed: {e}")
+    # Return the Uploads connection ID so the frontend can select it immediately
+    conn_row = await pool.fetchrow("SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'")
+    if conn_row:
+        connection_id = str(conn_row["id"])
 
     return {
         "status": "created",
         "table": full_table_name,
         "display_name": safe_table,
         "rows_inserted": len(rows),
+        "connection_id": connection_id,
     }
 
 
