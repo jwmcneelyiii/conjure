@@ -20,7 +20,7 @@
   no_log: true
   notify: restart pgbouncer
 
-- name: Ensure pgbouncer is enabled and running
+- name: Enable and start pgbouncer
   systemd:
     name: pgbouncer
     enabled: true

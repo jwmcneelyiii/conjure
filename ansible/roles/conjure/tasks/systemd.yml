@@ -1,4 +1,5 @@
 ---
+# ── Conjure service ──────────────────────────────────────────────────
 - name: Render conjure.service
   template:
     src: conjure.service.j2
@@ -8,7 +9,7 @@
     mode: "0644"
   notify: restart conjure
 
-- name: Allow {{ conjure_user }} to restart conjure without password (for deploy webhook)
+- name: Allow {{ conjure_user }} to restart conjure without password
   copy:
     dest: /etc/sudoers.d/conjure-deploy
     content: "{{ conjure_user }} ALL=(ALL) NOPASSWD: /bin/systemctl restart conjure\n"
@@ -17,9 +18,16 @@
     mode: "0440"
     validate: "visudo -cf %s"
 
-- name: Ensure conjure is enabled and running
+- name: Enable and start conjure
   systemd:
     name: conjure
     enabled: true
     state: started
     daemon_reload: true
+
+# ── Cleanup orphaned services ────────────────────────────────────────
+- name: Remove orphaned conjure-deploy.service
+  file:
+    path: /etc/systemd/system/conjure-deploy.service
+    state: absent
+  notify: daemon reload

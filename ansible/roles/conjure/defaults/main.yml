@@ -1,13 +1,16 @@
 ---
-# Role-level defaults. Override in group_vars/host_vars as needed.
-conjure_poetry_version: "1.8.3"
+conjure_poetry_version: "2.3.3"
+
 conjure_apt_packages:
   - git
-  - curl
-  - build-essential
-  - libssl-dev
-  - libffi-dev
-  - pkg-config
+  - unzip
+  - chrony
+  - pipx
+  - postgresql-client-17
   - pgbouncer
-  - awscli
-  - ca-certificates
+  # SAML / XML libs needed by python3-saml
+  - libxml2-dev
+  - libxmlsec1-dev
+  - libxmlsec1-openssl
+  - libxslt1-dev
+  - pkg-config

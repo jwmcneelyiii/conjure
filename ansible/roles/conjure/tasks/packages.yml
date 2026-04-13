@@ -1,40 +1,63 @@
 ---
-- name: Add deadsnakes PPA for Python {{ conjure_python_version }}
+# ── PGDG repo (for postgresql-client-17) ─────────────────────────────
+- name: Install PostgreSQL repo signing key
+  apt_key:
+    url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    state: present
+
+- name: Add PGDG apt repository
   apt_repository:
-    repo: "ppa:deadsnakes/ppa"
+    repo: "deb https://apt.postgresql.org/pub/repos/apt {{ ansible_distribution_release }}-pgdg main"
+    filename: pgdg
     state: present
     update_cache: true
 
-- name: Install base apt packages
+# ── Apt packages ─────────────────────────────────────────────────────
+- name: Install apt packages
   apt:
     name: "{{ conjure_apt_packages }}"
     state: present
     update_cache: true
 
-- name: Install Python {{ conjure_python_version }} and venv
-  apt:
-    name:
-      - "python{{ conjure_python_version }}"
-      - "python{{ conjure_python_version }}-venv"
-      - "python{{ conjure_python_version }}-dev"
-    state: present
-
-- name: Check if poetry is installed
+# ── AWS CLI v2 (bundled installer) ───────────────────────────────────
+- name: Check if AWS CLI v2 is installed
   stat:
-    path: "/home/{{ conjure_user }}/.local/bin/poetry"
-  register: poetry_bin
+    path: /usr/local/bin/aws
+  register: aws_cli_bin
 
-- name: Install poetry ({{ conjure_poetry_version }}) via official installer
+- name: Download AWS CLI v2 installer
+  get_url:
+    url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+    dest: /tmp/awscliv2.zip
+    mode: "0644"
+  when: not aws_cli_bin.stat.exists
+
+- name: Unzip AWS CLI installer
+  unarchive:
+    src: /tmp/awscliv2.zip
+    dest: /tmp
+    remote_src: true
+  when: not aws_cli_bin.stat.exists
+
+- name: Run AWS CLI installer
+  command: /tmp/aws/install
+  args:
+    creates: /usr/local/bin/aws
+  when: not aws_cli_bin.stat.exists
+
+- name: Clean up AWS CLI installer
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/awscliv2.zip
+    - /tmp/aws
+  when: not aws_cli_bin.stat.exists
+
+# ── Poetry via pipx ──────────────────────────────────────────────────
+- name: Install Poetry {{ conjure_poetry_version }} via pipx
   become: true
   become_user: "{{ conjure_user }}"
-  shell: |
-    curl -sSL https://install.python-poetry.org | POETRY_VERSION={{ conjure_poetry_version }} python{{ conjure_python_version }} -
+  command: pipx install poetry=={{ conjure_poetry_version }}
   args:
     creates: "/home/{{ conjure_user }}/.local/bin/poetry"
-  when: not poetry_bin.stat.exists
-
-- name: Ensure poetry uses python{{ conjure_python_version }} by default
-  become: true
-  become_user: "{{ conjure_user }}"
-  command: "/home/{{ conjure_user }}/.local/bin/poetry config virtualenvs.in-project false"
-  changed_when: false

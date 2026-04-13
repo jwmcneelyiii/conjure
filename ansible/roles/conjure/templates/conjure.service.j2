@@ -1,3 +1,4 @@
+# Rendered by Ansible — do not edit by hand.
 [Unit]
 Description=Conjure (FastAPI / uvicorn)
 After=network.target pgbouncer.service
@@ -8,9 +9,10 @@ Type=simple
 User={{ conjure_user }}
 Group={{ conjure_group }}
 WorkingDirectory={{ conjure_install_dir }}
+Environment=PATH=/home/{{ conjure_user }}/.local/bin:/usr/bin:/bin
 EnvironmentFile={{ conjure_install_dir }}/.env.conjure
 ExecStart=/home/{{ conjure_user }}/.local/bin/poetry run uvicorn src.main:app --host {{ conjure_bind_host }} --port {{ conjure_bind_port }}
-Restart=on-failure
+Restart=always
 RestartSec=3
 KillMode=mixed
 TimeoutStopSec=10

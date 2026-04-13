@@ -1,40 +1,33 @@
 ---
-# Values here are the knobs you're most likely to tweak per environment.
-# Secrets live in SSM and are fetched at provision time via the instance's IAM role.
+# Conjure server provisioning variables.
+# Copy this to your inventory's group_vars and adjust per environment.
 
-conjure_repo_url: "https://github.com/envisiondata/conjure.git"  # TODO: confirm actual repo URL
+# --- App ---
+conjure_repo_url: "git@github.com:envisiondata/conjure.git"   # SSH clone URL
 conjure_repo_branch: "production"
 conjure_install_dir: "/opt/conjure"
 conjure_user: "ubuntu"
 conjure_group: "ubuntu"
-conjure_python_version: "3.12"
-conjure_default_tenant: "demo"
 
-# Uvicorn binding
-conjure_bind_host: "127.0.0.1"
+# Uvicorn
+conjure_bind_host: "0.0.0.0"
 conjure_bind_port: 8000
 
-# RDS / upstream Postgres (pgBouncer forwards here)
-rds_host: "conjure.db.internal"  # TODO: private Route53 record or /etc/hosts entry
-rds_port: 5432
+# App environment
+conjure_default_tenant: "dev"
+deploy_branch: "production"
+ses_region: "us-west-2"
+ses_configuration_set: ""
 
-# pgBouncer
+# --- PostgreSQL / pgBouncer ---
+rds_host: "conjure.db.internal"        # private DNS or IP of your RDS instance
+rds_port: 5432
 pgbouncer_listen_port: 6432
 pgbouncer_pool_mode: "transaction"
 pgbouncer_default_pool_size: 20
 pgbouncer_max_client_conn: 1000
 pgbouncer_db_user: "conjure_app"
 
-# SSM parameters to fetch at provision time (via boto3 on the control host or awscli on target).
-# The conjure_app password is shared across tenants in your current tenants.json — if that
-# changes, you'll need a userlist entry per user/password pair.
-ssm_conjure_db_password: "/conjure/db/demo/password"
-ssm_deploy_secret: "/conjure/deploy/secret"  # TODO: store DEPLOY_SECRET in SSM, or leave empty to skip
-
-# tenants.json source of truth: 'repo' means ship whatever is committed to the branch,
-# 's3' means fetch from an s3 bucket on each provision run.
-tenants_source: "repo"
-tenants_s3_uri: ""  # e.g. s3://conjure-config/tenants.json — only used when tenants_source: s3
-
-# Github webhook deploy
-deploy_branch: "production"
+# --- Secrets (fetched from SSM at provision time) ---
+ssm_conjure_db_password: "/conjure/db/password"
+ssm_deploy_secret: "/conjure/deploy/secret"

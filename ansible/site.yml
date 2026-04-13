@@ -1,6 +1,10 @@
 ---
-# Provisions a fresh Ubuntu EC2 instance into a working Conjure app server.
-# Run with: ansible-playbook -i inventory.ini site.yml
+# Provisions a fresh Ubuntu 24.04 EC2 instance into a working Conjure app server.
+#
+# Usage:
+#   cp inventory.example.ini inventory.ini   # fill in your host IP and key path
+#   ansible-playbook site.yml
+#
 - hosts: conjure
   become: true
   roles:
