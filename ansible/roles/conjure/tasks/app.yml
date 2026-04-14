@@ -1,4 +1,41 @@
 ---
+# ── GitHub deploy key from SSM ───────────────────────────────────────
+- name: Ensure .ssh dir for conjure user
+  file:
+    path: "/home/{{ conjure_user }}/.ssh"
+    state: directory
+    owner: "{{ conjure_user }}"
+    group: "{{ conjure_group }}"
+    mode: "0700"
+
+- name: Fetch GitHub deploy key from SSM
+  command: >
+    aws ssm get-parameter
+    --name {{ ssm_github_deploy_key }}
+    --with-decryption
+    --query Parameter.Value
+    --output text
+  register: github_deploy_key_result
+  changed_when: false
+  no_log: true
+
+- name: Install GitHub deploy key
+  copy:
+    content: "{{ github_deploy_key_result.stdout }}\n"
+    dest: "/home/{{ conjure_user }}/.ssh/github_deploy"
+    owner: "{{ conjure_user }}"
+    group: "{{ conjure_group }}"
+    mode: "0600"
+  no_log: true
+
+- name: Trust github.com host key
+  become: true
+  become_user: "{{ conjure_user }}"
+  known_hosts:
+    path: "/home/{{ conjure_user }}/.ssh/known_hosts"
+    name: github.com
+    key: "{{ lookup('pipe', 'ssh-keyscan -t ed25519 github.com') }}"
+
 # ── Clone / update repo ──────────────────────────────────────────────
 - name: Ensure install directory exists
   file:
@@ -15,6 +52,8 @@
     repo: "{{ conjure_repo_url }}"
     dest: "{{ conjure_install_dir }}"
     version: "{{ conjure_repo_branch }}"
+    key_file: "/home/{{ conjure_user }}/.ssh/github_deploy"
+    accept_hostkey: false
     update: true
     force: true
   notify: restart conjure
