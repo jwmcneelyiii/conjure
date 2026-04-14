@@ -272,6 +272,84 @@ async def _get_ai_model():
     val = await pool.fetchval("SELECT value FROM settings WHERE key = 'ai_model'")
     return val or DEFAULT_MODEL
 
+# Build modifier options. Each entry's `key` is what's stored in pages.build_options;
+# `prompt` is the fragment appended to the system prompt when the flag is true.
+# Frontend renders the labels under the named groups in the Options tab.
+BUILD_OPTIONS = [
+    {
+        "key": "nav_buttons_for_content",
+        "label": "Make nav buttons for content widgets",
+        "group": "Composition",
+        "prompt": (
+            "Render a navigation bar in the page header with one button per "
+            "content-placement embedded widget. Behavior, exactly:\n"
+            "- Read content widgets: const contentEmbeds = (window.Conjure.embeds||[]).filter(e => e.placement === 'content');\n"
+            "- Track exactly ONE active widget: const [activeId, setActiveId] = React.useState(contentEmbeds[0] && contentEmbeds[0].widgetId);\n"
+            "- Each button is visually active ONLY when its widgetId === activeId. "
+            "Use a distinct style/class for the active button vs the inactive ones — do NOT apply active styling to all of them.\n"
+            "- onClick on a button: setActiveId(e.widgetId).\n"
+            "- Use the widget's title field as the button label.\n"
+            "- Always pass key={e.widgetId} on each button in the .map.\n"
+            "- Render only the matching content widget in the content area: contentEmbeds.filter(e => e.widgetId === activeId).map(e => React.createElement(window[e.funcName], { key: e.widgetId })).\n"
+            "- Other placements (header, footer, sidebars) render normally per their slots."
+        ),
+    },
+    {
+        "key": "two_pane_layout",
+        "label": "Two-pane layout (list + detail)",
+        "group": "Composition",
+        "prompt": (
+            "Use a two-pane layout when the page has both list-style and detail-style "
+            "embedded widgets: list on the left (about 40% width), detail on the right "
+            "(about 60%). Stack vertically on narrow screens."
+        ),
+    },
+    {
+        "key": "sticky_header",
+        "label": "Sticky header",
+        "group": "Layout",
+        "prompt": (
+            "Make the page header sticky to the top of the viewport so it stays visible "
+            "while the content scrolls."
+        ),
+    },
+    {
+        "key": "responsive_mobile",
+        "label": "Responsive collapse on mobile",
+        "group": "Layout",
+        "prompt": (
+            "Ensure the layout collapses cleanly to a single column on narrow screens. "
+            "Hide non-essential chrome on mobile widths; prioritize the primary content."
+        ),
+    },
+    {
+        "key": "dense_layout",
+        "label": "Dense layout",
+        "group": "Layout",
+        "prompt": (
+            "Prefer dense, information-rich layouts over airy spacing. Tighter padding, "
+            "smaller fonts, more rows visible per screen."
+        ),
+    },
+]
+
+
+def _build_options_prompt(build_options: dict) -> str:
+    """Return a prompt fragment describing the active build options, or empty string."""
+    if not isinstance(build_options, dict) or not build_options:
+        return ""
+    active = [opt for opt in BUILD_OPTIONS if build_options.get(opt["key"])]
+    if not active:
+        return ""
+    lines = [
+        "",
+        "BUILD OPTIONS — apply these in addition to the user's prompt:",
+    ]
+    for opt in active:
+        lines.append(f"- {opt['prompt']}")
+    return "\n".join(lines) + "\n"
+
+
 CALLCENTER_CONTEXT = """
 You are the AI engine inside Conjure, an enterprise platform that lets business users build
 their own frontend interfaces using natural language prompts.
@@ -752,12 +830,23 @@ async def generate(body: GenerateRequest):
     existing_code = None
     existing_widget_settings = None
     existing_purpose = None
+    existing_build_options = {}
     effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
             existing_code = page["code"]
             existing_purpose = page.get("purpose")
+            bo_raw = page.get("build_options")
+            if bo_raw:
+                if isinstance(bo_raw, str):
+                    try:
+                        import json as _json4
+                        existing_build_options = _json4.loads(bo_raw) or {}
+                    except Exception:
+                        existing_build_options = {}
+                else:
+                    existing_build_options = bo_raw or {}
             ws_raw = page.get("widget_settings")
             if ws_raw:
                 if isinstance(ws_raw, str):
@@ -903,12 +992,14 @@ async def generate(body: GenerateRequest):
             "that ignores the embeds — it will appear blank and be unusable.\n"
         )
 
+    build_options_block = _build_options_prompt(existing_build_options)
+
     context = capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + f"""
 
 The current user's ID is: {body.user_id}
 {embed_banner}
 Your job is to generate a complete React component that the user has requested.
-{embed_context}
+{embed_context}{build_options_block}
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
 - Your entire response must start with {{ and end with }} — nothing else
@@ -1625,6 +1716,30 @@ async def set_purpose(page_id: str, body: SetPurposeRequest):
     else:
         await pool.execute("UPDATE pages SET purpose = $1 WHERE id = $2", body.purpose, page_id)
     return {"status": "ok", "purpose": body.purpose}
+
+
+class SetBuildOptionsRequest(BaseModel):
+    build_options: dict
+
+
+@router.get("/build-options")
+async def get_build_options():
+    """Return the catalog of available build options for the Options tab."""
+    return [{"key": o["key"], "label": o["label"], "group": o["group"]} for o in BUILD_OPTIONS]
+
+
+@router.post("/pages/{page_id}/set-build-options")
+async def set_build_options(page_id: str, body: SetBuildOptionsRequest):
+    pool = await get_conjure_pool()
+    import json as _json
+    # Filter to only known keys so unknown junk can't leak in.
+    known_keys = {o["key"] for o in BUILD_OPTIONS}
+    cleaned = {k: bool(v) for k, v in body.build_options.items() if k in known_keys}
+    await pool.execute(
+        "UPDATE pages SET build_options = $1::jsonb WHERE id = $2",
+        _json.dumps(cleaned), page_id
+    )
+    return {"status": "ok", "build_options": cleaned}
 
 
 class SetWidgetSettingsRequest(BaseModel):

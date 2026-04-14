@@ -83,28 +83,75 @@
       // 5. Build full HTML and load into iframe
       const origin = window.location.origin;
 
-      // Build embed scripts — each embed's code defines a uniquely named function
+      // Build embed scripts as inert text/plain blocks; the loader below
+      // compiles each one and wraps it so every instance receives a scoped
+      // bus + widgetSettings as props (mirrors index.html behavior).
       let embedScripts = '';
-      const embedMeta = []; // [{funcName, navPath, placement}]
+      const embedMeta = []; // [{funcName, widgetId, navPath, placement, widgetSettings, title}]
       if (page.embed_codes && page.embed_codes.length > 0) {
         for (const emb of page.embed_codes) {
-          embedScripts += '<script>\n' + emb.code + '\n<\/script>\n';
+          // The embed's func_name is "Embed_<uuid_with_underscores>"; recover
+          // the original page id (with hyphens) for use as the bus widget id.
+          const widgetId = emb.func_name.replace(/^Embed_/, '').replace(/_/g, '-');
+          embedScripts +=
+            '<script id="__embed_' + emb.func_name + '" type="text/plain" data-widget-id="' + widgetId + '">\n' +
+            emb.code.replace(/<\//g, '<\\/') + '\n<\/script>\n';
           embedMeta.push({
             funcName: emb.func_name,
+            widgetId: widgetId,
             title: emb.title || '',
             navPath: emb.nav_path || '',
-            placement: emb.placement || ''
+            placement: emb.placement || '',
+            widgetSettings: emb.widget_settings || {}
           });
         }
       }
-      // v1 widget protocol: widgets are pure globals. Routing is the parent
-      // page's job via Conjure.router. window.Conjure.embeds exposes metadata
-      // so widgets can introspect the page composition at runtime.
-      // TODO: wire Conjure.bus + scoped-props here too, matching index.html,
-      // so public pages can use inter-widget coordination. Deferred.
+      // Bus + embeds metadata + loader. Bus must exist BEFORE embed code is
+      // compiled so the wrapper can hand each instance a scoped bus.
       const embedWrapScript = '<script>\n' +
         'window.Conjure = window.Conjure || {};\n' +
+        '(function(){\n' +
+        '  var handlers = {};\n' +
+        '  function _publish(event, payload, emitterId){\n' +
+        '    var list = handlers[event]; if (!list) return;\n' +
+        '    list.slice().forEach(function(h){\n' +
+        '      if (h.widgetId && emitterId && h.widgetId === emitterId) return;\n' +
+        '      try { h.fn(payload); } catch(e){ console.warn("Conjure.bus handler error for "+event, e); }\n' +
+        '    });\n' +
+        '  }\n' +
+        '  function _subscribe(event, fn, widgetId){\n' +
+        '    if (!handlers[event]) handlers[event] = [];\n' +
+        '    var entry = { fn: fn, widgetId: widgetId || null };\n' +
+        '    handlers[event].push(entry);\n' +
+        '    return function(){ var l = handlers[event]; if (!l) return; var i = l.indexOf(entry); if (i>=0) l.splice(i,1); };\n' +
+        '  }\n' +
+        '  window.Conjure.bus = {\n' +
+        '    publish: function(e,p){ _publish(e,p,null); },\n' +
+        '    subscribe: function(e,f){ return _subscribe(e,f,null); },\n' +
+        '    _scoped: function(wid){ return {\n' +
+        '      publish: function(e,p){ _publish(e,p,wid); },\n' +
+        '      subscribe: function(e,f){ return _subscribe(e,f,wid); }\n' +
+        '    }; }\n' +
+        '  };\n' +
+        '})();\n' +
         'window.Conjure.embeds = ' + JSON.stringify(embedMeta) + ';\n' +
+        '// Compile each embed and wrap it so every instance gets bus + widgetSettings as props.\n' +
+        'document.querySelectorAll(\'script[id^="__embed_"]\').forEach(function(el){\n' +
+        '  try {\n' +
+        '    var code = el.textContent;\n' +
+        '    var wid = el.getAttribute("data-widget-id");\n' +
+        '    var m = code.match(/function\\s+(Embed_\\w+)/);\n' +
+        '    if (m) {\n' +
+        '      var inner = new Function(code + "\\nreturn " + m[1] + ";")();\n' +
+        '      var bus = window.Conjure.bus._scoped(wid);\n' +
+        '      var meta = (window.Conjure.embeds || []).find(function(x){ return x.widgetId === wid; });\n' +
+        '      var settings = (meta && meta.widgetSettings) || {};\n' +
+        '      window[m[1]] = function(props){\n' +
+        '        return React.createElement(inner, Object.assign({}, props, { bus: bus, widgetId: wid, widgetSettings: settings }));\n' +
+        '      };\n' +
+        '    }\n' +
+        '  } catch(e) { console.warn("Embed load error:", e); }\n' +
+        '});\n' +
         '<\/script>\n';
 
       // Conjure router shim — shell-level coordinator for embed navigation.

@@ -33,6 +33,7 @@ CREATE TABLE pages (
   favicon_media_id     uuid REFERENCES media(id),  -- favicon for this page (web_page purpose)
   embeds               jsonb DEFAULT '[]',   -- [widget_page_id, ...] ordered list of embedded widget ids
   widget_settings      jsonb DEFAULT NULL,   -- widget protocol contract (purpose=widget only): {placement, contexts:[{entity_type, data_source, emits, consumes}]}
+  build_options        jsonb NOT NULL DEFAULT '{}',  -- toggleable composition/layout flags (e.g. {"sticky_header": true})
   connection_ids       jsonb DEFAULT NULL,   -- ["uuid",...] selected data connections, NULL = all
   available_media      jsonb NOT NULL DEFAULT '[]',  -- ["media_id",...] images attached to this page but not necessarily placed in code
   created_at timestamptz DEFAULT now(),

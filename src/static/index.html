@@ -970,6 +970,8 @@ function App() {
     if (user && user.id) {
       loadAvailConnections();
       loadAvailTables();
+      // Catalog of build options is static per server build; fetch once.
+      fetch('/conjure/build-options').then(r => r.json()).then(setBuildOptionsCatalog).catch(() => {});
     }
   }, [user && user.id]);
   const [newItemDialog, setNewItemDialog] = useState(null); // null or {preselectedFolder: idx|null}
@@ -981,6 +983,9 @@ function App() {
   // Widget protocol contract — editor state for when purpose='widget'.
   // Shape: { placement: str, contexts: [{entity_type, data_source, emits: str[], consumes: [{event, entity_type}]}] }
   const [widgetSettings, setWidgetSettings] = useState(null);
+  // Build options — shape: {<key>: bool}. Catalog of available options is loaded once.
+  const [buildOptions, setBuildOptions] = useState({});
+  const [buildOptionsCatalog, setBuildOptionsCatalog] = useState([]);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [unpublishTarget, setUnpublishTarget] = useState(null);
   const [publishTarget, setPublishTarget] = useState(null);
@@ -2425,6 +2430,18 @@ RULES FOR THIS REBUILD:
       } else {
         setWidgetSettings(null);
       }
+      // Load build_options when switching pages.
+      const rawBO = freshPage ? freshPage.build_options : activePage.build_options;
+      if (rawBO) {
+        try {
+          const bo = typeof rawBO === 'string' ? JSON.parse(rawBO) : rawBO;
+          setBuildOptions(bo || {});
+        } catch {
+          setBuildOptions({});
+        }
+      } else {
+        setBuildOptions({});
+      }
       // For widget pages, make sure the data-source pickers have data loaded.
       if (activePage.purpose === 'widget') {
         loadAvailConnections();
@@ -2439,6 +2456,7 @@ RULES FOR THIS REBUILD:
       // No page selected — clear transient editor state.
       setPageEmbeds([]);
       setWidgetSettings(null);
+      setBuildOptions({});
       setVersions([]);
     }
     // Note: when the same page is re-hydrated (pages array refreshed after a
@@ -3086,6 +3104,41 @@ RULES FOR THIS REBUILD:
                 ))}
               </div>
             )}
+            {/* Active build options chips — surfaces what extra guidance the
+                AI will receive on top of the user's typed prompt. Click a chip
+                to deactivate the option (also updates the Options tab). */}
+            {activePage && !chatMode && (() => {
+              const activeKeys = Object.keys(buildOptions).filter(k => buildOptions[k]);
+              if (activeKeys.length === 0) return null;
+              const labelFor = (k) => {
+                const found = buildOptionsCatalog.find(o => o.key === k);
+                return found ? found.label : k;
+              };
+              const deactivate = (k) => {
+                const next = { ...buildOptions };
+                delete next[k];
+                setBuildOptions(next);
+                fetch(`/conjure/pages/${activePage.id}/set-build-options`, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ build_options: next })
+                }).then(() => loadPages(user.id));
+              };
+              return (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                  {activeKeys.map(k => (
+                    <span key={k} onClick={() => deactivate(k)}
+                      title="Click to turn off"
+                      style={{ fontSize: 11, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)',
+                               border: '1px solid color-mix(in srgb, var(--brand-primary) 40%, transparent 60%)',
+                               borderRadius: 999, padding: '2px 8px', cursor: 'pointer',
+                               display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      ✓ {labelFor(k)}
+                      <span style={{ opacity: 0.6 }}>×</span>
+                    </span>
+                  ))}
+                </div>
+              );
+            })()}
             {/* Input row */}
             <div style={{ display: 'flex', gap: 8, flex: (promptHeight && !chatMode) ? 1 : undefined, minHeight: 0 }}>
               <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
@@ -3144,7 +3197,9 @@ RULES FOR THIS REBUILD:
           </div>
           {/* Tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
-            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations'].map(tab => (
+            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'options']
+              .filter(tab => !(tab === 'options' && currentPurpose === 'widget'))
+              .map(tab => (
               <div key={tab}
                 onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); if (tab === 'settings') { loadAvailConnections(); loadAvailTables(); } }}
                 style={{
@@ -3283,6 +3338,10 @@ RULES FOR THIS REBUILD:
                     if (activePage) fetch(`/conjure/pages/${activePage.id}/set-widget-settings`, {
                       method: 'POST', headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ widget_settings: next })
+                    }).then(() => {
+                      // Refresh pages cache so other pages' embeds tabs see the
+                      // updated widget_settings without needing a manual reload.
+                      loadPages(user.id);
                     });
                   };
                   const updateCtx = (i, patch) => {
@@ -4196,6 +4255,61 @@ RULES FOR THIS REBUILD:
               </div>
             )}
 
+            {/* Options tab — toggleable build modifiers that get appended to
+                the system prompt at generate time. Catalog is loaded once from
+                the backend so frontend doesn't have to know prompt fragments. */}
+            {drawerTab === 'options' && currentPurpose !== 'widget' && (() => {
+              if (!activePage) {
+                return (
+                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
+                    Select a page to set its build options.
+                  </div>
+                );
+              }
+              const groups = {};
+              for (const opt of buildOptionsCatalog) {
+                if (!groups[opt.group]) groups[opt.group] = [];
+                groups[opt.group].push(opt);
+              }
+              const setOpt = (key, val) => {
+                const next = { ...buildOptions, [key]: val };
+                // Drop falsey keys so the stored object stays compact.
+                if (!val) delete next[key];
+                setBuildOptions(next);
+                fetch(`/conjure/pages/${activePage.id}/set-build-options`, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ build_options: next })
+                }).then(() => loadPages(user.id));
+              };
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.5 }}>
+                    These checkboxes append guidance to the AI's system prompt every time you build or update this page. Your typed prompt stays unchanged.
+                  </div>
+                  {Object.keys(groups).length === 0 && (
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No build options available.</div>
+                  )}
+                  {Object.entries(groups).map(([groupName, opts]) => (
+                    <div key={groupName}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                        {groupName}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {opts.map(opt => (
+                          <label key={opt.key}
+                            style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--brand-text)', cursor: 'pointer', padding: '6px 0' }}>
+                            <input type="checkbox"
+                              checked={!!buildOptions[opt.key]}
+                              onChange={e => setOpt(opt.key, e.target.checked)} />
+                            {opt.label}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
           </div>
         </div>
