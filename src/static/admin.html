@@ -925,10 +925,16 @@ function ConnectionsPanel() {
                     </button>
                   </div>
                   <div style={{ borderTop: '1px solid var(--brand-surface)', marginTop: 24, paddingTop: 24 }}>
-                    <button onClick={() => setDeleteTarget(selected)}
-                      className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
-                      Delete Connection
-                    </button>
+                    {selected.is_system ? (
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
+                        System connection — cannot be deleted.
+                      </div>
+                    ) : (
+                      <button onClick={() => setDeleteTarget(selected)}
+                        className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                        Delete Connection
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

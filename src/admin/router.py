@@ -425,6 +425,9 @@ async def introspect(connection_id: str):
 @router.delete("/connections/{connection_id}")
 async def delete_connection(connection_id: str):
     pool = await get_conjure_pool()
+    is_sys = await pool.fetchval("SELECT is_system FROM connections WHERE id = $1", connection_id)
+    if is_sys:
+        raise HTTPException(status_code=400, detail="System connections cannot be deleted.")
     deleted = await q.delete_connection(pool, connection_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Connection not found")

@@ -41,6 +41,10 @@ def check_table_permission(catalog: dict, schema_name: str, table_name: str,
                            role_names: list[str], operation: str) -> bool:
     """Check if any of the given roles has the specified operation on a table.
     operation is one of: read, create, update, delete
+
+    Special role key "*" in permissions means "all non-Public roles". Used by
+    substrate connections (e.g. Team Directory) where we want every internal
+    role to see the table without enumerating them in the catalog.
     """
     for schema in catalog.get("schemas", []):
         if schema["name"] != schema_name:
@@ -49,9 +53,12 @@ def check_table_permission(catalog: dict, schema_name: str, table_name: str,
             if table["name"] != table_name:
                 continue
             perms = table.get("permissions", {})
+            wildcard = perms.get("*", {})
             for role_name in role_names:
                 role_perms = perms.get(role_name, {})
                 if role_perms.get(operation, False):
+                    return True
+                if role_name != "Public" and wildcard.get(operation, False):
                     return True
             return False
     return False

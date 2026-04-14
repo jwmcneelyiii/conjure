@@ -97,32 +97,14 @@
           });
         }
       }
-      // Script that exposes embed metadata and wraps content embeds in
-      // router-registered HOCs. window.Conjure.embeds lets widgets (like a nav
-      // bar) introspect what's on the page at runtime.
+      // v1 widget protocol: widgets are pure globals. Routing is the parent
+      // page's job via Conjure.router. window.Conjure.embeds exposes metadata
+      // so widgets can introspect the page composition at runtime.
+      // TODO: wire Conjure.bus + scoped-props here too, matching index.html,
+      // so public pages can use inter-widget coordination. Deferred.
       const embedWrapScript = '<script>\n' +
         'window.Conjure = window.Conjure || {};\n' +
         'window.Conjure.embeds = ' + JSON.stringify(embedMeta) + ';\n' +
-        '(function(){\n' +
-        '  var meta = window.Conjure.embeds;\n' +
-        '  meta.forEach(function(m){\n' +
-        '    if (m.placement !== "content" || !m.navPath) return;\n' +
-        '    var Inner = window[m.funcName];\n' +
-        '    if (typeof Inner !== "function") return;\n' +
-        '    var routeName = m.navPath;\n' +
-        '    function Wrapped(props){\n' +
-        '      var ref = React.useRef(null);\n' +
-        '      React.useEffect(function(){\n' +
-        '        if (ref.current && window.Conjure && window.Conjure.router) {\n' +
-        '          window.Conjure.router.register(routeName, ref.current);\n' +
-        '        }\n' +
-        '      }, []);\n' +
-        '      return React.createElement("div", { ref: ref, "data-conjure-embed-route": routeName },\n' +
-        '        React.createElement(Inner, props));\n' +
-        '    }\n' +
-        '    window[m.funcName] = Wrapped;\n' +
-        '  });\n' +
-        '})();\n' +
         '<\/script>\n';
 
       // Conjure router shim — shell-level coordinator for embed navigation.

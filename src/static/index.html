@@ -963,12 +963,24 @@ function App() {
     try { return JSON.parse(localStorage.getItem('conjure_open_folders')) || {}; } catch { return {}; }
   });  // { "[0]": true, "[0,2]": true } — keyed by path string
   useEffect(() => { localStorage.setItem('conjure_open_folders', JSON.stringify(openFolders)); }, [openFolders]);
+  // Preload connection + table catalogs whenever the user settles in. Keeps the
+  // widget-settings dropdowns ready without having to click into any particular
+  // tab first.
+  useEffect(() => {
+    if (user && user.id) {
+      loadAvailConnections();
+      loadAvailTables();
+    }
+  }, [user && user.id]);
   const [newItemDialog, setNewItemDialog] = useState(null); // null or {preselectedFolder: idx|null}
   const [newItemMode, setNewItemMode] = useState(null);     // null = choosing, 'folder', 'page'
   const [newFolderName, setNewFolderName] = useState('');
   const [newItemFolderPath, setNewItemFolderPath] = useState('[]'); // JSON path string for selected parent
   const [targetFolderPath, setTargetFolderPath] = useState(null);  // JSON path string where new page goes
   const [pageEmbeds, setPageEmbeds] = useState([]);  // [widget_page_id, ...] (v1 widget protocol)
+  // Widget protocol contract — editor state for when purpose='widget'.
+  // Shape: { placement: str, contexts: [{entity_type, data_source, emits: str[], consumes: [{event, entity_type}]}] }
+  const [widgetSettings, setWidgetSettings] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [unpublishTarget, setUnpublishTarget] = useState(null);
   const [publishTarget, setPublishTarget] = useState(null);
@@ -1585,7 +1597,7 @@ function App() {
       return;
     }
 
-    const { code, nav_path, title, version_label, notes } = parsed;
+    const { code, nav_path, title, version_label, notes, widget_settings: aiWidgetSettings } = parsed;
 
     // Determine purpose and nav_path for new pages
     const effectivePurpose = !pageId ? (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal')) : undefined;
@@ -1603,6 +1615,15 @@ function App() {
     let savedPage;
     try {
       let r;
+      // The AI returns widget_settings only when building a widget; otherwise
+      // it's undefined/null and we don't send it (so non-widget pages aren't
+      // affected). The existing-page case relies on the stored purpose to
+      // decide relevance; the backend's set path ignores widget_settings for
+      // non-widget pages anyway.
+      const isNewWidget = !pageId && effectivePurpose === 'widget';
+      const wsToSend = (isNewWidget || (pageId && activePage && activePage.purpose === 'widget'))
+        ? (aiWidgetSettings || null)
+        : undefined;
       if (pageId) {
         r = await fetch(`/conjure/pages/${pageId}`, {
           method: 'PUT',
@@ -1610,7 +1631,8 @@ function App() {
           body: JSON.stringify({ code, prompt: text, version_label: version_label || null,
                                  notes: notes || null,
                                  build_time_ms: Date.now() - buildStart,
-                                 embeds: pageEmbeds.length > 0 ? pageEmbeds : [] })
+                                 embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
+                                 ...(wsToSend !== undefined ? { widget_settings: wsToSend } : {}) })
         });
       } else {
         r = await fetch('/conjure/pages', {
@@ -1627,6 +1649,7 @@ function App() {
                                  build_time_ms: Date.now() - buildStart,
                                  connection_ids: selectedConnIds,
                                  selected_tables: selectedTablesForGen,
+                                 ...(wsToSend !== undefined ? { widget_settings: wsToSend } : {}),
                                  design_image: imageToSend || undefined })
         });
       }
@@ -2021,29 +2044,9 @@ function App() {
       } catch(e) { console.warn('Embed load error:', e); }
     });
 
-    // Auto-wrap each content embed in a router-registered HOC keyed on its
-    // widget nav_path. The host page just renders the embed normally and the
-    // shell handles show/hide based on the current route.
-    (function() {
-      var meta = window.Conjure.embeds;
-      meta.forEach(function(m) {
-        if (m.placement !== 'content' || !m.navPath) return;
-        var Inner = window[m.funcName];
-        if (typeof Inner !== 'function') return;
-        var routeName = m.navPath;
-        function Wrapped(props) {
-          var ref = React.useRef(null);
-          React.useEffect(function() {
-            if (ref.current && window.Conjure && window.Conjure.router) {
-              window.Conjure.router.register(routeName, ref.current);
-            }
-          }, []);
-          return React.createElement('div', { ref: ref, 'data-conjure-embed-route': routeName },
-            React.createElement(Inner, props));
-        }
-        window[m.funcName] = Wrapped;
-      });
-    })();
+    // v1 widget protocol: widgets are pure globals. Routing (if any) is the
+    // parent page's responsibility via Conjure.router.go() — widgets stay out
+    // of URL concerns. Inter-widget coordination happens on Conjure.bus.
   <\/script>
   <script id="__conjure_page_code" type="text/plain">${code.replace(/<\//g, '<\\/')}<\/script>
   <script>
@@ -2410,15 +2413,37 @@ RULES FOR THIS REBUILD:
       } else {
         setPageEmbeds([]);
       }
+      // Load widget_settings when switching pages.
+      const rawWS = freshPage ? freshPage.widget_settings : activePage.widget_settings;
+      if (rawWS) {
+        try {
+          const ws = typeof rawWS === 'string' ? JSON.parse(rawWS) : rawWS;
+          setWidgetSettings(ws || null);
+        } catch {
+          setWidgetSettings(null);
+        }
+      } else {
+        setWidgetSettings(null);
+      }
+      // For widget pages, make sure the data-source pickers have data loaded.
+      if (activePage.purpose === 'widget') {
+        loadAvailConnections();
+        loadAvailTables();
+      }
       // renderPage resolves embeds internally — no need to pass them
       renderPage(activePage.code);
       // Preload versions and annotations for the summary line
       handleShowVersions();
       loadAvailTables();
-    } else {
+    } else if (!activePage) {
+      // No page selected — clear transient editor state.
       setPageEmbeds([]);
+      setWidgetSettings(null);
       setVersions([]);
     }
+    // Note: when the same page is re-hydrated (pages array refreshed after a
+    // PATCH like nav_path), we intentionally leave pageEmbeds / widgetSettings
+    // untouched. The local state is the source of truth for in-flight edits.
   }, [activePage, pages]);
 
   // Re-render page when returning from versions/debug views (iframe gets remounted)
@@ -3121,7 +3146,7 @@ RULES FOR THIS REBUILD:
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
             {['settings', 'data', 'embeds', 'media', 'versions', 'annotations'].map(tab => (
               <div key={tab}
-                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); }}
+                onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); if (tab === 'settings') { loadAvailConnections(); loadAvailTables(); } }}
                 style={{
                   padding: '10px 14px', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
                   fontWeight: drawerTab === tab ? 600 : 400,
@@ -3152,8 +3177,34 @@ RULES FOR THIS REBUILD:
                         fetch(`/conjure/pages/${activePage.id}/set-purpose`, {
                           method: 'POST', headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ purpose: val })
-                        }).then(() => {
+                        }).then(async () => {
                           setActive({ ...activePage, purpose: val });
+                          // When converting to a widget and no widget_settings exist yet,
+                          // seed a starter context from the page's first attached connection.
+                          // Picks the first table as a reasonable default; user can change it.
+                          if (val === 'widget' && !widgetSettings) {
+                            const connIdsRaw = activePage.connection_ids;
+                            const connIds = connIdsRaw
+                              ? (typeof connIdsRaw === 'string' ? JSON.parse(connIdsRaw) : connIdsRaw)
+                              : [];
+                            const firstConn = availConnections.find(c => connIds.includes(c.id));
+                            const firstTable = firstConn && Array.isArray(firstConn.tables) && firstConn.tables[0];
+                            if (firstConn && firstTable) {
+                              const seed = {
+                                placement: 'content',
+                                contexts: [{
+                                  data_source: { connection_id: firstConn.id, table: firstTable },
+                                  emits: [],
+                                  consumes: []
+                                }]
+                              };
+                              setWidgetSettings(seed);
+                              fetch(`/conjure/pages/${activePage.id}/set-widget-settings`, {
+                                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ widget_settings: seed })
+                              });
+                            }
+                          }
                           loadPages(user.id);
                         });
                       } else {
@@ -3223,6 +3274,169 @@ RULES FOR THIS REBUILD:
                       disabled={generating} />
                   </div>
                 )}
+
+                {currentPurpose === 'widget' && (() => {
+                  const ws = widgetSettings || { placement: '', contexts: [] };
+                  const ctxs = Array.isArray(ws.contexts) ? ws.contexts : [];
+                  const saveWS = (next) => {
+                    setWidgetSettings(next);
+                    if (activePage) fetch(`/conjure/pages/${activePage.id}/set-widget-settings`, {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ widget_settings: next })
+                    });
+                  };
+                  const updateCtx = (i, patch) => {
+                    const nextCtxs = ctxs.map((c, j) => j === i ? { ...c, ...patch } : c);
+                    saveWS({ ...ws, contexts: nextCtxs });
+                  };
+                  const inputStyle = { width: '100%', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, padding: '6px 8px', color: 'var(--brand-text)', outline: 'none' };
+                  const labelStyle = { fontSize: 10, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block' };
+                  const eventKinds = ['select', 'filter', 'upsert'];
+                  // Only the connections attached to this page are eligible. If the page
+                  // has no connection_ids set, or an empty array, the only option is None.
+                  const pageConnIdsRaw = activePage && activePage.connection_ids;
+                  const pageConnIds = pageConnIdsRaw
+                    ? (typeof pageConnIdsRaw === 'string' ? JSON.parse(pageConnIdsRaw) : pageConnIdsRaw)
+                    : [];
+                  const pageConnections = availConnections.filter(c => pageConnIds.includes(c.id));
+                  // Flatten each connection's tables into one list of {connection_id, connection_name, table}
+                  // so a single dropdown can show "connection / table" options.
+                  const pageDataSources = pageConnections.flatMap(c =>
+                    (Array.isArray(c.tables) ? c.tables : []).map(t => ({
+                      connection_id: c.id,
+                      connection_name: c.name,
+                      table: t
+                    }))
+                  );
+                  const dsKey = (ds) => (ds && ds.connection_id && ds.table) ? (ds.connection_id + '|' + ds.table) : '';
+                  const parseKey = (k) => {
+                    if (!k) return null;
+                    const [cid, tbl] = k.split('|');
+                    return cid && tbl ? { connection_id: cid, table: tbl } : null;
+                  };
+                  return (
+                    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 14 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Widget Settings</div>
+
+                      {/* Placement */}
+                      <div style={{ marginBottom: 14 }}>
+                        <label style={labelStyle}>Placement</label>
+                        <select value={ws.placement || ''}
+                          onChange={e => saveWS({ ...ws, placement: e.target.value })}
+                          style={inputStyle}>
+                          <option value="">— not set —</option>
+                          <option value="header">Header</option>
+                          <option value="footer">Footer</option>
+                          <option value="content">Content</option>
+                          <option value="left">Left sidebar</option>
+                          <option value="right">Right sidebar</option>
+                        </select>
+                      </div>
+
+                      {/* Contexts header */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                        <label style={labelStyle}>Contexts</label>
+                        <span onClick={() => saveWS({ ...ws, contexts: [...ctxs, { data_source: null, emits: [], consumes: [] }] })}
+                          style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}>+ Add context</span>
+                      </div>
+                      {ctxs.length === 0 && (
+                        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
+                          No contexts yet. Most widgets have one.
+                        </div>
+                      )}
+                      {ctxs.map((ctx, i) => {
+                        // emits / consumes are both simple string arrays of event kinds,
+                        // scoped to this context's own data source. Cross-entity listening
+                        // is expressed by adding a second context on a different data source.
+                        const emits = Array.isArray(ctx.emits) ? ctx.emits : [];
+                        const consumes = Array.isArray(ctx.consumes) ? ctx.consumes : [];
+                        const ds = ctx.data_source || null;
+                        const hasDs = !!(ds && ds.connection_id && ds.table);
+                        return (
+                          <div key={i} style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 10, marginBottom: 8 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)' }}>Context {i + 1}</span>
+                              <span onClick={() => saveWS({ ...ws, contexts: ctxs.filter((_, j) => j !== i) })}
+                                style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 14 }}
+                                onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
+                                onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+                            </div>
+
+                            {/* One dropdown: connection/table combined, or None. Drawn from the
+                                page's attached connections only. */}
+                            <div style={{ marginBottom: 8 }}>
+                              <label style={labelStyle}>Data source</label>
+                              <select value={dsKey(ds)}
+                                onChange={e => {
+                                  const parsed = parseKey(e.target.value);
+                                  if (!parsed) {
+                                    // None — clear emits/consumes too.
+                                    updateCtx(i, { data_source: null, emits: [], consumes: [] });
+                                  } else {
+                                    updateCtx(i, { data_source: parsed });
+                                  }
+                                }}
+                                style={inputStyle}>
+                                <option value="">None</option>
+                                {pageDataSources.map(d => (
+                                  <option key={d.connection_id + '|' + d.table}
+                                    value={d.connection_id + '|' + d.table}>
+                                    {d.connection_name} / {d.table}
+                                  </option>
+                                ))}
+                              </select>
+                              {pageDataSources.length === 0 && (
+                                <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginTop: 4 }}>
+                                  No data connections attached to this page — add some on the Data tab to enable emits/consumes.
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Emits + Consumes only when a data source is picked. Both are
+                                checkbox rows scoped to the context's own data source. */}
+                            {hasDs && (
+                              <>
+                                <div style={{ marginBottom: 8 }}>
+                                  <label style={labelStyle}>Emits</label>
+                                  <div style={{ display: 'flex', gap: 12 }}>
+                                    {eventKinds.map(k => (
+                                      <label key={k} style={{ fontSize: 12, color: 'var(--brand-text)', display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                                        <input type="checkbox"
+                                          checked={emits.includes(k)}
+                                          onChange={e => {
+                                            const next = e.target.checked ? [...emits, k] : emits.filter(x => x !== k);
+                                            updateCtx(i, { emits: next });
+                                          }} />
+                                        {k}
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div>
+                                  <label style={labelStyle}>Consumes</label>
+                                  <div style={{ display: 'flex', gap: 12 }}>
+                                    {eventKinds.map(k => (
+                                      <label key={k} style={{ fontSize: 12, color: 'var(--brand-text)', display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                                        <input type="checkbox"
+                                          checked={consumes.includes(k)}
+                                          onChange={e => {
+                                            const next = e.target.checked ? [...consumes, k] : consumes.filter(x => x !== k);
+                                            updateCtx(i, { consumes: next });
+                                          }} />
+                                        {k}
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
 
                 {currentPurpose === 'widget' && <div>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Route Name</div>
@@ -3532,20 +3746,49 @@ RULES FOR THIS REBUILD:
                         setPageEmbeds(newEmbeds);
                         if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
                       }}
-                      style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--brand-bg)', padding: '8px 12px', borderRadius: 'var(--brand-radius)', cursor: 'grab', borderTop: '2px solid transparent', transition: 'border 0.1s' }}>
-                      <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, flexShrink: 0 }}>⠿</span>
-                      <span style={{ fontSize: 13, color: 'var(--brand-text)', flex: 1 }}>{embPage ? embPage.title : widgetId.slice(0, 8)}</span>
-                      <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: placement ? 'normal' : 'italic' }}>
-                        {placement || 'no placement'}
-                      </span>
-                      <span onClick={() => {
-                        const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
-                        setPageEmbeds(newEmbeds);
-                        if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
-                      }}
-                        style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 16 }}
-                        onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
-                        onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+                      style={{ display: 'flex', flexDirection: 'column', gap: 6, background: 'var(--brand-bg)', padding: '10px 12px', borderRadius: 'var(--brand-radius)', cursor: 'grab', borderTop: '2px solid transparent', transition: 'border 0.1s' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, flexShrink: 0 }}>⠿</span>
+                        <span style={{ fontSize: 13, color: 'var(--brand-text)', flex: 1 }}>{embPage ? embPage.title : widgetId.slice(0, 8)}</span>
+                        <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: placement ? 'normal' : 'italic' }}>
+                          {placement || 'no placement'}
+                        </span>
+                        <span onClick={() => {
+                          const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
+                          setPageEmbeds(newEmbeds);
+                          if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
+                        }}
+                          style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 16 }}
+                          onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
+                          onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
+                      </div>
+                      {(() => {
+                        const ctxs = Array.isArray(ws.contexts) ? ws.contexts : [];
+                        if (ctxs.length === 0) {
+                          return (
+                            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', paddingLeft: 20 }}>
+                              No contract declared — widget cannot coordinate on the bus.
+                            </div>
+                          );
+                        }
+                        const dsLabel = (ds) => {
+                          if (!ds || !ds.table) return 'no data';
+                          return ds.table;
+                        };
+                        return ctxs.map((c, ci) => {
+                          const emits = Array.isArray(c.emits) ? c.emits : [];
+                          const consumes = Array.isArray(c.consumes) ? c.consumes : [];
+                          return (
+                            <div key={ci} style={{ fontSize: 11, color: 'var(--brand-text-secondary)', paddingLeft: 20, lineHeight: 1.5 }}>
+                              <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{dsLabel(c.data_source)}</span>
+                              {' '}
+                              <span>emits [{emits.join(', ') || '—'}]</span>
+                              {' · '}
+                              <span>consumes [{consumes.join(', ') || '—'}]</span>
+                            </div>
+                          );
+                        });
+                      })()}
                     </div>
                   );
                 })}

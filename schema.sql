@@ -10,8 +10,10 @@ CREATE TABLE users (
   email           text,
   landing_page_id uuid,
   nav_tree        jsonb DEFAULT '[]',
+  deactivated_at  timestamptz DEFAULT NULL,  -- NULL = active; timestamp = date of deactivation
   created_at      timestamptz DEFAULT now()
 );
+CREATE INDEX idx_users_active ON users (id) WHERE deactivated_at IS NULL;
 
 CREATE TABLE pages (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -77,6 +79,7 @@ CREATE TABLE connections (
   config      jsonb NOT NULL,          -- host, port, database, credentials — shape varies by conn_type
   catalog     jsonb NOT NULL DEFAULT '{}',  -- introspected hierarchy: schemas/tables/fields, descriptions, permissions per role
   is_system   boolean DEFAULT NULL,  -- true = system connection (e.g. uploads), hidden from admin UI
+  is_substrate boolean NOT NULL DEFAULT false,  -- true = auto-attached to every non-Public-targeted page in capability_context
   created_at  timestamptz DEFAULT now(),
   updated_at  timestamptz DEFAULT now()
 );

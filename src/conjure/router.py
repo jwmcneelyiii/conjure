@@ -29,164 +29,240 @@ DEFAULT_MODEL = "us.anthropic.claude-sonnet-4-6"
 # embed widgets). Page code and embed code MUST use this router for in-page
 # navigation. Never touch window.location.hash directly. Never hide/show
 # sibling embeds from your own code — the shell is the only router.
-ROUTER_CONTRACT = """
---- Navigation Contract: window.Conjure.router ---
-The shell injects a router into the iframe BEFORE your code runs. Use it for
-ALL in-page navigation. Do NOT touch window.location.hash. Do NOT manage view
-visibility yourself with useState — the router does it.
+PAGE_CONTRACT = """
+--- Conjure page runtime ---
 
-THE STANDARD CONVENTION (use this AUTOMATICALLY for any widget that has a
-clear primary table — see the WIDGET NAVIGATION CONTRACT section below for
-the full rules):
-  - List/grid/table view of <table>: each row clicks via
-      data-conjure-route="<table>/" + row.id
-  - Detail/edit view of <table>: nav_path = "<table>/:id", load via
-      Conjure.router.params().id inside an onChange subscription.
-  - "New record" button: data-conjure-route="<table>/new"
-This means a list widget and a detail widget for the same table snap together
-automatically when embedded on the same page. Build order doesn't matter.
-The user never specifies routes.
+Every Conjure page runs inside an iframe with two shell-provided APIs:
 
-API:
-  Conjure.router.go(name)        navigate to a route, e.g. "about", "store",
-                                 or parameterized: "whiteboard/abc-123-uuid"
-  Conjure.router.current()       returns the current route string
-  Conjure.router.params()        returns {} of params from a parameterized route
-  Conjure.router.onChange(fn)    subscribe; fn(route, params) called on changes.
-                                 Returns an unsubscribe function.
-  Conjure.router.register(name, el)
-                                 register a DOM element to be shown only when
-                                 its route is active. Supports ":param" segments
-                                 in the name, e.g. "whiteboard/:id".
+1. window.Conjure.router — URL hash navigation. Used primarily by parent
+   pages for site-level navigation (a menu button that switches views).
+   Widgets SHOULD NOT drive routing — routing is a parent-page concern.
 
-Declarative click triggers — preferred for static navigation. ANY element with
-a data-conjure-route attribute navigates on click automatically. No JavaScript:
-  React.createElement('a',  { 'data-conjure-route': 'services' }, 'Services')
-  React.createElement('button', { 'data-conjure-route': 'whiteboard/' + row.id }, 'Open')
+   API:
+     Conjure.router.go(name)             navigate to a route
+     Conjure.router.current()            current hash string
+     Conjure.router.params()             parsed params from a parameterized pattern
+     Conjure.router.onChange(fn)         subscribe; returns unsubscribe
+     Conjure.router.register(name, el)   show/hide element based on active route
+   Declarative trigger: any element with data-conjure-route="<name>" navigates
+   on click. Example:
+     React.createElement('a', { 'data-conjure-route': 'about' }, 'About')
 
-Parameterized routes — for list→detail patterns (gallery → editor, etc.):
-  // In an editor widget that should appear when route matches "whiteboard/<id>":
-  React.useEffect(function() {
-    var rootEl = document.getElementById('my-editor-root');
-    Conjure.router.register('whiteboard/:id', rootEl);
-    var unsub = Conjure.router.onChange(function(route, params) {
-      if (params.id) loadBoard(params.id);
-    });
-    return unsub;
-  }, []);
+2. window.Conjure.bus — inter-widget event bus. Widgets do NOT touch this
+   global directly. Each widget's App function receives a SCOPED bus as
+   props.bus. The scoped bus auto-tags emissions with the widget's id and
+   filters out self-emissions, so a widget never receives its own events back.
 
-Default visibility: when no route is active (initial page load), the shell
-automatically shows ALL non-parameterized views and hides parameterized ones
-(like "projects/:id"). Once a user navigates to a route, only that route's
-view is shown. You do NOT need to set a special route name like 'home' — just
-render the embeds and the shell handles the rest.
+     props.bus.publish(event, payload)
+     props.bus.subscribe(event, handler) // returns unsubscribe fn
 
-window.Conjure.embeds — read-only array of embed metadata for the current page.
-Each entry: { funcName, title, navPath, placement }. The `title` field is the
-human-readable widget title — USE THIS for nav button labels, never funcName.
-A navigation widget reads this list at runtime to draw its own buttons.
-Example minimal nav widget:
+   Event vocabulary — CLOSED LIST. Do not invent new events:
+     'select'  — a single record was chosen.
+                  Payload: { connection_id, table, id }
+     'filter'  — narrow a set by a predicate.
+                  Payload: { connection_id, table, where: <object> }
+     'upsert'  — a record was created or updated.
+                  Payload: { connection_id, table, id, ...optional fields }
 
-  function App() {
-    var embeds = (window.Conjure && window.Conjure.embeds) || [];
-    var landing = embeds.filter(function(e) {
-      return e.placement === 'content' && e.navPath && e.navPath.indexOf(':') === -1;
-    });
-    var [active, setActive] = React.useState(window.Conjure.router.current());
-    React.useEffect(function() {
-      return window.Conjure.router.onChange(function(r) { setActive(r); });
-    }, []);
-    return React.createElement('nav', { className: 'flex gap-2 p-3' },
-      landing.map(function(e) {
-        var isActive = active === e.navPath || (active === '' && e === landing[0]);
-        return React.createElement('a', {
-          key: e.navPath,
-          'data-conjure-route': e.navPath,
-          className: 'px-3 py-2 rounded cursor-pointer'
-        }, e.title);
-      })
-    );
-  }
+   Every payload carries connection_id + table so consumers can filter events
+   by their own data source. A widget receiving a 'select' where the payload's
+   connection_id/table don't match its own context should ignore it.
 
-A navigation widget should filter to placement === 'content' and exclude
-parameterized routes (containing ':') so detail views aren't shown as tabs.
+window.Conjure.embeds — read-only metadata for every widget embedded on the
+current page. Each entry:
+  { funcName, widgetId, title, navPath, placement, widgetSettings }
+Use this for introspection (e.g. a nav bar widget drawing buttons from the
+list of embedded widgets).
 
-When to use what:
-- Static menus / multi-page sites: use data-conjure-route on links + register
-  each content embed (or each in-page section) with a route name.
-- List → detail navigation (gallery to editor): use data-conjure-route with a
-  parameterized value on the list items, register the detail view with the
-  ":param" pattern, and load data inside onChange.
-- A single-page widget with no navigation: ignore the router entirely.
+--- Resolving person references ---
+
+If a connection named "Team Directory" appears in the available data sources
+above, it exposes a curated, read-only view of internal users
+(team_directory.users with columns id, display_name, email, active). Use it
+to resolve any field that references a person — assignee_id, owner_id,
+created_by, modified_by, user_id, etc. — by LEFT JOINing against
+team_directory.users.id and displaying display_name instead of the raw uuid.
+
+  SELECT i.*, u.display_name AS assignee_name
+  FROM module_cj_projects.items i
+  LEFT JOIN team_directory.users u ON u.id = i.assignee_id
+
+LEFT JOIN (not INNER): person-reference fields are usually nullable. Render
+"Unassigned" when display_name is null.
+
+If Team Directory is NOT in the available data sources for this page, the
+user has chosen not to attach it; show the raw id and don't fabricate names.
 """.strip() + "\n"
 
-# Rules for hosting content embeds. The shell auto-wraps each content embed
-# in a router-registered HOC keyed on its widget nav_path, so the host page
-# does NOT need to call Conjure.router.register itself. Each widget already
-# follows the table-based navigation contract on its own — list widgets emit
-# clicks, detail widgets listen for them. The host page just renders them.
-def _content_embed_rules(content_embeds, nav_embeds=None):
-    """Return rules for hosting content-placement embeds.
+WIDGET_PROTOCOL = """
+--- Widget protocol (applies when building a widget, purpose=widget) ---
 
-    nav_embeds is an optional list of embeds with placement='navigation'. If
-    present, the host page should render them above the content area; the nav
-    widgets themselves read window.Conjure.embeds at runtime to draw their
-    buttons. If absent, the host page renders no nav bar at all — the gallery
-    or list embeds drive navigation through their own clickable items.
+A widget is a self-contained, composable unit. It declares a contract
+describing how it coordinates with siblings when embedded on a parent page.
+The contract lives in widget_settings and MUST be returned as part of your
+JSON response alongside code/title/etc.
+
+widget_settings shape:
+{
+  "placement": "header" | "footer" | "content" | "left" | "right" | null,
+  "contexts": [
+    {
+      "data_source": { "connection_id": "<uuid>", "table": "<name>" } | null,
+      "emits":    [ "select"?, "filter"?, "upsert"? ],
+      "consumes": [ "select"?, "filter"?, "upsert"? ]
+    }
+  ]
+}
+
+Rules for picking the contract:
+
+- placement: where the widget wants to sit on a parent page. Pick null if it
+  doesn't matter.
+
+- contexts: one per data source the widget coordinates on. Most widgets have
+  exactly one context. A widget that doesn't read any table at all (static
+  nav bar, action button with no data) can have contexts: [].
+
+- For a single-context widget, the shape follows the kind of widget:
+
+    LIST of <table>:     data_source=<table>, emits=['select'],
+                         consumes=['filter','upsert']
+    DETAIL of <table>:   data_source=<table>, emits=['upsert'],
+                         consumes=['select','upsert']
+    FORM of <table>:     data_source=<table>, emits=['upsert'],
+                         consumes=['select']  (load record to edit)
+    FILTER of <table>:   data_source=<table>, emits=['filter'], consumes=[]
+    KPI / chart:         data_source=<table>, emits=[], consumes=['upsert']
+    NAV / action / no-data: data_source=null, emits=[], consumes=[]
+
+- MASTER-DETAIL across different tables (e.g. a task list that narrows when
+  a project is selected): use TWO contexts.
+    Context 1: data_source=<tasks>,    emits=['select'], consumes=['filter','upsert']
+    Context 2: data_source=<projects>, emits=[],         consumes=['select']
+  In code, when context 2's select arrives, apply the selected project.id as
+  a filter on tasks via the FK column (e.g. tasks.project_id).
+
+Widget code patterns:
+
+- Function signature: function App({ bus, widgetId, widgetSettings }) { ... }
+- Publish on row click:
+    bus.publish('select', {
+      connection_id: CID, table: 'projects', id: row.id
+    })
+- Subscribe inside useEffect, always returning the unsubscribe for cleanup:
+    React.useEffect(function() {
+      return bus.subscribe('select', function(payload) {
+        if (payload.table !== 'projects' || payload.connection_id !== CID) return;
+        setRecordId(payload.id);
+      });
+    }, []);
+- Widgets do NOT touch window.Conjure.bus directly — always use props.bus.
+- Widgets do NOT touch the router unless explicitly asked. No data-conjure-route
+  on widget internals. Parent pages handle navigation.
+""".strip() + "\n"
+
+# Composition rules for a parent page that hosts embedded widgets. Each widget
+# is a self-contained React component already wired with its own props.bus for
+# inter-widget coordination. The parent page's ONLY job is layout — place the
+# Embed_<id> globals in the DOM; the bus handles all event coordination.
+def _content_embed_rules(content_embeds, nav_embeds=None):
+    """Return rules for composing embedded widgets on a parent page.
+
+    Each entry in content_embeds / nav_embeds has at minimum: func_name,
+    title, placement, and widget_settings (contract declaring data_source,
+    emits, consumes per context).
     """
     nav_embeds = nav_embeds or []
-    bullets = []
-    for c in content_embeds:
-        np = c.get("nav_path") or ""
-        bullets.append(f"  • {c['func_name']}() — \"{c['title']}\" — route: {np}")
+
+    def _event_name(x):
+        if isinstance(x, str):
+            return x
+        if isinstance(x, dict):
+            return x.get("event") or "?"
+        return "?"
+
+    def _contract_summary(c):
+        ws = c.get("widget_settings") or {}
+        ctxs = ws.get("contexts") or []
+        if not ctxs:
+            return "no contract (presentation-only)"
+        parts = []
+        for cx in ctxs:
+            ds = cx.get("data_source") or {}
+            ds_label = ds.get("table") if isinstance(ds, dict) and ds.get("table") else "—"
+            emits = ",".join(_event_name(x) for x in (cx.get("emits") or [])) or "—"
+            consumes = ",".join(_event_name(x) for x in (cx.get("consumes") or [])) or "—"
+            parts.append(f"{ds_label}: emits[{emits}] consumes[{consumes}]")
+        return " | ".join(parts)
+
+    content_bullets = [
+        f"  • {c['func_name']}() — \"{c['title']}\" — contract: {_contract_summary(c)}"
+        for c in content_embeds
+    ]
     nav_bullets = [
         f"  • {n['func_name']}() — \"{n['title']}\""
         for n in nav_embeds
     ]
+
     lines = [
         "",
-        "HOSTING CONTENT EMBEDS — read this carefully:",
+        "HOSTING EMBEDDED WIDGETS — read this carefully:",
         "",
-        "Each content embed is a self-contained widget that already knows how to",
-        "navigate. List widgets emit clicks following the <table>/<id> convention.",
-        "Detail widgets listen for those routes and load the matching record. The",
-        "shell wires them together automatically based on their nav_paths. Your",
-        "job as the host page is ALMOST NOTHING — just render every content embed",
-        "into the DOM and let the shell handle visibility.",
+        "Each embed is a self-contained widget that already has its own bus wiring.",
+        "Your job as the host page is LAYOUT ONLY — render each widget into the",
+        "DOM where it belongs and let the bus coordinate events between them. You",
+        "do NOT pass props, subscribe to events, or wire widgets together. The",
+        "shell injects props.bus into each widget automatically.",
         "",
-        "DO:",
-        "- Render every content embed into the DOM using React.createElement(Embed_xxx).",
-        "- Render them ALL at the same time. The shell automatically shows all",
-        "  non-parameterized embeds on initial load, and hides parameterized detail",
-        "  views (like 'projects/:id') until navigated to. There is no need to",
-        "  choose, no need to track 'which one is active', no need to conditionally",
-        "  render. Just render them all and the shell handles the rest.",
-        "- Wrap them in a single container div for layout.",
+        "STRONGLY PREFERRED PATTERN — introspect window.Conjure.embeds:",
+        "",
+        "  function App() {",
+        "    var embeds = (window.Conjure && window.Conjure.embeds) || [];",
+        "    var at = function(p) { return embeds.filter(function(e) { return e.placement === p; }); };",
+        "    var slot = function(arr) {",
+        "      return arr.map(function(e) {",
+        "        return React.createElement(window[e.funcName], { key: e.widgetId });",
+        "      });",
+        "    };",
+        "    return React.createElement('div', { className: 'min-h-screen flex flex-col' },",
+        "      React.createElement('header', null, slot(at('header'))),",
+        "      React.createElement('div', { className: 'flex-1 flex' },",
+        "        React.createElement('aside', null, slot(at('left'))),",
+        "        React.createElement('main', { className: 'flex-1' }, slot(at('content'))),",
+        "        React.createElement('aside', null, slot(at('right')))",
+        "      ),",
+        "      React.createElement('footer', null, slot(at('footer')))",
+        "    );",
+        "  }",
+        "",
+        "This pattern is BUILD-ORDER INDEPENDENT: widgets added or removed later",
+        "appear / disappear without the parent page needing to be regenerated.",
+        "The parent's code is written ONCE and never rewired as widgets change.",
+        "Adjust the shell markup (tags, classes, layout widths) to fit the request,",
+        "but keep the slot-by-placement logic intact.",
+        "",
+        "Fall back to hardcoding React.createElement(Embed_<id>) ONLY when the user",
+        "explicitly asks for a specific named widget in a specific spot that can't",
+        "be expressed by placement alone.",
         "",
         "DO NOT:",
-        "- DO NOT add a navigation bar with buttons for each embed UNLESS a",
-        "  navigation-placement embed is listed below. The gallery's own tiles",
-        "  already drive navigation; adding a hand-coded nav bar duplicates that.",
-        "- DO NOT useState to track which embed is active.",
-        "- DO NOT call Conjure.router.register — the shell does it automatically.",
-        "- DO NOT useRef on the embed wrappers — not needed.",
-        "- DO NOT touch window.location.hash.",
-        "- DO NOT add onClick handlers anywhere for navigation purposes.",
-        "- DO NOT call Conjure.router.go() on mount to 'activate' an embed.",
-        "  The shell shows content embeds by default — no kick-start needed.",
+        "- DO NOT pass props to the embeds. They get their bus from the shell.",
+        "- DO NOT wire event handlers between widgets. The bus handles it.",
+        "- DO NOT touch window.Conjure.bus from the host page.",
+        "- DO NOT add navigation between widgets unless a nav-placement embed exists.",
         "",
-        "Content embeds available on this page:",
-    ] + bullets
+        "Widgets currently on this page (for your awareness; do NOT hardcode them",
+        "unless necessary — the introspection pattern picks them up automatically):",
+    ] + content_bullets
+
     if nav_embeds:
         lines += [
             "",
-            "NAVIGATION embeds on this page (render these above the content area):",
+            "NAVIGATION widgets on this page (render these above the content area):",
         ] + nav_bullets + [
             "",
-            "These navigation widgets are self-contained — they read the embed list",
-            "from window.Conjure.embeds at runtime and render their own buttons.",
-            "Just render them with React.createElement in a slot above the content",
-            "embeds. Do NOT pass them props. Do NOT build your own nav bar.",
+            "These are self-contained — they read window.Conjure.embeds at runtime",
+            "to draw their own buttons. Render them and do not pass props.",
         ]
     return lines
 
@@ -291,6 +367,7 @@ class CreatePageRequest(BaseModel):
     embeds: list[str] = []  # [widget_page_id, ...]
     connection_ids: list[str] | None = None
     selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
+    widget_settings: dict | None = None  # v1 widget protocol contract; only meaningful when purpose='widget'
 
 
 class UpdatePageRequest(BaseModel):
@@ -301,6 +378,7 @@ class UpdatePageRequest(BaseModel):
     build_time_ms: int | None = None
     embeds: list[str] | None = None  # [widget_page_id, ...]
     purpose: str | None = None
+    widget_settings: dict | None = None  # v1 widget protocol contract; only set when purpose='widget'
 
 
 @router.post("/login")
@@ -577,7 +655,7 @@ async def debug_prompt(body: DebugPromptRequest):
             embed_lines.extend(_content_embed_rules(content_list, nav_list))
         embed_debug = "\n".join(embed_lines) + "\n"
 
-    return {"system_prompt": capability_context + "\n" + ROUTER_CONTRACT + embed_debug, "existing_code": existing_code, "user_prompt": user_prompt, "ai_notes": ai_notes}
+    return {"system_prompt": capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + embed_debug, "existing_code": existing_code, "user_prompt": user_prompt, "ai_notes": ai_notes}
 
 
 @router.post("/chat")
@@ -620,7 +698,7 @@ async def chat(body: ChatRequest):
 
     capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables, body.page_id)
 
-    system = capability_context + "\n" + ROUTER_CONTRACT + """
+    system = capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + """
 
 You are a page-building advisor inside Conjure, an enterprise platform where business users build frontend interfaces using natural language prompts.
 
@@ -672,11 +750,24 @@ async def generate(body: GenerateRequest):
         raise HTTPException(status_code=404, detail="User not found")
 
     existing_code = None
+    existing_widget_settings = None
+    existing_purpose = None
     effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
             existing_code = page["code"]
+            existing_purpose = page.get("purpose")
+            ws_raw = page.get("widget_settings")
+            if ws_raw:
+                if isinstance(ws_raw, str):
+                    try:
+                        import json as _json3
+                        existing_widget_settings = _json3.loads(ws_raw)
+                    except Exception:
+                        existing_widget_settings = None
+                else:
+                    existing_widget_settings = ws_raw
             # Use page's stored connection_ids if not overridden by request
             # None means "not specified" — fall back to stored. [] means "explicitly none".
             if effective_conn_ids is None and page.get("connection_ids"):
@@ -724,10 +815,11 @@ async def generate(body: GenerateRequest):
 
     embed_context = ""
     if effective_embeds:
-        embed_lines = ["\n--- Embedded Components ---",
-                       "The following page components are pre-loaded and available as global functions.",
-                       "Render them using React.createElement(FunctionName) in the appropriate location.",
-                       "Do NOT redefine these functions — they are already loaded.\n"]
+        embed_lines = ["\n--- Embedded Widgets ---",
+                       "The following widgets are pre-loaded on this page as global functions.",
+                       "Render them using React.createElement(FunctionName) in the appropriate",
+                       "location. The shell injects props.bus into each widget — do NOT redefine",
+                       "these functions or pass them props.\n"]
         has_content_embeds = False
         content_embeds = []
         nav_embeds_list = []
@@ -745,110 +837,190 @@ async def generate(body: GenerateRequest):
                 else:
                     ws = ws_raw or {}
                 placement = ws.get("placement", "") if isinstance(ws, dict) else ""
+                # Summarize the widget's declared contract so the AI can see what
+                # emits/consumes it participates in without needing to infer.
+                ctxs = ws.get("contexts") or [] if isinstance(ws, dict) else []
+                # Tolerate both the current simplified shape (["select", ...]) and
+                # the older nested shape ([{event, data_source}]) so prompt building
+                # doesn't crash on pre-migration widgets.
+                def _event_name(x):
+                    if isinstance(x, str):
+                        return x
+                    if isinstance(x, dict):
+                        return x.get("event") or "?"
+                    return "?"
+                if ctxs:
+                    ctx_bits = []
+                    for cx in ctxs:
+                        ds = cx.get("data_source") or {}
+                        ds_label = ds.get("table") if isinstance(ds, dict) and ds.get("table") else "—"
+                        emits_list = [_event_name(x) for x in (cx.get("emits") or [])]
+                        consumes_list = [_event_name(x) for x in (cx.get("consumes") or [])]
+                        emits = ",".join(emits_list) or "—"
+                        consumes = ",".join(consumes_list) or "—"
+                        ctx_bits.append(f"{ds_label}: emits[{emits}] consumes[{consumes}]")
+                    contract_hint = " — contract: " + " | ".join(ctx_bits)
+                else:
+                    contract_hint = " — contract: none (presentation-only)"
                 placement_hint = f" — placement: {placement}" if placement else ""
-                route_hint = f" — route: {nav_path}" if (placement == "content" and nav_path) else ""
                 desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
-                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{route_hint}{desc_hint}")
-                if placement == "content":
-                    has_content_embeds = True
-                    content_embeds.append({
-                        "func_name": func_name,
-                        "title": emb_page["title"],
-                        "nav_path": nav_path,
-                    })
-                elif placement == "navigation":
-                    nav_embeds_list.append({
-                        "func_name": func_name,
-                        "title": emb_page["title"],
-                    })
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{desc_hint}{contract_hint}")
+                # Collect every embed (not just content-placement) so the host
+                # rules always fire. Navigation widgets go in their own bucket
+                # so they render above the main slots.
+                entry = {
+                    "func_name": func_name,
+                    "title": emb_page["title"],
+                    "nav_path": nav_path,
+                    "placement": placement,
+                    "widget_settings": ws,
+                }
+                if placement == "navigation":
+                    nav_embeds_list.append(entry)
+                else:
+                    content_embeds.append(entry)
 
-        if has_content_embeds:
+        # Always emit host-page composition rules whenever ANY widgets are
+        # embedded. Otherwise the AI can forget to render them and produce a
+        # blank page.
+        if content_embeds or nav_embeds_list:
             embed_lines.extend(_content_embed_rules(content_embeds, nav_embeds_list))
 
         embed_context = "\n".join(embed_lines) + "\n"
 
-    context = capability_context + "\n" + ROUTER_CONTRACT + f"""
+    # If this page has embeds, surface a leading banner so the AI can't miss
+    # that it MUST render them. Without this, vague prompts like "rebuild" can
+    # produce a blank page.
+    embed_banner = ""
+    if effective_embeds:
+        n = len(effective_embeds)
+        embed_banner = (
+            f"\n⚠ THIS PAGE HOSTS {n} EMBEDDED WIDGET{'S' if n != 1 else ''}. "
+            "Your generated code MUST render them. The STRONGLY PREFERRED pattern "
+            "is to introspect window.Conjure.embeds and render each widget into a "
+            "layout slot keyed on its declared placement. See the full composition "
+            "rules further down (HOSTING EMBEDDED WIDGETS). Do NOT produce a page "
+            "that ignores the embeds — it will appear blank and be unusable.\n"
+        )
+
+    context = capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + f"""
 
 The current user's ID is: {body.user_id}
-
+{embed_banner}
 Your job is to generate a complete React component that the user has requested.
 {embed_context}
 CRITICAL RULES:
 - Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
 - Your entire response must start with {{ and end with }} — nothing else
-- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<builder notes>"}}
-- version_label is a short (3-6 word) description of what this version does or changed, e.g. "Initial inquiry dashboard", "Added SLA countdown", "Sortable columns with filters"
-- notes: ALWAYS include this field. Use it to communicate with the builder — explain your design decisions, flag any concerns or limitations, suggest next steps or improvements, or explain why something couldn't be done as requested. Keep it concise (1-3 sentences). This is your voice — use it.
-- nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy)
-- nav_path is ALSO the route name for this page when used as an embed.
-- WIDGETS CANNOT EMBED OTHER WIDGETS. If you are building a widget (purpose=widget),
-  do not reference any Embed_xxx functions in your code — they will not exist in
-  the widget's scope. Widgets are flat, self-contained, reusable units. To compose
-  multiple widgets together, embed them on a regular page instead.
+- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<builder notes>", "widget_settings": <object or null>}}
+- widget_settings: REQUIRED when building a widget (purpose=widget). MUST be null or omitted for non-widget pages. See the Widget protocol section above for the shape and how to pick it. The value is stored on the widget's page row and the shell reads it at runtime to wire bus coordination.
+- version_label is a short (3-6 word) description of what this version does or changed.
+- notes: ALWAYS include this field. Explain design decisions, flag concerns, suggest next steps. Keep it concise (1-3 sentences).
+- nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy). For widgets, this is the slug of the widget's standalone view — it does NOT drive coordination when embedded (the bus does that).
+- WIDGETS CANNOT EMBED OTHER WIDGETS. If you are building a widget, do not
+  reference any Embed_xxx functions in your code — they will not exist in
+  the widget's scope. Widgets are flat, self-contained, reusable units. To
+  compose multiple widgets together, embed them on a regular page instead.
 
 ============================================================
-WIDGET NAVIGATION CONTRACT (read this carefully — it is automatic)
+IF YOU ARE BUILDING A WIDGET (purpose=widget)
 ============================================================
-Every widget operates on data. Identify the PRIMARY TABLE this widget is about:
-- For a list / grid / table view: the table you are iterating over.
-- For a detail / edit / form view: the table whose individual record this view
-  represents (e.g. "project details" → primary table is `projects`).
-- If the widget shows multiple tables (e.g. project + tasks), the primary
-  table is the one whose id identifies what's being shown — i.e. the "subject"
-  of the page, not the related data.
+Follow the widget protocol documented above. Key reminders:
 
-Once you have the primary table, apply the convention based on widget kind.
-You do this AUTOMATICALLY. Do not ask the user. Do not invent route names.
-Do not skip it. Other widgets in the system rely on this contract being
-followed. The contract is grounded in the table name so widgets snap together
-without needing to know about each other or be built in any particular order.
+- Your App signature MUST be: function App({{ bus, widgetId, widgetSettings }}) {{ ... }}
+- Declare widget_settings in your JSON response. Pick a single data source
+  per context (or multiple contexts for cross-table coordination). Fill emits
+  and consumes from the closed vocabulary: select / filter / upsert.
+- Use props.bus.publish / props.bus.subscribe for all inter-widget
+  communication. Never touch window.Conjure.bus directly.
+- Do NOT use data-conjure-route on widget internals. Do NOT call
+  Conjure.router.go from widget code. Routing is the parent page's concern.
 
-LIST / GRID / TABLE WIDGET (you're showing many records of <table>):
-- Each row/tile/card MUST be clickable via data-conjure-route on its outermost
-  element, with the route value being "<table>/" + row.id (substitute the
-  real id field name from the row_key in the schema).
-- Example for a `projects` list:
-    React.createElement('div', {{
-      'data-conjure-route': 'projects/' + project.id,
-      className: 'tile-classes-here',
-      ...
-    }}, /* tile contents */)
-- DO NOT add onClick handlers for navigation. The shell intercepts the click
-  automatically via event delegation. Add onClick only for non-navigation
-  interactions like inline edits, checkboxes, etc.
-- If the widget has a "New <thing>" button, that button uses
-  data-conjure-route="<table>/new" — same convention, "new" instead of an id.
+Common patterns:
 
-DETAIL / EDIT / FORM WIDGET (you're showing one record of <table>):
-- Set nav_path to "<table>/:id" (literally, with the colon — this is the
-  route pattern the router will match against). Example: "projects/:id".
-- In your code, subscribe to route changes inside a useEffect to load the
-  current record:
-    var [recordId, setRecordId] = React.useState(null);
+LIST of <table>:
+  function App({{ bus, widgetId }}) {{
+    const CID = '<connection_id>';
+    const [rows, setRows] = React.useState([]);
+    const [where, setWhere] = React.useState(null);
     React.useEffect(function() {{
-      function applyRoute() {{
+      // refresh on filter or upsert events for my data source
+      return bus.subscribe('filter', function(p) {{
+        if (p.table === '<table>' && p.connection_id === CID) setWhere(p.where);
+      }});
+    }}, []);
+    React.useEffect(function() {{
+      return bus.subscribe('upsert', function(p) {{
+        if (p.table === '<table>' && p.connection_id === CID) refresh();
+      }});
+    }}, []);
+    // fetch rows using `where` as a filter…
+    return rows.map(function(r) {{
+      return React.createElement('div', {{
+        key: r.id,
+        onClick: function() {{
+          // Always publish on the bus — same-page detail siblings receive it.
+          bus.publish('select', {{ connection_id: CID, table: '<table>', id: r.id }});
+          // ALSO navigate to the standalone detail route if there's no detail
+          // sibling on this page. Cheap to always call: harmless when the
+          // detail is on the same page (route changes, but visibility is
+          // controlled by the parent layout, not the route). Required when
+          // the detail lives on a separate page like '<table>/:id'.
+          if (window.Conjure && window.Conjure.router) {{
+            window.Conjure.router.go('<table>/' + r.id);
+          }}
+        }}
+      }}, /* row contents */);
+    }});
+  }}
+  widget_settings: {{ contexts: [{{ data_source: {{connection_id: CID, table: '<table>'}}, emits: ['select'], consumes: ['filter', 'upsert'] }}] }}
+
+DETAIL of <table>:
+  // Detail widgets MUST handle two id sources to work in both cases:
+  //   (a) Composed on the same page as a list — id arrives via bus 'select'.
+  //   (b) Standalone on a route like '<table>/:id' — id arrives via the URL.
+  // Without (b), navigating from a list page to a separate detail page leaves
+  // the detail widget blank because the bus is fresh on the new page load.
+  function App({{ bus }}) {{
+    const CID = '<connection_id>';
+    const [recordId, setRecordId] = React.useState(null);
+    // (a) Listen for selects on this data source.
+    React.useEffect(function() {{
+      return bus.subscribe('select', function(p) {{
+        if (p.table === '<table>' && p.connection_id === CID) setRecordId(p.id);
+      }});
+    }}, []);
+    // (b) On mount and on every route change, pull id from the URL if present.
+    React.useEffect(function() {{
+      function fromUrl() {{
         var p = window.Conjure && window.Conjure.router && window.Conjure.router.params();
         if (p && p.id) setRecordId(p.id);
       }}
-      applyRoute();
-      var unsub = window.Conjure.router.onChange(applyRoute);
+      fromUrl();
+      var unsub = window.Conjure && window.Conjure.router && window.Conjure.router.onChange(fromUrl);
       return unsub;
     }}, []);
-    React.useEffect(function() {{
-      if (!recordId || recordId === 'new') return;
-      // fetch the record by id, populate state
-    }}, [recordId]);
-- Handle recordId === 'new' as a "create new record" mode if appropriate.
-- After successfully creating a new record, navigate to its detail view:
-    window.Conjure.router.go('<table>/' + newRecord.id);
+    // fetch the record by id, render detail view, handle save:
+    //   bus.publish('upsert', {{ connection_id: CID, table: '<table>', id: savedId }});
+  }}
+  widget_settings: {{ contexts: [{{ data_source: {{connection_id: CID, table: '<table>'}}, emits: ['upsert'], consumes: ['select', 'upsert'] }}] }}
 
-NEITHER LIST NOR DETAIL (single-purpose widget like a chart, calendar, etc.):
-- No navigation contract applies. Pick any meaningful nav_path.
+  When this widget is hosted on a parameterized route (parent page nav_path
+  contains ':id', e.g. 'projects/:id'), set the widget's own nav_path to
+  '<table>/:id' so the URL params resolver can pick up the id segment.
 
-This contract means: a list widget for `projects` and a detail widget for
-`projects` will automatically wire together when embedded on the same parent
-page. They never need to know about each other. The user never specifies
-routes. The build order does not matter.
+FILTER widget for <table>:
+  // On user input, publish a filter event; do not touch any list widget directly.
+  bus.publish('filter', {{ connection_id: CID, table: '<table>', where: {{status: 'open'}} }});
+  widget_settings: {{ contexts: [{{ data_source: {{connection_id: CID, table: '<table>'}}, emits: ['filter'], consumes: [] }}] }}
+
+MASTER-DETAIL across tables (e.g. tasks narrowed by selected project):
+  Declare TWO contexts in widget_settings:
+    Context 1 data_source=tasks,    emits=['select'], consumes=['filter','upsert']
+    Context 2 data_source=projects, emits=[],         consumes=['select']
+  In code, subscribe to 'select' and dispatch by payload.table:
+    if (p.table === 'projects') setProjectId(p.id);   // narrow my tasks query
+    if (p.table === 'tasks')    /* already my own context */
 - The code value must be a self-contained React component
 - DO NOT use JSX syntax — the environment has no transpiler
 - DO NOT use `export default`, `import`, `require`, or `exports`
@@ -901,10 +1073,27 @@ Return a clarification response with this JSON shape:
 
     messages = []
     if existing_code:
-        messages.append({
-            "role": "user",
-            "content": f"Here is the current code for this page:\n\n{existing_code}"
-        })
+        code_msg = f"Here is the current code for this page:\n\n{existing_code}"
+        # Remind the AI of the existing widget contract so iterative edits
+        # don't accidentally drop bus.publish/subscribe calls. Code/contract
+        # drift is the most common failure mode when modifying widgets for
+        # unrelated reasons (e.g. adding a join while forgetting to keep the
+        # row-click select emission).
+        if existing_purpose == "widget" and existing_widget_settings:
+            import json as _wsjson
+            code_msg += (
+                "\n\nThis is a widget. Its declared widget_settings contract is:\n"
+                f"{_wsjson.dumps(existing_widget_settings, indent=2)}\n\n"
+                "When you modify the code, you MUST keep this contract honored:\n"
+                "- Every event listed in any context's emits[] requires a matching "
+                "props.bus.publish('<event>', ...) call somewhere in the code.\n"
+                "- Every event listed in any context's consumes[] requires a matching "
+                "props.bus.subscribe('<event>', ...) call inside a useEffect.\n"
+                "- Return the same widget_settings in your JSON response (or modified, "
+                "if the requested change genuinely alters the contract — but do that "
+                "only when the user's request implies it)."
+            )
+        messages.append({"role": "user", "content": code_msg})
         messages.append({
             "role": "assistant",
             "content": "I have reviewed the current code and am ready to modify it."
@@ -1077,13 +1266,23 @@ async def available_connections(user_id: str):
             catalog = _json.loads(catalog)
         if not catalog or not catalog.get("schemas"):
             continue
-        # Collect accessible table names
+        # Collect accessible table names. The "*" wildcard in permissions
+        # grants read to every non-Public role (used by substrate connections
+        # like Team Directory so we don't have to enumerate roles in the
+        # catalog).
         table_names = []
         table_descriptions = []
         for schema in catalog.get("schemas", []):
             for table in schema.get("tables", []):
                 perms = table.get("permissions", {})
-                if any(perms.get(rn, {}).get("read") for rn in role_names):
+                wildcard = perms.get("*", {})
+                def _can_read(rn):
+                    if perms.get(rn, {}).get("read"):
+                        return True
+                    if rn != "Public" and wildcard.get("read"):
+                        return True
+                    return False
+                if any(_can_read(rn) for rn in role_names):
                     table_names.append(table["name"])
                     if table.get("description"):
                         table_descriptions.append({"name": table["name"], "description": table["description"]})
@@ -1242,11 +1441,13 @@ async def create_page(body: CreatePageRequest):
     if not conn_ids and body.code:
         all_conns = await pool.fetch("SELECT id FROM connections")
         conn_ids = [str(c["id"]) for c in all_conns if str(c["id"]) in body.code]
-    # Save purpose and embeds, return fresh page data
+    # Save purpose, embeds, and (for widgets) widget_settings. Return fresh page data.
+    ws_norm = _normalize_widget_settings(body.widget_settings) if (body.purpose == 'widget' and body.widget_settings is not None) else None
+    ws_json = _json.dumps(ws_norm) if ws_norm is not None else None
     page = await pool.fetchrow(
-        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb WHERE id = $5 RETURNING *",
+        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb, widget_settings = $5::jsonb WHERE id = $6 RETURNING *",
         body.purpose, _json.dumps(body.embeds or []), body.public_path,
-        _json.dumps(conn_ids) if conn_ids else None, page["id"]
+        _json.dumps(conn_ids) if conn_ids else None, ws_json, page["id"]
     )
     return dict(page)
 
@@ -1283,6 +1484,9 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     if body.purpose is not None:
         set_parts.append(f"purpose = ${len(params) + 1}")
         params.append(body.purpose)
+    if body.widget_settings is not None:
+        set_parts.append(f"widget_settings = ${len(params) + 1}::jsonb")
+        params.append(_json.dumps(_normalize_widget_settings(body.widget_settings)))
     params.append(page_id)
     page = await pool.fetchrow(
         f"UPDATE pages SET {', '.join(set_parts)} WHERE id = ${len(params)} RETURNING *",
@@ -1421,6 +1625,64 @@ async def set_purpose(page_id: str, body: SetPurposeRequest):
     else:
         await pool.execute("UPDATE pages SET purpose = $1 WHERE id = $2", body.purpose, page_id)
     return {"status": "ok", "purpose": body.purpose}
+
+
+class SetWidgetSettingsRequest(BaseModel):
+    widget_settings: dict | None
+
+
+def _normalize_widget_settings(ws):
+    """Coerce widget_settings into the canonical v1 shape before persisting.
+
+    The AI occasionally emits the older nested consumes shape ([{event,
+    data_source}]) or extra keys on emits. Normalize so downstream readers can
+    assume: contexts[].emits/consumes are lists of event-name strings from the
+    closed vocabulary {'select','filter','upsert'}.
+    """
+    if not isinstance(ws, dict):
+        return ws
+    valid_events = {"select", "filter", "upsert"}
+
+    def _name(x):
+        if isinstance(x, str):
+            return x if x in valid_events else None
+        if isinstance(x, dict):
+            return x.get("event") if x.get("event") in valid_events else None
+        return None
+
+    ctxs = ws.get("contexts")
+    if isinstance(ctxs, list):
+        new_ctxs = []
+        for cx in ctxs:
+            if not isinstance(cx, dict):
+                continue
+            emits = [n for n in (_name(x) for x in (cx.get("emits") or [])) if n]
+            consumes = [n for n in (_name(x) for x in (cx.get("consumes") or [])) if n]
+            # Preserve data_source as-is; it's either {connection_id, table} or null.
+            ds = cx.get("data_source")
+            new_ctxs.append({
+                "data_source": ds if isinstance(ds, dict) else None,
+                "emits": emits,
+                "consumes": consumes,
+            })
+        ws = {**ws, "contexts": new_ctxs}
+    return ws
+
+
+@router.post("/pages/{page_id}/set-widget-settings")
+async def set_widget_settings(page_id: str, body: SetWidgetSettingsRequest):
+    pool = await get_conjure_pool()
+    import json as _json
+    purpose = await pool.fetchval("SELECT purpose FROM pages WHERE id = $1", page_id)
+    if purpose != 'widget':
+        raise HTTPException(status_code=400, detail="widget_settings can only be set on widget pages")
+    ws = _normalize_widget_settings(body.widget_settings)
+    ws_json = _json.dumps(ws) if ws is not None else None
+    await pool.execute(
+        "UPDATE pages SET widget_settings = $1::jsonb WHERE id = $2",
+        ws_json, page_id
+    )
+    return {"status": "ok"}
 
 
 class SetLandingPageRequest(BaseModel):
