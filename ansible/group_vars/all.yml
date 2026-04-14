@@ -15,6 +15,7 @@ conjure_bind_port: 8000
 
 # App environment
 conjure_default_tenant: "dev"
+tenants_s3_bucket: "conjure-config-envisiondata"
 deploy_branch: "production"
 ses_region: "us-west-2"
 ses_configuration_set: ""

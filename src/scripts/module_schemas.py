@@ -62,9 +62,8 @@ def _run_sql(host: str, port: int, user: str, password: str, database: str, sql:
 
 
 def _load_tenants() -> dict:
-    path = Path(__file__).parent.parent.parent / "tenants.json"
-    with open(path) as f:
-        return json.load(f)
+    from src.tenants_store import read_tenants
+    return read_tenants()
 
 
 def list_all() -> list[dict]:

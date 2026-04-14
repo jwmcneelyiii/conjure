@@ -1,10 +1,9 @@
 """
-Tenants management script — CRUD operations on tenants.json.
+Tenants management script — CRUD operations on the tenants doc in S3.
 Used as a Conjure script data connection in the EnvisionData admin instance.
 """
 
-import json
-from pathlib import Path
+from src.tenants_store import read_tenants, write_tenants
 
 _meta = {
     "description": (
@@ -21,24 +20,17 @@ _meta = {
         "The 'display_name' field is a human-friendly label shown in admin UIs",
         "The 'dns_control' field indicates who manages the domain's DNS (e.g. 'envisiondata' or blank for client-managed)",
         "After creating a tenant, remind the admin to: 1) create the SSM password parameter, 2) create or clone the database, 3) set up DNS",
-        "Changes to tenants.json require a service restart to take effect",
+        "Changes to the tenants doc require a service restart on each app instance to take effect",
     ],
 }
 
-TENANTS_PATH = Path(__file__).parent.parent.parent / "tenants.json"
-
 
 def _read_file() -> dict:
-    if TENANTS_PATH.exists():
-        with open(TENANTS_PATH) as f:
-            return json.load(f)
-    return {}
+    return read_tenants()
 
 
 def _write_file(data: dict):
-    with open(TENANTS_PATH, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
+    write_tenants(data)
 
 
 def list_all():

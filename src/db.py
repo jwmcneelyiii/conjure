@@ -113,14 +113,10 @@ def mask_connection_secrets(conn_type: str, config: dict) -> dict:
 
 
 def load_tenants():
-    """Load tenants.json from project root and build hostname lookup."""
+    """Load tenants doc from S3 and build hostname lookup."""
     global _tenants_by_id, _tenants_by_host
-    tenants_path = Path(__file__).parent.parent / "tenants.json"
-    if tenants_path.exists():
-        with open(tenants_path) as f:
-            _tenants_by_id = json.load(f)
-    else:
-        _tenants_by_id = {}
+    from src.tenants_store import read_tenants
+    _tenants_by_id = read_tenants()
     _tenants_by_host = {}
     for tenant_id, config in _tenants_by_id.items():
         config["id"] = tenant_id
@@ -143,20 +139,18 @@ def get_current_tenant_id() -> str:
 
 
 def sync_tenant_hostnames(tenant_id: str, website_domains: list[str]):
-    """Rewrite a tenant's hostname list in tenants.json as [primary] + website_domains.
+    """Rewrite a tenant's hostname list in the tenants doc as [primary] + website_domains.
 
     The primary hostname (the first entry in the existing list) is preserved as the
     canonical admin domain and is never removed by sync. Website domains from the
     websites table become aliases on top of it. After writing, the in-memory tenant
     cache is reloaded so new routing takes effect immediately on this instance.
 
-    Single-box only: writes a local file, no cross-instance propagation. When moving
-    to multi-instance, replace with a Postgres control DB write + LISTEN/NOTIFY
-    broadcast. See project_multitenant_design memory.
+    Other instances will pick up the change on next restart (or via a future
+    /admin/reload-tenants endpoint).
     """
-    tenants_path = Path(__file__).parent.parent / "tenants.json"
-    with open(tenants_path) as f:
-        data = json.load(f)
+    from src.tenants_store import read_tenants, write_tenants
+    data = read_tenants()
     if tenant_id not in data:
         raise RuntimeError(f"sync_tenant_hostnames: unknown tenant id {tenant_id}")
     config = data[tenant_id]
@@ -169,9 +163,7 @@ def sync_tenant_hostnames(tenant_id: str, website_domains: list[str]):
     extras = sorted(set(website_domains) - {primary})
     new_hostnames = [primary] + extras
     config["hostname"] = new_hostnames if len(new_hostnames) > 1 else primary
-    with open(tenants_path, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
+    write_tenants(data)
     load_tenants()
 
 
@@ -231,7 +223,7 @@ async def get_conjure_pool() -> asyncpg.Pool:
             tenant_config = _tenants_by_id.get(default_id)
             if not tenant_config:
                 raise RuntimeError(
-                    f"DEFAULT_TENANT '{default_id}' not found in tenants.json"
+                    f"DEFAULT_TENANT '{default_id}' not found in tenants doc"
                 )
             kwargs = _build_connect_kwargs(tenant_config)
             _pools[hostname] = await asyncpg.create_pool(**kwargs)
