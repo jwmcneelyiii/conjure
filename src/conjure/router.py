@@ -227,8 +227,10 @@ class SuggestRequest(BaseModel):
 
 
 class EmbedRef(BaseModel):
+    # DEPRECATED shape kept only so any lingering callers don't crash during
+    # the v1 widget-protocol cutover. New code uses bare uuid strings.
     page_id: str
-    placement: str = ""  # e.g. "header", "footer", "sidebar"
+    placement: str = ""
 
 
 class ChatMessage(BaseModel):
@@ -252,7 +254,7 @@ class GenerateRequest(BaseModel):
     prompt: str
     target_type: str = "self"        # 'self', 'role', 'everyone'
     target_role_id: str | None = None
-    embeds: list[EmbedRef] = []
+    embeds: list[str] = []  # [widget_page_id, ...]
     connection_ids: list[str] | None = None
     selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
     image: str | None = None  # base64 data URL (data:image/png;base64,...)
@@ -286,7 +288,7 @@ class CreatePageRequest(BaseModel):
     build_time_ms: int | None = None
     purpose: str = "internal"  # 'internal', 'web_page', 'widget'
     public_path: str | None = None
-    embeds: list[dict] = []  # [{page_id, placement}]
+    embeds: list[str] = []  # [widget_page_id, ...]
     connection_ids: list[str] | None = None
     selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
 
@@ -297,7 +299,7 @@ class UpdatePageRequest(BaseModel):
     version_label: str | None = None
     notes: str | None = None
     build_time_ms: int | None = None
-    embeds: list[dict] | None = None
+    embeds: list[str] | None = None  # [widget_page_id, ...]
     purpose: str | None = None
 
 
@@ -538,11 +540,23 @@ async def debug_prompt(body: DebugPromptRequest):
         content_list = []
         nav_list = []
         for emb in debug_embeds:
-            emb_page = await q.get_page_by_id(pool, emb["page_id"])
+            # v1 widget protocol: embeds are bare uuids. Tolerate legacy {page_id, placement}.
+            widget_id = emb if isinstance(emb, str) else emb.get("page_id")
+            if not widget_id:
+                continue
+            emb_page = await q.get_page_by_id(pool, widget_id)
             if emb_page:
-                func_name = "Embed_" + emb["page_id"].replace("-", "_")
+                func_name = "Embed_" + widget_id.replace("-", "_")
                 nav_path = emb_page.get("nav_path") or ""
-                placement = emb.get("placement", "")
+                ws_raw = emb_page.get("widget_settings")
+                if isinstance(ws_raw, str):
+                    try:
+                        ws = _json.loads(ws_raw)
+                    except Exception:
+                        ws = {}
+                else:
+                    ws = ws_raw or {}
+                placement = ws.get("placement", "") if isinstance(ws, dict) else ""
                 placement_hint = f" — placement: {placement}" if placement else ""
                 route_hint = f" — route: {nav_path}" if (placement == "content" and nav_path) else ""
                 desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
@@ -692,17 +706,21 @@ async def generate(body: GenerateRequest):
 
     capability_context = await build_capability_context(body.user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables, body.page_id)
 
-    # Build embed context — use request embeds, or fall back to page's saved embeds
+    # Build embed context — use request embeds, or fall back to page's saved embeds.
+    # v1 widget protocol: embeds is [widget_page_id, ...]; placement comes from
+    # each widget's own widget_settings blob.
     import json as _json
-    effective_embeds = list(body.embeds) if body.embeds else []
+    effective_embeds: list[str] = list(body.embeds) if body.embeds else []
     if not effective_embeds and body.page_id:
         page_row = await pool.fetchrow("SELECT embeds FROM pages WHERE id = $1", body.page_id)
         if page_row and page_row["embeds"]:
             raw = page_row["embeds"]
             if isinstance(raw, str):
                 raw = _json.loads(raw)
-            if isinstance(raw, list) and len(raw) > 0:
-                effective_embeds = [EmbedRef(**e) for e in raw]
+            if isinstance(raw, list):
+                # Tolerate legacy [{page_id, placement}] rows until hard cutover runs.
+                effective_embeds = [e if isinstance(e, str) else e.get("page_id") for e in raw]
+                effective_embeds = [e for e in effective_embeds if e]
 
     embed_context = ""
     if effective_embeds:
@@ -713,23 +731,32 @@ async def generate(body: GenerateRequest):
         has_content_embeds = False
         content_embeds = []
         nav_embeds_list = []
-        for emb in effective_embeds:
-            emb_page = await q.get_page_by_id(pool, emb.page_id)
+        for widget_id in effective_embeds:
+            emb_page = await q.get_page_by_id(pool, widget_id)
             if emb_page:
-                func_name = "Embed_" + emb.page_id.replace("-", "_")
+                func_name = "Embed_" + widget_id.replace("-", "_")
                 nav_path = emb_page.get("nav_path") or ""
-                placement_hint = f" — placement: {emb.placement}" if emb.placement else ""
-                route_hint = f" — route: {nav_path}" if (emb.placement == "content" and nav_path) else ""
+                ws_raw = emb_page.get("widget_settings")
+                if isinstance(ws_raw, str):
+                    try:
+                        ws = _json.loads(ws_raw)
+                    except Exception:
+                        ws = {}
+                else:
+                    ws = ws_raw or {}
+                placement = ws.get("placement", "") if isinstance(ws, dict) else ""
+                placement_hint = f" — placement: {placement}" if placement else ""
+                route_hint = f" — route: {nav_path}" if (placement == "content" and nav_path) else ""
                 desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
                 embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{route_hint}{desc_hint}")
-                if emb.placement == "content":
+                if placement == "content":
                     has_content_embeds = True
                     content_embeds.append({
                         "func_name": func_name,
                         "title": emb_page["title"],
                         "nav_path": nav_path,
                     })
-                elif emb.placement == "navigation":
+                elif placement == "navigation":
                     nav_embeds_list.append({
                         "func_name": func_name,
                         "title": emb_page["title"],
@@ -1352,7 +1379,7 @@ async def backfill_connection_ids():
 
 
 class SetEmbedsRequest(BaseModel):
-    embeds: list[dict]
+    embeds: list[str]  # [widget_page_id, ...]
 
 
 @router.post("/pages/{page_id}/set-embeds")
@@ -1565,26 +1592,50 @@ async def get_public_page(path: str = "", host: str = ""):
             site_embeds = website["default_embeds"]
             if isinstance(site_embeds, str):
                 site_embeds = _json.loads(site_embeds)
-            # Add site embeds that aren't already in page embeds
-            page_embed_ids = {e["page_id"] for e in all_embeds}
+            # v1 widget protocol: bare uuids. Tolerate legacy {page_id} objects.
+            def _to_id(e):
+                return e if isinstance(e, str) else (e.get("page_id") if isinstance(e, dict) else None)
+            page_embed_ids = {_to_id(e) for e in all_embeds if _to_id(e)}
             for se in site_embeds:
-                if se["page_id"] not in page_embed_ids:
-                    all_embeds.append(se)
+                sid = _to_id(se)
+                if sid and sid not in page_embed_ids:
+                    all_embeds.append(sid)
 
     # Fetch embed page codes
     embed_codes = []
+    import re as _re
     for emb in all_embeds:
-        emb_page = await pool.fetchrow("SELECT id, title, code, nav_path FROM pages WHERE id = $1", emb["page_id"])
+        widget_id = emb if isinstance(emb, str) else (emb.get("page_id") if isinstance(emb, dict) else None)
+        if not widget_id:
+            continue
+        emb_page = await pool.fetchrow(
+            "SELECT id, title, code, nav_path, widget_settings FROM pages WHERE id = $1",
+            widget_id
+        )
         if emb_page:
-            func_name = "Embed_" + emb["page_id"].replace("-", "_")
-            # Rewrite the embed's App function to use the unique name
-            code = emb_page["code"].replace("function App()", f"function {func_name}()")
+            func_name = "Embed_" + widget_id.replace("-", "_")
+            # Rewrite App(...) → Embed_<id>(...) preserving any argument signature.
+            code = _re.sub(
+                r"function\s+App\s*\(([^)]*)\)",
+                f"function {func_name}(\\1)",
+                emb_page["code"]
+            )
+            ws_raw = emb_page.get("widget_settings")
+            if isinstance(ws_raw, str):
+                try:
+                    ws = _json.loads(ws_raw)
+                except Exception:
+                    ws = {}
+            else:
+                ws = ws_raw or {}
+            placement = ws.get("placement", "") if isinstance(ws, dict) else ""
             embed_codes.append({
                 "func_name": func_name,
                 "title": emb_page["title"],
-                "placement": emb.get("placement", ""),
+                "placement": placement,
                 "nav_path": emb_page["nav_path"] or "",
-                "code": code
+                "code": code,
+                "widget_settings": ws
             })
 
     result["embed_codes"] = embed_codes

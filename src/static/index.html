@@ -968,7 +968,7 @@ function App() {
   const [newFolderName, setNewFolderName] = useState('');
   const [newItemFolderPath, setNewItemFolderPath] = useState('[]'); // JSON path string for selected parent
   const [targetFolderPath, setTargetFolderPath] = useState(null);  // JSON path string where new page goes
-  const [pageEmbeds, setPageEmbeds] = useState([]);  // [{page_id, placement}] for new page creation
+  const [pageEmbeds, setPageEmbeds] = useState([]);  // [widget_page_id, ...] (v1 widget protocol)
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [unpublishTarget, setUnpublishTarget] = useState(null);
   const [publishTarget, setPublishTarget] = useState(null);
@@ -1687,23 +1687,37 @@ function App() {
       } catch {}
     }
 
-    // Build embed scripts. For each embed we also remember its nav_path and
-    // placement so that, after the embed function loads, the bootstrap can
-    // wrap content embeds in a router-registered HOC keyed on nav_path.
+    // Build embed scripts. Each embed carries a self-describing widget_settings
+    // contract (placement + contexts). The shell reads it at render time; the
+    // parent page's `embeds` column is just [widget_page_id, ...] — no per-
+    // embedding config.
     let embedScripts = '';
-    const embedMeta = []; // [{funcName, navPath, placement}]
+    const embedMeta = []; // [{funcName, widgetId, navPath, placement, widgetSettings}]
     if (currentEmbeds.length > 0) {
       for (const emb of currentEmbeds) {
-        const embPage = pages.find(p => p.id === emb.page_id);
+        // Hard cutover: emb is a bare uuid string. Tolerate legacy {page_id} shape
+        // during in-memory transition (harmless once DB is migrated).
+        const embId = typeof emb === 'string' ? emb : emb.page_id;
+        if (!embId) continue;
+        const embPage = pages.find(p => p.id === embId);
         if (embPage && embPage.code) {
-          const funcName = 'Embed_' + emb.page_id.replace(/-/g, '_');
-          const embCode = embPage.code.replace('function App()', 'function ' + funcName + '()');
-          embedScripts += `<script id="__embed_${funcName}" type="text/plain">${embCode.replace(/<\//g, '<\\/')}<\/script>\n`;
+          const funcName = 'Embed_' + embId.replace(/-/g, '_');
+          // Rename App() → Embed_<id>(args) while preserving any argument signature.
+          const embCode = embPage.code.replace(
+            /function\s+App\s*\(([^)]*)\)/,
+            'function ' + funcName + '($1)'
+          );
+          const ws = embPage.widget_settings
+            ? (typeof embPage.widget_settings === 'string' ? JSON.parse(embPage.widget_settings) : embPage.widget_settings)
+            : {};
+          embedScripts += `<script id="__embed_${funcName}" type="text/plain" data-widget-id="${embId}">${embCode.replace(/<\//g, '<\\/')}<\/script>\n`;
           embedMeta.push({
             funcName,
+            widgetId: embId,
             title: embPage.title || '',
             navPath: embPage.nav_path || '',
-            placement: emb.placement || ''
+            placement: ws.placement || '',
+            widgetSettings: ws
           });
         }
       }
@@ -1934,26 +1948,78 @@ function App() {
         window.Conjure.router.go(trigger.getAttribute('data-conjure-route'));
       });
     })();
+
+    // ---- Conjure bus ----
+    // Shell-level event bus for inter-widget communication within a page.
+    // Widgets receive a SCOPED bus via props.bus (see embed loader below).
+    //   bus.publish(event, payload)     broadcast; auto-tagged with widget id
+    //   bus.subscribe(event, handler)   listen; returns unsubscribe fn
+    //                                   widget does NOT receive its own emissions.
+    // Event vocabulary: 'select' | 'filter' | 'upsert'.
+    // Payload convention: always include entity_type. For select/upsert add id.
+    // Consumers filter by entity_type themselves.
+    (function() {
+      var handlers = {}; // event -> [{fn, widgetId}]
+      function _publish(event, payload, emitterId) {
+        var list = handlers[event];
+        if (!list) return;
+        list.slice().forEach(function(h) {
+          if (h.widgetId && emitterId && h.widgetId === emitterId) return;
+          try { h.fn(payload); } catch(e) { console.warn('Conjure.bus handler error for ' + event, e); }
+        });
+      }
+      function _subscribe(event, fn, widgetId) {
+        if (!handlers[event]) handlers[event] = [];
+        var entry = { fn: fn, widgetId: widgetId || null };
+        handlers[event].push(entry);
+        return function() {
+          var list = handlers[event];
+          if (!list) return;
+          var i = list.indexOf(entry);
+          if (i >= 0) list.splice(i, 1);
+        };
+      }
+      window.Conjure.bus = {
+        publish: function(event, payload) { _publish(event, payload, null); },
+        subscribe: function(event, fn) { return _subscribe(event, fn, null); },
+        _scoped: function(widgetId) {
+          return {
+            publish: function(event, payload) { _publish(event, payload, widgetId); },
+            subscribe: function(event, fn) { return _subscribe(event, fn, widgetId); }
+          };
+        }
+      };
+    })();
   <\/script>
   ${embedScripts}
   <script>
-    // Load embed functions into global scope
+    // Expose embed metadata first so the loader below can hand each widget its
+    // own widget_settings. Read-only introspection surface for runtime widgets
+    // (a nav bar widget, for example, can see what else is on the page).
+    window.Conjure = window.Conjure || {};
+    window.Conjure.embeds = ${embedMetaJson};
+
+    // Load embed functions into global scope. Each widget is wrapped so every
+    // instance automatically receives a scoped bus and its widget_settings as
+    // props — widgets never touch window.Conjure.bus directly.
     document.querySelectorAll('script[id^="__embed_"]').forEach(function(el) {
       try {
         var _embedCode = el.textContent;
-        // Extract function name and make it global
+        var _widgetId = el.getAttribute('data-widget-id');
         var _match = _embedCode.match(/function\\s+(Embed_\\w+)/);
         if (_match) {
-          var _fn = new Function(_embedCode + '\\nreturn ' + _match[1] + ';')();
-          window[_match[1]] = _fn;
+          var _inner = new Function(_embedCode + '\\nreturn ' + _match[1] + ';')();
+          var _bus = window.Conjure.bus._scoped(_widgetId);
+          var _meta = (window.Conjure.embeds || []).find(function(m) { return m.widgetId === _widgetId; });
+          var _settings = (_meta && _meta.widgetSettings) || {};
+          var _wrapped = function(props) {
+            return React.createElement(_inner,
+              Object.assign({}, props, { bus: _bus, widgetId: _widgetId, widgetSettings: _settings }));
+          };
+          window[_match[1]] = _wrapped;
         }
       } catch(e) { console.warn('Embed load error:', e); }
     });
-
-    // Expose embed metadata so widgets (like a nav bar) can introspect what's
-    // on the page at runtime — titles, nav_paths, placements.
-    window.Conjure = window.Conjure || {};
-    window.Conjure.embeds = ${embedMetaJson};
 
     // Auto-wrap each content embed in a router-registered HOC keyed on its
     // widget nav_path. The host page just renders the embed normally and the
@@ -1984,8 +2050,23 @@ function App() {
     try {
       var _code = document.getElementById('__conjure_page_code').textContent + '\\nreturn App;';
       var App = new Function(_code)();
+      // If the page being rendered is itself a widget (viewed standalone, not
+      // embedded), provide it with a scoped bus + its own widget_settings so
+      // widget code that destructures { bus } still works.
+      var _rootProps = ${JSON.stringify({
+        isWidget: activePage?.purpose === 'widget',
+        widgetId: activePage?.purpose === 'widget' ? activePage.id : null,
+        widgetSettings: (activePage?.purpose === 'widget'
+          ? (typeof activePage.widget_settings === 'string'
+              ? JSON.parse(activePage.widget_settings)
+              : activePage.widget_settings) || {}
+          : null)
+      })};
+      if (_rootProps.isWidget) {
+        _rootProps.bus = window.Conjure.bus._scoped(_rootProps.widgetId);
+      }
       var root = ReactDOM.createRoot(document.getElementById('app'));
-      root.render(React.createElement(App));
+      root.render(React.createElement(App, _rootProps.isWidget ? _rootProps : undefined));
     } catch (err) {
       window.parent.postMessage({
         type: 'conjure-page-err-794523br0',
@@ -2321,7 +2402,11 @@ RULES FOR THIS REBUILD:
       const rawEmbeds = freshPage ? freshPage.embeds : activePage.embeds;
       if (rawEmbeds) {
         const embs = typeof rawEmbeds === 'string' ? JSON.parse(rawEmbeds) : rawEmbeds;
-        setPageEmbeds(Array.isArray(embs) && embs.length > 0 ? embs : []);
+        // Normalize to [widget_id, ...]. Legacy {page_id, placement} rows are flattened.
+        const normalized = Array.isArray(embs)
+          ? embs.map(e => typeof e === 'string' ? e : (e && e.page_id) || null).filter(Boolean)
+          : [];
+        setPageEmbeds(normalized);
       } else {
         setPageEmbeds([]);
       }
@@ -3424,10 +3509,14 @@ RULES FOR THIS REBUILD:
               }
               return (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {pageEmbeds.map((emb, i) => {
-                  const embPage = pages.find(p => p.id === emb.page_id);
+                {pageEmbeds.map((widgetId, i) => {
+                  const embPage = pages.find(p => p.id === widgetId);
+                  const ws = embPage && embPage.widget_settings
+                    ? (typeof embPage.widget_settings === 'string' ? JSON.parse(embPage.widget_settings) : embPage.widget_settings)
+                    : {};
+                  const placement = ws.placement || '';
                   return (
-                    <div key={emb.page_id}
+                    <div key={widgetId}
                       draggable
                       onDragStart={e => e.dataTransfer.setData('embedIdx', String(i))}
                       onDragOver={e => { e.preventDefault(); e.currentTarget.style.borderTop = '2px solid var(--brand-primary)'; }}
@@ -3445,23 +3534,10 @@ RULES FOR THIS REBUILD:
                       }}
                       style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--brand-bg)', padding: '8px 12px', borderRadius: 'var(--brand-radius)', cursor: 'grab', borderTop: '2px solid transparent', transition: 'border 0.1s' }}>
                       <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, flexShrink: 0 }}>⠿</span>
-                      <span style={{ fontSize: 13, color: 'var(--brand-text)', flex: 1 }}>{embPage ? embPage.title : emb.page_id.slice(0, 8)}</span>
-                      <select value={emb.placement || ''} onChange={e => {
-                        const newEmbeds = [...pageEmbeds];
-                        newEmbeds[i] = { ...newEmbeds[i], placement: e.target.value };
-                        setPageEmbeds(newEmbeds);
-                        if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
-                      }}
-                        style={{ fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, padding: '4px 8px', color: 'var(--brand-text)', outline: 'none' }}>
-                        <option value="">placement...</option>
-                        <option value="header">header</option>
-                        <option value="footer">footer</option>
-                        <option value="content">content (nav page)</option>
-                        <option value="left sidebar">left sidebar</option>
-                        <option value="right sidebar">right sidebar</option>
-                        <option value="banner">banner</option>
-                        <option value="navigation">navigation</option>
-                      </select>
+                      <span style={{ fontSize: 13, color: 'var(--brand-text)', flex: 1 }}>{embPage ? embPage.title : widgetId.slice(0, 8)}</span>
+                      <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: placement ? 'normal' : 'italic' }}>
+                        {placement || 'no placement'}
+                      </span>
                       <span onClick={() => {
                         const newEmbeds = pageEmbeds.filter((_, j) => j !== i);
                         setPageEmbeds(newEmbeds);
@@ -3475,14 +3551,14 @@ RULES FOR THIS REBUILD:
                 })}
                 <select value="" onChange={e => {
                   if (!e.target.value) return;
-                  const newEmbeds = [...pageEmbeds, { page_id: e.target.value, placement: '' }];
+                  const newEmbeds = [...pageEmbeds, e.target.value];
                   setPageEmbeds(newEmbeds);
                   if (activePage) fetch(`/conjure/pages/${activePage.id}/set-embeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ embeds: newEmbeds }) });
                   e.target.value = '';
                 }}
                   style={{ fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '8px 12px', color: 'var(--brand-primary)', cursor: 'pointer', outline: 'none' }}>
                   <option value="">+ Embed Widget</option>
-                  {pages.filter(p => p.purpose === 'widget' && !pageEmbeds.some(em => em.page_id === p.id) && p.id !== activePage?.id)
+                  {pages.filter(p => p.purpose === 'widget' && !pageEmbeds.includes(p.id) && p.id !== activePage?.id)
                     .map(p => <option key={p.id} value={p.id}>{p.title}{p.description ? ' — ' + p.description : ''}</option>)}
                 </select>
                 {pageEmbeds.length === 0 && (

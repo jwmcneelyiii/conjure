@@ -29,7 +29,8 @@ CREATE TABLE pages (
   purpose              varchar(20) NOT NULL DEFAULT 'internal',  -- 'internal', 'web_page', 'widget'
   public_path          text DEFAULT NULL,    -- public URL path for web_page purpose, NULL for others
   favicon_media_id     uuid REFERENCES media(id),  -- favicon for this page (web_page purpose)
-  embeds               jsonb DEFAULT '[]',   -- [{page_id, placement}] pages to embed in this page
+  embeds               jsonb DEFAULT '[]',   -- [widget_page_id, ...] ordered list of embedded widget ids
+  widget_settings      jsonb DEFAULT NULL,   -- widget protocol contract (purpose=widget only): {placement, contexts:[{entity_type, data_source, emits, consumes}]}
   connection_ids       jsonb DEFAULT NULL,   -- ["uuid",...] selected data connections, NULL = all
   available_media      jsonb NOT NULL DEFAULT '[]',  -- ["media_id",...] images attached to this page but not necessarily placed in code
   created_at timestamptz DEFAULT now(),
@@ -150,7 +151,7 @@ CREATE TABLE websites (
   domain          text NOT NULL UNIQUE,
   name            text NOT NULL,
   nav_tree        jsonb DEFAULT '[]',
-  default_embeds  jsonb DEFAULT '[]',  -- [{page_id, placement}] applied to all pages on this site
+  default_embeds  jsonb DEFAULT '[]',  -- [widget_page_id, ...] applied to all pages on this site
   branding_id     uuid REFERENCES branding(id),
   created_at      timestamptz DEFAULT now(),
   updated_at      timestamptz DEFAULT now()
