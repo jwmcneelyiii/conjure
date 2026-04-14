@@ -1,0 +1,29 @@
+---
+- hosts: conjure
+  become: true
+  tasks:
+    - name: Pull latest production
+      become_user: ubuntu
+      git:
+        repo: "{{ conjure_repo_url }}"
+        dest: "{{ conjure_install_dir }}"
+        version: "{{ conjure_repo_branch }}"
+        key_file: "/home/{{ conjure_user }}/.ssh/github_deploy"
+        accept_hostkey: false
+        update: true
+      notify: restart conjure
+
+    - name: Install any new Python deps
+      become_user: ubuntu
+      command: /home/ubuntu/.local/bin/poetry install --no-interaction --no-ansi
+      args:
+        chdir: "{{ conjure_install_dir }}"
+      register: poetry_install
+      changed_when: "'Installing' in poetry_install.stdout or 'Updating' in poetry_install.stdout"
+      notify: restart conjure
+
+  handlers:
+    - name: restart conjure
+      systemd:
+        name: conjure
+        state: restarted
