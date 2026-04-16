@@ -32,8 +32,8 @@ _meta = {
 # Default RDS connection info — reads from the first tenant entry
 _DB_HOST = "conjure.db.internal"
 _DB_PORT = 5432
-_DB_USER = "postgres"
-_DB_PASSWORD_SSM = "/conjure/db/_admin/postgres_password"
+_DB_USER = "conjure_admin"
+_DB_PASSWORD_SSM = "/conjure/db/admin/password"
 
 
 def _get_connection_info() -> dict:

@@ -21,6 +21,7 @@ Usage:
 
 import argparse
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -136,6 +137,42 @@ def module_dirs(only: str | None) -> list[Path]:
     return dirs
 
 
+def ensure_jwt_secret(tenant_id: str, conn) -> None:
+    """If tenant_settings still has the CHANGEME placeholder, generate a
+    real JWT secret, store it in SSM, and update the row."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT jwt_secret_ssm FROM tenant_settings WHERE id = 1")
+        row = cur.fetchone()
+        if not row:
+            return
+        current_ssm_path = row[0]
+        if "CHANGEME" not in current_ssm_path:
+            return
+
+    ssm_path = f"/conjure/tenant/{tenant_id}/jwt_secret"
+    jwt_secret = secrets.token_hex(32)
+
+    ssm = boto3.client("ssm")
+    try:
+        ssm.put_parameter(
+            Name=ssm_path,
+            Value=jwt_secret,
+            Type="SecureString",
+            Overwrite=True,
+        )
+        print(f"  [jwt] created SSM parameter: {ssm_path}")
+    except Exception as e:
+        print(f"  [jwt] ERROR creating SSM parameter: {e}")
+        return
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE tenant_settings SET jwt_secret_ssm = %s WHERE id = 1",
+            (ssm_path,),
+        )
+    print(f"  [jwt] updated tenant_settings.jwt_secret_ssm → {ssm_path}")
+
+
 def apply_to_tenant(
     tenant_id: str,
     tenant: dict,
@@ -162,6 +199,8 @@ def apply_to_tenant(
                         "INSERT INTO _migrations (module, filename) VALUES (%s, %s)",
                         (mod_dir.name, sql_file.name),
                     )
+    if not dry_run:
+        ensure_jwt_secret(tenant_id, conn)
     conn.close()
 
 
