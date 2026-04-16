@@ -12,20 +12,22 @@ from src.db import _get_ssm_parameter, load_tenants, _tenants_by_id
 _meta = {
     "description": (
         "Database management for the Conjure multi-tenant platform. Lists all conjure_* "
-        "databases on the RDS instance with their sizes. Supports cloning a database from "
-        "a template — this is how new tenant databases are provisioned. Cloning copies all "
-        "schemas, tables, data, pages, and connections from the template. After cloning, "
-        "connection configs are automatically updated to point at the new database. "
+        "databases on the RDS instance with their sizes. Supports two ways to create a new "
+        "tenant database: 1) Fresh — leave 'template' empty and a brand new database is created "
+        "with all platform migrations applied (schema, seed data, grants, default branding, "
+        "and a JWT secret). Ready to use immediately. 2) Clone — provide a 'template' database "
+        "name to copy all schemas, tables, data, pages, and connections from an existing tenant. "
+        "Connection configs are automatically updated to point at the new database. "
         "Delete is intentionally not supported — dropping databases is a manual-only operation. "
-        "Build this as a table with a clone/create form."
+        "Build this as a table with a create form."
     ),
     "hints": [
-        "The clone form needs two fields: 'name' (new database name) and 'template' (source database to copy from)",
+        "The create form needs two fields: 'name' (new database name, required) and 'template' (optional — source database to clone from, leave empty for a fresh database)",
         "If the name doesn't start with 'conjure_' it will be prefixed automatically",
-        "The 'template' field should be a dropdown populated from the existing database list",
+        "The 'template' field should be a dropdown populated from the existing database list, with an empty/blank option at the top for creating a fresh database",
         "The 'size' and 'size_bytes' fields are read-only — display but don't allow editing",
-        "There is no update or delete operation — only list and create (clone)",
-        "After a successful clone, show a message reminding the admin to: 1) Create an SSM parameter for the new database password, 2) Add a tenant entry in the tenant management screen",
+        "There is no update or delete operation — only list and create",
+        "After a successful create, show a message reminding the admin to add a tenant entry in the tenant management screen to map a hostname to the new database",
     ],
 }
 
@@ -126,29 +128,24 @@ def list_all():
 
 
 def create_database(data: dict):
-    """Clone a new database from a template database using pg_dump | psql.
+    """Create a new tenant database — either fresh from migrations or cloned from a template.
 
-    After cloning, updates all postgres connection configs so the database
-    field points at the new database instead of the template. System connections
-    get stripped to minimal config. Regular connections keep the template's
-    password_ssm path (same RDS host, same credentials).
+    If 'template' is provided, clones the template database (pg_dump | psql) and
+    fixes connection configs. If 'template' is empty/omitted, creates a fresh
+    database and runs the platform migrations to seed it.
 
-    Required fields: name, template
+    Required fields: name
+    Optional fields: template
     """
     name = data.get("name", "").strip().lower()
     template = data.get("template", "").strip()
 
     if not name:
         raise ValueError("Database name is required")
-    if not template:
-        raise ValueError("Template database is required")
     if not name.startswith("conjure_"):
         name = f"conjure_{name}"
 
-    # Verify template exists
     existing = [r["id"] for r in list_all()]
-    if template not in existing:
-        raise ValueError(f"Template database '{template}' not found")
     if name in existing:
         raise ValueError(f"Database '{name}' already exists")
 
@@ -157,7 +154,6 @@ def create_database(data: dict):
     host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
 
     createdb = _find_pg_tool("createdb")
-    pg_dump = _find_pg_tool("pg_dump")
     psql = _find_pg_tool("psql")
 
     # Create the empty database
@@ -168,30 +164,51 @@ def create_database(data: dict):
     if result.returncode != 0:
         raise RuntimeError(f"createdb failed: {result.stderr.strip()}")
 
-    # Clone: pg_dump template | psql new_db
-    dump = subprocess.Popen(
-        [pg_dump] + host_args + [template],
-        stdout=subprocess.PIPE, env=env,
-    )
-    restore = subprocess.run(
-        [psql] + host_args + [name],
-        stdin=dump.stdout, capture_output=True, text=True, env=env,
-    )
-    dump.wait()
+    if template:
+        # ── Clone from template ────────────────────────────────────────
+        if template not in existing:
+            raise ValueError(f"Template database '{template}' not found")
 
-    if restore.returncode != 0:
-        raise RuntimeError(f"Restore failed: {restore.stderr.strip()}")
+        pg_dump = _find_pg_tool("pg_dump")
+        dump = subprocess.Popen(
+            [pg_dump] + host_args + [template],
+            stdout=subprocess.PIPE, env=env,
+        )
+        restore = subprocess.run(
+            [psql] + host_args + [name],
+            stdin=dump.stdout, capture_output=True, text=True, env=env,
+        )
+        dump.wait()
+        if restore.returncode != 0:
+            raise RuntimeError(f"Restore failed: {restore.stderr.strip()}")
 
-    # ── Grant conjure_app access to the cloned DB ───────────────────────
-    _grant_app_role(host_args, env, name, "conjure_app")
+        _grant_app_role(host_args, env, name, "conjure_app")
+        _fix_cloned_connections(conn, host_args, env, name, template)
+        _reset_tenant_settings(host_args, env, name)
+    else:
+        # ── Fresh database from platform migrations ────────────────────
+        _run_platform_migrations(host_args, env, name, psql)
+        _reset_tenant_settings(host_args, env, name)
 
-    # ── Fix connection configs in the cloned DB ─────────────────────────
-    _fix_cloned_connections(conn, host_args, env, name, template)
+    return {"id": name, "name": name, "template": template or "(fresh)", "size": "new"}
 
-    # ── Reset tenant-specific settings so the clone starts fresh ──────
-    _reset_tenant_settings(host_args, env, name)
 
-    return {"id": name, "name": name, "template": template, "size": "new"}
+def _run_platform_migrations(host_args, env, new_db: str, psql: str):
+    """Run all platform migration SQL files against a fresh database."""
+    from pathlib import Path
+    migrations_dir = Path(__file__).resolve().parent.parent.parent / "migrations" / "platform"
+    sql_files = sorted(migrations_dir.glob("*.sql"))
+    if not sql_files:
+        raise RuntimeError(f"No migration files found in {migrations_dir}")
+
+    for sql_file in sql_files:
+        result = subprocess.run(
+            [psql] + host_args + ["-d", new_db, "-f", str(sql_file),
+             "--set", "ON_ERROR_STOP=1"],
+            capture_output=True, text=True, env=env,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Migration {sql_file.name} failed: {result.stderr.strip()}")
 
 
 def _grant_app_role(host_args, env, new_db: str, app_role: str):
