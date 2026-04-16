@@ -31,6 +31,57 @@ _meta = {
     ],
 }
 
+# Modules that are always applied during fresh creation (not user-selectable)
+_ALWAYS_APPLY = {"platform", "cj_core"}
+
+# Per-table definitions for multi-table introspection
+_tables = {
+    "databases": {
+        "function": "list_all",
+        "description": (
+            "All conjure_* databases on the RDS instance with their sizes. "
+            "Create a fresh database (leave template empty) or clone from an existing one."
+        ),
+        "can_create": True, "can_update": False, "can_delete": False,
+        "fields": [
+            {"name": "id", "data_type": "text"},
+            {"name": "name", "data_type": "text"},
+            {"name": "size", "data_type": "text"},
+            {"name": "size_bytes", "data_type": "integer"},
+        ],
+        "ai_hints": [
+            "The create form needs two fields: 'name' (required) and 'template' (optional dropdown from existing databases, empty = fresh)",
+            "If the name doesn't start with 'conjure_' it will be prefixed automatically",
+            "The 'size' and 'size_bytes' fields are read-only",
+            "After a successful create, show a reminder to add a tenant entry in the tenant management screen",
+        ],
+    },
+    "modules": {
+        "function": "list_modules",
+        "description": (
+            "Available modules and their installation status per database. Each row represents "
+            "a module/database combination showing whether the module is installed and how many "
+            "migrations have been applied. Use create to install a module on a database."
+        ),
+        "can_create": True, "can_update": False, "can_delete": False,
+        "fields": [
+            {"name": "id", "data_type": "text", "description": "Composite key: database:module"},
+            {"name": "database", "data_type": "text", "description": "The target database name"},
+            {"name": "module", "data_type": "text", "description": "Module name (e.g. cj_store, cj_website)"},
+            {"name": "installed", "data_type": "boolean", "description": "Whether any migrations have been applied"},
+            {"name": "applied", "data_type": "integer", "description": "Number of migrations applied"},
+            {"name": "total", "data_type": "integer", "description": "Total migrations available"},
+            {"name": "pending", "data_type": "integer", "description": "Migrations not yet applied"},
+        ],
+        "ai_hints": [
+            "The create form needs two fields: 'database' (dropdown from databases list) and 'module' (dropdown from available module names)",
+            "Only show optional modules — platform and cj_core are always applied automatically and should not appear",
+            "After installing, refresh the modules list to see updated status",
+            "Filter or group by database to see all modules for a specific tenant",
+        ],
+    },
+}
+
 # Default RDS connection info — reads from the first tenant entry
 _DB_HOST = "conjure.db.internal"
 _DB_PORT = 5432
@@ -358,3 +409,131 @@ def _reset_tenant_settings(host_args, env, new_db: str):
         [psql] + host_args + ["-d", new_db, "-v", "ON_ERROR_STOP=1", "-c", store_reset_sql],
         capture_output=True, text=True, env=env,
     )
+
+
+# ── Module management ──────────────────────────────────────────────────────
+
+def _get_module_dirs() -> dict[str, "Path"]:
+    """Return optional module directories (excludes platform and cj_core)."""
+    from pathlib import Path
+    migrations_dir = Path(__file__).resolve().parent.parent.parent / "migrations"
+    modules = {}
+    for d in sorted(migrations_dir.iterdir()):
+        if d.is_dir() and any(d.glob("*.sql")) and d.name not in _ALWAYS_APPLY:
+            modules[d.name] = d
+    return modules
+
+
+def _get_applied_migrations(host_args, env, database: str) -> dict[str, set[str]]:
+    """Get applied migrations per module from a database's _migrations table."""
+    psql = _find_pg_tool("psql")
+    result = subprocess.run(
+        [psql] + host_args + ["-d", database, "-t", "-A", "-F", "\t", "-c",
+         "SELECT module, filename FROM _migrations"],
+        capture_output=True, text=True, env=env,
+    )
+    applied = {}
+    if result.returncode == 0:
+        for line in result.stdout.strip().split("\n"):
+            if not line:
+                continue
+            parts = line.split("\t", 1)
+            if len(parts) == 2:
+                applied.setdefault(parts[0], set()).add(parts[1])
+    return applied
+
+
+def list_modules():
+    """List available modules and their installation status across all databases."""
+    databases = list_all()
+    module_dirs = _get_module_dirs()
+
+    conn = _get_connection_info()
+    env = _subprocess_env(conn["password"])
+    host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
+
+    rows = []
+    for db in databases:
+        db_name = db["name"]
+        applied = _get_applied_migrations(host_args, env, db_name)
+
+        for mod_name, mod_dir in module_dirs.items():
+            sql_files = sorted(f.name for f in mod_dir.glob("*.sql"))
+            applied_files = applied.get(mod_name, set())
+            applied_count = len(applied_files)
+            total_count = len(sql_files)
+
+            rows.append({
+                "id": f"{db_name}:{mod_name}",
+                "database": db_name,
+                "module": mod_name,
+                "installed": applied_count > 0,
+                "applied": applied_count,
+                "total": total_count,
+                "pending": total_count - applied_count,
+            })
+
+    return rows
+
+
+def create_module(data: dict):
+    """Install a module on a database by running its pending migrations."""
+    database = data.get("database", "").strip()
+    module = data.get("module", "").strip()
+
+    if not database:
+        raise ValueError("Database name is required")
+    if not module:
+        raise ValueError("Module name is required")
+
+    module_dirs = _get_module_dirs()
+    if module not in module_dirs:
+        raise ValueError(f"Unknown module: {module}. Available: {', '.join(module_dirs)}")
+
+    # Verify database exists
+    existing = [r["id"] for r in list_all()]
+    if database not in existing:
+        raise ValueError(f"Database '{database}' not found")
+
+    conn = _get_connection_info()
+    env = _subprocess_env(conn["password"])
+    host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
+    psql = _find_pg_tool("psql")
+
+    # Get already-applied migrations
+    applied = _get_applied_migrations(host_args, env, database)
+    applied_files = applied.get(module, set())
+
+    # Run pending migrations
+    mod_dir = module_dirs[module]
+    sql_files = sorted(mod_dir.glob("*.sql"))
+    pending = [f for f in sql_files if f.name not in applied_files]
+
+    if not pending:
+        raise ValueError(f"Module '{module}' is already fully installed on '{database}'")
+
+    for sql_file in pending:
+        result = subprocess.run(
+            [psql] + host_args + ["-d", database, "-f", str(sql_file),
+             "--set", "ON_ERROR_STOP=1"],
+            capture_output=True, text=True, env=env,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Migration {sql_file.name} failed: {result.stderr.strip()}")
+
+        # Record in _migrations table
+        subprocess.run(
+            [psql] + host_args + ["-d", database, "-c",
+             f"INSERT INTO _migrations (module, filename) VALUES ('{module}', '{sql_file.name}')"],
+            capture_output=True, text=True, env=env,
+        )
+
+    return {
+        "id": f"{database}:{module}",
+        "database": database,
+        "module": module,
+        "installed": True,
+        "applied": len(applied_files) + len(pending),
+        "total": len(sql_files),
+        "pending": 0,
+    }
