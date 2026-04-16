@@ -3197,9 +3197,11 @@ RULES FOR THIS REBUILD:
           </div>
           {/* Tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
-            {['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'options']
-              .filter(tab => !(tab === 'options' && currentPurpose === 'widget'))
-              .map(tab => (
+            {(() => {
+              const currentPurpose = activePage ? (activePage.purpose || 'internal') : (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal'));
+              return ['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'options']
+              .filter(tab => !(tab === 'options' && currentPurpose === 'widget'));
+            })().map(tab => (
               <div key={tab}
                 onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); if (tab === 'settings') { loadAvailConnections(); loadAvailTables(); } }}
                 style={{
@@ -4258,7 +4260,7 @@ RULES FOR THIS REBUILD:
             {/* Options tab — toggleable build modifiers that get appended to
                 the system prompt at generate time. Catalog is loaded once from
                 the backend so frontend doesn't have to know prompt fragments. */}
-            {drawerTab === 'options' && currentPurpose !== 'widget' && (() => {
+            {drawerTab === 'options' && (activePage ? (activePage.purpose || 'internal') : (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal'))) !== 'widget' && (() => {
               if (!activePage) {
                 return (
                   <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
