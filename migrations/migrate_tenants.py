@@ -12,11 +12,11 @@ Migration layout:
   migrations/cj_website/ — optional module
 
 Usage:
-  python scripts/migrate_tenants.py list
-  python scripts/migrate_tenants.py apply --tenant dev2
-  python scripts/migrate_tenants.py apply --module cj_store --tenant dev2
-  python scripts/migrate_tenants.py apply --dry-run
-  python scripts/migrate_tenants.py mark-applied --tenant dev
+  python migrations/migrate_tenants.py list
+  python migrations/migrate_tenants.py apply --tenant dev2
+  python migrations/migrate_tenants.py apply --module cj_store --tenant dev2
+  python migrations/migrate_tenants.py apply --dry-run
+  python migrations/migrate_tenants.py mark-applied --tenant dev
 """
 
 import argparse
@@ -25,17 +25,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MIGRATIONS_ROOT = Path(__file__).resolve().parent
+
 from dotenv import load_dotenv
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+load_dotenv(REPO_ROOT / ".env")
 
 import boto3
 import psycopg2
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(REPO_ROOT))
 from src.tenants_store import read_tenants
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-MIGRATIONS_ROOT = REPO_ROOT / "migrations"
 
 ALWAYS_APPLY = {"platform", "cj_core"}
 
@@ -86,8 +86,11 @@ def run_sql_file(tenant: dict, sql_file: Path) -> None:
         capture_output=True,
         text=True,
     )
-    if result.returncode != 0:
+    if result.stdout:
+        print(result.stdout)
+    if result.stderr:
         print(result.stderr)
+    if result.returncode != 0:
         raise SystemExit(f"Migration failed: {sql_file.name}")
 
 
