@@ -17,6 +17,17 @@ async def require_admin(user_id: str = Depends(require_user)):
     return user_id
 
 
+async def require_superadmin(user_id: str = Depends(require_admin)):
+    """Require both Administrator role AND is_superadmin flag on the user."""
+    pool = await get_conjure_pool()
+    is_sa = await pool.fetchval(
+        "SELECT is_superadmin FROM users WHERE id = $1", user_id
+    )
+    if not is_sa:
+        raise HTTPException(status_code=403, detail="Superadmin access required")
+    return user_id
+
+
 from src.admin.introspect import introspect_connection
 from src.admin.conn_templates import TEMPLATES
 

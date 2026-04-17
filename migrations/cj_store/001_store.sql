@@ -1,5 +1,5 @@
 -- ============================================================
--- module_cj_store
+-- module_cj_store (idempotent)
 -- E-commerce: products, orders, line items, shipping, coupons
 -- Owned by EnvisionData. Super-admin only for DDL.
 -- ============================================================
@@ -22,7 +22,7 @@ $$ LANGUAGE plpgsql;
 -- ------------------------------------------------------------
 -- products
 -- ------------------------------------------------------------
-CREATE TABLE module_cj_store.products (
+CREATE TABLE IF NOT EXISTS module_cj_store.products (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name             text NOT NULL,
     slug             text NOT NULL,
@@ -37,20 +37,18 @@ CREATE TABLE module_cj_store.products (
     deleted_at       timestamptz
 );
 
-CREATE UNIQUE INDEX idx_cj_store_products_slug
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cj_store_products_slug
     ON module_cj_store.products (lower(slug))
     WHERE deleted_at IS NULL;
 
-CREATE INDEX idx_cj_store_products_status
+CREATE INDEX IF NOT EXISTS idx_cj_store_products_status
     ON module_cj_store.products (status, sort_order)
     WHERE deleted_at IS NULL;
 
 -- ------------------------------------------------------------
 -- product_options
--- e.g. group="Color" label="Red" price_adjustment=0
---      group="Assembly" label="Pre-assembled" price_adjustment=25.00
 -- ------------------------------------------------------------
-CREATE TABLE module_cj_store.product_options (
+CREATE TABLE IF NOT EXISTS module_cj_store.product_options (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     product_id       uuid NOT NULL REFERENCES module_cj_store.products(id) ON DELETE CASCADE,
     option_group     text NOT NULL,
@@ -60,13 +58,13 @@ CREATE TABLE module_cj_store.product_options (
     created_at       timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_cj_store_product_options_product
+CREATE INDEX IF NOT EXISTS idx_cj_store_product_options_product
     ON module_cj_store.product_options (product_id, sort_order);
 
 -- ------------------------------------------------------------
 -- shipping_methods
 -- ------------------------------------------------------------
-CREATE TABLE module_cj_store.shipping_methods (
+CREATE TABLE IF NOT EXISTS module_cj_store.shipping_methods (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name             text NOT NULL,
     description      text,
@@ -81,7 +79,7 @@ CREATE TABLE module_cj_store.shipping_methods (
 -- ------------------------------------------------------------
 -- coupons
 -- ------------------------------------------------------------
-CREATE TABLE module_cj_store.coupons (
+CREATE TABLE IF NOT EXISTS module_cj_store.coupons (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     code             text NOT NULL,
     discount_type    text NOT NULL CHECK (discount_type IN ('percent','fixed')),
@@ -96,15 +94,14 @@ CREATE TABLE module_cj_store.coupons (
     updated_at       timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE UNIQUE INDEX idx_cj_store_coupons_code
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cj_store_coupons_code
     ON module_cj_store.coupons (lower(code))
     WHERE is_active = true;
 
 -- ------------------------------------------------------------
 -- orders
--- Address and name are snapshotted at order time.
 -- ------------------------------------------------------------
-CREATE TABLE module_cj_store.orders (
+CREATE TABLE IF NOT EXISTS module_cj_store.orders (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     order_number            serial NOT NULL,
     contact_id              uuid REFERENCES module_cj_core.contacts(id) ON DELETE SET NULL,
@@ -133,27 +130,25 @@ CREATE TABLE module_cj_store.orders (
     deleted_at              timestamptz
 );
 
-CREATE UNIQUE INDEX idx_cj_store_orders_number
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cj_store_orders_number
     ON module_cj_store.orders (order_number);
 
-CREATE INDEX idx_cj_store_orders_contact
+CREATE INDEX IF NOT EXISTS idx_cj_store_orders_contact
     ON module_cj_store.orders (contact_id)
     WHERE deleted_at IS NULL;
 
-CREATE INDEX idx_cj_store_orders_status
+CREATE INDEX IF NOT EXISTS idx_cj_store_orders_status
     ON module_cj_store.orders (status)
     WHERE deleted_at IS NULL;
 
-CREATE INDEX idx_cj_store_orders_email
+CREATE INDEX IF NOT EXISTS idx_cj_store_orders_email
     ON module_cj_store.orders (lower(email))
     WHERE deleted_at IS NULL;
 
 -- ------------------------------------------------------------
 -- order_line_items
--- Product name, unit price, and selected options are
--- snapshotted so historical orders stay accurate.
 -- ------------------------------------------------------------
-CREATE TABLE module_cj_store.order_line_items (
+CREATE TABLE IF NOT EXISTS module_cj_store.order_line_items (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     order_id         uuid NOT NULL REFERENCES module_cj_store.orders(id) ON DELETE CASCADE,
     product_id       uuid REFERENCES module_cj_store.products(id) ON DELETE SET NULL,
@@ -168,32 +163,13 @@ CREATE TABLE module_cj_store.order_line_items (
 COMMENT ON COLUMN module_cj_store.order_line_items.selected_options IS
     'JSON array of chosen options, e.g. [{"group":"Color","label":"Red","price_adjustment":0}]';
 
-CREATE INDEX idx_cj_store_line_items_order
+CREATE INDEX IF NOT EXISTS idx_cj_store_line_items_order
     ON module_cj_store.order_line_items (order_id);
-
--- ------------------------------------------------------------
--- triggers
--- ------------------------------------------------------------
-CREATE TRIGGER trg_cj_store_products_updated_at
-    BEFORE UPDATE ON module_cj_store.products
-    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
-
-CREATE TRIGGER trg_cj_store_shipping_methods_updated_at
-    BEFORE UPDATE ON module_cj_store.shipping_methods
-    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
-
-CREATE TRIGGER trg_cj_store_coupons_updated_at
-    BEFORE UPDATE ON module_cj_store.coupons
-    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
-
-CREATE TRIGGER trg_cj_store_orders_updated_at
-    BEFORE UPDATE ON module_cj_store.orders
-    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
 
 -- ------------------------------------------------------------
 -- store_settings (single-row config for this tenant's store)
 -- ------------------------------------------------------------
-CREATE TABLE module_cj_store.store_settings (
+CREATE TABLE IF NOT EXISTS module_cj_store.store_settings (
     id                        integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     stripe_publishable_key    text,
     stripe_secret_key_ssm     text,
@@ -203,6 +179,30 @@ CREATE TABLE module_cj_store.store_settings (
     updated_at                timestamptz NOT NULL DEFAULT now()
 );
 
+-- ------------------------------------------------------------
+-- triggers
+-- ------------------------------------------------------------
+DROP TRIGGER IF EXISTS trg_cj_store_products_updated_at ON module_cj_store.products;
+CREATE TRIGGER trg_cj_store_products_updated_at
+    BEFORE UPDATE ON module_cj_store.products
+    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_cj_store_shipping_methods_updated_at ON module_cj_store.shipping_methods;
+CREATE TRIGGER trg_cj_store_shipping_methods_updated_at
+    BEFORE UPDATE ON module_cj_store.shipping_methods
+    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_cj_store_coupons_updated_at ON module_cj_store.coupons;
+CREATE TRIGGER trg_cj_store_coupons_updated_at
+    BEFORE UPDATE ON module_cj_store.coupons
+    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_cj_store_orders_updated_at ON module_cj_store.orders;
+CREATE TRIGGER trg_cj_store_orders_updated_at
+    BEFORE UPDATE ON module_cj_store.orders
+    FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_cj_store_settings_updated_at ON module_cj_store.store_settings;
 CREATE TRIGGER trg_cj_store_settings_updated_at
     BEFORE UPDATE ON module_cj_store.store_settings
     FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();

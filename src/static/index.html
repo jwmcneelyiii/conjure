@@ -3341,40 +3341,11 @@ RULES FOR THIS REBUILD:
                       method: 'POST', headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ widget_settings: next })
                     }).then(() => {
-                      // Refresh pages cache so other pages' embeds tabs see the
-                      // updated widget_settings without needing a manual reload.
                       loadPages(user.id);
                     });
                   };
-                  const updateCtx = (i, patch) => {
-                    const nextCtxs = ctxs.map((c, j) => j === i ? { ...c, ...patch } : c);
-                    saveWS({ ...ws, contexts: nextCtxs });
-                  };
                   const inputStyle = { width: '100%', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, padding: '6px 8px', color: 'var(--brand-text)', outline: 'none' };
                   const labelStyle = { fontSize: 10, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block' };
-                  const eventKinds = ['select', 'filter', 'upsert'];
-                  // Only the connections attached to this page are eligible. If the page
-                  // has no connection_ids set, or an empty array, the only option is None.
-                  const pageConnIdsRaw = activePage && activePage.connection_ids;
-                  const pageConnIds = pageConnIdsRaw
-                    ? (typeof pageConnIdsRaw === 'string' ? JSON.parse(pageConnIdsRaw) : pageConnIdsRaw)
-                    : [];
-                  const pageConnections = availConnections.filter(c => pageConnIds.includes(c.id));
-                  // Flatten each connection's tables into one list of {connection_id, connection_name, table}
-                  // so a single dropdown can show "connection / table" options.
-                  const pageDataSources = pageConnections.flatMap(c =>
-                    (Array.isArray(c.tables) ? c.tables : []).map(t => ({
-                      connection_id: c.id,
-                      connection_name: c.name,
-                      table: t
-                    }))
-                  );
-                  const dsKey = (ds) => (ds && ds.connection_id && ds.table) ? (ds.connection_id + '|' + ds.table) : '';
-                  const parseKey = (k) => {
-                    if (!k) return null;
-                    const [cid, tbl] = k.split('|');
-                    return cid && tbl ? { connection_id: cid, table: tbl } : null;
-                  };
                   return (
                     <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 14 }}>
                       <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Widget Settings</div>
@@ -3394,107 +3365,9 @@ RULES FOR THIS REBUILD:
                         </select>
                       </div>
 
-                      {/* Contexts header */}
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                        <label style={labelStyle}>Contexts</label>
-                        <span onClick={() => saveWS({ ...ws, contexts: [...ctxs, { data_source: null, emits: [], consumes: [] }] })}
-                          style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}>+ Add context</span>
-                      </div>
-                      {ctxs.length === 0 && (
-                        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
-                          No contexts yet. Most widgets have one.
-                        </div>
-                      )}
-                      {ctxs.map((ctx, i) => {
-                        // emits / consumes are both simple string arrays of event kinds,
-                        // scoped to this context's own data source. Cross-entity listening
-                        // is expressed by adding a second context on a different data source.
-                        const emits = Array.isArray(ctx.emits) ? ctx.emits : [];
-                        const consumes = Array.isArray(ctx.consumes) ? ctx.consumes : [];
-                        const ds = ctx.data_source || null;
-                        const hasDs = !!(ds && ds.connection_id && ds.table);
-                        return (
-                          <div key={i} style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 10, marginBottom: 8 }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)' }}>Context {i + 1}</span>
-                              <span onClick={() => saveWS({ ...ws, contexts: ctxs.filter((_, j) => j !== i) })}
-                                style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 14 }}
-                                onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
-                                onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
-                            </div>
-
-                            {/* One dropdown: connection/table combined, or None. Drawn from the
-                                page's attached connections only. */}
-                            <div style={{ marginBottom: 8 }}>
-                              <label style={labelStyle}>Data source</label>
-                              <select value={dsKey(ds)}
-                                onChange={e => {
-                                  const parsed = parseKey(e.target.value);
-                                  if (!parsed) {
-                                    // None — clear emits/consumes too.
-                                    updateCtx(i, { data_source: null, emits: [], consumes: [] });
-                                  } else {
-                                    updateCtx(i, { data_source: parsed });
-                                  }
-                                }}
-                                style={inputStyle}>
-                                <option value="">None</option>
-                                {pageDataSources.map(d => (
-                                  <option key={d.connection_id + '|' + d.table}
-                                    value={d.connection_id + '|' + d.table}>
-                                    {d.connection_name} / {d.table}
-                                  </option>
-                                ))}
-                              </select>
-                              {pageDataSources.length === 0 && (
-                                <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginTop: 4 }}>
-                                  No data connections attached to this page — add some on the Data tab to enable emits/consumes.
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Emits + Consumes only when a data source is picked. Both are
-                                checkbox rows scoped to the context's own data source. */}
-                            {hasDs && (
-                              <>
-                                <div style={{ marginBottom: 8 }}>
-                                  <label style={labelStyle}>Emits</label>
-                                  <div style={{ display: 'flex', gap: 12 }}>
-                                    {eventKinds.map(k => (
-                                      <label key={k} style={{ fontSize: 12, color: 'var(--brand-text)', display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-                                        <input type="checkbox"
-                                          checked={emits.includes(k)}
-                                          onChange={e => {
-                                            const next = e.target.checked ? [...emits, k] : emits.filter(x => x !== k);
-                                            updateCtx(i, { emits: next });
-                                          }} />
-                                        {k}
-                                      </label>
-                                    ))}
-                                  </div>
-                                </div>
-
-                                <div>
-                                  <label style={labelStyle}>Consumes</label>
-                                  <div style={{ display: 'flex', gap: 12 }}>
-                                    {eventKinds.map(k => (
-                                      <label key={k} style={{ fontSize: 12, color: 'var(--brand-text)', display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-                                        <input type="checkbox"
-                                          checked={consumes.includes(k)}
-                                          onChange={e => {
-                                            const next = e.target.checked ? [...consumes, k] : consumes.filter(x => x !== k);
-                                            updateCtx(i, { consumes: next });
-                                          }} />
-                                        {k}
-                                      </label>
-                                    ))}
-                                  </div>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        );
-                      })}
+                      {/* Contexts / emits / consumes — parked for v2.
+                         The bus plumbing is kept in the codebase but hidden from the UI.
+                         Widgets operate as independent embedded pages for now. */}
                     </div>
                   );
                 })()}
@@ -3823,33 +3696,7 @@ RULES FOR THIS REBUILD:
                           onMouseEnter={e => e.currentTarget.style.color = '#f87171'}
                           onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
                       </div>
-                      {(() => {
-                        const ctxs = Array.isArray(ws.contexts) ? ws.contexts : [];
-                        if (ctxs.length === 0) {
-                          return (
-                            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', paddingLeft: 20 }}>
-                              No contract declared — widget cannot coordinate on the bus.
-                            </div>
-                          );
-                        }
-                        const dsLabel = (ds) => {
-                          if (!ds || !ds.table) return 'no data';
-                          return ds.table;
-                        };
-                        return ctxs.map((c, ci) => {
-                          const emits = Array.isArray(c.emits) ? c.emits : [];
-                          const consumes = Array.isArray(c.consumes) ? c.consumes : [];
-                          return (
-                            <div key={ci} style={{ fontSize: 11, color: 'var(--brand-text-secondary)', paddingLeft: 20, lineHeight: 1.5 }}>
-                              <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{dsLabel(c.data_source)}</span>
-                              {' '}
-                              <span>emits [{emits.join(', ') || '—'}]</span>
-                              {' · '}
-                              <span>consumes [{consumes.join(', ') || '—'}]</span>
-                            </div>
-                          );
-                        });
-                      })()}
+                      {/* Widget contract details (emits/consumes) — hidden for v1 */}
                     </div>
                   );
                 })}

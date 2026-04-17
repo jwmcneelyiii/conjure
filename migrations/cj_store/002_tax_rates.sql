@@ -1,10 +1,10 @@
 -- ============================================================
--- module_cj_store migration 002
+-- module_cj_store migration 002 (idempotent)
 -- Tax rates by state/region. Lookup by buyer's shipping state
 -- at checkout — no match means no tax collected.
 -- ============================================================
 
-CREATE TABLE module_cj_store.tax_rates (
+CREATE TABLE IF NOT EXISTS module_cj_store.tax_rates (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     region_code      text NOT NULL,
     region_name      text NOT NULL,
@@ -20,10 +20,11 @@ COMMENT ON COLUMN module_cj_store.tax_rates.region_code IS
 COMMENT ON COLUMN module_cj_store.tax_rates.rate IS
     'Decimal tax rate, e.g. 0.0825 for 8.25%.';
 
-CREATE UNIQUE INDEX idx_cj_store_tax_rates_region
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cj_store_tax_rates_region
     ON module_cj_store.tax_rates (lower(region_code))
     WHERE is_active = true;
 
+DROP TRIGGER IF EXISTS trg_cj_store_tax_rates_updated_at ON module_cj_store.tax_rates;
 CREATE TRIGGER trg_cj_store_tax_rates_updated_at
     BEFORE UPDATE ON module_cj_store.tax_rates
     FOR EACH ROW EXECUTE FUNCTION module_cj_store.set_updated_at();

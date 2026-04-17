@@ -214,7 +214,7 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Sidebar ──────────────────────────────────────────────────────────────────
-function Sidebar({ active, onNavigate, onLogout, errorCount }) {
+function Sidebar({ active, onNavigate, onLogout, errorCount, isSuperAdmin }) {
   const items = [
     { key: 'connections', label: 'Connections' },
     { key: 'roles', label: 'Roles' },
@@ -224,6 +224,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
     { key: 'branding', label: 'Branding' },
     { key: 'settings', label: 'Settings' },
+    ...(isSuperAdmin ? [{ key: 'superadmin', label: 'SuperAdmin', separator: true }] : []),
   ];
   return (
     <div style={{ width: 200, flexShrink: 0, background: 'var(--brand-bg)',
@@ -238,24 +239,28 @@ function Sidebar({ active, onNavigate, onLogout, errorCount }) {
         <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 2 }}>Admin</div>
       </div>
       <div style={{ flex: 1, padding: '8px 0' }}>
-        {items.map(({ key, label, badge }) => (
-          <div key={key}
-            onClick={() => onNavigate(key)}
-            style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
-                     cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                     background: active === key ? 'var(--brand-primary)' : 'transparent',
-                     color: active === key ? 'var(--brand-text-on-primary)' : 'var(--brand-text)' }}
-            onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = 'var(--brand-surface)'; }}
-            onMouseLeave={e => { if (active !== key) e.currentTarget.style.background = 'transparent'; }}
-          >
-            <span>{label}</span>
-            {badge > 0 && (
-              <span style={{ background: '#ef4444', color: 'white', fontSize: 10, fontWeight: 700,
-                             padding: '1px 6px', borderRadius: 10, minWidth: 18, textAlign: 'center' }}>
-                {badge}
-              </span>
-            )}
-          </div>
+        {items.map(({ key, label, badge, separator }) => (
+          <React.Fragment key={key}>
+            {separator && <div style={{ borderTop: '1px solid var(--brand-surface)', margin: '8px 12px' }} />}
+            <div
+              onClick={() => onNavigate(key)}
+              style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
+                       cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                       background: active === key ? 'var(--brand-primary)' : 'transparent',
+                       color: active === key ? 'var(--brand-text-on-primary)' : 'var(--brand-text)',
+                       fontWeight: separator ? 600 : 400 }}
+              onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = 'var(--brand-surface)'; }}
+              onMouseLeave={e => { if (active !== key) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <span>{label}</span>
+              {badge > 0 && (
+                <span style={{ background: '#ef4444', color: 'white', fontSize: 10, fontWeight: 700,
+                               padding: '1px 6px', borderRadius: 10, minWidth: 18, textAlign: 'center' }}>
+                  {badge}
+                </span>
+              )}
+            </div>
+          </React.Fragment>
         ))}
       </div>
       <div style={{ padding: '12px', borderTop: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -2573,38 +2578,10 @@ function SettingsPanel() {
         </button>
       </div>
       <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
-        Configure AI model and platform behavior.
+        Configure SSO, store integrations, and platform behavior.
       </div>
 
-      <div style={sectionStyle}>AI Model</div>
-      <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
-                    padding: 16, marginBottom: 16 }}>
-        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
-          Choose the Claude model used for page generation, suggestions, chat, and branding analysis.
-          Smaller models are faster and cheaper but may produce simpler output.
-        </div>
-        <label style={labelStyle}>
-          Model
-          <select value={settings.ai_model || ''} onChange={e => update('ai_model', e.target.value)}
-            style={{ ...inputStyle, marginTop: 4 }}>
-            {AI_MODELS.map(m => (
-              <option key={m.value} value={m.value}>{m.label}</option>
-            ))}
-          </select>
-        </label>
-        {currentModel && (
-          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', padding: '8px 12px',
-                        background: 'var(--brand-surface)', borderRadius: 6, marginTop: 4 }}>
-            {settings.ai_model === 'us.anthropic.claude-opus-4-6-v1'
-              ? 'Opus is the most capable model — best for complex pages with intricate logic. Significantly more expensive per request.'
-              : settings.ai_model === 'us.anthropic.claude-haiku-4-5-v1'
-              ? 'Haiku is the fastest and cheapest model — good for simple pages and rapid iteration. May struggle with complex layouts.'
-              : settings.ai_model === 'us.anthropic.claude-sonnet-4-5-v2'
-              ? 'Sonnet 4.5 offers strong code generation at a moderate cost. A solid all-around choice.'
-              : 'Sonnet 4.6 is the latest balanced model — excellent code generation at a fraction of Opus cost. Recommended for most use cases.'}
-          </div>
-        )}
-      </div>
+      {/* AI Model is managed in SuperAdmin panel — per-tenant model selection */}
 
       <div style={sectionStyle}>
         Single Sign-On (SAML)
@@ -2911,6 +2888,562 @@ function SsoHelpModal({ onClose }) {
   );
 }
 
+// ── SuperAdmin Panel ────────────────────────────────────────────────────────
+function SuperAdminPanel() {
+  const [tab, setTab] = useState('tenants');
+  const [tenants, setTenants] = useState(null);
+  const [databases, setDatabases] = useState(null);
+  const [selectedTenant, setSelectedTenant] = useState(null);
+  const [selectedDb, setSelectedDb] = useState(null);
+  const [tenantDirty, setTenantDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [modules, setModules] = useState([]);
+  const [platformVersion, setPlatformVersion] = useState(null);
+  const [tenantModel, setTenantModel] = useState('');
+  const [modelDirty, setModelDirty] = useState(false);
+  const [modelSaving, setModelSaving] = useState(false);
+  const [dnsStatus, setDnsStatus] = useState(null);
+  const [dnsLoading, setDnsLoading] = useState(false);
+  const [dnsCreating, setDnsCreating] = useState(false);
+  const [cloneModal, setCloneModal] = useState(null);
+  const [cloneName, setCloneName] = useState('');
+  const [cloning, setCloning] = useState(false);
+  const [newTenantModal, setNewTenantModal] = useState(false);
+  const [newTenant, setNewTenant] = useState({ id: '', display_name: '', hostname: '', host: 'conjure.db.internal', port: 5432, database: '', username: 'conjure_app', password_ssm: '', dns_control: '', status: 'active' });
+  const [creating, setCreating] = useState(false);
+  const [moduleInstalling, setModuleInstalling] = useState(null);
+
+  const AI_MODELS = [
+    { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
+    { value: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', label: 'Claude Sonnet 4.5' },
+    { value: 'us.anthropic.claude-opus-4-6-v1', label: 'Claude Opus 4.6 (most capable, expensive)' },
+    { value: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', label: 'Claude Haiku 4.5 (fastest, cheapest)' },
+  ];
+
+  async function loadTenants() {
+    const res = await adminFetch(`${API}/admin/superadmin/tenants`);
+    if (res.ok) setTenants(await res.json());
+  }
+
+  async function loadDatabases() {
+    const res = await adminFetch(`${API}/admin/superadmin/databases`);
+    if (res.ok) setDatabases(await res.json());
+  }
+
+  async function selectTenant(t) {
+    setSelectedTenant({ ...t });
+    setTenantDirty(false);
+    setModules([]);
+    setPlatformVersion(null);
+    setDnsStatus(null);
+    setTenantModel('');
+    setModelDirty(false);
+    // Load AI model
+    const mRes = await adminFetch(`${API}/admin/superadmin/tenants/${t.id}/ai-model`);
+    if (mRes.ok) { const d = await mRes.json(); setTenantModel(d.ai_model); }
+    // Load modules for the tenant's database
+    if (t.database) {
+      const modRes = await adminFetch(`${API}/admin/superadmin/databases/${t.database}/modules`);
+      if (modRes.ok) setModules(await modRes.json());
+      const pvRes = await adminFetch(`${API}/admin/superadmin/databases/${t.database}/platform-version`);
+      if (pvRes.ok) setPlatformVersion(await pvRes.json());
+    }
+    // Check DNS
+    if (t.hostname) {
+      setDnsLoading(true);
+      const dRes = await adminFetch(`${API}/admin/superadmin/dns/${t.hostname}`);
+      if (dRes.ok) setDnsStatus(await dRes.json());
+      setDnsLoading(false);
+    }
+  }
+
+  async function selectDatabase(db) {
+    setSelectedDb(db);
+    setModules([]);
+    setPlatformVersion(null);
+    const modRes = await adminFetch(`${API}/admin/superadmin/databases/${db.name}/modules`);
+    if (modRes.ok) setModules(await modRes.json());
+    const pvRes = await adminFetch(`${API}/admin/superadmin/databases/${db.name}/platform-version`);
+    if (pvRes.ok) setPlatformVersion(await pvRes.json());
+  }
+
+  function updateTenant(key, value) {
+    setSelectedTenant(prev => ({ ...prev, [key]: value }));
+    setTenantDirty(true);
+  }
+
+  async function handleSaveTenant() {
+    if (!selectedTenant) return;
+    setSaving(true);
+    const res = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(selectedTenant),
+    });
+    setSaving(false);
+    if (res.ok) { setTenantDirty(false); loadTenants(); }
+  }
+
+  async function handleSaveModel() {
+    if (!selectedTenant) return;
+    setModelSaving(true);
+    const res = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/ai-model`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ai_model: tenantModel }),
+    });
+    setModelSaving(false);
+    if (res.ok) setModelDirty(false);
+  }
+
+  async function handleCreateDns() {
+    if (!selectedTenant) return;
+    setDnsCreating(true);
+    const res = await adminFetch(`${API}/admin/superadmin/dns`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: selectedTenant.hostname }),
+    });
+    setDnsCreating(false);
+    if (res.ok) {
+      const dRes = await adminFetch(`${API}/admin/superadmin/dns/${selectedTenant.hostname}`);
+      if (dRes.ok) setDnsStatus(await dRes.json());
+    }
+  }
+
+  async function handleClone() {
+    if (!cloneModal || !cloneName.trim()) return;
+    setCloning(true);
+    const res = await adminFetch(`${API}/admin/superadmin/databases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: cloneName.trim(), template: cloneModal.name }),
+    });
+    setCloning(false);
+    if (res.ok) { setCloneModal(null); setCloneName(''); loadDatabases(); }
+  }
+
+  async function handleCreateTenant() {
+    setCreating(true);
+    const res = await adminFetch(`${API}/admin/superadmin/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newTenant),
+    });
+    setCreating(false);
+    if (res.ok) {
+      setNewTenantModal(false);
+      setNewTenant({ id: '', display_name: '', hostname: '', host: 'conjure.db.internal', port: 5432, database: '', username: 'conjure_app', password_ssm: '', dns_control: '', status: 'active' });
+      loadTenants();
+    }
+  }
+
+  async function handleInstallModule(modName) {
+    if (!selectedDb && !selectedTenant) return;
+    const dbName = tab === 'databases' ? selectedDb?.name : selectedTenant?.database;
+    if (!dbName) return;
+    setModuleInstalling(modName);
+    const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ module: modName }),
+    });
+    setModuleInstalling(null);
+    if (res.ok) {
+      const modRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`);
+      if (modRes.ok) setModules(await modRes.json());
+    }
+  }
+
+  async function handleRemoveModule(modName) {
+    const dbName = tab === 'databases' ? selectedDb?.name : selectedTenant?.database;
+    if (!dbName) return;
+    if (!confirm(`Remove module ${modName} from ${dbName}? This drops the schema and all its data.`)) return;
+    const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules/${modName}`, { method: 'DELETE' });
+    if (res.ok) {
+      const modRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`);
+      if (modRes.ok) setModules(await modRes.json());
+    }
+  }
+
+  async function handleUpgradePlatform() {
+    const dbName = tab === 'databases' ? selectedDb?.name : selectedTenant?.database;
+    if (!dbName) return;
+    const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/upgrade-platform`, { method: 'POST' });
+    if (res.ok) {
+      const pvRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/platform-version`);
+      if (pvRes.ok) setPlatformVersion(await pvRes.json());
+    }
+  }
+
+  useEffect(() => { loadTenants(); loadDatabases(); }, []);
+
+  const inputStyle = { width: '100%', padding: '6px 10px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' };
+  const labelStyle = { fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4, display: 'block', textTransform: 'uppercase', letterSpacing: '0.04em' };
+  const sectionBox = { background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 14 };
+
+  const statusColors = { active: '#22c55e', suspended: '#ef4444', trial: '#f59e0b' };
+
+  // ── Modules table (shared between tabs) ──
+  const ModulesTable = () => (
+    <div style={sectionBox}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 10 }}>Modules</div>
+      {modules.length === 0 ? (
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Loading modules...</div>
+      ) : (
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+          <thead>
+            <tr style={{ borderBottom: '1px solid var(--brand-border)' }}>
+              <th style={{ textAlign: 'left', padding: '6px 8px', color: 'var(--brand-text-secondary)', fontWeight: 600 }}>Module</th>
+              <th style={{ textAlign: 'center', padding: '6px 8px', color: 'var(--brand-text-secondary)', fontWeight: 600 }}>Revision</th>
+              <th style={{ textAlign: 'center', padding: '6px 8px', color: 'var(--brand-text-secondary)', fontWeight: 600 }}>Status</th>
+              <th style={{ textAlign: 'right', padding: '6px 8px', color: 'var(--brand-text-secondary)', fontWeight: 600 }}></th>
+            </tr>
+          </thead>
+          <tbody>
+            {modules.map(m => (
+              <tr key={m.id} style={{ borderBottom: '1px solid var(--brand-border)' }}>
+                <td style={{ padding: '6px 8px', color: 'var(--brand-text)' }}>{m.module}</td>
+                <td style={{ padding: '6px 8px', color: 'var(--brand-text)', textAlign: 'center' }}>
+                  {m.installed ? `${m.applied}/${m.total}` : '—'}
+                  {m.installed && m.pending > 0 && <span style={{ color: '#f59e0b', marginLeft: 4, cursor: 'pointer' }} title="Upgrade available" onClick={() => handleInstallModule(m.module)}>{'\u2B06'}</span>}
+                </td>
+                <td style={{ padding: '6px 8px', textAlign: 'center' }}>
+                  {m.installed ? <span style={{ color: '#22c55e' }}>{'\u2713'}</span> : <span style={{ color: '#ef4444' }}>{'\u2717'}</span>}
+                </td>
+                <td style={{ padding: '6px 8px', textAlign: 'right' }}>
+                  {m.installed ? (
+                    <span onClick={() => handleRemoveModule(m.module)} style={{ color: '#ef4444', cursor: 'pointer', fontSize: 11 }}>Remove</span>
+                  ) : (
+                    <span onClick={() => handleInstallModule(m.module)}
+                      style={{ color: 'var(--brand-primary)', cursor: moduleInstalling === m.module ? 'wait' : 'pointer', fontSize: 11 }}>
+                      {moduleInstalling === m.module ? 'Installing...' : 'Install'}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+
+  if (!tenants) return <div style={{ flex: 1, padding: 24, color: 'var(--brand-text-secondary)' }}>Loading...</div>;
+
+  return (
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {/* Tabs */}
+      <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
+        {['tenants', 'databases'].map(t => (
+          <div key={t} onClick={() => { setTab(t); setSelectedTenant(null); setSelectedDb(null); setModules([]); setPlatformVersion(null); }}
+            style={{ padding: '10px 20px', fontSize: 13, cursor: 'pointer', fontWeight: tab === t ? 600 : 400,
+                     borderBottom: tab === t ? '2px solid var(--brand-primary)' : '2px solid transparent',
+                     color: tab === t ? 'var(--brand-text)' : 'var(--brand-text-secondary)' }}>
+            {t === 'tenants' ? 'Tenants' : 'Databases'}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
+        {/* ═══════════ TENANTS TAB ═══════════ */}
+        {tab === 'tenants' && (
+          <>
+            {/* Tenant list */}
+            <div style={{ width: 220, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              <div style={{ padding: '10px 12px', display: 'flex', gap: 8, borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
+                <button onClick={loadTenants} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>{'\u21BB'}</button>
+                <button onClick={() => setNewTenantModal(true)} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 6, color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New Tenant +</button>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto' }}>
+                {tenants.map(t => (
+                  <div key={t.id} onClick={() => selectTenant(t)}
+                    style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                             background: selectedTenant?.id === t.id ? 'var(--brand-surface)' : 'transparent',
+                             borderBottom: '1px solid var(--brand-border)' }}
+                    onMouseEnter={e => { if (selectedTenant?.id !== t.id) e.currentTarget.style.background = 'var(--brand-surface)'; }}
+                    onMouseLeave={e => { if (selectedTenant?.id !== t.id) e.currentTarget.style.background = 'transparent'; }}>
+                    <div>
+                      <div style={{ fontSize: 13, color: 'var(--brand-text)', fontWeight: selectedTenant?.id === t.id ? 600 : 400 }}>{t.display_name || t.id}</div>
+                      <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{t.hostname}</div>
+                    </div>
+                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: statusColors[t.status] || statusColors.active, flexShrink: 0 }} title={t.status}></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Tenant detail */}
+            {selectedTenant ? (
+              <div style={{ flex: 1, overflowY: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
+                {/* Header */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)' }}>{selectedTenant.display_name || selectedTenant.id}</div>
+                  <button onClick={handleSaveTenant} disabled={!tenantDirty || saving}
+                    style={{ padding: '6px 14px', fontSize: 12, background: tenantDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                             color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: tenantDirty ? 'pointer' : 'default', opacity: tenantDirty ? 1 : 0.5 }}>
+                    {saving ? 'Saving...' : 'Save'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                  {/* Left: Tenant details */}
+                  <div style={{ ...sectionBox, flex: '1 1 320px', minWidth: 300 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12 }}>Tenant Details</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                      <label style={labelStyle}>ID<input value={selectedTenant.id} disabled style={{ ...inputStyle, opacity: 0.5, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>Display Name<input value={selectedTenant.display_name || ''} onChange={e => updateTenant('display_name', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>Hostname<input value={selectedTenant.hostname || ''} onChange={e => updateTenant('hostname', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>DB Host
+                        <select value={selectedTenant.host || 'conjure.db.internal'} onChange={e => updateTenant('host', e.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
+                          <option value="conjure.db.internal">conjure.db.internal</option>
+                        </select>
+                      </label>
+                      <label style={labelStyle}>Port<input type="number" value={selectedTenant.port || 5432} onChange={e => updateTenant('port', parseInt(e.target.value) || 5432)} style={{ ...inputStyle, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>Database
+                        <select value={selectedTenant.database || ''} onChange={e => updateTenant('database', e.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
+                          <option value="">— select —</option>
+                          {(databases || []).map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
+                        </select>
+                      </label>
+                      <label style={labelStyle}>Username<input value={selectedTenant.username || ''} onChange={e => updateTenant('username', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>Password SSM<input value={selectedTenant.password_ssm || ''} onChange={e => updateTenant('password_ssm', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>DNS Control<input value={selectedTenant.dns_control || ''} onChange={e => updateTenant('dns_control', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>Status
+                        <select value={selectedTenant.status || 'active'} onChange={e => updateTenant('status', e.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
+                          <option value="active">Active</option>
+                          <option value="trial">Trial</option>
+                          <option value="suspended">Suspended</option>
+                        </select>
+                      </label>
+                    </div>
+                    {platformVersion && (
+                      <div style={{ marginTop: 12, fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8 }}>
+                        Platform DB Version: {platformVersion.applied}/{platformVersion.total}
+                        {platformVersion.applied < platformVersion.total && (
+                          <span onClick={handleUpgradePlatform} style={{ color: '#f59e0b', cursor: 'pointer' }} title="Upgrade available">{'\u2B06'}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right: Modules */}
+                  <div style={{ flex: '0 1 360px', minWidth: 280 }}>
+                    <ModulesTable />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                  {/* AI Model */}
+                  <div style={{ ...sectionBox, flex: '1 1 320px', minWidth: 300 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>AI Model</div>
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+                      Choose the Claude model used for page generation, suggestions, chat, and branding analysis.
+                      Smaller models are faster and cheaper but may produce simpler output.
+                    </div>
+                    <select value={tenantModel} onChange={e => { setTenantModel(e.target.value); setModelDirty(true); }} style={inputStyle}>
+                      {AI_MODELS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                    </select>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8, padding: '6px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                      {tenantModel === 'us.anthropic.claude-opus-4-6-v1'
+                        ? 'Opus is the most capable model — best for complex pages with intricate logic. Significantly more expensive per request.'
+                        : tenantModel === 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
+                        ? 'Haiku is the fastest and cheapest model — good for simple pages and rapid iteration.'
+                        : 'Sonnet is the recommended balanced model — excellent code generation at a moderate cost.'}
+                    </div>
+                    {modelDirty && (
+                      <button onClick={handleSaveModel} disabled={modelSaving}
+                        style={{ marginTop: 10, padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                        {modelSaving ? 'Saving...' : 'Save Model'}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* DNS */}
+                  <div style={{ ...sectionBox, flex: '1 1 320px', minWidth: 300 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>DNS</div>
+                    {dnsLoading ? (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Checking DNS...</div>
+                    ) : dnsStatus ? (
+                      <>
+                        <div style={{ display: 'inline-block', padding: '4px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, marginBottom: 12,
+                                      background: dnsStatus.found ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)',
+                                      color: dnsStatus.found ? '#22c55e' : '#ef4444',
+                                      border: `1px solid ${dnsStatus.found ? '#22c55e' : '#ef4444'}` }}>
+                          {dnsStatus.found ? '\u2713 DNS Record Found' : '\u2717 No DNS Record Found'}
+                        </div>
+                        {dnsStatus.found && dnsStatus.record && (
+                          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.6 }}>
+                            <div>Domain: <span style={{ color: 'var(--brand-text)' }}>{dnsStatus.record.name}</span></div>
+                            <div>Type: <span style={{ color: 'var(--brand-text)' }}>{dnsStatus.record.type}</span></div>
+                            <div>Value: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace', fontSize: 10 }}>{dnsStatus.record.value}</span></div>
+                          </div>
+                        )}
+                        {!dnsStatus.found && (
+                          <div>
+                            <button onClick={handleCreateDns} disabled={dnsCreating}
+                              style={{ marginTop: 8, padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                              {dnsCreating ? 'Creating...' : 'Create DNS + SSL Certificate'}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Select a tenant to check DNS</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
+                Select a tenant to view details
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ═══════════ DATABASES TAB ═══════════ */}
+        {tab === 'databases' && (
+          <>
+            {/* Database list */}
+            <div style={{ width: 260, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              <div style={{ padding: '10px 12px', display: 'flex', gap: 8, borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
+                <button onClick={loadDatabases} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>{'\u21BB'}</button>
+                <button onClick={() => { setCloneModal({ name: '' }); setCloneName(''); }} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 6, color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New Database +</button>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto' }}>
+                {(databases || []).map(d => (
+                  <div key={d.name} onClick={() => selectDatabase(d)}
+                    style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                             background: selectedDb?.name === d.name ? 'var(--brand-surface)' : 'transparent',
+                             borderBottom: '1px solid var(--brand-border)' }}
+                    onMouseEnter={e => { if (selectedDb?.name !== d.name) e.currentTarget.style.background = 'var(--brand-surface)'; }}
+                    onMouseLeave={e => { if (selectedDb?.name !== d.name) e.currentTarget.style.background = 'transparent'; }}>
+                    <span style={{ fontSize: 13, color: 'var(--brand-text)', fontWeight: selectedDb?.name === d.name ? 600 : 400 }}>{d.name}</span>
+                    <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>{d.size}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Database detail */}
+            {selectedDb ? (
+              <div style={{ flex: 1, overflowY: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)' }}>{selectedDb.name}</div>
+
+                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                  <div style={{ ...sectionBox, flex: '1 1 300px' }}>
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', lineHeight: 1.8 }}>
+                      <div>Database Name: <span style={{ color: 'var(--brand-text)', fontWeight: 600 }}>{selectedDb.name}</span></div>
+                      <div>Size: <span style={{ color: 'var(--brand-text)' }}>{selectedDb.size}</span></div>
+                      {platformVersion && (
+                        <div>Platform Version: <span style={{ color: 'var(--brand-text)' }}>{platformVersion.applied}/{platformVersion.total}</span>
+                          {platformVersion.applied < platformVersion.total && (
+                            <span onClick={handleUpgradePlatform} style={{ color: '#f59e0b', cursor: 'pointer', marginLeft: 6 }} title="Upgrade available">{'\u2B06'}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <button onClick={() => { setCloneModal(selectedDb); setCloneName(`${selectedDb.name}_copy`); }}
+                      style={{ marginTop: 12, padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>
+                      Clone {'\uD83D\uDCCB'}
+                    </button>
+                  </div>
+
+                  <div style={{ flex: '0 1 360px', minWidth: 280 }}>
+                    <ModulesTable />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
+                Select a database to view details
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Clone modal */}
+      {cloneModal && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+          <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 10, padding: 24, minWidth: 380 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--brand-text)' }}>
+                {cloneModal.name ? `Clone Database ${cloneModal.name}` : 'New Database'}
+              </div>
+              <span onClick={() => setCloneModal(null)} style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 18 }}>{'\u2715'}</span>
+            </div>
+            <label style={labelStyle}>
+              New Database Name
+              <input value={cloneName} onChange={e => setCloneName(e.target.value)} placeholder="conjure_acmecorp" style={{ ...inputStyle, marginTop: 4 }} />
+            </label>
+            {cloneModal.name && (
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8 }}>
+                Cloning from: <span style={{ color: 'var(--brand-text)' }}>{cloneModal.name}</span>
+              </div>
+            )}
+            <div style={{ marginTop: 16, textAlign: 'right' }}>
+              <button onClick={cloneModal.name ? handleClone : async () => {
+                if (!cloneName.trim()) return;
+                setCloning(true);
+                const res = await adminFetch(`${API}/admin/superadmin/databases`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ name: cloneName.trim() }),
+                });
+                setCloning(false);
+                if (res.ok) { setCloneModal(null); setCloneName(''); loadDatabases(); }
+              }} disabled={cloning || !cloneName.trim()}
+                style={{ padding: '8px 20px', fontSize: 13, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                {cloning ? 'Creating...' : 'Create'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Tenant modal */}
+      {newTenantModal && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+          <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 10, padding: 24, minWidth: 420, maxWidth: 500 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--brand-text)' }}>New Tenant</div>
+              <span onClick={() => setNewTenantModal(false)} style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 18 }}>{'\u2715'}</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <label style={labelStyle}>ID<input value={newTenant.id} onChange={e => setNewTenant(p => ({ ...p, id: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
+              <label style={labelStyle}>Display Name<input value={newTenant.display_name} onChange={e => setNewTenant(p => ({ ...p, display_name: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
+              <label style={labelStyle}>Hostname<input value={newTenant.hostname} onChange={e => setNewTenant(p => ({ ...p, hostname: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
+              <label style={labelStyle}>Database
+                <select value={newTenant.database} onChange={e => setNewTenant(p => ({ ...p, database: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }}>
+                  <option value="">— select —</option>
+                  {(databases || []).map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
+                </select>
+              </label>
+              <label style={labelStyle}>Password SSM<input value={newTenant.password_ssm} onChange={e => setNewTenant(p => ({ ...p, password_ssm: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
+              <label style={labelStyle}>Status
+                <select value={newTenant.status} onChange={e => setNewTenant(p => ({ ...p, status: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }}>
+                  <option value="active">Active</option>
+                  <option value="trial">Trial</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+              </label>
+            </div>
+            <div style={{ marginTop: 16, textAlign: 'right' }}>
+              <button onClick={handleCreateTenant} disabled={creating || !newTenant.id || !newTenant.hostname || !newTenant.database}
+                style={{ padding: '8px 20px', fontSize: 13, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                {creating ? 'Creating...' : 'Create Tenant'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
 // ── App Shell ────────────────────────────────────────────────────────────────
 function App() {
   const [user, setUser] = useState(null);
@@ -2961,7 +3494,7 @@ function App() {
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
-      <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} errorCount={errorCount} />
+      <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} errorCount={errorCount} isSuperAdmin={user && user.is_superadmin} />
       <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         {page === 'connections' && <ConnectionsPanel />}
         {page === 'roles' && <RolesPanel />}
@@ -2971,6 +3504,7 @@ function App() {
         {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
         {page === 'branding' && <BrandingPanel />}
         {page === 'settings' && <SettingsPanel />}
+        {page === 'superadmin' && <SuperAdminPanel />}
       </div>
     </div>
   );

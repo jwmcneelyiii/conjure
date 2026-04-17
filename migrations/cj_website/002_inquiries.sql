@@ -1,5 +1,5 @@
 -- ============================================================
--- module_cj_website migration 002
+-- module_cj_website migration 002 (idempotent)
 -- Inquiries: public-website contact-form submissions.
 --
 -- Review-gated flow:
@@ -20,7 +20,7 @@
 --   - module_cj_website.set_updated_at() (from 001_blog.sql)
 -- ============================================================
 
-CREATE TABLE module_cj_website.inquiries (
+CREATE TABLE IF NOT EXISTS module_cj_website.inquiries (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     website_id          uuid NOT NULL REFERENCES public.websites(id) ON DELETE CASCADE,
 
@@ -54,21 +54,19 @@ CREATE TABLE module_cj_website.inquiries (
     deleted_at          timestamptz
 );
 
--- Review queue: "show me all unprocessed inquiries for site X"
-CREATE INDEX idx_cj_website_inquiries_site_new
+CREATE INDEX IF NOT EXISTS idx_cj_website_inquiries_site_new
     ON module_cj_website.inquiries (website_id, created_at DESC)
     WHERE deleted_at IS NULL AND status = 'new';
 
--- "Has this contact submitted before?"
-CREATE INDEX idx_cj_website_inquiries_contact
+CREATE INDEX IF NOT EXISTS idx_cj_website_inquiries_contact
     ON module_cj_website.inquiries (contact_id)
     WHERE contact_id IS NOT NULL;
 
--- Dedup lookups on raw email before contact is created
-CREATE INDEX idx_cj_website_inquiries_email
+CREATE INDEX IF NOT EXISTS idx_cj_website_inquiries_email
     ON module_cj_website.inquiries (lower(email))
     WHERE deleted_at IS NULL AND email IS NOT NULL;
 
+DROP TRIGGER IF EXISTS trg_cj_website_inquiries_updated_at ON module_cj_website.inquiries;
 CREATE TRIGGER trg_cj_website_inquiries_updated_at
     BEFORE UPDATE ON module_cj_website.inquiries
     FOR EACH ROW EXECUTE FUNCTION module_cj_website.set_updated_at();

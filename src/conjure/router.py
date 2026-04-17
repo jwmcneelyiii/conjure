@@ -473,6 +473,7 @@ async def login(body: LoginRequest):
     user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
     # Collect all role IDs and publishable role IDs
     user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
+    user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
     user_dict["token"] = await create_token(str(user["id"]))
     return user_dict
 
@@ -489,6 +490,7 @@ async def me(user_id: str = Depends(require_user)):
     user_dict["roles"] = roles
     user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
     user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
+    user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
     return user_dict
 
 
