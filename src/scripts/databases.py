@@ -328,6 +328,10 @@ def _grant_app_role(host_args, env, new_db: str, app_role: str):
             EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {app_role}', s);
             EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {app_role}', s);
             EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO {app_role}', s);
+            -- uploads schema needs CREATE so the app can make tables dynamically
+            IF s = 'uploads' THEN
+                EXECUTE format('GRANT CREATE ON SCHEMA %I TO {app_role}', s);
+            END IF;
         END LOOP;
     END $$;
     """

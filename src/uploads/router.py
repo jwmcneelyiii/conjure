@@ -247,7 +247,12 @@ async def _refresh_uploads_catalog(pool):
 
     conn_row = await pool.fetchrow("SELECT * FROM connections WHERE is_system = true AND name = 'Uploads'")
     if not conn_row:
-        return
+        # Auto-create the Uploads system connection on first upload
+        await pool.execute(
+            """INSERT INTO connections (name, conn_type, config, is_system, catalog)
+               VALUES ('Uploads', 'postgres', '{"_system": true}'::jsonb, true, '{"schemas":[]}'::jsonb)"""
+        )
+        conn_row = await pool.fetchrow("SELECT * FROM connections WHERE is_system = true AND name = 'Uploads'")
 
     config = conn_row["config"]
     if isinstance(config, str):
