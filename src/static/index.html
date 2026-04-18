@@ -259,7 +259,7 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Welcome / Suggestions Screen ──────────────────────────────────────────────
-function WelcomeScreen({ user, onSuggestionClick, onSubmitPrompt, prompt, onPromptChange, targetType, targetRoleId, selectedConnIds, onConnIdsChange, selectedUploadTables, onUploadTablesChange, onDesignImage }) {
+function WelcomeScreen({ user, onSuggestionClick, onUploadDone, targetType, targetRoleId, selectedConnIds, onConnIdsChange, selectedUploadTables, onUploadTablesChange, onDesignImage }) {
   const [text, setText]   = useState('');
   const [done, setDone]   = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -378,11 +378,8 @@ function WelcomeScreen({ user, onSuggestionClick, onSubmitPrompt, prompt, onProm
         onConnIdsChange([uploadConnId]);
       }
     }
-    // Pre-fill the prompt with upload context
-    onPromptChange(
-      `I just uploaded a spreadsheet called "${uploadName}" with ${result.rows_inserted} rows. ` +
-      `Columns: ${colNames}. Build me a page to view and manage this data.`
-    );
+    // Dismiss welcome screen so the real prompt bar is visible
+    onUploadDone();
   }
 
   // Parse numbered suggestions for clickable buttons, and separate greeting from numbered items
@@ -593,27 +590,6 @@ function WelcomeScreen({ user, onSuggestionClick, onSubmitPrompt, prompt, onProm
             </>
           );
         })()}
-      </div>
-
-      {/* Prompt input */}
-      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-        <textarea
-          value={prompt}
-          onChange={e => onPromptChange(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && prompt.trim()) { e.preventDefault(); onSubmitPrompt(prompt); } }}
-          placeholder="Describe the page you want to build..."
-          rows={2}
-          style={{ flex: 1, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
-                   padding: '8px 12px', color: 'var(--brand-text)', fontSize: 13, resize: 'none', outline: 'none' }}
-        />
-        <button
-          onClick={() => { if (prompt.trim()) onSubmitPrompt(prompt); }}
-          disabled={!prompt.trim()}
-          style={{ padding: '8px 20px', background: prompt.trim() ? 'var(--brand-primary)' : 'var(--brand-border)',
-                   color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 8, cursor: prompt.trim() ? 'pointer' : 'default',
-                   fontSize: 13, fontWeight: 600, opacity: prompt.trim() ? 1 : 0.5, alignSelf: 'flex-end' }}>
-          Build
-        </button>
       </div>
 
       {uploadPreview && (
@@ -2840,9 +2816,8 @@ RULES FOR THIS REBUILD:
           )}
 
           {welcome && !generating ? (
-            <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
-              onSubmitPrompt={(t) => handlePrompt(t)}
-              prompt={prompt} onPromptChange={setPrompt}
+            <WelcomeScreen user={user} onSuggestionClick={(t) => handlePrompt(t)}
+              onUploadDone={() => setWelcome(false)}
               targetType={targetType} targetRoleId={targetRoleId}
               selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds}
               selectedUploadTables={selectedUploadTables} onUploadTablesChange={setSelectedUploadTables}
