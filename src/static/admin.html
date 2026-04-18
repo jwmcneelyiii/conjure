@@ -3080,14 +3080,27 @@ function SuperAdminPanel() {
     }
   }
 
+  const [upgrading, setUpgrading] = useState(false);
+  const [upgradeMsg, setUpgradeMsg] = useState(null);
   async function handleUpgradePlatform() {
     const dbName = tab === 'databases' ? selectedDb?.name : selectedTenant?.database;
     if (!dbName) return;
-    const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/upgrade-platform`, { method: 'POST' });
-    if (res.ok) {
-      const pvRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/platform-version`);
-      if (pvRes.ok) setPlatformVersion(await pvRes.json());
+    setUpgrading(true);
+    setUpgradeMsg(null);
+    try {
+      const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/upgrade-platform`, { method: 'POST' });
+      if (res.ok) {
+        const pvRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/platform-version`);
+        if (pvRes.ok) setPlatformVersion(await pvRes.json());
+        setUpgradeMsg({ ok: true, text: 'Platform upgraded successfully.' });
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setUpgradeMsg({ ok: false, text: err.detail || res.statusText });
+      }
+    } catch (e) {
+      setUpgradeMsg({ ok: false, text: e.message });
     }
+    setUpgrading(false);
   }
 
   useEffect(() => { loadTenants(); loadDatabases(); }, []);
@@ -3240,8 +3253,18 @@ function SuperAdminPanel() {
                       <div style={{ marginTop: 12, fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8 }}>
                         Platform DB Version: {platformVersion.applied}/{platformVersion.total}
                         {platformVersion.applied < platformVersion.total && (
-                          <span onClick={handleUpgradePlatform} style={{ color: '#f59e0b', cursor: 'pointer' }} title="Upgrade available">{'\u2B06'}</span>
+                          <span onClick={upgrading ? undefined : handleUpgradePlatform} style={{ color: '#f59e0b', cursor: upgrading ? 'wait' : 'pointer' }} title="Upgrade available">{upgrading ? '\u21BB' : '\u2B06'}</span>
                         )}
+                      </div>
+                    )}
+                    {upgradeMsg && (
+                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6, userSelect: 'text',
+                                    background: upgradeMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
+                                    color: upgradeMsg.ok ? '#22c55e' : '#ef4444',
+                                    border: `1px solid ${upgradeMsg.ok ? '#22c55e' : '#ef4444'}`,
+                                    whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 120, overflowY: 'auto' }}>
+                        {upgradeMsg.text}
+                        <span onClick={() => setUpgradeMsg(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'\u2715'}</span>
                       </div>
                     )}
                     {selectedTenant.username && selectedTenant.username !== 'conjure_app' && (
@@ -3367,11 +3390,21 @@ function SuperAdminPanel() {
                       {platformVersion && (
                         <div>Platform Version: <span style={{ color: 'var(--brand-text)' }}>{platformVersion.applied}/{platformVersion.total}</span>
                           {platformVersion.applied < platformVersion.total && (
-                            <span onClick={handleUpgradePlatform} style={{ color: '#f59e0b', cursor: 'pointer', marginLeft: 6 }} title="Upgrade available">{'\u2B06'}</span>
+                            <span onClick={upgrading ? undefined : handleUpgradePlatform} style={{ color: '#f59e0b', cursor: upgrading ? 'wait' : 'pointer', marginLeft: 6 }} title="Upgrade available">{upgrading ? '\u21BB' : '\u2B06'}</span>
                           )}
                         </div>
                       )}
                     </div>
+                    {upgradeMsg && (
+                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6, userSelect: 'text',
+                                    background: upgradeMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
+                                    color: upgradeMsg.ok ? '#22c55e' : '#ef4444',
+                                    border: `1px solid ${upgradeMsg.ok ? '#22c55e' : '#ef4444'}`,
+                                    whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 120, overflowY: 'auto' }}>
+                        {upgradeMsg.text}
+                        <span onClick={() => setUpgradeMsg(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'\u2715'}</span>
+                      </div>
+                    )}
                     <button onClick={() => { setCloneModal(selectedDb); setCloneName(`${selectedDb.name}_copy`); }}
                       style={{ marginTop: 12, padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>
                       Clone {'\uD83D\uDCCB'}

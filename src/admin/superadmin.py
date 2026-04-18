@@ -392,20 +392,41 @@ async def get_platform_version(database: str):
 
 @router.post("/databases/{database}/upgrade-platform")
 async def upgrade_platform(database: str):
-    """Run pending platform migrations on a database."""
+    """Run only pending platform migrations on a database."""
     from src.scripts.databases import (
         _get_connection_info, _subprocess_env, _find_pg_tool,
-        _get_applied_migrations, _run_platform_migrations
+        _get_applied_migrations, _ensure_migrations_table, _record_migration,
     )
+    from pathlib import Path
+    import subprocess as _sp
 
     conn = _get_connection_info()
     env = _subprocess_env(conn["password"])
     host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
     psql = _find_pg_tool("psql")
 
+    _ensure_migrations_table(host_args, env, database, psql)
+    applied = _get_applied_migrations(host_args, env, database)
+    applied_files = applied.get("platform", set())
+
+    migrations_dir = Path(__file__).resolve().parent.parent.parent / "migrations" / "platform"
+    sql_files = sorted(migrations_dir.glob("*.sql"))
+    pending = [f for f in sql_files if f.name not in applied_files]
+
+    if not pending:
+        return {"status": "ok", "message": "Already up to date"}
+
     try:
-        _run_platform_migrations(host_args, env, database, psql)
-        return {"status": "ok"}
+        for sql_file in pending:
+            result = _sp.run(
+                [psql] + host_args + ["-d", database, "-f", str(sql_file),
+                 "--set", "ON_ERROR_STOP=1"],
+                capture_output=True, text=True, env=env,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"Migration {sql_file.name} failed: {result.stderr.strip()}")
+            _record_migration(host_args, env, database, psql, "platform", sql_file.name)
+        return {"status": "ok", "applied": len(pending)}
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
