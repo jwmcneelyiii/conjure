@@ -259,7 +259,7 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Welcome / Suggestions Screen ──────────────────────────────────────────────
-function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onConnIdsChange, selectedUploadTables, onUploadTablesChange, onDesignImage }) {
+function WelcomeScreen({ user, onSuggestionClick, onUploadComplete, targetType, targetRoleId, selectedConnIds, onConnIdsChange, selectedUploadTables, onUploadTablesChange, onDesignImage }) {
   const [text, setText]   = useState('');
   const [done, setDone]   = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -388,7 +388,7 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
         if (uploadConnId) onConnIdsChange([uploadConnId]);
       }
     }
-    onSuggestionClick(
+    onUploadComplete(
       `I just uploaded a spreadsheet called "${uploadName}" with ${result.rows_inserted} rows. ` +
       `Columns: ${colNames}. Build me a page to view and manage this data.`
     );
@@ -2829,6 +2829,7 @@ RULES FOR THIS REBUILD:
 
           {welcome && !generating ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
+              onUploadComplete={(t) => { setPrompt(t); setWelcome(false); }}
               targetType={targetType} targetRoleId={targetRoleId}
               selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds}
               selectedUploadTables={selectedUploadTables} onUploadTablesChange={setSelectedUploadTables}
