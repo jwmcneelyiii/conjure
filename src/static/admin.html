@@ -2909,7 +2909,7 @@ function SuperAdminPanel() {
   const [cloneName, setCloneName] = useState('');
   const [cloning, setCloning] = useState(false);
   const [newTenantModal, setNewTenantModal] = useState(false);
-  const [newTenant, setNewTenant] = useState({ id: '', display_name: '', hostname: '', host: 'conjure.db.internal', port: 5432, database: '', username: 'conjure_app', password_ssm: '', dns_control: '', status: 'active' });
+  const [newTenant, setNewTenant] = useState({ id: '', display_name: '', hostname: '', database: '', dns_control: 'envisiondata', status: 'active' });
   const [creating, setCreating] = useState(false);
   const [moduleInstalling, setModuleInstalling] = useState(null);
 
@@ -3033,8 +3033,22 @@ function SuperAdminPanel() {
     setCreating(false);
     if (res.ok) {
       setNewTenantModal(false);
-      setNewTenant({ id: '', display_name: '', hostname: '', host: 'conjure.db.internal', port: 5432, database: '', username: 'conjure_app', password_ssm: '', dns_control: '', status: 'active' });
+      setNewTenant({ id: '', display_name: '', hostname: '', database: '', dns_control: 'envisiondata', status: 'active' });
       loadTenants();
+    }
+  }
+
+  const [rotating, setRotating] = useState(false);
+  async function handleRotatePassword() {
+    if (!selectedTenant) return;
+    if (!confirm(`Rotate the database password for tenant "${selectedTenant.id}"? Active connections will be dropped.`)) return;
+    setRotating(true);
+    const res = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/rotate-password`, {
+      method: 'POST',
+    });
+    setRotating(false);
+    if (res.ok) {
+      alert('Password rotated successfully.');
     }
   }
 
@@ -3206,9 +3220,14 @@ function SuperAdminPanel() {
                           {(databases || []).map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
                         </select>
                       </label>
-                      <label style={labelStyle}>Username<input value={selectedTenant.username || ''} onChange={e => updateTenant('username', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
-                      <label style={labelStyle}>Password SSM<input value={selectedTenant.password_ssm || ''} onChange={e => updateTenant('password_ssm', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
-                      <label style={labelStyle}>DNS Control<input value={selectedTenant.dns_control || ''} onChange={e => updateTenant('dns_control', e.target.value)} style={{ ...inputStyle, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>Username<input value={selectedTenant.username || ''} disabled style={{ ...inputStyle, opacity: 0.5, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>Password SSM<input value={selectedTenant.password_ssm || ''} disabled style={{ ...inputStyle, opacity: 0.5, marginTop: 4 }} /></label>
+                      <label style={labelStyle}>DNS Control
+                        <select value={selectedTenant.dns_control || 'envisiondata'} onChange={e => updateTenant('dns_control', e.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
+                          <option value="envisiondata">EnvisionData</option>
+                          <option value="customer">Customer</option>
+                        </select>
+                      </label>
                       <label style={labelStyle}>Status
                         <select value={selectedTenant.status || 'active'} onChange={e => updateTenant('status', e.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
                           <option value="active">Active</option>
@@ -3223,6 +3242,15 @@ function SuperAdminPanel() {
                         {platformVersion.applied < platformVersion.total && (
                           <span onClick={handleUpgradePlatform} style={{ color: '#f59e0b', cursor: 'pointer' }} title="Upgrade available">{'\u2B06'}</span>
                         )}
+                      </div>
+                    )}
+                    {selectedTenant.username && selectedTenant.username !== 'conjure_app' && (
+                      <div style={{ marginTop: 12 }}>
+                        <button onClick={handleRotatePassword} disabled={rotating}
+                          style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
+                                   borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                          {rotating ? 'Rotating...' : '\u21BB Rotate Password'}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -3412,16 +3440,15 @@ function SuperAdminPanel() {
               <span onClick={() => setNewTenantModal(false)} style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 18 }}>{'\u2715'}</span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <label style={labelStyle}>ID<input value={newTenant.id} onChange={e => setNewTenant(p => ({ ...p, id: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
+              <label style={labelStyle}>ID<input value={newTenant.id} onChange={e => setNewTenant(p => ({ ...p, id: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '') }))} placeholder="acme_corp" style={{ ...inputStyle, marginTop: 4 }} /></label>
               <label style={labelStyle}>Display Name<input value={newTenant.display_name} onChange={e => setNewTenant(p => ({ ...p, display_name: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
-              <label style={labelStyle}>Hostname<input value={newTenant.hostname} onChange={e => setNewTenant(p => ({ ...p, hostname: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
+              <label style={labelStyle}>Hostname<input value={newTenant.hostname} onChange={e => setNewTenant(p => ({ ...p, hostname: e.target.value }))} placeholder="acme.conjure.so" style={{ ...inputStyle, marginTop: 4 }} /></label>
               <label style={labelStyle}>Database
                 <select value={newTenant.database} onChange={e => setNewTenant(p => ({ ...p, database: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }}>
                   <option value="">— select —</option>
                   {(databases || []).map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
                 </select>
               </label>
-              <label style={labelStyle}>Password SSM<input value={newTenant.password_ssm} onChange={e => setNewTenant(p => ({ ...p, password_ssm: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }} /></label>
               <label style={labelStyle}>Status
                 <select value={newTenant.status} onChange={e => setNewTenant(p => ({ ...p, status: e.target.value }))} style={{ ...inputStyle, marginTop: 4 }}>
                   <option value="active">Active</option>
@@ -3429,6 +3456,13 @@ function SuperAdminPanel() {
                   <option value="suspended">Suspended</option>
                 </select>
               </label>
+            </div>
+            <div style={{ marginTop: 12, fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.6 }}>
+              {newTenant.id && <>
+                <div>DB User: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>cj_{newTenant.id}</span></div>
+                <div>SSM Path: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>/conjure/db/{newTenant.id}/password</span></div>
+                <div style={{ marginTop: 4, fontStyle: 'italic' }}>Password will be auto-generated and stored in SSM.</div>
+              </>}
             </div>
             <div style={{ marginTop: 16, textAlign: 'right' }}>
               <button onClick={handleCreateTenant} disabled={creating || !newTenant.id || !newTenant.hostname || !newTenant.database}

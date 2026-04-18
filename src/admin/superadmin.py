@@ -10,13 +10,20 @@ Operates on:
   - DNS records (check, create via dns.py)
 """
 
+import re
+import secrets
+import subprocess
+
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 
 from src.admin.router import require_superadmin
-from src.db import _get_ssm_parameter, _build_connect_kwargs, load_tenants, _tenants_by_id
+from src.db import (
+    _get_ssm_parameter, _put_ssm_parameter, _ssm_cache,
+    _build_connect_kwargs, load_tenants, _tenants_by_id, _pools,
+)
 from src.tenants_store import read_tenants, write_tenants
 
 router = APIRouter(
@@ -59,8 +66,6 @@ class TenantUpdate(BaseModel):
     host: Optional[str] = None
     port: Optional[int] = None
     database: Optional[str] = None
-    username: Optional[str] = None
-    password_ssm: Optional[str] = None
     dns_control: Optional[str] = None
     status: Optional[str] = None
 
@@ -84,35 +89,143 @@ class TenantCreate(BaseModel):
     id: str
     display_name: str
     hostname: str
-    host: str = "conjure.db.internal"
-    port: int = 5432
     database: str
-    username: str = "conjure_app"
-    password_ssm: str
-    dns_control: str = ""
+    dns_control: str = "envisiondata"
     status: str = "active"
+
+
+def _tenant_username(tenant_id: str) -> str:
+    """Derive the per-tenant Postgres role name from the tenant ID."""
+    return f"cj_{tenant_id}"
+
+
+def _tenant_ssm_path(tenant_id: str) -> str:
+    """Derive the SSM parameter path for a tenant's DB password."""
+    return f"/conjure/db/{tenant_id}/password"
+
+
+def _get_admin_conn():
+    """Get connection info and psql args for the conjure_admin role."""
+    from src.scripts.databases import _get_connection_info, _subprocess_env, _find_pg_tool
+    conn = _get_connection_info()
+    env = _subprocess_env(conn["password"])
+    host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
+    psql = _find_pg_tool("psql")
+    return conn, env, host_args, psql
+
+
+def _create_pg_role(host_args, env, psql, database: str, role: str, password: str):
+    """Create a Postgres LOGIN role and grant it access to the target database."""
+    from src.scripts.databases import _grant_app_role
+
+    # Create the role (IF NOT EXISTS avoids errors on retry)
+    create_sql = f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN CREATE ROLE \"{role}\" WITH LOGIN PASSWORD '{password}'; END IF; END $$;"
+    result = subprocess.run(
+        [psql] + host_args + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", create_sql],
+        capture_output=True, text=True, env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"CREATE ROLE failed: {result.stderr.strip()}")
+
+    # Grant connect + schema permissions on the target database
+    _grant_app_role(host_args, env, database, role)
+
+
+def _generate_password() -> str:
+    """Generate a strong random password for a Postgres role."""
+    return secrets.token_urlsafe(32)
 
 
 @router.post("/tenants")
 async def create_tenant(body: TenantCreate):
-    """Add a new tenant entry to S3 config."""
+    """Create a new tenant: Postgres role, SSM secret, and S3 config entry."""
+    # Validate tenant ID format
+    if not re.match(r'^[a-z][a-z0-9_]{1,58}$', body.id):
+        raise HTTPException(
+            status_code=400,
+            detail="Tenant ID must be lowercase alphanumeric/underscores, start with a letter, 2-59 chars",
+        )
+
     data = read_tenants()
     if body.id in data:
         raise HTTPException(status_code=400, detail=f"Tenant '{body.id}' already exists")
+
+    username = _tenant_username(body.id)
+    password = _generate_password()
+    ssm_path = _tenant_ssm_path(body.id)
+
+    # Create the Postgres role and grant permissions
+    conn, env, host_args, psql = _get_admin_conn()
+    try:
+        _create_pg_role(host_args, env, psql, body.database, username, password)
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Store the password in SSM
+    _put_ssm_parameter(ssm_path, password)
+
+    # Derive host/port from the admin connection (same RDS instance)
     data[body.id] = {
         "display_name": body.display_name,
         "hostname": body.hostname,
-        "host": body.host,
-        "port": body.port,
+        "host": conn["host"],
+        "port": conn["port"],
         "database": body.database,
-        "username": body.username,
-        "password_ssm": body.password_ssm,
+        "username": username,
+        "password_ssm": ssm_path,
         "dns_control": body.dns_control,
         "status": body.status,
     }
     write_tenants(data)
     load_tenants()
-    return {"status": "ok", "tenant_id": body.id}
+    return {"status": "ok", "tenant_id": body.id, "username": username}
+
+
+@router.post("/tenants/{tenant_id}/rotate-password")
+async def rotate_tenant_password(tenant_id: str):
+    """Generate a new password for a tenant's Postgres role and update SSM."""
+    data = read_tenants()
+    config = data.get(tenant_id)
+    if not config:
+        raise HTTPException(status_code=404, detail=f"Tenant '{tenant_id}' not found")
+
+    username = config.get("username", "")
+    ssm_path = config.get("password_ssm", "")
+    if not username or not ssm_path:
+        raise HTTPException(status_code=400, detail="Tenant has no managed username/password")
+
+    password = _generate_password()
+
+    # ALTER the Postgres role password
+    conn, env, host_args, psql = _get_admin_conn()
+    alter_sql = f"ALTER ROLE \"{username}\" WITH PASSWORD '{password}';"
+    result = subprocess.run(
+        [psql] + host_args + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", alter_sql],
+        capture_output=True, text=True, env=env,
+    )
+    if result.returncode != 0:
+        raise HTTPException(status_code=400, detail=f"ALTER ROLE failed: {result.stderr.strip()}")
+
+    # Update SSM with the new password (also updates in-process cache)
+    _put_ssm_parameter(ssm_path, password)
+
+    # Close existing connection pools for this tenant
+    pools_to_close = []
+    for key, pool in list(_pools.items()):
+        if key == tenant_id:
+            pools_to_close.append((key, pool))
+    for key, pool in pools_to_close:
+        await pool.close()
+        del _pools[key]
+    # Also remove hostname aliases pointing to the same pool
+    hostname = config.get("hostname", "")
+    if isinstance(hostname, str):
+        hostname = [hostname]
+    for h in hostname:
+        if h in _pools:
+            del _pools[h]
+
+    return {"status": "ok", "tenant_id": tenant_id, "message": "Password rotated successfully"}
 
 
 # ── Per-tenant AI model ─────────────────────────────────────────────────────
@@ -207,12 +320,25 @@ class ModuleInstall(BaseModel):
 
 @router.post("/databases/{database}/modules")
 async def install_module(database: str, body: ModuleInstall):
-    """Install a module on a database."""
-    from src.scripts.databases import create_module
+    """Install a module on a database, then re-grant for per-tenant users."""
+    from src.scripts.databases import create_module, _grant_app_role
     try:
-        return create_module({"database": database, "module": body.module})
+        result = create_module({"database": database, "module": body.module})
     except (ValueError, RuntimeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    # Re-grant permissions for any per-tenant users on this database
+    # so the new module schema is accessible
+    data = read_tenants()
+    conn, env, host_args, psql = _get_admin_conn()
+    for tid, config in data.items():
+        username = config.get("username", "")
+        if config.get("database") == database and username and username != "conjure_app":
+            try:
+                _grant_app_role(host_args, env, database, username)
+            except Exception:
+                pass  # non-fatal — grants can be re-run later
+    return result
 
 
 @router.delete("/databases/{database}/modules/{module}")
