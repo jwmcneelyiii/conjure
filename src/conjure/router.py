@@ -1407,6 +1407,11 @@ async def _sync_uploads_catalog(pool):
     live_names = {r["table_name"] for r in live_tables}
 
     if not live_names:
+        # All tables dropped — clear the catalog
+        await pool.execute(
+            "UPDATE connections SET catalog = $1::jsonb, updated_at = now() WHERE id = $2",
+            '{"schemas": []}', str(conn_row["id"])
+        )
         return
 
     # What does the catalog think exists?
