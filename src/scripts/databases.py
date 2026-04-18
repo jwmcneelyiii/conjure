@@ -244,6 +244,36 @@ def create_database(data: dict):
     return {"id": name, "name": name, "template": template or "(fresh)", "size": "new"}
 
 
+def _ensure_migrations_table(host_args, env, database: str, psql: str):
+    """Create the _migrations tracking table if it doesn't exist."""
+    ddl = """
+    CREATE TABLE IF NOT EXISTS _migrations (
+        id serial PRIMARY KEY,
+        module text NOT NULL,
+        filename text NOT NULL,
+        applied_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (module, filename)
+    )
+    """
+    subprocess.run(
+        [psql] + host_args + ["-d", database, "-c", ddl,
+         "--set", "ON_ERROR_STOP=1"],
+        capture_output=True, text=True, env=env, check=True,
+    )
+
+
+def _record_migration(host_args, env, database: str, psql: str, module: str, filename: str):
+    """Record a migration as applied in the _migrations table."""
+    result = subprocess.run(
+        [psql] + host_args + ["-d", database, "-c",
+         f"INSERT INTO _migrations (module, filename) VALUES ('{module}', '{filename}') "
+         f"ON CONFLICT (module, filename) DO NOTHING"],
+        capture_output=True, text=True, env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Failed to record migration {filename}: {result.stderr.strip()}")
+
+
 def _run_platform_migrations(host_args, env, new_db: str, psql: str):
     """Run all platform migration SQL files against a fresh database."""
     from pathlib import Path
@@ -251,6 +281,9 @@ def _run_platform_migrations(host_args, env, new_db: str, psql: str):
     sql_files = sorted(migrations_dir.glob("*.sql"))
     if not sql_files:
         raise RuntimeError(f"No migration files found in {migrations_dir}")
+
+    # Create _migrations table first so we can track everything
+    _ensure_migrations_table(host_args, env, new_db, psql)
 
     for sql_file in sql_files:
         result = subprocess.run(
@@ -260,6 +293,7 @@ def _run_platform_migrations(host_args, env, new_db: str, psql: str):
         )
         if result.returncode != 0:
             raise RuntimeError(f"Migration {sql_file.name} failed: {result.stderr.strip()}")
+        _record_migration(host_args, env, new_db, psql, "platform", sql_file.name)
 
 
 def _grant_app_role(host_args, env, new_db: str, app_role: str):
@@ -512,6 +546,9 @@ def create_module(data: dict):
     if not pending:
         raise ValueError(f"Module '{module}' is already fully installed on '{database}'")
 
+    # Ensure _migrations table exists (safety net for databases created before tracking)
+    _ensure_migrations_table(host_args, env, database, psql)
+
     for sql_file in pending:
         result = subprocess.run(
             [psql] + host_args + ["-d", database, "-f", str(sql_file),
@@ -521,12 +558,7 @@ def create_module(data: dict):
         if result.returncode != 0:
             raise RuntimeError(f"Migration {sql_file.name} failed: {result.stderr.strip()}")
 
-        # Record in _migrations table
-        subprocess.run(
-            [psql] + host_args + ["-d", database, "-c",
-             f"INSERT INTO _migrations (module, filename) VALUES ('{module}', '{sql_file.name}')"],
-            capture_output=True, text=True, env=env,
-        )
+        _record_migration(host_args, env, database, psql, module, sql_file.name)
 
     return {
         "id": f"{database}:{module}",
