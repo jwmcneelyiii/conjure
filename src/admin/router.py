@@ -184,6 +184,15 @@ async def create_user(body: CreateUserRequest):
     pool = await get_conjure_pool()
     hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     user = await q.create_user(pool, body.username, hashed, body.email)
+    # Auto-assign Public and All Users roles
+    await pool.execute(
+        """
+        INSERT INTO user_roles (user_id, role_id)
+        SELECT $1, id FROM roles WHERE name IN ('Public', 'All Users')
+        ON CONFLICT (user_id, role_id) DO NOTHING
+        """,
+        user["id"],
+    )
     return dict(user)
 
 
