@@ -364,28 +364,18 @@ function WelcomeScreen({ user, onSuggestionClick, onUploadComplete, targetType, 
     setUploadPreview(null);
     setUploadFile(null);
     // Refresh connections list and wait for it before selecting
-    try {
-      const connRes = await fetch(`/conjure/available-connections/${user.id}`, {
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
-      if (connRes.ok) {
-        const conns = await connRes.json();
-        setAvailConns(conns);
-        if (result.table) {
-          onUploadTablesChange([result.table]);
-          const uploadConnId = result.connection_id || (conns.find(c => c.is_upload_store) || {}).id;
-          if (uploadConnId) {
-            onConnIdsChange([uploadConnId]);
-          }
-        }
-      }
-    } catch(e) {
-      // Fallback: trigger async refresh
-      setConnRefreshKey(k => k + 1);
-      if (result.table) {
-        onUploadTablesChange([result.table]);
-        const uploadConnId = result.connection_id || (uploadConn && uploadConn.id);
-        if (uploadConnId) onConnIdsChange([uploadConnId]);
+    const connRes = await fetch(`/conjure/available-connections/${user.id}`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    }).catch(() => null);
+    if (connRes && connRes.ok) {
+      const conns = await connRes.json();
+      setAvailConns(conns);
+    }
+    if (result.table) {
+      onUploadTablesChange([result.table]);
+      const uploadConnId = result.connection_id || (uploadConn && uploadConn.id);
+      if (uploadConnId) {
+        onConnIdsChange([uploadConnId]);
       }
     }
     onUploadComplete(
