@@ -1384,7 +1384,7 @@ async def available_connections(user_id: str):
                 "id": str(conn["id"]),
                 "name": conn["name"],
                 "conn_type": conn["conn_type"],
-                "is_upload_store": bool(conn["is_system"]),
+                "is_upload_store": bool(conn["is_system"]) and conn["name"] == "Uploads",
                 "table_count": len(table_names),
                 "tables": table_names,
                 "table_descriptions": table_descriptions,
