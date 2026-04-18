@@ -378,10 +378,7 @@ function WelcomeScreen({ user, onSuggestionClick, onUploadComplete, targetType, 
         onConnIdsChange([uploadConnId]);
       }
     }
-    onUploadComplete(
-      `I just uploaded a spreadsheet called "${uploadName}" with ${result.rows_inserted} rows. ` +
-      `Columns: ${colNames}. Build me a page to view and manage this data.`
-    );
+    // Suggestions will auto-refresh based on the newly selected upload table
   }
 
   // Parse numbered suggestions for clickable buttons, and separate greeting from numbered items
@@ -2819,7 +2816,7 @@ RULES FOR THIS REBUILD:
 
           {welcome && !generating ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
-              onUploadComplete={(t) => { setPrompt(t); setWelcome(false); }}
+              onUploadComplete={(t) => { setPrompt(t); }}
               targetType={targetType} targetRoleId={targetRoleId}
               selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds}
               selectedUploadTables={selectedUploadTables} onUploadTablesChange={setSelectedUploadTables}
