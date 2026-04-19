@@ -1,4 +1,25 @@
-from asyncpg import Pool
+from asyncpg import Pool, Connection
+
+
+async def _unique_nav_path(conn: Connection, user_id: str, nav_path: str, exclude_page_id: str = None) -> str:
+    """Ensure nav_path is unique for this user's personal pages. Appends -2, -3, etc. if needed."""
+    candidate = nav_path
+    suffix = 2
+    while True:
+        if exclude_page_id:
+            existing = await conn.fetchval(
+                "SELECT id FROM pages WHERE user_id = $1 AND nav_path = $2 AND role_id IS NULL AND id != $3",
+                user_id, candidate, exclude_page_id
+            )
+        else:
+            existing = await conn.fetchval(
+                "SELECT id FROM pages WHERE user_id = $1 AND nav_path = $2 AND role_id IS NULL",
+                user_id, candidate
+            )
+        if not existing:
+            return candidate
+        candidate = f"{nav_path}-{suffix}"
+        suffix += 1
 
 
 async def create_user(pool: Pool, username: str, password: str, email: str = None):
@@ -33,6 +54,7 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
                       build_time_ms: int = None):
     async with pool.acquire() as conn:
         async with conn.transaction():
+            nav_path = await _unique_nav_path(conn, user_id, nav_path)
             page = await conn.fetchrow(
                 """
                 INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id)
@@ -57,7 +79,7 @@ async def clone_page(pool: Pool, page_id: str, user_id: str):
             source = await conn.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
             if not source:
                 return None
-            nav_path = source["nav_path"] + "-copy"
+            nav_path = await _unique_nav_path(conn, user_id, source["nav_path"] + "-copy")
             title = source["title"] + " (Copy)"
             page = await conn.fetchrow(
                 """
@@ -87,8 +109,8 @@ async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = Non
     if role_ids:
         return await pool.fetch(
             """
-            -- All personal pages (no dedup — user may have multiple at same nav_path)
-            SELECT * FROM pages WHERE user_id = $1
+            -- All personal pages (exclude published copies)
+            SELECT * FROM pages WHERE user_id = $1 AND role_id IS NULL
             UNION ALL
             -- Published pages for user's roles, only where this user has no draft at that nav_path
             SELECT p.* FROM pages p
@@ -230,6 +252,7 @@ async def delete_page(pool: Pool, page_id: str):
             page_id
         )
         ids.extend(r["id"] for r in published)
+    await pool.execute("UPDATE pages SET published_version_id = NULL WHERE id = ANY($1)", ids)
     await pool.execute("DELETE FROM page_versions WHERE page_id = ANY($1)", ids)
     await pool.execute("DELETE FROM pages WHERE id = ANY($1)", ids)
 
@@ -274,16 +297,18 @@ async def restore_version(pool: Pool, page_id: str, version_id: str):
 
 
 async def set_published_version(pool: Pool, page_id: str, version_id: str = None):
-    """Pin a specific version as the published version, or NULL to publish latest."""
+    """Pin a specific version as the published version, or NULL to publish latest.
+    Also pushes the pinned version's code to any published copies.
+    """
     if version_id:
         # Verify version belongs to this page
         ver = await pool.fetchrow(
-            "SELECT id FROM page_versions WHERE id = $1 AND page_id = $2",
+            "SELECT id, code FROM page_versions WHERE id = $1 AND page_id = $2",
             version_id, page_id
         )
         if not ver:
             return None
-    return await pool.fetchrow(
+    page = await pool.fetchrow(
         """
         UPDATE pages SET published_version_id = $1, updated_at = now()
         WHERE id = $2
@@ -291,6 +316,17 @@ async def set_published_version(pool: Pool, page_id: str, version_id: str = None
         """,
         version_id, page_id
     )
+    if page:
+        # Push to published copies
+        pub_code = ver["code"] if version_id and ver else page["code"]
+        await pool.execute(
+            """
+            UPDATE pages SET code = $1, title = $2, nav_path = $3, updated_at = now()
+            WHERE source_page_id = $4
+            """,
+            pub_code, page["title"], page["nav_path"], page_id
+        )
+    return page
 
 
 async def create_page_error(pool: Pool, page_id: str, user_id: str,

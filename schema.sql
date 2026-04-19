@@ -42,6 +42,7 @@ CREATE TABLE pages (
 );
 
 CREATE UNIQUE INDEX pages_role_source_unique ON pages (role_id, source_page_id) WHERE role_id IS NOT NULL;
+CREATE UNIQUE INDEX pages_user_nav_unique ON pages (user_id, nav_path) WHERE role_id IS NULL;
 
 CREATE TABLE page_versions (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),

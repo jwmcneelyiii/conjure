@@ -1863,6 +1863,12 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
         sets.append(f"title = ${len(params)+1}")
         params.append(body.title)
     if body.nav_path is not None:
+        # Resolve unique nav_path for this user
+        page_row = await pool.fetchrow("SELECT user_id FROM pages WHERE id = $1", page_id)
+        if page_row:
+            from src.conjure.queries import _unique_nav_path
+            async with pool.acquire() as conn:
+                body.nav_path = await _unique_nav_path(conn, str(page_row["user_id"]), body.nav_path, exclude_page_id=page_id)
         sets.append(f"nav_path = ${len(params)+1}")
         params.append(body.nav_path)
     if body.target_type is not None:
@@ -1893,6 +1899,19 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest):
         )
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
+    # Create a version record for title changes
+    if body.title is not None:
+        next_version = await pool.fetchval(
+            "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
+            page_id
+        )
+        await pool.execute(
+            """
+            INSERT INTO page_versions (page_id, version_num, code, label)
+            VALUES ($1, $2, $3, $4)
+            """,
+            page_id, next_version, page["code"], f"Renamed to: {body.title}"
+        )
     return dict(page)
 
 

@@ -2488,7 +2488,7 @@ RULES FOR THIS REBUILD:
     const usedIds = new Set();
     collectUsedIds(navTree, usedIds);
     return pages.filter(p => !usedIds.has(p.id)).map(p => {
-      const label = (p.nav_path || p.title || '').split('/').pop().replace(/-/g, ' ')
+      const label = p.title || (p.nav_path || '').split('/').pop().replace(/-/g, ' ')
         .replace(/\b\w/g, ch => ch.toUpperCase());
       return { ...p, label };
     });
@@ -3386,8 +3386,9 @@ RULES FOR THIS REBUILD:
                         fetch(`/conjure/pages/${activePage.id}/meta`, {
                           method: 'PATCH', headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ nav_path: publicSlug })
-                        }).then(() => {
-                          setActive({ ...activePage, nav_path: publicSlug });
+                        }).then(r => r.json()).then(updated => {
+                          setPublicSlug(updated.nav_path);
+                          setActive({ ...activePage, nav_path: updated.nav_path });
                           loadPages(user.id);
                         });
                       }
@@ -3412,8 +3413,9 @@ RULES FOR THIS REBUILD:
                           fetch(`/conjure/pages/${activePage.id}/meta`, {
                             method: 'PATCH', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ nav_path: publicSlug })
-                          }).then(() => {
-                            setActive({ ...activePage, nav_path: publicSlug });
+                          }).then(r => r.json()).then(updated => {
+                            setPublicSlug(updated.nav_path);
+                            setActive({ ...activePage, nav_path: updated.nav_path });
                             loadPages(user.id);
                           });
                         }
