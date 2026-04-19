@@ -44,10 +44,12 @@ async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> st
         resp.raise_for_status()
         body = resp.content
         if len(body) > MAX_IMAGE_BYTES:
-            log.debug("Image too large (%d bytes): %s", len(body), image_url)
+            log.warning("Image too large (%d bytes): %s", len(body), image_url)
             return None
 
         content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+        log.warning("Image download [%s]: status=%d, content-type=%r, size=%d bytes",
+                     image_url, resp.status_code, content_type, len(body))
 
         # If the server says it's an image, trust it
         if content_type in _IMAGE_CONTENT_TYPES:
@@ -63,13 +65,13 @@ async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> st
                 if content_type in _SVG_ALIASES and body.lstrip()[:5] in (b"<?xml", b"<svg ", b"<svg\n"):
                     mime = "image/svg+xml"
                 else:
-                    log.debug("Unrecognized content-type %r for %s", content_type, image_url)
+                    log.warning("Unrecognized content-type %r for %s", content_type, image_url)
                     return None
 
         b64 = base64.b64encode(body).decode()
         return f"data:{mime};base64,{b64}"
     except Exception as e:
-        log.debug("Failed to download image %s: %s", image_url, e)
+        log.warning("Failed to download image %s: %s", image_url, e, exc_info=True)
         return None
 
 
