@@ -22,6 +22,7 @@ CREATE TABLE pages (
   nav_path   text NOT NULL,  -- e.g. 'reports/performance', 'intake/new-inquiry'
   code       text NOT NULL,
   role_id              uuid REFERENCES roles(id),  -- null = personal/draft, set = published to role
+  source_page_id       uuid REFERENCES pages(id),  -- for published copies, points back to the author's draft
   group_annotations    boolean NOT NULL DEFAULT false,
   target_type          varchar(20) NOT NULL DEFAULT 'self',  -- 'self', 'role'
   target_role_id       uuid REFERENCES roles(id),  -- the role this page was built for (intersection target)
@@ -40,7 +41,7 @@ CREATE TABLE pages (
   updated_at timestamptz DEFAULT now()
 );
 
-CREATE UNIQUE INDEX pages_role_nav_unique ON pages (role_id, nav_path) WHERE role_id IS NOT NULL;
+CREATE UNIQUE INDEX pages_role_source_unique ON pages (role_id, source_page_id) WHERE role_id IS NOT NULL;
 
 CREATE TABLE page_versions (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),

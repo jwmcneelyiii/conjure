@@ -120,45 +120,45 @@ async def publish_page(pool: Pool, page_id: str, role_id: str, group_annotations
         pub_code = ver["code"] if ver else source["code"]
     else:
         pub_code = source["code"]
-    # Check if already published to this role at this nav_path
+    # Check if already published to this role from this source page
     existing = await pool.fetchrow(
-        "SELECT id FROM pages WHERE role_id = $1 AND nav_path = $2",
-        role_id, source["nav_path"]
+        "SELECT id FROM pages WHERE role_id = $1 AND source_page_id = $2",
+        role_id, page_id
     )
-    # Sync group_annotations flag to ALL copies of this page (draft + published)
+    # Sync group_annotations flag to source + all published copies
     await pool.execute(
-        "UPDATE pages SET group_annotations = $1 WHERE user_id = $2 AND nav_path = $3",
-        group_annotations, source["user_id"], source["nav_path"]
+        "UPDATE pages SET group_annotations = $1 WHERE id = $2 OR source_page_id = $2",
+        group_annotations, page_id
     )
 
     if existing:
         return await pool.fetchrow(
             """
-            UPDATE pages SET code = $1, title = $2, group_annotations = $3, updated_at = now()
-            WHERE id = $4
+            UPDATE pages SET code = $1, title = $2, group_annotations = $3, nav_path = $4, updated_at = now()
+            WHERE id = $5
             RETURNING *
             """,
-            pub_code, source["title"], group_annotations, existing["id"]
+            pub_code, source["title"], group_annotations, source["nav_path"], existing["id"]
         )
     else:
         return await pool.fetchrow(
             """
-            INSERT INTO pages (user_id, title, nav_path, code, role_id, group_annotations)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO pages (user_id, title, nav_path, code, role_id, group_annotations, source_page_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING *
             """,
-            source["user_id"], source["title"], source["nav_path"], pub_code, role_id, group_annotations
+            source["user_id"], source["title"], source["nav_path"], pub_code, role_id, group_annotations, page_id
         )
 
 
 async def unpublish_page(pool: Pool, page_id: str):
-    """Unpublish a page by deleting the published copy that shares the same nav_path and author."""
+    """Unpublish a page by deleting published copies that reference this source page."""
     source = await pool.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
     if not source:
         return None
     await pool.execute(
-        "DELETE FROM pages WHERE user_id = $1 AND nav_path = $2 AND role_id IS NOT NULL",
-        source["user_id"], source["nav_path"]
+        "DELETE FROM pages WHERE source_page_id = $1",
+        page_id
     )
     return source
 
@@ -216,11 +216,8 @@ async def update_page_meta(pool: Pool, page_id: str, title: str, nav_path: str):
 
 async def delete_page(pool: Pool, page_id: str):
     # Always deletes the exact row by UUID. If that row is a personal draft
-    # (role_id IS NULL), also delete any *published copies of that same page
-    # owned by the same user* (same user_id + nav_path, role_id IS NOT NULL)
+    # (role_id IS NULL), also delete any published copies (source_page_id = this page)
     # so "delete" really means "gone for everyone the owner shared it with."
-    # Other personal drafts (role_id IS NULL) at the same nav_path are NEVER
-    # touched — they're independent pages that just happen to share a path.
     row = await pool.fetchrow(
         "SELECT user_id, nav_path, role_id FROM pages WHERE id = $1", page_id
     )
@@ -229,11 +226,8 @@ async def delete_page(pool: Pool, page_id: str):
     ids = [page_id]
     if row["role_id"] is None:
         published = await pool.fetch(
-            """
-            SELECT id FROM pages
-            WHERE user_id = $1 AND nav_path = $2 AND role_id IS NOT NULL
-            """,
-            row["user_id"], row["nav_path"]
+            "SELECT id FROM pages WHERE source_page_id = $1",
+            page_id
         )
         ids.extend(r["id"] for r in published)
     await pool.execute("DELETE FROM page_versions WHERE page_id = ANY($1)", ids)

@@ -1114,9 +1114,10 @@ function App() {
         }
         return false;
       }
-      if (findAndInsert(t)) {
-        saveNavTree(t);
+      if (!findAndInsert(t)) {
+        t.push({ page_id: cloned.id });
       }
+      saveNavTree(t);
       await loadPages(user.id);
       setActivePage(cloned);
       setWelcome(false);
