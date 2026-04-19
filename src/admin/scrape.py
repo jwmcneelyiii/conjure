@@ -94,6 +94,19 @@ async def scrape_branding(url: str) -> dict:
         if href:
             favicons.append(urljoin(url, href))
 
+    # Extract candidate logo URLs from the HTML (og:image, img tags with logo-ish attributes)
+    logo_candidates = []
+    og_img = soup.find("meta", attrs={"property": "og:image"})
+    if og_img and og_img.get("content"):
+        logo_candidates.append(urljoin(url, og_img["content"]))
+    for img in soup.find_all("img", src=True):
+        src = img.get("src", "")
+        alt = (img.get("alt") or "").lower()
+        cls = " ".join(img.get("class") or []).lower()
+        img_id = (img.get("id") or "").lower()
+        if any(k in s for k in ("logo",) for s in (src.lower(), alt, cls, img_id)):
+            logo_candidates.append(urljoin(url, src))
+
     # Extract theme-color meta
     theme_color = None
     meta_tc = soup.find("meta", attrs={"name": "theme-color"})
@@ -194,17 +207,33 @@ Return ONLY the JSON object, no markdown, no explanation."""
     result = json.loads(text)
 
     # Download logo and favicon images, convert to self-contained data URLs
+    # Build fallback candidate lists for when Claude hallucinates a URL
+    fallbacks = {
+        "logo_url": logo_candidates,
+        "icon_url": favicons,
+    }
     async with httpx.AsyncClient(follow_redirects=True, timeout=15, headers=headers) as client:
         for field in ("logo_url", "icon_url"):
             raw_url = result.get(field)
             log.warning("branding scrape [%s]: raw value = %s", field, raw_url[:120] if raw_url else None)
+
+            data_url = None
+            # Try the AI-picked URL first
             if raw_url and not raw_url.startswith("data:"):
                 data_url = await _download_as_data_url(raw_url, client)
-                log.warning("branding scrape [%s]: download result = %s", field,
-                            (data_url[:80] + "…") if data_url else "FAILED")
-                if data_url:
-                    result[field] = data_url
-                else:
-                    result[field] = None
+
+            # If that failed, try fallback candidates scraped from the HTML
+            if not data_url:
+                for candidate in fallbacks.get(field, []):
+                    if candidate == raw_url:
+                        continue  # already tried
+                    log.warning("branding scrape [%s]: trying fallback %s", field, candidate[:120])
+                    data_url = await _download_as_data_url(candidate, client)
+                    if data_url:
+                        break
+
+            log.warning("branding scrape [%s]: final result = %s", field,
+                        (data_url[:80] + "…") if data_url else "NONE")
+            result[field] = data_url
 
     return result
