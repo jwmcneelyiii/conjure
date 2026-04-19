@@ -195,12 +195,14 @@ Return ONLY the JSON object, no markdown, no explanation."""
     async with httpx.AsyncClient(follow_redirects=True, timeout=15, headers=headers) as client:
         for field in ("logo_url", "icon_url"):
             raw_url = result.get(field)
+            log.warning("branding scrape [%s]: raw value = %s", field, raw_url[:120] if raw_url else None)
             if raw_url and not raw_url.startswith("data:"):
                 data_url = await _download_as_data_url(raw_url, client)
+                log.warning("branding scrape [%s]: download result = %s", field,
+                            (data_url[:80] + "…") if data_url else "FAILED")
                 if data_url:
                     result[field] = data_url
                 else:
-                    # URL didn't resolve to a usable image — clear it
                     result[field] = None
 
     return result
