@@ -2,9 +2,13 @@ import httpx
 import anthropic
 import os
 import json
+import base64
+import logging
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from src.db import get_conjure_pool
+
+log = logging.getLogger(__name__)
 
 _claude = anthropic.AsyncAnthropicBedrock(
     aws_region="us-west-2",
@@ -17,6 +21,26 @@ async def _get_ai_model():
     pool = await get_conjure_pool()
     val = await pool.fetchval("SELECT value FROM settings WHERE key = 'ai_model'")
     return val or DEFAULT_MODEL
+
+
+MAX_IMAGE_BYTES = 500_000  # 500 KB, same cap as manual upload
+
+async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> str | None:
+    """Fetch an image URL and return it as a base64 data URL, or None on failure."""
+    try:
+        resp = await client.get(image_url)
+        resp.raise_for_status()
+        content_type = resp.headers.get("content-type", "").split(";")[0].strip()
+        if not content_type.startswith("image/"):
+            return None
+        body = resp.content
+        if len(body) > MAX_IMAGE_BYTES:
+            return None
+        b64 = base64.b64encode(body).decode()
+        return f"data:{content_type};base64,{b64}"
+    except Exception as e:
+        log.debug("Failed to download image %s: %s", image_url, e)
+        return None
 
 
 async def scrape_branding(url: str) -> dict:
@@ -135,4 +159,18 @@ Return ONLY the JSON object, no markdown, no explanation."""
     if text.startswith("```"):
         text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
 
-    return json.loads(text)
+    result = json.loads(text)
+
+    # Download logo and favicon images, convert to self-contained data URLs
+    async with httpx.AsyncClient(follow_redirects=True, timeout=15, headers=headers) as client:
+        for field in ("logo_url", "icon_url"):
+            raw_url = result.get(field)
+            if raw_url and not raw_url.startswith("data:"):
+                data_url = await _download_as_data_url(raw_url, client)
+                if data_url:
+                    result[field] = data_url
+                else:
+                    # URL didn't resolve to a usable image — clear it
+                    result[field] = None
+
+    return result
