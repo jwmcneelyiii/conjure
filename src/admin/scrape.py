@@ -44,12 +44,10 @@ async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> st
         resp.raise_for_status()
         body = resp.content
         if len(body) > MAX_IMAGE_BYTES:
-            log.warning("Image too large (%d bytes): %s", len(body), image_url)
+            log.debug("Image too large (%d bytes): %s", len(body), image_url)
             return None
 
         content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-        log.warning("Image download [%s]: status=%d, content-type=%r, size=%d bytes",
-                     image_url, resp.status_code, content_type, len(body))
 
         # If the server says it's an image, trust it
         if content_type in _IMAGE_CONTENT_TYPES:
@@ -65,13 +63,13 @@ async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> st
                 if content_type in _SVG_ALIASES and body.lstrip()[:5] in (b"<?xml", b"<svg ", b"<svg\n"):
                     mime = "image/svg+xml"
                 else:
-                    log.warning("Unrecognized content-type %r for %s", content_type, image_url)
+                    log.debug("Unrecognized content-type %r for %s", content_type, image_url)
                     return None
 
         b64 = base64.b64encode(body).decode()
         return f"data:{mime};base64,{b64}"
     except Exception as e:
-        log.warning("Failed to download image %s: %s", image_url, e, exc_info=True)
+        log.debug("Failed to download image %s: %s", image_url, e)
         return None
 
 
@@ -215,7 +213,6 @@ Return ONLY the JSON object, no markdown, no explanation."""
     async with httpx.AsyncClient(follow_redirects=True, timeout=15, headers=headers) as client:
         for field in ("logo_url", "icon_url"):
             raw_url = result.get(field)
-            log.warning("branding scrape [%s]: raw value = %s", field, raw_url[:120] if raw_url else None)
 
             data_url = None
             # Try the AI-picked URL first
@@ -227,13 +224,10 @@ Return ONLY the JSON object, no markdown, no explanation."""
                 for candidate in fallbacks.get(field, []):
                     if candidate == raw_url:
                         continue  # already tried
-                    log.warning("branding scrape [%s]: trying fallback %s", field, candidate[:120])
                     data_url = await _download_as_data_url(candidate, client)
                     if data_url:
                         break
 
-            log.warning("branding scrape [%s]: final result = %s", field,
-                        (data_url[:80] + "…") if data_url else "NONE")
             result[field] = data_url
 
     return result
