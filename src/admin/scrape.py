@@ -25,19 +25,49 @@ async def _get_ai_model():
 
 MAX_IMAGE_BYTES = 500_000  # 500 KB, same cap as manual upload
 
+_IMAGE_CONTENT_TYPES = {
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon",
+    "image/vnd.microsoft.icon", "image/svg+xml", "image/avif", "image/bmp",
+}
+# Content types that are really images served with the wrong MIME
+_SVG_ALIASES = {"text/xml", "application/xml", "text/html", "text/plain", "application/octet-stream"}
+_EXT_TO_MIME = {
+    ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+    ".ico": "image/x-icon", ".avif": "image/avif", ".bmp": "image/bmp",
+}
+
 async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> str | None:
     """Fetch an image URL and return it as a base64 data URL, or None on failure."""
     try:
         resp = await client.get(image_url)
         resp.raise_for_status()
-        content_type = resp.headers.get("content-type", "").split(";")[0].strip()
-        if not content_type.startswith("image/"):
-            return None
         body = resp.content
         if len(body) > MAX_IMAGE_BYTES:
+            log.debug("Image too large (%d bytes): %s", len(body), image_url)
             return None
+
+        content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+
+        # If the server says it's an image, trust it
+        if content_type in _IMAGE_CONTENT_TYPES:
+            mime = content_type
+        else:
+            # Guess from URL extension (strips query string first)
+            from urllib.parse import urlparse
+            path = urlparse(image_url).path.lower()
+            ext = os.path.splitext(path)[1]
+            mime = _EXT_TO_MIME.get(ext)
+            if not mime:
+                # SVG often served as text/xml or text/html — sniff the body
+                if content_type in _SVG_ALIASES and body.lstrip()[:5] in (b"<?xml", b"<svg ", b"<svg\n"):
+                    mime = "image/svg+xml"
+                else:
+                    log.debug("Unrecognized content-type %r for %s", content_type, image_url)
+                    return None
+
         b64 = base64.b64encode(body).decode()
-        return f"data:{content_type};base64,{b64}"
+        return f"data:{mime};base64,{b64}"
     except Exception as e:
         log.debug("Failed to download image %s: %s", image_url, e)
         return None
