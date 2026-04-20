@@ -426,6 +426,26 @@ async def restore_snapshot(database: str):
         if errors:
             raise HTTPException(status_code=400, detail=f"pg_restore errors: {chr(10).join(errors)}")
 
+    # Re-grant permissions for all tenant users that use this database
+    from src.scripts.databases import _grant_app_role
+    data = read_tenants()
+    granted_roles = set()
+    for tid, tconfig in data.items():
+        if tconfig.get("database") == database:
+            username = tconfig.get("username", "")
+            if username and username not in granted_roles:
+                try:
+                    _grant_app_role(host_args, env, database, username)
+                    granted_roles.add(username)
+                except Exception:
+                    pass
+    # Always grant conjure_app as well (shared role)
+    if "conjure_app" not in granted_roles:
+        try:
+            _grant_app_role(host_args, env, database, "conjure_app")
+        except Exception:
+            pass
+
     return {"status": "ok", "database": database}
 
 
