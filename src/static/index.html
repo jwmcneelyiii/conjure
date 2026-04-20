@@ -967,6 +967,12 @@ function App() {
     try { return JSON.parse(localStorage.getItem('conjure_open_folders')) || {}; } catch { return {}; }
   });  // { "[0]": true, "[0,2]": true } — keyed by path string
   useEffect(() => { localStorage.setItem('conjure_open_folders', JSON.stringify(openFolders)); }, [openFolders]);
+  // Show ⏳ in browser tab while AI is generating
+  useEffect(() => {
+    const base = document.title.replace(/^⏳\s*/, '');
+    document.title = generating ? `⏳ ${base}` : base;
+    return () => { document.title = document.title.replace(/^⏳\s*/, ''); };
+  }, [generating]);
   // Preload connection + table catalogs whenever the user settles in. Keeps the
   // widget-settings dropdowns ready without having to click into any particular
   // tab first.
