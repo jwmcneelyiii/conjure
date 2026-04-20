@@ -209,6 +209,15 @@ async def introspect_postgres(config: dict) -> dict:
                 "visibility": {},
             })
 
+        # Auto-detect row_key from common ID column names
+        for s in schemas.values():
+            for t in s["tables"].values():
+                field_names = [f["name"] for f in t["fields"]]
+                for candidate in ("id", "Id", "ID"):
+                    if candidate in field_names:
+                        t["row_key"] = candidate
+                        break
+
         # Convert to list structure
         catalog = {
             "schemas": [

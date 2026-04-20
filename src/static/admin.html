@@ -455,6 +455,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                       <span onClick={e => { e.stopPropagation(); toggle(tableKey); }}
                         style={{ fontSize: 10, color: 'var(--brand-text-secondary)', width: 12 }}>{tableOpen ? '▼' : '▶'}</span>
                       <span style={{ fontSize: 12, color: 'var(--brand-text)', fontWeight: 500 }}>{table.name}</span>
+                      {!table.row_key && <span title="No row key — annotations unavailable for this table" style={{ color: '#f59e0b', fontSize: 10, cursor: 'help' }}>⚠</span>}
                       {table.description && <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 'auto' }}>✎</span>}
                     </div>
                     {tableOpen && table.fields.map((field, fi) => {
@@ -818,7 +819,18 @@ function ConnectionsPanel() {
               onMouseEnter={e => { if (selected?.id !== c.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
               onMouseLeave={e => { if (selected?.id !== c.id) e.currentTarget.style.background = 'transparent'; }}
             >
-              <div style={{ fontSize: 13, fontWeight: 500, color: selected?.id === c.id ? 'var(--brand-primary)' : 'var(--brand-text)' }}>{c.name}</div>
+              <div style={{ fontSize: 13, fontWeight: 500, color: selected?.id === c.id ? 'var(--brand-primary)' : 'var(--brand-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                {c.name}
+                {(() => {
+                  const cat = typeof c.catalog === 'string' ? JSON.parse(c.catalog || '{}') : (c.catalog || {});
+                  const tables = (cat.schemas || []).flatMap(s => s.tables || []);
+                  const missing = tables.filter(t => !t.row_key);
+                  return missing.length > 0 ? React.createElement('span', {
+                    title: `${missing.length} table${missing.length > 1 ? 's' : ''} missing row key: ${missing.map(t => t.name).join(', ')}`,
+                    style: { color: '#f59e0b', fontSize: 11, cursor: 'help' }
+                  }, '⚠') : null;
+                })()}
+              </div>
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{templates[c.conn_type]?.label || c.conn_type}</div>
             </div>
           ))}

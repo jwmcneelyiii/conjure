@@ -2336,7 +2336,8 @@ RULES FOR THIS REBUILD:
   }
 
   async function loadAvailTables() {
-    const res = await fetch(`/conjure/available-tables/${user.id}`);
+    const pageParam = activePage?.id ? `?page_id=${activePage.id}` : '';
+    const res = await fetch(`/conjure/available-tables/${user.id}${pageParam}`);
     if (!res.ok) return;
     const tables = await res.json();
     setAvailTables(tables.filter(t => t.row_key).map(t => ({ ...t, key: `${t.connection_id}|${t.schema}|${t.table}` })));

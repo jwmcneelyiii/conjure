@@ -274,6 +274,12 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         brand_lines.append("- For text on brand-colored backgrounds, use white")
         if branding['app_name']:
             brand_lines.append(f"- The application is branded as \"{branding['app_name']}\"")
+        if branding['logo_url']:
+            brand_lines.append("- The tenant logo is available at: /branding/logo")
+            brand_lines.append("  Use <img src=\"/branding/logo\"> when a logo is appropriate (headers, nav bars, login screens)")
+        if branding['icon_url']:
+            brand_lines.append("- The tenant icon/favicon is available at: /branding/icon")
+            brand_lines.append("  Use <img src=\"/branding/icon\"> for small branding touches (tab headers, compact nav)")
         sections.append("\n".join(brand_lines))
 
     # ── Website context ─────────────────────────────────────────────────────

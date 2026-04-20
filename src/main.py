@@ -236,6 +236,51 @@ async def public_branding():
     )
 
 
+@app.get("/branding/logo")
+async def branding_logo():
+    """Serve the tenant logo image. No auth required."""
+    from src.db import get_conjure_pool
+    from fastapi.responses import Response
+    import src.admin.queries as admin_q
+    import base64 as b64
+    pool = await get_conjure_pool()
+    row = await admin_q.get_branding(pool)
+    if not row or not row.get("logo_url"):
+        raise HTTPException(status_code=404, detail="No logo configured")
+    data_url = row["logo_url"]
+    parts = data_url.split(",", 1)
+    if len(parts) == 2 and parts[0].startswith("data:"):
+        mime = parts[0].split(";")[0].replace("data:", "")
+        raw = b64.b64decode(parts[1])
+        return Response(content=raw, media_type=mime,
+                        headers={"Cache-Control": "public, max-age=3600"})
+    # External URL — redirect
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url=data_url)
+
+
+@app.get("/branding/icon")
+async def branding_icon():
+    """Serve the tenant favicon/icon image. No auth required."""
+    from src.db import get_conjure_pool
+    from fastapi.responses import Response
+    import src.admin.queries as admin_q
+    import base64 as b64
+    pool = await get_conjure_pool()
+    row = await admin_q.get_branding(pool)
+    if not row or not row.get("icon_url"):
+        raise HTTPException(status_code=404, detail="No icon configured")
+    data_url = row["icon_url"]
+    parts = data_url.split(",", 1)
+    if len(parts) == 2 and parts[0].startswith("data:"):
+        mime = parts[0].split(";")[0].replace("data:", "")
+        raw = b64.b64decode(parts[1])
+        return Response(content=raw, media_type=mime,
+                        headers={"Cache-Control": "public, max-age=3600"})
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url=data_url)
+
+
 @app.get("/media/{media_id}")
 async def public_media(media_id: str):
     """Serve media as a redirect to the data URL. No auth required."""

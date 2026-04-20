@@ -1438,7 +1438,7 @@ async def _sync_uploads_catalog(pool):
 
 
 @router.get("/available-tables/{user_id}")
-async def available_tables(user_id: str):
+async def available_tables(user_id: str, page_id: str = None):
     """Return tables the user's roles can read, for the Add Field picker."""
     import json as _json
     from src.data.permissions import get_user_roles
@@ -1447,9 +1447,24 @@ async def available_tables(user_id: str):
     if not roles:
         return []
     role_names = [r["name"] for r in roles]
+
     connections = await pool.fetch("SELECT id, name, conn_type, catalog FROM connections")
+
+    # Filter to only connections attached to this page
+    allowed_conn_ids = None
+    if page_id:
+        row = await pool.fetchrow("SELECT connection_ids, code FROM pages WHERE id = $1", page_id)
+        if row:
+            if row["connection_ids"]:
+                raw = row["connection_ids"]
+                allowed_conn_ids = set(_json.loads(raw) if isinstance(raw, str) else raw)
+            elif row["code"]:
+                # Auto-detect from page code (same fallback used elsewhere)
+                allowed_conn_ids = {str(c["id"]) for c in connections if str(c["id"]) in row["code"]}
     result = []
     for conn in connections:
+        if allowed_conn_ids is not None and str(conn["id"]) not in allowed_conn_ids:
+            continue
         catalog = conn["catalog"]
         if isinstance(catalog, str):
             catalog = _json.loads(catalog)
@@ -1458,7 +1473,11 @@ async def available_tables(user_id: str):
         for schema in catalog.get("schemas", []):
             for table in schema.get("tables", []):
                 perms = table.get("permissions", {})
-                can_read = any(perms.get(rn, {}).get("read") for rn in role_names)
+                wildcard = perms.get("*", {})
+                can_read = any(
+                    perms.get(rn, {}).get("read") or (rn != "Public" and wildcard.get("read"))
+                    for rn in role_names
+                )
                 if can_read:
                     row_key = table.get("row_key")
                     annotation_fields = [f for f in table.get("fields", []) if f.get("source") == "annotation"]
