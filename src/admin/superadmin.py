@@ -404,6 +404,7 @@ async def restore_snapshot(database: str):
             EXECUTE format('DROP SCHEMA %I CASCADE', s);
         END LOOP;
     END $$;
+    CREATE SCHEMA public;
     """
     drop_result = subprocess.run(
         [psql] + host_args + ["-d", database, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
