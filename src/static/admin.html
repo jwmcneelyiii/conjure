@@ -2924,6 +2924,11 @@ function SuperAdminPanel() {
   const [newTenant, setNewTenant] = useState({ id: '', display_name: '', hostname: '', database: '', dns_control: 'envisiondata', status: 'active' });
   const [creating, setCreating] = useState(false);
   const [moduleInstalling, setModuleInstalling] = useState(null);
+  const [snapshotInfo, setSnapshotInfo] = useState(null);
+  const [snapshotting, setSnapshotting] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreConfirm, setRestoreConfirm] = useState(false);
+  const [snapshotMsg, setSnapshotMsg] = useState(null);
 
   const AI_MODELS = [
     { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
@@ -2973,10 +2978,15 @@ function SuperAdminPanel() {
     setSelectedDb(db);
     setModules([]);
     setPlatformVersion(null);
+    setSnapshotInfo(null);
+    setSnapshotMsg(null);
+    setRestoreConfirm(false);
     const modRes = await adminFetch(`${API}/admin/superadmin/databases/${db.name}/modules`);
     if (modRes.ok) setModules(await modRes.json());
     const pvRes = await adminFetch(`${API}/admin/superadmin/databases/${db.name}/platform-version`);
     if (pvRes.ok) setPlatformVersion(await pvRes.json());
+    const snapRes = await adminFetch(`${API}/admin/superadmin/databases/${db.name}/snapshot`);
+    if (snapRes.ok) setSnapshotInfo(await snapRes.json());
   }
 
   function updateTenant(key, value) {
@@ -3417,10 +3427,68 @@ function SuperAdminPanel() {
                         <span onClick={() => setUpgradeMsg(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'\u2715'}</span>
                       </div>
                     )}
-                    <button onClick={() => { setCloneModal(selectedDb); setCloneName(`${selectedDb.name}_copy`); }}
-                      style={{ marginTop: 12, padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>
-                      Clone {'\uD83D\uDCCB'}
-                    </button>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+                      <button onClick={() => { setCloneModal(selectedDb); setCloneName(`${selectedDb.name}_copy`); }}
+                        style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>
+                        Clone {'\uD83D\uDCCB'}
+                      </button>
+                      <button disabled={snapshotting} onClick={async () => {
+                        setSnapshotting(true); setSnapshotMsg(null);
+                        const res = await adminFetch(`${API}/admin/superadmin/databases/${selectedDb.name}/snapshot`, { method: 'POST' });
+                        setSnapshotting(false);
+                        if (res.ok) {
+                          setSnapshotMsg({ ok: true, text: 'Snapshot stored successfully' });
+                          const snapRes = await adminFetch(`${API}/admin/superadmin/databases/${selectedDb.name}/snapshot`);
+                          if (snapRes.ok) setSnapshotInfo(await snapRes.json());
+                        } else {
+                          const err = await res.json().catch(() => ({}));
+                          setSnapshotMsg({ ok: false, text: err.detail || 'Snapshot failed' });
+                        }
+                      }} style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: snapshotting ? 'wait' : 'pointer' }}>
+                        {snapshotting ? 'Storing...' : 'Store Snapshot'} {'\uD83D\uDCF7'}
+                      </button>
+                      {snapshotInfo?.exists && (
+                        restoreConfirm ? (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontSize: 11, color: '#f59e0b', fontWeight: 600 }}>Restore will overwrite all data. Sure?</span>
+                            <button disabled={restoring} onClick={async () => {
+                              setRestoring(true); setSnapshotMsg(null);
+                              const res = await adminFetch(`${API}/admin/superadmin/databases/${selectedDb.name}/restore`, { method: 'POST' });
+                              setRestoring(false); setRestoreConfirm(false);
+                              if (res.ok) {
+                                setSnapshotMsg({ ok: true, text: 'Restored from snapshot successfully' });
+                                loadDatabases();
+                              } else {
+                                const err = await res.json().catch(() => ({}));
+                                setSnapshotMsg({ ok: false, text: err.detail || 'Restore failed' });
+                              }
+                            }} style={{ padding: '4px 12px', fontSize: 11, background: '#ef4444', border: 'none', borderRadius: 6, color: '#fff', cursor: restoring ? 'wait' : 'pointer' }}>
+                              {restoring ? 'Restoring...' : 'Yes, Restore'}
+                            </button>
+                            <button onClick={() => setRestoreConfirm(false)} style={{ padding: '4px 12px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>Cancel</button>
+                          </span>
+                        ) : (
+                          <button onClick={() => setRestoreConfirm(true)}
+                            style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid #f59e0b', borderRadius: 6, color: '#f59e0b', cursor: 'pointer' }}>
+                            Restore to Snapshot {'\u21A9'}
+                          </button>
+                        )
+                      )}
+                    </div>
+                    {snapshotInfo?.exists && (
+                      <div style={{ marginTop: 6, fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                        Snapshot: {new Date(snapshotInfo.last_modified).toLocaleString()}
+                      </div>
+                    )}
+                    {snapshotMsg && (
+                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6,
+                                    background: snapshotMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
+                                    color: snapshotMsg.ok ? '#22c55e' : '#ef4444',
+                                    border: `1px solid ${snapshotMsg.ok ? '#22c55e' : '#ef4444'}` }}>
+                        {snapshotMsg.text}
+                        <span onClick={() => setSnapshotMsg(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'\u2715'}</span>
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ flex: '0 1 360px', minWidth: 280 }}>

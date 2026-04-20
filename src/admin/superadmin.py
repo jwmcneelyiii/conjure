@@ -10,6 +10,7 @@ Operates on:
   - DNS records (check, create via dns.py)
 """
 
+import os
 import re
 import secrets
 import subprocess
@@ -301,6 +302,109 @@ async def create_database(body: DatabaseCreate):
         return db_create({"name": body.name, "template": body.template})
     except (ValueError, RuntimeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ── Snapshots ───────────────────────────────────────────────────────────────
+
+
+def _snapshots_bucket() -> str:
+    bucket = os.environ.get("TENANTS_S3_BUCKET")
+    if not bucket:
+        raise RuntimeError("TENANTS_S3_BUCKET environment variable is not set")
+    return bucket
+
+
+def _snapshot_key(database: str) -> str:
+    return f"snapshots/{database}.dump"
+
+
+@router.get("/databases/{database}/snapshot")
+async def check_snapshot(database: str):
+    """Check whether a snapshot exists for this database."""
+    import boto3
+    s3 = boto3.client("s3")
+    try:
+        resp = s3.head_object(Bucket=_snapshots_bucket(), Key=_snapshot_key(database))
+        size = resp["ContentLength"]
+        last_modified = resp["LastModified"].isoformat()
+        return {"exists": True, "size": size, "last_modified": last_modified}
+    except s3.exceptions.ClientError:
+        return {"exists": False}
+
+
+@router.post("/databases/{database}/snapshot")
+async def store_snapshot(database: str):
+    """Dump a database with pg_dump -Fc and upload to S3."""
+    import boto3
+    from src.scripts.databases import (
+        _get_connection_info, _subprocess_env, _find_pg_tool,
+    )
+    conn = _get_connection_info()
+    env = _subprocess_env(conn["password"])
+    host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
+    pg_dump = _find_pg_tool("pg_dump")
+
+    result = subprocess.run(
+        [pg_dump, "-Fc"] + host_args + [database],
+        capture_output=True, env=env,
+    )
+    if result.returncode != 0:
+        raise HTTPException(status_code=400, detail=f"pg_dump failed: {result.stderr.decode().strip()}")
+
+    s3 = boto3.client("s3")
+    key = _snapshot_key(database)
+    s3.put_object(Bucket=_snapshots_bucket(), Key=key, Body=result.stdout)
+
+    return {"status": "ok", "database": database, "key": key, "size": len(result.stdout)}
+
+
+@router.post("/databases/{database}/restore")
+async def restore_snapshot(database: str):
+    """Restore a database from its S3 snapshot using pg_restore --clean."""
+    import boto3
+    from src.scripts.databases import (
+        _get_connection_info, _subprocess_env, _find_pg_tool,
+    )
+
+    # Download the dump from S3
+    s3 = boto3.client("s3")
+    key = _snapshot_key(database)
+    try:
+        resp = s3.get_object(Bucket=_snapshots_bucket(), Key=key)
+        dump_data = resp["Body"].read()
+    except s3.exceptions.ClientError:
+        raise HTTPException(status_code=404, detail=f"No snapshot found for '{database}'")
+
+    conn = _get_connection_info()
+    env = _subprocess_env(conn["password"])
+    host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
+    pg_restore = _find_pg_tool("pg_restore")
+
+    # Close any cached connection pools for this database so restore isn't blocked
+    for key_name, pool in list(_pools.items()):
+        try:
+            await pool.close()
+        except Exception:
+            pass
+    _pools.clear()
+
+    # pg_restore --clean drops objects before recreating them
+    result = subprocess.run(
+        [pg_restore, "--clean", "--if-exists", "-d", database] + host_args,
+        input=dump_data, capture_output=True, env=env,
+    )
+    # pg_restore returns non-zero on warnings (e.g. "role does not exist" for DROP),
+    # so only fail if there's actual error output without any successful restoration
+    if result.returncode != 0 and b"ERROR" in result.stderr:
+        # Filter out benign "does not exist" errors from --clean --if-exists
+        errors = [
+            line for line in result.stderr.decode().split("\n")
+            if "ERROR" in line and "does not exist" not in line
+        ]
+        if errors:
+            raise HTTPException(status_code=400, detail=f"pg_restore errors: {chr(10).join(errors)}")
+
+    return {"status": "ok", "database": database}
 
 
 # ── Modules ──────────────────────────────────────────────────────────────────
