@@ -379,6 +379,7 @@ async def restore_snapshot(database: str):
     env = _subprocess_env(conn["password"])
     host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
     pg_restore = _find_pg_tool("pg_restore")
+    psql = _find_pg_tool("psql")
 
     # Close any cached connection pools for this database so restore isn't blocked
     for key_name, pool in list(_pools.items()):
@@ -388,18 +389,39 @@ async def restore_snapshot(database: str):
             pass
     _pools.clear()
 
-    # pg_restore --clean drops objects before recreating them
+    # Drop all user schemas (CASCADE handles dependent objects like upload tables)
+    # then pg_restore into the clean database without --clean
+    drop_sql = """
+    DO $$
+    DECLARE s text;
+    BEGIN
+        FOR s IN
+            SELECT nspname FROM pg_namespace
+            WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+              AND nspname NOT LIKE 'pg_temp_%'
+              AND nspname NOT LIKE 'pg_toast_temp_%'
+        LOOP
+            EXECUTE format('DROP SCHEMA %I CASCADE', s);
+        END LOOP;
+    END $$;
+    """
+    drop_result = subprocess.run(
+        [psql] + host_args + ["-d", database, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
+        capture_output=True, text=True, env=env,
+    )
+    if drop_result.returncode != 0:
+        raise HTTPException(status_code=400, detail=f"Schema cleanup failed: {drop_result.stderr.strip()}")
+
+    # Restore from the dump into the now-empty database
     result = subprocess.run(
-        [pg_restore, "--clean", "--if-exists", "-d", database] + host_args,
+        [pg_restore, "-d", database] + host_args,
         input=dump_data, capture_output=True, env=env,
     )
-    # pg_restore returns non-zero on warnings (e.g. "role does not exist" for DROP),
-    # so only fail if there's actual error output without any successful restoration
     if result.returncode != 0 and b"ERROR" in result.stderr:
-        # Filter out benign "does not exist" errors from --clean --if-exists
         errors = [
             line for line in result.stderr.decode().split("\n")
             if "ERROR" in line and "does not exist" not in line
+              and "already exists" not in line
         ]
         if errors:
             raise HTTPException(status_code=400, detail=f"pg_restore errors: {chr(10).join(errors)}")
