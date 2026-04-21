@@ -292,7 +292,7 @@ window.Conjure = window.Conjure || {};
       window.addEventListener('message', function(e) {
         if (!e.data || e.data.type !== 'conjure:hashchange') return;
         const hash = e.data.hash || '';
-        const newUrl = '/' + pagePath + (hash ? '/' + hash : '');
+        const newUrl = '/' + [pagePath, hash].filter(Boolean).join('/');
         if (window.location.pathname !== newUrl) {
           history.pushState({ pagePath: pagePath, hash: hash }, '', newUrl);
         }
@@ -302,7 +302,7 @@ window.Conjure = window.Conjure || {};
       window.addEventListener('popstate', function(e) {
         // Extract sub-route: strip the page base path, remainder is the route
         const currentPath = window.location.pathname.replace(/^\/+/, '');
-        const hash = currentPath.startsWith(pagePath + '/') ? currentPath.substring(pagePath.length + 1) : (e.state?.hash || '');
+        const hash = pagePath ? (currentPath.startsWith(pagePath + '/') ? currentPath.substring(pagePath.length + 1) : (e.state?.hash || '')) : (currentPath || e.state?.hash || '');
         var frame = document.getElementById('frame');
         if (frame && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: 'conjure:navigate', hash: hash }, '*');
