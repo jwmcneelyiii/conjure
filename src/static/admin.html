@@ -25,6 +25,7 @@
     body { margin: 0; font-family: var(--brand-font-body, system-ui, sans-serif); background: var(--brand-bg); color: var(--brand-text); }
     #root { height: 100vh; display: flex; }
     @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
     ::placeholder { color: var(--brand-text-secondary) !important; opacity: 0.7; }
     /* Tailwind overrides */
     .bg-slate-900  { background-color: var(--brand-bg) !important; }
@@ -53,9 +54,37 @@
 <div id="root"></div>
 
 <script type="text/babel">
-const { useState, useEffect, useRef } = React;
+const { useState, useEffect, useRef, useCallback } = React;
 
 const API = '';
+
+// ── Toast notification system ───────────────────────────────────────────────
+let _toastListener = null;
+function showToast(message, type = 'info') {
+  if (_toastListener) _toastListener({ message, type, id: Date.now() });
+}
+function ToastContainer() {
+  const [toasts, setToasts] = useState([]);
+  useEffect(() => {
+    _toastListener = (t) => {
+      setToasts(prev => [...prev, t]);
+      setTimeout(() => setToasts(prev => prev.filter(x => x.id !== t.id)), 4000);
+    };
+    return () => { _toastListener = null; };
+  }, []);
+  if (!toasts.length) return null;
+  return React.createElement('div', {
+    style: { position: 'fixed', top: 16, right: 16, zIndex: 10000, display: 'flex', flexDirection: 'column', gap: 8 }
+  }, toasts.map(t => React.createElement('div', {
+    key: t.id,
+    style: {
+      padding: '10px 16px', borderRadius: 8, fontSize: 13, maxWidth: 400,
+      color: '#fff', boxShadow: '0 4px 12px rgba(0,0,0,.3)',
+      background: t.type === 'success' ? '#16a34a' : t.type === 'error' ? '#dc2626' : '#2563eb',
+      animation: 'fadeIn 0.2s ease-out',
+    }
+  }, t.message)));
+}
 
 // Authenticated fetch — injects Authorization header on all admin API calls
 function adminFetch(url, opts = {}) {
@@ -740,25 +769,52 @@ function ConnectionsPanel() {
 
   async function handleIntrospect(id) {
     setIntrospecting(true);
-    await adminFetch(`${API}/admin/connections/${id}/introspect`, { method: 'POST' });
-    await load();
-    const res = await adminFetch(`${API}/admin/connections/${id}`);
-    const refreshed = await res.json();
-    handleSelect(refreshed);
+    try {
+      const introRes = await adminFetch(`${API}/admin/connections/${id}/introspect`, { method: 'POST' });
+      if (!introRes.ok) {
+        const err = await introRes.json().catch(() => ({}));
+        showToast('Introspection failed: ' + (err.detail || 'Unknown error'), 'error');
+        setIntrospecting(false);
+        return;
+      }
+      await load();
+      const res = await adminFetch(`${API}/admin/connections/${id}`);
+      const refreshed = await res.json();
+      handleSelect(refreshed);
+      const cat = refreshed.catalog ? (typeof refreshed.catalog === 'string' ? JSON.parse(refreshed.catalog) : refreshed.catalog) : {};
+      const tableCount = (cat.schemas || []).reduce((n, s) => n + (s.tables || []).length, 0);
+      showToast(`Introspection complete — ${tableCount} table${tableCount !== 1 ? 's' : ''} found`, 'success');
+    } catch (e) {
+      showToast('Introspection failed: ' + e.message, 'error');
+    }
     setIntrospecting(false);
   }
 
   async function handleSave() {
     const config = typeof editing.config === 'string' ? JSON.parse(editing.config) : editing.config;
-    await adminFetch(`${API}/admin/connections/${editing.id}`, {
+    const saveRes = await adminFetch(`${API}/admin/connections/${editing.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: editing.name, conn_type: editing.conn_type, config })
     });
+    if (!saveRes.ok) {
+      const err = await saveRes.json().catch(() => ({}));
+      showToast(err.detail || 'Failed to save connection', 'error');
+      return;
+    }
     await load();
     const res = await adminFetch(`${API}/admin/connections/${editing.id}`);
     const refreshed = await res.json();
     handleSelect(refreshed);
+    // Test the connection after saving
+    const testRes = await adminFetch(`${API}/admin/connections/${editing.id}/test`, { method: 'POST' });
+    if (testRes.ok) {
+      const data = await testRes.json();
+      showToast(data.message || 'Connection is working', 'success');
+    } else {
+      const err = await testRes.json().catch(() => ({}));
+      showToast('Saved, but connection failed: ' + (err.detail || 'Unknown error'), 'error');
+    }
   }
 
   async function handleDelete(conn) {
@@ -769,11 +825,17 @@ function ConnectionsPanel() {
   }
 
   async function handleCreate() {
-    await adminFetch(`${API}/admin/connections`, {
+    const createRes = await adminFetch(`${API}/admin/connections`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newConn)
     });
+    if (!createRes.ok) {
+      const err = await createRes.json().catch(() => ({}));
+      showToast(err.detail || 'Failed to create connection', 'error');
+      return;
+    }
+    showToast('Connection created', 'success');
     setCreating(false);
     setNewConn({ name: '', conn_type: 'postgres', config: {} });
     await load();
@@ -3641,6 +3703,7 @@ function App() {
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+      <ToastContainer />
       <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} errorCount={errorCount} isSuperAdmin={user && user.is_superadmin} />
       <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         {page === 'connections' && <ConnectionsPanel />}

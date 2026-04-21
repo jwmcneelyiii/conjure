@@ -374,6 +374,42 @@ async def update_catalog(connection_id: str, body: UpdateCatalogRequest):
     return dict(conn)
 
 
+@router.post("/connections/{connection_id}/test")
+async def test_connection(connection_id: str):
+    """Test whether the connection credentials are valid without introspecting."""
+    pool = await get_conjure_pool()
+    conn = await q.get_connection_by_id(pool, connection_id)
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    from src.db import resolve_connection_secrets
+    config = conn["config"]
+    if isinstance(config, str):
+        config = json.loads(config)
+    if conn["is_system"]:
+        return {"ok": True, "message": "System connection is healthy"}
+    config = resolve_connection_secrets(conn["conn_type"], config)
+    conn_type = conn["conn_type"]
+    if conn_type == "postgres":
+        import asyncpg
+        try:
+            test_conn = await asyncpg.connect(
+                host=config["host"],
+                port=config.get("port", 5432),
+                database=config["database"],
+                user=config["username"],
+                password=config["password"],
+                ssl="require",
+                timeout=10,
+            )
+            version = await test_conn.fetchval("SELECT version()")
+            await test_conn.close()
+            return {"ok": True, "message": f"Connected successfully"}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        return {"ok": True, "message": "Connection saved (live test not available for this type)"}
+
+
 @router.post("/connections/{connection_id}/introspect")
 async def introspect(connection_id: str):
     """Connect to the target database, read its schema, and save as the catalog."""
