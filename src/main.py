@@ -283,16 +283,27 @@ async def branding_icon():
 
 @app.get("/media/{media_id}")
 async def public_media(media_id: str):
-    """Serve media as a redirect to the data URL. No auth required."""
+    """Serve media. S3-backed items redirect to a presigned URL; legacy base64 served inline."""
     from src.db import get_conjure_pool
-    from fastapi.responses import Response
+    from fastapi.responses import Response, RedirectResponse
     pool = await get_conjure_pool()
-    row = await pool.fetchrow("SELECT data_url, mime_type FROM media WHERE id = $1 AND deleted_at IS NULL", media_id)
+    row = await pool.fetchrow(
+        "SELECT s3_key, data_url, mime_type FROM media WHERE id = $1 AND deleted_at IS NULL",
+        media_id,
+    )
     if not row:
         raise HTTPException(status_code=404, detail="Media not found")
-    # Decode the base64 data URL and serve as binary
+
+    # S3-backed media — redirect to presigned URL
+    if row["s3_key"]:
+        from src import media_store
+        url = media_store.presigned_get_url(row["s3_key"])
+        return RedirectResponse(url=url, status_code=302)
+
+    # Legacy base64 fallback
     import base64 as b64
-    parts = row["data_url"].split(",", 1)
+    data_url = row["data_url"] or ""
+    parts = data_url.split(",", 1)
     if len(parts) == 2:
         raw = b64.b64decode(parts[1])
         return Response(content=raw, media_type=row["mime_type"],

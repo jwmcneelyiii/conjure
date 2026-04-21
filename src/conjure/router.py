@@ -2101,37 +2101,64 @@ async def list_public_pages(host: str = ""):
 
 @router.get("/media")
 async def list_media(user_id: str = Depends(require_user)):
+    from src import media_store
     pool = await get_conjure_pool()
-    rows = await pool.fetch("SELECT id, name, mime_type, size_bytes, created_at FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC")
-    return [dict(r) for r in rows]
+    rows = await pool.fetch(
+        "SELECT id, name, mime_type, size_bytes, s3_key, created_at "
+        "FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC"
+    )
+    result = []
+    for r in rows:
+        item = dict(r)
+        if item.get("s3_key"):
+            item["url"] = media_store.presigned_get_url(item["s3_key"])
+        else:
+            item["url"] = f"/media/{item['id']}"
+        item.pop("s3_key", None)
+        result.append(item)
+    return result
 
 
 @router.post("/media")
 async def upload_media(user_id: str = Depends(require_user), file: UploadFile = File(...)):
+    from src.db import get_current_tenant_id
+    from src import media_store
+
     content = await file.read()
-    if len(content) > 2_000_000:
-        raise HTTPException(status_code=400, detail="File too large (max 2MB)")
+    if len(content) > media_store._MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
     mime = file.content_type or "image/png"
-    data_url = f"data:{mime};base64,{base64.b64encode(content).decode()}"
     name = file.filename or "upload"
+
+    tenant_id = get_current_tenant_id()
+    s3_key = media_store.make_s3_key(tenant_id, name)
+    media_store.upload_object(s3_key, content, mime)
+
     pool = await get_conjure_pool()
     row = await pool.fetchrow(
-        "INSERT INTO media (name, mime_type, data_url, size_bytes) VALUES ($1, $2, $3, $4) RETURNING id, name, mime_type, size_bytes, created_at",
-        name, mime, data_url, len(content)
+        "INSERT INTO media (name, mime_type, s3_key, size_bytes) "
+        "VALUES ($1, $2, $3, $4) "
+        "RETURNING id, name, mime_type, size_bytes, created_at",
+        name, mime, s3_key, len(content),
     )
-    return dict(row)
+    item = dict(row)
+    item["url"] = media_store.presigned_get_url(s3_key)
+    return item
 
 
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: str, user_id: str = Depends(require_user)):
+    from src import media_store
     pool = await get_conjure_pool()
-    deleted = await pool.fetchval(
-        "UPDATE media SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id",
+    row = await pool.fetchrow(
+        "UPDATE media SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, s3_key",
         media_id,
     )
-    if not deleted:
+    if not row:
         raise HTTPException(status_code=404, detail="Media not found")
-    return {"deleted": str(deleted)}
+    if row["s3_key"]:
+        media_store.delete_object(row["s3_key"])
+    return {"deleted": str(row["id"])}
 
 
 class PublishPageRequest(BaseModel):
