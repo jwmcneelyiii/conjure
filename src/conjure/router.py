@@ -34,19 +34,33 @@ PAGE_CONTRACT = """
 
 Every Conjure page runs inside an iframe with two shell-provided APIs:
 
-1. window.Conjure.router — URL hash navigation. Used primarily by parent
-   pages for site-level navigation (a menu button that switches views).
-   Widgets SHOULD NOT drive routing — routing is a parent-page concern.
+1. window.Conjure.router — URL navigation with shareable, bookmarkable URLs.
+   When a page calls Conjure.router.go('something'), the browser address bar
+   updates so the URL can be copied and shared. On public pages, this produces
+   clean paths like /blog/my-post. On internal pages, it uses hash fragments
+   like /internal/blog#my-post.
 
    API:
-     Conjure.router.go(name)             navigate to a route
-     Conjure.router.current()            current hash string
+     Conjure.router.go(name)             navigate to a route (updates address bar)
+     Conjure.router.current()            current route string
      Conjure.router.params()             parsed params from a parameterized pattern
      Conjure.router.onChange(fn)         subscribe; returns unsubscribe
      Conjure.router.register(name, el)   show/hide element based on active route
    Declarative trigger: any element with data-conjure-route="<name>" navigates
    on click. Example:
      React.createElement('a', { 'data-conjure-route': 'about' }, 'About')
+
+   LIST/DETAIL PATTERN — ALWAYS USE THIS automatically when building a page
+   where users click an item from a list to see its detail view:
+   - Show the list by default.
+   - When an item is clicked, call Conjure.router.go(item.slug || item.id)
+     to switch to the detail view. The URL updates automatically.
+   - On initial load, check Conjure.router.current(). If it has a value,
+     fetch/show that single item's detail view instead of the list.
+   - Provide a back/return link that calls Conjure.router.go('') to return
+     to the list.
+   - The user should NEVER have to ask for this — it is how Conjure pages work.
+     Any clickable list-to-detail navigation must use the router.
 
 2. window.Conjure.bus — inter-widget event bus. Widgets do NOT touch this
    global directly. Each widget's App function receives a SCOPED bus as

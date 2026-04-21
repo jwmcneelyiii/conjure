@@ -21,11 +21,22 @@
       } catch {}
 
       // 2. Fetch the page code for the current path (includes embed codes)
-      const pagePath = window.location.pathname.replace(/^\/+/, '');
+      // Supports sub-paths: /blog/my-post tries "blog/my-post" first, then
+      // falls back to "blog" with "my-post" as the initial in-page route.
+      let pagePath = window.location.pathname.replace(/^\/+/, '');
       const host = window.location.hostname;
       let page;
+      let subRoute = '';
       try {
-        const r = await fetch('/conjure/public-page?path=' + encodeURIComponent(pagePath) + '&host=' + encodeURIComponent(host));
+        let r = await fetch('/conjure/public-page?path=' + encodeURIComponent(pagePath) + '&host=' + encodeURIComponent(host));
+        if (!r.ok && pagePath.includes('/')) {
+          // Try parent path as the page, remainder becomes in-page route
+          const slash = pagePath.indexOf('/');
+          const parentPath = pagePath.substring(0, slash);
+          subRoute = pagePath.substring(slash + 1);
+          r = await fetch('/conjure/public-page?path=' + encodeURIComponent(parentPath) + '&host=' + encodeURIComponent(host));
+          if (r.ok) pagePath = parentPath;
+        }
         if (!r.ok) {
           document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;"><div style="text-align:center;"><h1 style="font-size:48px;font-weight:700;margin-bottom:8px;color:#f1f5f9;">404</h1><p>Page not found</p></div></div>';
           return;
@@ -78,7 +89,9 @@
         : '';
 
       // 4. Extract initial hash from URL to pass into iframe
-      const initialHash = window.location.hash.replace(/^#/, '');
+      // Sub-route from path (e.g. /blog/my-post → "my-post") takes priority,
+      // then fall back to hash fragment from URL
+      const initialHash = subRoute || window.location.hash.replace(/^#/, '');
 
       // 5. Build full HTML and load into iframe
       const origin = window.location.origin;
@@ -275,18 +288,21 @@ window.Conjure = window.Conjure || {};
       document.getElementById('frame').src = URL.createObjectURL(blob);
 
       // 6. Listen for hashchange messages from iframe → update parent URL
+      // Use clean sub-path URLs: /blog/my-post (not /blog#my-post)
       window.addEventListener('message', function(e) {
         if (!e.data || e.data.type !== 'conjure:hashchange') return;
         const hash = e.data.hash || '';
-        const newUrl = '/' + pagePath + (hash ? '#' + hash : '');
-        if (window.location.pathname + window.location.hash !== newUrl) {
-          history.pushState({ hash: hash }, '', newUrl);
+        const newUrl = '/' + pagePath + (hash ? '/' + hash : '');
+        if (window.location.pathname !== newUrl) {
+          history.pushState({ pagePath: pagePath, hash: hash }, '', newUrl);
         }
       });
 
       // 7. Browser back/forward → send navigate message to iframe
       window.addEventListener('popstate', function(e) {
-        const hash = window.location.hash.replace(/^#/, '');
+        // Extract sub-route: strip the page base path, remainder is the route
+        const currentPath = window.location.pathname.replace(/^\/+/, '');
+        const hash = currentPath.startsWith(pagePath + '/') ? currentPath.substring(pagePath.length + 1) : (e.state?.hash || '');
         var frame = document.getElementById('frame');
         if (frame && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: 'conjure:navigate', hash: hash }, '*');

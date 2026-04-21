@@ -1020,11 +1020,12 @@ function App() {
       .finally(() => setRestoring(false));
   }, []);
 
-  // Sync URL with active page
+  // Sync URL with active page (preserve hash for in-page routing)
   useEffect(() => {
     if (!appReady) return;
     const target = activePage ? `/internal/${activePage.nav_path}` : '/internal';
     if (window.location.pathname !== target) {
+      // When switching pages, clear the hash (it belongs to the old page)
       history.pushState({ nav_path: activePage?.nav_path || null }, '', target);
     }
   }, [activePage, appReady]);
@@ -1035,7 +1036,16 @@ function App() {
       const navPath = e.state?.nav_path;
       if (navPath) {
         const page = pages.find(p => p.nav_path === navPath);
-        if (page) { setActive(page); setWelcome(false); return; }
+        if (page) {
+          setActive(page); setWelcome(false);
+          // Forward hash to iframe so in-page route restores
+          const hash = (window.location.hash || '').replace(/^#/, '');
+          const frame = iframeRef.current;
+          if (frame && frame.contentWindow) {
+            frame.contentWindow.postMessage({ type: 'conjure:navigate', hash: hash }, '*');
+          }
+          return;
+        }
       }
       setActive(null); setWelcome(true);
     }
@@ -1899,6 +1909,8 @@ function App() {
 
     window.__CONJURE_USER_ID__ = '${user.id}';
     window.__CONJURE_GROUP_ANNOTATIONS__ = ${activePage?.group_annotations ? 'true' : 'false'};
+    window.__CONJURE_INITIAL_HASH__ = '${(window.location.hash || '').replace(/^#/, '').replace(/'/g, "\\'")}';
+
 
     // ---- Conjure router ----
     // Shell-level coordinator for embed navigation. Embeds and page code must
@@ -2164,6 +2176,17 @@ function App() {
 
     function handleIframeMessage(e) {
       if (!e.data) return;
+
+      // Hash routing — iframe page changed route, update address bar
+      if (e.data.type === 'conjure:hashchange') {
+        const hash = e.data.hash || '';
+        const target = activePage ? `/internal/${activePage.nav_path}` : '/internal';
+        const newUrl = target + (hash ? '#' + hash : '');
+        if (window.location.pathname + window.location.hash !== newUrl) {
+          history.pushState({ nav_path: activePage?.nav_path || null, hash: hash }, '', newUrl);
+        }
+        return;
+      }
 
       // Console relay — collect continuously
       if (e.data.type === 'conjure-console-794523br0') {
