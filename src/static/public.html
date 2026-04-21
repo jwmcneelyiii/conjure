@@ -37,6 +37,12 @@
           r = await fetch('/conjure/public-page?path=' + encodeURIComponent(parentPath) + '&host=' + encodeURIComponent(host));
           if (r.ok) pagePath = parentPath;
         }
+        if (!r.ok && pagePath) {
+          // No exact match and no slash — try the home page with path as route
+          subRoute = pagePath;
+          r = await fetch('/conjure/public-page?path=&host=' + encodeURIComponent(host));
+          if (r.ok) pagePath = '';
+        }
         if (!r.ok) {
           document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;"><div style="text-align:center;"><h1 style="font-size:48px;font-weight:700;margin-bottom:8px;color:#f1f5f9;">404</h1><p>Page not found</p></div></div>';
           return;
