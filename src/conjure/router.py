@@ -345,6 +345,83 @@ BUILD_OPTIONS = [
             "smaller fonts, more rows visible per screen."
         ),
     },
+    {
+        "key": "rich_text_editor",
+        "label": "Rich text editor (TipTap)",
+        "group": "Components",
+        "prompt": (
+            "This page needs a TipTap rich-text editor. Follow these rules EXACTLY "
+            "to avoid first-load crashes and duplicate-plugin errors.\n\n"
+
+            "IMPORTS — use esm.sh with ?bundle, pin versions:\n"
+            "  import('https://esm.sh/@tiptap/core@2.4.0?bundle')\n"
+            "  import('https://esm.sh/@tiptap/starter-kit@2.4.0?bundle')\n"
+            "  import('https://esm.sh/@tiptap/extension-link@2.4.0?bundle')\n\n"
+
+            "MODULE-LEVEL SINGLETON CACHE — critical, do not skip:\n"
+            "  Declare module-scoped variables: let tiptapCache = null; let tiptapPromise = null;\n"
+            "  Create a getTipTap() function that returns tiptapPromise, setting it on first call "
+            "to a Promise.all of the three imports above. When the promise resolves:\n"
+            "    - Destructure defensively: const StarterKit = sk.default || sk.StarterKit || sk; "
+            "(same pattern for Link and Editor)\n"
+            "    - Call .configure() ONCE: const extensions = [StarterKit.configure({heading:{levels:[2,3]}}), "
+            "Link.configure({openOnClick:false})];\n"
+            "    - Store {Editor, extensions} in tiptapCache and return it.\n"
+            "  Call getTipTap() immediately at module scope to pre-warm the cache.\n\n"
+
+            "TWO-PHASE RENDERING — this prevents the first-load crash:\n"
+            "  Phase 1: The TipTapEditor component starts with useState(tiptapCache !== null) for cacheReady. "
+            "If not ready, render ONLY a 'Loading editor…' placeholder — do NOT render the container div. "
+            "A useEffect calls getTipTap().then(() => setCacheReady(true)).\n"
+            "  Phase 2: Once cacheReady is true, render the toolbar + a container <div ref={containerRef}>. "
+            "A second useEffect (dependency: [cacheReady]) creates new Editor({element: containerRef.current, "
+            "extensions: tiptapCache.extensions, content: initialContent, ...}). Store the instance in a useRef. "
+            "On cleanup, call editor.destroy().\n"
+            "  WHY: rendering the container div before modules load causes ProseMirror to attach to a stale "
+            "DOM node on re-mount, producing the 'duplicate keyed plugin' crash on first page load.\n\n"
+
+            "CONTENT FORMAT — handle legacy data gracefully:\n"
+            "  The stored value in a rich-text field may be in various formats from previous use: "
+            "TipTap JSON, plain text, HTML, or markdown. The parseContent function MUST handle all "
+            "these cases on load:\n"
+            "    - TipTap JSON (string starting with '{\"type\":\"doc\"'): JSON.parse and load directly.\n"
+            "    - Plain text: wrap in {type:'doc',content:[{type:'paragraph',content:[{type:'text',text:raw}]}]}.\n"
+            "    - HTML or markdown: render as readable plain text wrapped in a paragraph node.\n"
+            "    - null/empty: return {type:'doc',content:[{type:'paragraph'}]}.\n"
+            "  On every save, ALWAYS write back as JSON.stringify(editor.getJSON()). After the first "
+            "save the format is permanently normalized to TipTap JSON regardless of what it was before. "
+            "This means switching a field to rich text mid-lifecycle never breaks existing content — "
+            "it displays as plain text on first load, then saves as proper TipTap JSON going forward.\n\n"
+
+            "PROSEMIRROR STYLES — TipTap renders DOM nodes but ships NO CSS:\n"
+            "  You MUST inject a <style> tag into document.head with formatting rules for "
+            ".ProseMirror content. Use a guard: if (!document.getElementById('prosemirror-conjure-styles')) "
+            "to prevent duplicates on hot reload. The stylesheet must cover at minimum:\n"
+            "    - .ProseMirror { outline:none; min-height:200px; padding:14px 16px; cursor:text; }\n"
+            "    - h2: larger font-size (1.5em), bold, margin above/below\n"
+            "    - h3: medium font-size (1.2em), bold\n"
+            "    - strong/b: font-weight 700\n"
+            "    - em/i: font-style italic\n"
+            "    - code: monospace font, subtle background\n"
+            "    - pre/code blocks: dark background, light text, padding, border-radius\n"
+            "    - ul: list-style disc, left padding\n"
+            "    - ol: list-style decimal, left padding\n"
+            "    - li p: margin 0 (prevent double spacing)\n"
+            "    - blockquote: left border (4px solid var(--brand-primary)), padding, italic\n"
+            "    - hr: border-top only\n"
+            "    - a: colored, underlined\n"
+            "  Set editorProps.attributes to {class:'ProseMirror'} (not an inline style string) "
+            "so the injected stylesheet rules apply.\n"
+            "  Without these styles the editor will appear to show only plain text even though "
+            "the formatting markup is correct in the DOM.\n\n"
+
+            "TOOLBAR: use editor.chain().focus().toggleBold().run() pattern. "
+            "Re-render toolbar via a tick counter incremented in onUpdate/onSelectionUpdate/onTransaction.\n\n"
+
+            "ERROR BOUNDARY: wrap the TipTapEditor in a React class component error boundary "
+            "with getDerivedStateFromError so ProseMirror errors don't crash the whole page."
+        ),
+    },
 ]
 
 
