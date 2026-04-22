@@ -503,6 +503,7 @@ class GenerateRequest(BaseModel):
     connection_ids: list[str] | None = None
     selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
     image: str | None = None  # base64 data URL (data:image/png;base64,...)
+    build_options: dict | None = None  # client-sent build options for new pages (no page_id yet)
 
 
 class CreateUserRequest(BaseModel):
@@ -537,6 +538,7 @@ class CreatePageRequest(BaseModel):
     connection_ids: list[str] | None = None
     selected_tables: dict[str, list[str]] | None = None  # conn_id -> [table_names]
     widget_settings: dict | None = None  # v1 widget protocol contract; only meaningful when purpose='widget'
+    build_options: dict | None = None  # build modifier options set before first build
 
 
 class UpdatePageRequest(BaseModel):
@@ -923,7 +925,7 @@ async def generate(body: GenerateRequest):
     existing_code = None
     existing_widget_settings = None
     existing_purpose = None
-    existing_build_options = {}
+    existing_build_options = body.build_options or {}
     effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
@@ -1652,10 +1654,17 @@ async def create_page(body: CreatePageRequest):
     # Save purpose, embeds, and (for widgets) widget_settings. Return fresh page data.
     ws_norm = _normalize_widget_settings(body.widget_settings) if (body.purpose == 'widget' and body.widget_settings is not None) else None
     ws_json = _json.dumps(ws_norm) if ws_norm is not None else None
+    # Clean build_options: only keep known keys with truthy values
+    bo_json = None
+    if body.build_options:
+        known_keys = {opt["key"] for opt in BUILD_OPTIONS}
+        cleaned_bo = {k: True for k, v in body.build_options.items() if v and k in known_keys}
+        if cleaned_bo:
+            bo_json = _json.dumps(cleaned_bo)
     page = await pool.fetchrow(
-        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb, widget_settings = $5::jsonb WHERE id = $6 RETURNING *",
+        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb, widget_settings = $5::jsonb, build_options = $6::jsonb WHERE id = $7 RETURNING *",
         body.purpose, _json.dumps(body.embeds or []), body.public_path,
-        _json.dumps(conn_ids) if conn_ids else None, ws_json, page["id"]
+        _json.dumps(conn_ids) if conn_ids else None, ws_json, bo_json, page["id"]
     )
     return dict(page)
 

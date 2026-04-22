@@ -1573,15 +1573,22 @@ function App() {
       ? { [uploadConnIdForGen]: selectedUploadTables }
       : undefined;
 
+    // For new pages, send build_options so the AI prompt includes them on first build
+    const activeBO = Object.keys(buildOptions).filter(k => buildOptions[k]).length > 0 ? buildOptions : undefined;
+    // Send connection_ids only when the user has explicitly selected connections;
+    // an empty array [] means "filter to nothing" on the backend, so omit it to
+    // let the backend use all available connections as fallback.
+    const connIdsToSend = selectedConnIds.length > 0 ? selectedConnIds : undefined;
     const res = await fetch('/conjure/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: userId, page_id: pageId, prompt: text,
                              target_type: effectiveTargetType, target_role_id: effectiveTargetRoleId,
                              embeds: pageEmbeds.length > 0 ? pageEmbeds : undefined,
-                             connection_ids: selectedConnIds,
+                             connection_ids: connIdsToSend,
                              selected_tables: selectedTablesForGen,
-                             image: imageToSend || undefined })
+                             image: imageToSend || undefined,
+                             ...(!pageId && activeBO ? { build_options: activeBO } : {}) })
     });
 
     const reader = res.body.getReader();
@@ -1673,9 +1680,10 @@ function App() {
                                  version_label: version_label || null,
                                  notes: notes || null,
                                  build_time_ms: Date.now() - buildStart,
-                                 connection_ids: selectedConnIds,
+                                 connection_ids: connIdsToSend,
                                  selected_tables: selectedTablesForGen,
                                  ...(wsToSend !== undefined ? { widget_settings: wsToSend } : {}),
+                                 ...(activeBO ? { build_options: activeBO } : {}),
                                  design_image: imageToSend || undefined })
         });
       }
@@ -3081,14 +3089,12 @@ RULES FOR THIS REBUILD:
               >
                 {chatMode ? 'Exit chat' : 'Enter chat'}
               </button>
-              {activePage && (
               <span onClick={() => openDrawer('settings')}
                 style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
                 onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
                 onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
                 <span style={{ fontSize: 14 }}>&#9881;</span> Settings
               </span>
-              )}
             </div>
             {promptImage && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
@@ -3142,7 +3148,7 @@ RULES FOR THIS REBUILD:
             {/* Active build options chips — surfaces what extra guidance the
                 AI will receive on top of the user's typed prompt. Click a chip
                 to deactivate the option (also updates the Options tab). */}
-            {activePage && !chatMode && (() => {
+            {!chatMode && (() => {
               const activeKeys = Object.keys(buildOptions).filter(k => buildOptions[k]);
               if (activeKeys.length === 0) return null;
               const labelFor = (k) => {
@@ -3153,10 +3159,12 @@ RULES FOR THIS REBUILD:
                 const next = { ...buildOptions };
                 delete next[k];
                 setBuildOptions(next);
-                fetch(`/conjure/pages/${activePage.id}/set-build-options`, {
-                  method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ build_options: next })
-                }).then(() => loadPages(user.id));
+                if (activePage) {
+                  fetch(`/conjure/pages/${activePage.id}/set-build-options`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ build_options: next })
+                  }).then(() => loadPages(user.id));
+                }
               };
               return (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
@@ -3234,8 +3242,10 @@ RULES FOR THIS REBUILD:
           <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0, overflowX: 'auto' }}>
             {(() => {
               const currentPurpose = activePage ? (activePage.purpose || 'internal') : (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal'));
+              const preCreation = !activePage;
               return ['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'options']
-              .filter(tab => !(tab === 'options' && currentPurpose === 'widget'));
+              .filter(tab => !(tab === 'options' && currentPurpose === 'widget'))
+              .filter(tab => !preCreation || ['settings', 'media', 'options'].includes(tab));
             })().map(tab => (
               <div key={tab}
                 onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); if (tab === 'settings') { loadAvailConnections(); loadAvailTables(); } }}
@@ -3600,69 +3610,63 @@ RULES FOR THIS REBUILD:
 
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                  {!activePage ? (
-                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Select a page to view its data sources.</div>
-                  ) : (
-                    <>
-                      <div>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
-                          Active Data Sources
-                        </div>
-                        {activeConns.length === 0 ? (
-                          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No data sources detected.</div>
-                        ) : (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            {activeConns.map(c => {
-                              // For upload connections, only show tables actually used in the code
-                              const displayTables = c.is_upload_store
-                                ? c.tables.filter(t => code.includes(t))
-                                : c.tables;
-                              return (
-                              <div key={c.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <div>
-                                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{c.name}</div>
-                                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
-                                    {displayTables.join(', ')}
-                                  </div>
-                                </div>
-                                <span onClick={() => removeConnection(c.id)}
-                                  style={{ fontSize: 14, color: 'var(--brand-text-secondary)', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brand-radius)', lineHeight: 1 }}
-                                  onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'color-mix(in srgb, #ef4444 10%, transparent 90%)'; }}
-                                  onMouseLeave={e => { e.currentTarget.style.color = 'var(--brand-text-secondary)'; e.currentTarget.style.background = 'transparent'; }}
-                                  title="Remove data source"
-                                >×</span>
+                  <div>
+                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                      Active Data Sources
+                    </div>
+                    {activeConns.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No data sources selected.</div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {activeConns.map(c => {
+                          // For upload connections, only show tables actually used in the code
+                          const displayTables = c.is_upload_store
+                            ? c.tables.filter(t => code.includes(t))
+                            : c.tables;
+                          return (
+                          <div key={c.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <div>
+                              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{c.name}</div>
+                              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
+                                {displayTables.join(', ')}
                               </div>
-                              );
-                            })}
+                            </div>
+                            <span onClick={() => removeConnection(c.id)}
+                              style={{ fontSize: 14, color: 'var(--brand-text-secondary)', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brand-radius)', lineHeight: 1 }}
+                              onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'color-mix(in srgb, #ef4444 10%, transparent 90%)'; }}
+                              onMouseLeave={e => { e.currentTarget.style.color = 'var(--brand-text-secondary)'; e.currentTarget.style.background = 'transparent'; }}
+                              title="Remove data source"
+                            >×</span>
                           </div>
-                        )}
+                          );
+                        })}
                       </div>
+                    )}
+                  </div>
 
-                      {inactiveConns.length > 0 && (
-                        <div>
-                          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
-                            Add a Data Source
+                  {inactiveConns.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                        Add a Data Source
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {inactiveConns.map(c => (
+                          <div key={c.id} onClick={() => addConnection(c.id)}
+                            style={{ padding: '8px 12px', cursor: 'pointer', borderRadius: 'var(--brand-radius)',
+                                     border: '1px dashed var(--brand-border)', transition: 'all 0.15s',
+                                     display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                            onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--brand-primary)'; e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 5%, var(--brand-bg) 95%)'; }}
+                            onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--brand-border)'; e.currentTarget.style.background = 'transparent'; }}
+                          >
+                            <div>
+                              <div style={{ fontSize: 12, color: 'var(--brand-text)' }}>{c.name}</div>
+                              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{c.tables.join(', ')}</div>
+                            </div>
+                            <span style={{ fontSize: 16, color: 'var(--brand-primary)', fontWeight: 600 }}>+</span>
                           </div>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                            {inactiveConns.map(c => (
-                              <div key={c.id} onClick={() => addConnection(c.id)}
-                                style={{ padding: '8px 12px', cursor: 'pointer', borderRadius: 'var(--brand-radius)',
-                                         border: '1px dashed var(--brand-border)', transition: 'all 0.15s',
-                                         display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-                                onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--brand-primary)'; e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 5%, var(--brand-bg) 95%)'; }}
-                                onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--brand-border)'; e.currentTarget.style.background = 'transparent'; }}
-                              >
-                                <div>
-                                  <div style={{ fontSize: 12, color: 'var(--brand-text)' }}>{c.name}</div>
-                                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{c.tables.join(', ')}</div>
-                                </div>
-                                <span style={{ fontSize: 16, color: 'var(--brand-primary)', fontWeight: 600 }}>+</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </>
+                        ))}
+                      </div>
+                    </div>
                   )}
                 </div>
               );
@@ -4145,13 +4149,6 @@ RULES FOR THIS REBUILD:
                 the system prompt at generate time. Catalog is loaded once from
                 the backend so frontend doesn't have to know prompt fragments. */}
             {drawerTab === 'options' && (activePage ? (activePage.purpose || 'internal') : (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal'))) !== 'widget' && (() => {
-              if (!activePage) {
-                return (
-                  <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
-                    Select a page to set its build options.
-                  </div>
-                );
-              }
               const groups = {};
               for (const opt of buildOptionsCatalog) {
                 if (!groups[opt.group]) groups[opt.group] = [];
@@ -4162,10 +4159,12 @@ RULES FOR THIS REBUILD:
                 // Drop falsey keys so the stored object stays compact.
                 if (!val) delete next[key];
                 setBuildOptions(next);
-                fetch(`/conjure/pages/${activePage.id}/set-build-options`, {
-                  method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ build_options: next })
-                }).then(() => loadPages(user.id));
+                if (activePage) {
+                  fetch(`/conjure/pages/${activePage.id}/set-build-options`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ build_options: next })
+                  }).then(() => loadPages(user.id));
+                }
               };
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -4420,6 +4419,7 @@ RULES FOR THIS REBUILD:
                     setTargetFolderPath(newItemFolderPath);
                     setNewItemDialog(null); setNewItemMode(null); setNewFolderName('');
                     setActive(null); setWelcome(true); setPrompt(''); setTargetType('self'); setTargetRoleId(null);
+                    setBuildOptions({}); setIsWidget(false); setWidgetSettings(null); setPageEmbeds([]);
                     if (iframeRef.current) iframeRef.current.src = 'about:blank';
                   }}
                     className="text-sm bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg transition-colors">
