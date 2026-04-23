@@ -1655,7 +1655,7 @@ async def create_page(body: CreatePageRequest):
     ws_norm = _normalize_widget_settings(body.widget_settings) if (body.purpose == 'widget' and body.widget_settings is not None) else None
     ws_json = _json.dumps(ws_norm) if ws_norm is not None else None
     # Clean build_options: only keep known keys with truthy values
-    bo_json = None
+    bo_json = '{}'
     if body.build_options:
         known_keys = {opt["key"] for opt in BUILD_OPTIONS}
         cleaned_bo = {k: True for k, v in body.build_options.items() if v and k in known_keys}
