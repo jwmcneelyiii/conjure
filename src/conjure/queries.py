@@ -47,6 +47,25 @@ async def get_user_by_id(pool: Pool, user_id: str):
     )
 
 
+async def create_draft_page(pool: Pool, user_id: str):
+    """Create a blank draft page row for the user. No initial page_versions row —
+    the first version is generated on first Build. Used by the + New flow so
+    Design Mode and the schema browser have a real page_id to anchor to from
+    the moment the user clicks New."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            nav_path = await _unique_nav_path(conn, user_id, "untitled")
+            page = await conn.fetchrow(
+                """
+                INSERT INTO pages (user_id, title, nav_path, code, target_type)
+                VALUES ($1, 'Untitled', $2, NULL, 'self')
+                RETURNING *
+                """,
+                user_id, nav_path,
+            )
+            return page
+
+
 async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code: str,
                       target_type: str = "self", target_role_id: str = None,
                       prompt: str = None, version_label: str = None, notes: str = None,

@@ -889,13 +889,205 @@ function TargetPicker({ roles, targetType, targetRoleId, onChange, disabled }) {
   );
 }
 
+// ── Design Mode helpers ───────────────────────────────────────────────────────
+// Walk a WireframeDoc and return a Set of "${connectionId}|${qualified.table}|${field}"
+// keys for every bound field reference. Used by SchemaBrowser to mark already-bound
+// fields with a visual indicator. Returns an empty set for null/missing docs.
+function collectBoundFields(wireframeDoc) {
+  const out = new Set();
+  if (!wireframeDoc || !Array.isArray(wireframeDoc.layout)) return out;
+
+  const addField = (source, field) => {
+    if (!source || !field) return;
+    out.add(source.connectionId + '|' + source.table + '|' + field);
+  };
+
+  const visitComponent = (comp) => {
+    if (!comp) return;
+    const k = comp.kind;
+    if (k === 'tabs') {
+      (comp.tabs || []).forEach(tab => (tab.rows || []).forEach(visitRow));
+      return;
+    }
+    if (k === 'button' || k === 'heading' || k === 'text' || k === 'image' || k === 'divider') return;
+    const src = comp.source;
+    if (!src) return;
+    if (k === 'table') (comp.columns || []).forEach(f => addField(src, f));
+    else if (k === 'cardGrid') {
+      addField(src, comp.titleField);
+      (comp.bodyFields || []).forEach(f => addField(src, f));
+      if (comp.imageField) addField(src, comp.imageField);
+    }
+    else if (k === 'kanban') {
+      addField(src, comp.groupBy);
+      addField(src, comp.titleField);
+      (comp.bodyFields || []).forEach(f => addField(src, f));
+    }
+    else if (k === 'form' || k === 'detail' || k === 'filterBar') {
+      (comp.fields || []).forEach(f => addField(src, f));
+    }
+    else if (k === 'kpi') addField(src, comp.metric);
+    else if (k === 'chart') { addField(src, comp.xAxis); addField(src, comp.yAxis); }
+  };
+  const visitColumn = (col) => (col.components || []).forEach(visitComponent);
+  const visitRow = (row) => (row.columns || []).forEach(visitColumn);
+  const visitSection = (sec) => (sec.rows || []).forEach(visitRow);
+  wireframeDoc.layout.forEach(visitSection);
+  return out;
+}
+
+// ── SchemaBrowser ─────────────────────────────────────────────────────────────
+// Renders attached connections as a collapsible Connection → Schema → Table → Field
+// tree. Receives data as props so it can be reused outside Design Mode later.
+// Items are clickable for expansion in v1; drag wiring lands in Step 4.
+function SchemaBrowser({ connections, loading, boundFields }) {
+  const [search, setSearch] = useState('');
+  const [collapsed, setCollapsed] = useState({}); // {[key]: true}  — default expanded
+  const isCollapsed = (key) => collapsed[key] === true;
+  const toggle = (key) => setCollapsed(c => ({ ...c, [key]: !c[key] }));
+
+  const q = search.trim().toLowerCase();
+  const matches = (s) => !q || (s || '').toLowerCase().includes(q);
+
+  const fieldKey = (connId, qualified, fname) => connId + '|' + qualified + '|' + fname;
+
+  // Filter logic: when searching, hide non-matching nodes; auto-expand matches.
+  const filteredConnections = (connections || []).map(conn => {
+    const filteredSchemas = (conn.schemas || []).map(schema => {
+      const filteredTables = (schema.tables || []).filter(t => {
+        if (!q) return true;
+        if (matches(t.name) || matches(t.description) || matches(t.qualified)) return true;
+        return (t.fields || []).some(f => matches(f.name) || matches(f.description));
+      }).map(t => ({
+        ...t,
+        // When searching, only retain fields that match (or all if the table itself matched)
+        _filteredFields: !q
+          ? t.fields
+          : (matches(t.name) || matches(t.qualified))
+            ? t.fields
+            : (t.fields || []).filter(f => matches(f.name) || matches(f.description))
+      }));
+      return { ...schema, _filteredTables: filteredTables };
+    }).filter(s => s._filteredTables.length > 0);
+    return { ...conn, _filteredSchemas: filteredSchemas };
+  }).filter(c => c._filteredSchemas.length > 0);
+
+  // When searching, override collapsed state to fully expand.
+  const showOpen = (key) => q ? true : !isCollapsed(key);
+
+  const labelStyle = { fontSize: 11, color: 'var(--brand-text)', cursor: 'pointer', userSelect: 'none' };
+  const mutedStyle = { fontSize: 10, color: 'var(--brand-text-secondary)' };
+
+  return (
+    <div style={{ width: 260, flexShrink: 0, borderRight: '1px solid var(--brand-border)',
+                  background: 'var(--brand-surface)', display: 'flex', flexDirection: 'column',
+                  overflow: 'hidden' }}>
+      <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--brand-border)' }}>
+        <input value={search} onChange={e => setSearch(e.target.value)}
+          placeholder="Search tables and fields..."
+          style={{ width: '100%', fontSize: 11, padding: '4px 8px', borderRadius: 'var(--brand-radius)',
+                   border: '1px solid var(--brand-border)', background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', padding: '6px 0' }}>
+        {loading && (
+          <div style={{ ...mutedStyle, padding: '6px 12px', fontStyle: 'italic' }}>Loading schema…</div>
+        )}
+        {!loading && filteredConnections.length === 0 && (
+          <div style={{ ...mutedStyle, padding: '6px 12px', fontStyle: 'italic' }}>
+            {q ? 'No matches.' : (connections && connections.length === 0 ? 'No data sources attached. Add connections in Settings.' : 'No accessible tables.')}
+          </div>
+        )}
+        {filteredConnections.map(conn => (
+          <div key={conn.id} style={{ marginBottom: 4 }}>
+            <div onClick={() => toggle('c|' + conn.id)} style={{ ...labelStyle, padding: '4px 10px', fontWeight: 600,
+                  display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ width: 10, color: 'var(--brand-text-secondary)' }}>{showOpen('c|' + conn.id) ? '▾' : '▸'}</span>
+              <span style={{ flex: 1 }}>{conn.name}</span>
+              <span style={mutedStyle}>{conn.conn_type}</span>
+            </div>
+            {showOpen('c|' + conn.id) && conn._filteredSchemas.map(schema => (
+              <div key={conn.id + '/' + schema.name}>
+                {conn._filteredSchemas.length > 1 && (
+                  <div style={{ ...mutedStyle, padding: '2px 26px', textTransform: 'uppercase', letterSpacing: 0.5 }}>{schema.name}</div>
+                )}
+                {schema._filteredTables.map(table => {
+                  const tableKey = 't|' + conn.id + '|' + table.qualified;
+                  const open = showOpen(tableKey);
+                  const canRead = table.permissions && table.permissions.read;
+                  return (
+                    <div key={tableKey}>
+                      <div onClick={() => toggle(tableKey)}
+                        style={{ ...labelStyle, padding: '3px 10px 3px 26px', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ width: 10, color: 'var(--brand-text-secondary)' }}>{open ? '▾' : '▸'}</span>
+                        <span style={{ flex: 1 }} title={table.description || table.qualified}>{table.name}</span>
+                        {!canRead && <span style={{ ...mutedStyle, fontSize: 9 }}>read-only</span>}
+                      </div>
+                      {open && (table._filteredFields || []).map(f => {
+                        const bound = boundFields && boundFields.has(fieldKey(conn.id, table.qualified, f.name));
+                        return (
+                          <div key={tableKey + '|' + f.name}
+                            title={f.description || f.data_type}
+                            style={{ ...labelStyle, padding: '2px 10px 2px 46px', display: 'flex',
+                                      alignItems: 'center', gap: 6 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: '50%',
+                                            background: bound ? '#22c55e' : 'transparent',
+                                            border: bound ? 'none' : '1px solid var(--brand-border)' }} />
+                            <span style={{ flex: 1 }}>{f.name}</span>
+                            <span style={mutedStyle}>{f.data_type}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── DesignSurface ─────────────────────────────────────────────────────────────
+// The render-area shell that hosts the Schema Browser, the (forthcoming) canvas,
+// the (forthcoming) palette strip, and the (forthcoming) properties panel.
+// Mounted in place of the iframe when designMode is on.
+function DesignSurface({ pageSchema, pageSchemaLoading, wireframeDoc }) {
+  const boundFields = React.useMemo(() => collectBoundFields(wireframeDoc), [wireframeDoc]);
+  const stubStyle = { color: 'var(--brand-text-secondary)', fontSize: 11, fontStyle: 'italic' };
+
+  return (
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column',
+                  background: 'var(--brand-bg)', overflow: 'hidden' }}>
+      <div style={{ padding: '6px 12px', background: 'var(--brand-surface)',
+                    borderBottom: '1px solid var(--brand-border)', flexShrink: 0,
+                    display: 'flex', gap: 8, alignItems: 'center', ...stubStyle }}>
+        Palette: Section · Row · Column · Tabs · Heading · Text · Image · Divider
+        <span style={{ marginLeft: 'auto', fontSize: 10 }}>(drag-to-canvas — coming next)</span>
+      </div>
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+        <SchemaBrowser
+          connections={(pageSchema && pageSchema.connections) || []}
+          loading={pageSchemaLoading}
+          boundFields={boundFields} />
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', ...stubStyle }}>
+          Canvas — Section/Row/Column tree, drop targets, and dnd-kit integration coming next
+        </div>
+        {/* Properties panel hides when no component is selected (per brief). Will mount in Step 6. */}
+      </div>
+    </div>
+  );
+}
+
 // ── Main App Shell ─────────────────────────────────────────────────────────────
 function App() {
   const branding = useBranding();
   const [user, setUser]           = useState(null);
   const [pages, setPages]         = useState([]);
   const [activePage, setActive]   = useState(null);
-  const [welcome, setWelcome]     = useState(false);
+  // welcome state removed — render now keys off `activePage` and `activePage.code`.
+  // The WelcomeScreen content renders for an active draft with no code.
   const [appReady, setAppReady]   = useState(false);
   const [prompt, setPrompt]       = useState('');
   const [promptImage, setPromptImage] = useState(null);  // base64 data URL
@@ -947,6 +1139,12 @@ function App() {
   const [chatMessages, setChatMessages]   = useState([]);  // [{role, content}]
   const [chatStreaming, setChatStreaming] = useState(false);
   const chatEndRef = useRef(null);
+
+  // Design Mode state — peer to chatMode. When true, the render area shows the
+  // design surface (schema browser + canvas) instead of the iframe.
+  const [designMode, setDesignMode]               = useState(false);
+  const [pageSchema, setPageSchema]               = useState(null);   // {connections: [...]}
+  const [pageSchemaLoading, setPageSchemaLoading] = useState(false);
   const [showAddField, setShowAddField]     = useState(false);
   const [availTables, setAvailTables]       = useState([]);
   const [availConnections, setAvailConnections] = useState([]);
@@ -1037,7 +1235,7 @@ function App() {
       if (navPath) {
         const page = pages.find(p => p.nav_path === navPath);
         if (page) {
-          setActive(page); setWelcome(false);
+          setActive(page);
           // Forward hash to iframe so in-page route restores
           const hash = (window.location.hash || '').replace(/^#/, '');
           const frame = iframeRef.current;
@@ -1047,7 +1245,7 @@ function App() {
           return;
         }
       }
-      setActive(null); setWelcome(true);
+      setActive(null);
     }
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -1058,7 +1256,6 @@ function App() {
     setUser(null);
     setPages([]);
     setActive(null);
-    setWelcome(false);
     setAppReady(false);
     history.pushState(null, '', '/internal');
   }
@@ -1076,8 +1273,8 @@ function App() {
                    || (landingPageId && loaded.find(p => p.id === landingPageId))
                    || loaded[0]
                    || null;
-      if (landing) { setActive(landing); setWelcome(false); }
-      else { setActive(null); setWelcome(true); }
+      if (landing) setActive(landing);
+      else setActive(null);
       setAppReady(true);
     }
   }
@@ -1136,7 +1333,6 @@ function App() {
       saveNavTree(t);
       await loadPages(user.id);
       setActivePage(cloned);
-      setWelcome(false);
     }
   }
 
@@ -1319,9 +1515,34 @@ function App() {
     }
     const [t] = removeAtPath(navTree, path, idx);
     setDeleteGroupTarget(null);
-    if (activePage && pageIds.includes(activePage.id)) { setActive(null); setWelcome(true); }
+    if (activePage && pageIds.includes(activePage.id)) {
+      await navigateAfterPageLoss(pageIds);
+    }
     saveNavTree(t);
     await loadPages(user.id);
+  }
+
+  // After deleting whatever the user was looking at, land them somewhere usable
+  // instead of the "Click + New" empty state. Fallback chain:
+  //   1. The user's home page (is_home === true) if it survived the delete
+  //   2. The first remaining page otherwise
+  //   3. A freshly-created untitled draft so a brand-new user / last-page-deleted
+  //      user never sees a no-way-out blank screen.
+  async function navigateAfterPageLoss(deletedIds) {
+    const deleted = new Set(deletedIds);
+    const remaining = pages.filter(p => !deleted.has(p.id));
+    const home = remaining.find(p => p.is_home);
+    if (home) { setActive(home); return; }
+    if (remaining.length > 0) { setActive(remaining[0]); return; }
+    try {
+      const r = await fetch('/conjure/users/' + user.id + '/pages/draft', { method: 'POST' });
+      if (r.ok) {
+        const draft = await r.json();
+        setActive(draft);
+      }
+    } catch (e) {
+      console.error('Failed to auto-create draft after page deletion', e);
+    }
   }
 
   async function handleDelete(page) {
@@ -1345,7 +1566,9 @@ function App() {
       return;
     }
     setDeleteTarget(null);
-    if (activePage?.id === page.id) { setActive(null); setWelcome(true); }
+    if (activePage?.id === page.id) {
+      await navigateAfterPageLoss([page.id]);
+    }
     saveNavTree(tree);
     await loadPages(user.id);
   }
@@ -1549,7 +1772,6 @@ function App() {
 
   async function handlePrompt(text) {
     const buildStart = Date.now();
-    setWelcome(false);
     setGen(true);
     setPrompt('');
     const imageToSend = promptImage;
@@ -1658,6 +1880,12 @@ function App() {
         ? (aiWidgetSettings || null)
         : undefined;
       if (pageId) {
+        // Auto-rename drafts on first Build: if the page's current title is
+        // still the create_draft_page default ("Untitled"), pass the AI's
+        // suggested title and nav_path so the nav button and URL slug both
+        // stop being generic placeholders. Untouched if the user has manually
+        // renamed.
+        const shouldAutoRename = activePage && activePage.title === 'Untitled' && title;
         r = await fetch(`/conjure/pages/${pageId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -1665,7 +1893,8 @@ function App() {
                                  notes: notes || null,
                                  build_time_ms: Date.now() - buildStart,
                                  embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
-                                 ...(wsToSend !== undefined ? { widget_settings: wsToSend } : {}) })
+                                 ...(wsToSend !== undefined ? { widget_settings: wsToSend } : {}),
+                                 ...(shouldAutoRename ? { title, ...(nav_path ? { nav_path } : {}) } : {}) })
         });
       } else {
         r = await fetch('/conjure/pages', {
@@ -2507,12 +2736,28 @@ RULES FOR THIS REBUILD:
     // untouched. The local state is the source of truth for in-flight edits.
   }, [activePage, pages]);
 
-  // Re-render page when returning from versions/debug views (iframe gets remounted)
+  // Re-render page when returning from versions/debug views (iframe gets remounted).
+  // Only when there's actually code to render — drafts have no code yet.
   useEffect(() => {
-    if (activePage && !generating && !welcome) {
+    if (activePage && activePage.code && !generating && !designMode) {
       renderPage(activePage.code);
     }
   }, [showVersions, debugPrompt]);
+
+  // Fetch the design-time schema tree (connections → schemas → tables → fields)
+  // for the active page when Design Mode opens. Refetches when the page changes
+  // or when the target audience changes (intersection logic affects what's visible).
+  useEffect(() => {
+    if (!designMode || !activePage || !user) return;
+    let cancelled = false;
+    setPageSchemaLoading(true);
+    fetch('/conjure/pages/' + activePage.id + '/schema?user_id=' + user.id)
+      .then(r => r.ok ? r.json() : { connections: [] })
+      .then(data => { if (!cancelled) setPageSchema(data); })
+      .catch(() => { if (!cancelled) setPageSchema({ connections: [] }); })
+      .finally(() => { if (!cancelled) setPageSchemaLoading(false); });
+    return () => { cancelled = true; };
+  }, [designMode, activePage && activePage.id, user && user.id, activePage && activePage.target_type, activePage && activePage.target_role_id]);
 
   // Build nav display from user's nav_tree, collecting orphans
   function collectUsedIds(nodes, ids) {
@@ -2706,7 +2951,7 @@ RULES FOR THIS REBUILD:
             className={`nav-item ${activePage?.id === p.id ? 'active' : 'text-slate-300'}
               ${generating ? 'opacity-40 pointer-events-none' : ''}
               ${moveMode ? 'cursor-grab' : ''}`}
-            onClick={() => { if (!generating && !moveMode) { setActive(p); setWelcome(false); } }}
+            onClick={() => { if (!generating && !moveMode) setActive(p); }}
             style={{
               display: 'flex', alignItems: 'center', gap: 6,
               paddingLeft: 12 + depth * 12,
@@ -2794,7 +3039,7 @@ RULES FOR THIS REBUILD:
                       className={`nav-item ${activePage?.id === p.id ? 'active' : 'text-slate-300'}
                         ${generating ? 'opacity-40 pointer-events-none' : ''}
                         ${moveMode ? 'cursor-grab' : ''}`}
-                      onClick={() => { if (!generating && !moveMode) { setActive(p); setWelcome(false); } }}
+                      onClick={() => { if (!generating && !moveMode) setActive(p); }}
                       style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12 }}
                     >
                       {moveMode && <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12 }}>⠿</span>}
@@ -2856,16 +3101,35 @@ RULES FOR THIS REBUILD:
             </div>
           )}
 
-          {welcome && !generating ? (
+          {!activePage && !generating ? (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          height: '100%', color: 'var(--brand-text-secondary)', fontSize: 13 }}>
+              Click <span style={{ margin: '0 4px', fontWeight: 600, color: 'var(--brand-text)' }}>+ New</span>
+              {' '}to create a page, or pick one from the sidebar.
+            </div>
+          ) : activePage && !activePage.code && !generating && !designMode ? (
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId}
-              selectedConnIds={selectedConnIds} onConnIdsChange={setSelectedConnIds}
+              selectedConnIds={selectedConnIds}
+              onConnIdsChange={(ids) => {
+                setSelectedConnIds(ids);
+                // Persist to the draft so Schema Browser, capability context,
+                // and any future pick-aware feature reflect the choice immediately.
+                if (activePage) {
+                  fetch('/conjure/pages/' + activePage.id + '/set-connection-ids', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ connection_ids: ids })
+                  }).then(() => {
+                    setActive({ ...activePage, connection_ids: ids });
+                  });
+                }
+              }}
               selectedUploadTables={selectedUploadTables} onUploadTablesChange={setSelectedUploadTables}
-              onDesignImage={(img) => { setPromptImage(img); setWelcome(false); }} />
+              onDesignImage={(img) => { setPromptImage(img); }} />
           ) : (
             <div style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
               {/* Published / Draft toggle — always rendered to avoid DOM insertion conflicts with iframe */}
-              <div style={{ display: activePage && activePage.published_version_id ? 'flex' : 'none',
+              <div style={{ display: !designMode && activePage && activePage.published_version_id ? 'flex' : 'none',
                             alignItems: 'center', gap: 0, padding: '4px 8px', background: 'var(--brand-surface)',
                             borderBottom: '1px solid var(--brand-border)', flexShrink: 0, fontSize: 11 }}>
                 {(() => {
@@ -2892,9 +3156,17 @@ RULES FOR THIS REBUILD:
                 })()}
               </div>
               <iframe ref={iframeRef}
-                style={{ width: '100%', flex: 1, border: 'none', background: 'white' }}
+                style={{ width: '100%', flex: 1, border: 'none', background: 'white',
+                         display: designMode ? 'none' : 'block' }}
                 sandbox="allow-scripts allow-same-origin allow-downloads"
               />
+              {designMode && (
+                <DesignSurface
+                  pageSchema={pageSchema}
+                  pageSchemaLoading={pageSchemaLoading}
+                  wireframeDoc={activePage && activePage.wireframe_doc}
+                />
+              )}
               {pageError && (() => {
                 const et = pageError.detail.errorType;
                 const raw = pageError.message || '';
@@ -3088,6 +3360,14 @@ RULES FOR THIS REBUILD:
                 title={chatMode ? 'Return to build mode' : 'Discuss your idea with AI before building'}
               >
                 {chatMode ? 'Exit chat' : 'Enter chat'}
+              </button>
+              <button
+                onClick={() => { setDesignMode(!designMode); if (!designMode && chatMode) setChatMode(false); }}
+                className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
+                style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
+                title={designMode ? 'Return to build mode' : 'Design the page visually with a wireframe'}
+              >
+                {designMode ? 'Exit Design' : 'Enter Design'}
               </button>
               <span onClick={() => openDrawer('settings')}
                 style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
@@ -4415,12 +4695,42 @@ RULES FOR THIS REBUILD:
                     className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded-lg transition-colors">
                     Back
                   </button>
-                  <button onClick={() => {
-                    setTargetFolderPath(newItemFolderPath);
+                  <button onClick={async () => {
+                    const chosenFolderPath = newItemFolderPath;
+                    setTargetFolderPath(chosenFolderPath);
                     setNewItemDialog(null); setNewItemMode(null); setNewFolderName('');
-                    setActive(null); setWelcome(true); setPrompt(''); setTargetType('self'); setTargetRoleId(null);
+                    setPrompt(''); setTargetType('self'); setTargetRoleId(null);
                     setBuildOptions({}); setIsWidget(false); setWidgetSettings(null); setPageEmbeds([]);
+                    setSelectedConnIds([]); setSelectedUploadTables([]);
                     if (iframeRef.current) iframeRef.current.src = 'about:blank';
+                    // Create a real draft pages row immediately. Empty-state UI
+                    // (WelcomeScreen) renders against this draft, and Design
+                    // Mode / Schema Browser / wireframe persistence have a real
+                    // page_id to anchor to from the moment + New is clicked.
+                    try {
+                      const r = await fetch('/conjure/users/' + user.id + '/pages/draft', { method: 'POST' });
+                      if (r.ok) {
+                        const draft = await r.json();
+                        // Slot the new page into the user's nav tree at the
+                        // folder picked in the dialog so it appears where the
+                        // user expected, not in the orphans list.
+                        try {
+                          const path = JSON.parse(chosenFolderPath);
+                          const t = cloneTree(navTree);
+                          const arr = getChildrenAtPath(t, path);
+                          if (arr) {
+                            arr.push({ page_id: draft.id });
+                            await saveNavTree(t);
+                          }
+                        } catch (e) {
+                          console.error('Failed to slot draft into nav tree', e);
+                        }
+                        setActive(draft);
+                        await loadPages(user.id);
+                      }
+                    } catch (e) {
+                      console.error('Failed to create draft page', e);
+                    }
                   }}
                     className="text-sm bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg transition-colors">
                     Continue to Prompt

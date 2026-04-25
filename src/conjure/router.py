@@ -550,6 +550,8 @@ class UpdatePageRequest(BaseModel):
     embeds: list[str] | None = None  # [widget_page_id, ...]
     purpose: str | None = None
     widget_settings: dict | None = None  # v1 widget protocol contract; only set when purpose='widget'
+    title: str | None = None  # If provided, replaces the page title (used for auto-rename of drafts on first Build)
+    nav_path: str | None = None  # If provided, replaces the page nav_path (deduplicated for the user); used alongside title auto-rename so the URL slug matches
 
 
 @router.post("/login")
@@ -1485,6 +1487,131 @@ async def available_connections(user_id: str):
     return result
 
 
+@router.get("/pages/{page_id}/schema")
+async def page_design_schema(page_id: str, user_id: str):
+    """Return the catalog tree (connections → schemas → tables → fields) for a page's
+    attached connections, role-filtered for design-time use by the Design Mode
+    Schema Browser. Filtered by the intersection of creator visibility (user_id)
+    and target audience visibility (page's stored target_role_id, if any), the
+    same intersection logic capability.py applies at Build time."""
+    import json as _json
+    from src.data.permissions import get_user_roles
+
+    pool = await get_conjure_pool()
+
+    page = await pool.fetchrow(
+        "SELECT connection_ids, target_type, target_role_id FROM pages WHERE id = $1",
+        page_id,
+    )
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+
+    creator_roles = await get_user_roles(user_id)
+    if not creator_roles:
+        return {"connections": []}
+    creator_role_names = [r["name"] for r in creator_roles]
+
+    target_role_names = None
+    if (page["target_type"] or "self") == "role" and page["target_role_id"]:
+        target_role = await pool.fetchrow(
+            "SELECT name FROM roles WHERE id = $1", page["target_role_id"]
+        )
+        if target_role:
+            target_role_names = [target_role["name"]]
+
+    raw = page["connection_ids"]
+    if not raw:
+        return {"connections": []}
+    allowed_conn_ids = set(_json.loads(raw) if isinstance(raw, str) else raw)
+    if not allowed_conn_ids:
+        return {"connections": []}
+
+    await _sync_uploads_catalog(pool)
+
+    def _role_can(perms: dict, role_names: list[str]) -> dict:
+        can = {"read": False, "create": False, "update": False, "delete": False}
+        wildcard = perms.get("*", {})
+        for rn in role_names:
+            rp = perms.get(rn, {})
+            for op in can:
+                if rp.get(op):
+                    can[op] = True
+                elif rn != "Public" and wildcard.get(op):
+                    can[op] = True
+        return can
+
+    def _field_visible(field: dict, role_names: list[str]) -> bool:
+        vis = field.get("visibility", {})
+        if not vis:
+            return True
+        return any(vis.get(rn, True) for rn in role_names)
+
+    connections = await pool.fetch("SELECT id, name, conn_type, catalog FROM connections")
+    out_connections = []
+    for conn in connections:
+        if str(conn["id"]) not in allowed_conn_ids:
+            continue
+        catalog = conn["catalog"]
+        if isinstance(catalog, str):
+            catalog = _json.loads(catalog)
+        if not catalog or not catalog.get("schemas"):
+            continue
+
+        out_schemas = []
+        for schema in catalog.get("schemas", []):
+            out_tables = []
+            for table in schema.get("tables", []):
+                perms = table.get("permissions", {})
+                creator_can = _role_can(perms, creator_role_names)
+                if not creator_can["read"]:
+                    continue
+
+                if target_role_names is not None:
+                    target_can = _role_can(perms, target_role_names)
+                    if not target_can["read"]:
+                        continue
+                    effective = {op: creator_can[op] and target_can[op] for op in creator_can}
+                    effective["read"] = True
+                else:
+                    effective = creator_can
+
+                fields_out = []
+                for f in table.get("fields", []):
+                    if not _field_visible(f, creator_role_names):
+                        continue
+                    if target_role_names is not None and not _field_visible(f, target_role_names):
+                        continue
+                    fields_out.append({
+                        "name": f["name"],
+                        "data_type": f.get("data_type", ""),
+                        "description": f.get("description") or None,
+                        "source": f.get("source") or "normal",
+                    })
+
+                out_tables.append({
+                    "name": table["name"],
+                    "qualified": f"{schema['name']}.{table['name']}",
+                    "description": table.get("description") or None,
+                    "row_key": table.get("row_key") or None,
+                    "permissions": effective,
+                    "fields": fields_out,
+                    "ai_hints": table.get("ai_hints") or [],
+                })
+
+            if out_tables:
+                out_schemas.append({"name": schema["name"], "tables": out_tables})
+
+        if out_schemas:
+            out_connections.append({
+                "id": str(conn["id"]),
+                "name": conn["name"],
+                "conn_type": conn["conn_type"],
+                "schemas": out_schemas,
+            })
+
+    return {"connections": out_connections}
+
+
 async def _sync_uploads_catalog(pool):
     """Ensure the Uploads connection catalog reflects what actually exists in the uploads schema."""
     import json as _json
@@ -1635,6 +1762,17 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest):
     return dict(row)
 
 
+@router.post("/users/{user_id}/pages/draft")
+async def create_draft_page_endpoint(user_id: str):
+    """Create a blank draft page for + New. Returns the new page row with
+    NULL code; the empty-state UI renders against this real id, and Design
+    Mode / Schema Browser / WireframeDoc persistence all have somewhere to
+    anchor immediately. First Build creates the page_versions row."""
+    pool = await get_conjure_pool()
+    page = await q.create_draft_page(pool, user_id)
+    return dict(page)
+
+
 @router.post("/pages")
 async def create_page(body: CreatePageRequest):
     # Widgets cannot embed other widgets — they're meant to be flat reusable units.
@@ -1704,6 +1842,19 @@ async def update_page(page_id: str, body: UpdatePageRequest):
     if body.widget_settings is not None:
         set_parts.append(f"widget_settings = ${len(params) + 1}::jsonb")
         params.append(_json.dumps(_normalize_widget_settings(body.widget_settings)))
+    if body.title is not None:
+        set_parts.append(f"title = ${len(params) + 1}")
+        params.append(body.title)
+    if body.nav_path is not None:
+        # Dedup against the user's other personal pages so we don't violate
+        # the unique (user_id, nav_path) constraint when an AI-suggested slug
+        # collides with an existing page.
+        owner = await pool.fetchrow("SELECT user_id FROM pages WHERE id = $1", page_id)
+        if owner:
+            async with pool.acquire() as conn:
+                resolved_nav_path = await q._unique_nav_path(conn, str(owner["user_id"]), body.nav_path, exclude_page_id=page_id)
+            set_parts.append(f"nav_path = ${len(params) + 1}")
+            params.append(resolved_nav_path)
     params.append(page_id)
     page = await pool.fetchrow(
         f"UPDATE pages SET {', '.join(set_parts)} WHERE id = ${len(params)} RETURNING *",
