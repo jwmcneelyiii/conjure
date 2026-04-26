@@ -120,22 +120,47 @@ the wireframe doesn't pin down. When prose conflicts with the
 wireframe on layout/structure, the wireframe wins.
 
 GRAMMAR
-- The page is a list of Sections, top to bottom.
-- Each Section is a CSS Grid: 12 columns × 6 rows. Render each section as:
+- The page is a list of Sections, top to bottom. The page must occupy exactly
+  the viewport — no more, no less — and the Sections must share that height.
+  Render the App's outer container as a flex column with explicit 100vh height:
     React.createElement('div', {{ style: {{
+        height: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        margin: 0
+    }} }}, ...sections)
+- Each Section is a CSS Grid: 12 columns × 6 rows, ALL rows EQUAL height.
+  Each Section uses `flex: 1` so the page's vertical space is divided evenly
+  among sections, and within each section the 6 rows are uniform. Render each
+  section as:
+    React.createElement('div', {{ style: {{
+        flex: 1,
         display: 'grid',
         gridTemplateColumns: 'repeat(12, 1fr)',
-        gridTemplateRows: 'repeat(6, minmax(64px, auto))',
-        gap: '12px'
+        gridTemplateRows: 'repeat(6, 1fr)',
+        gap: '12px',
+        minHeight: 0
     }} }}, ...components)
+  Result: with one section, each row is exactly viewport_height / 6. With N
+  sections, each row is (viewport_height / N) / 6. Resizing the window
+  recomputes everything via the `vh`/`fr` units; no JS layout math.
+- DO NOT use `auto`, `minmax(_, auto)`, or fixed pixel heights for row tracks.
+  Auto-sizing lets rows grow to fit content, which produces unequal row heights
+  and breaks the user's intended layout. The grid is GEOMETRIC, not content-fitted.
 - Each component carries gridLayout: {{ col, row, colSpan, rowSpan }} — 1-indexed,
   with col+colSpan-1 ≤ 12 and row+rowSpan-1 ≤ 6 enforced by the editor.
   Place each component with:
     style: {{
         gridColumn: gridLayout.col + ' / span ' + gridLayout.colSpan,
         gridRow:    gridLayout.row + ' / span ' + gridLayout.rowSpan,
+        minWidth: 0,
+        minHeight: 0,
+        overflow: 'auto',
         ...
     }}
+  The `minWidth: 0`, `minHeight: 0`, and `overflow: auto` are critical —
+  they let the cell respect its grid size and scroll content internally
+  rather than stretching the row.
 - Components NEVER overlap (the editor rejects overlap). Empty cells are
   intentional whitespace; do NOT fill them in.
 
@@ -194,6 +219,30 @@ LAYOUT FIDELITY
 - Maintain colSpan/rowSpan exactly. The user sized things deliberately.
 - Section background, padding, and styling are yours to choose tastefully per the
   brand pack.
+
+TEXT WIDGETS — RICH-TEXT CONTENT
+The `text` component's `text` field may be one of:
+  (a) A TipTap doc JSON string (starts with '{"type":"doc"'). Parse it and
+      render as STATIC formatted output via React.createElement calls. Mapping:
+        - doc           → wrap children in React.Fragment
+        - paragraph     → 'p'
+        - heading       → 'h2' or 'h3' (use attrs.level; only 2 and 3 are emitted)
+        - bulletList    → 'ul';   orderedList → 'ol';   listItem → 'li'
+        - blockquote    → 'blockquote'
+        - hardBreak     → 'br'
+        - codeBlock     → wrap a 'code' inside a 'pre'
+        - text node     → plain text content; apply marks:
+            * bold      → wrap in 'strong'
+            * italic    → wrap in 'em'
+            * code      → wrap in 'code'
+            * link      → wrap in 'a' with href from attrs.href
+            * textStyle with attrs.color → wrap in 'span' with style: { color: attrs.color }
+      The page does NOT need a TipTap runtime — this is static display content
+      authored in the design canvas. Preserve the user's formatting faithfully.
+  (b) A plain string (no leading '{"type":"doc"'). Render as a single paragraph.
+This is purely about DISPLAYING formatted content. If the page itself needs an
+end-user editor for rich text (e.g. CMS post editor), that is a separate concern
+signaled by the explicit `rich_text_editor` build option, not by `text` widgets.
 
 THE WIREFRAME (structured input):
 """.strip() + "\n"
