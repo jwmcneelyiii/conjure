@@ -1,24 +1,41 @@
 """WireframeDoc — structured IR for Design Mode page intent.
 
-A WireframeDoc represents a page's design as a tree of Section / Row / Column /
-Component nodes with explicit data bindings. It is the source of truth for
-Design Mode authoring, lives in pages.wireframe_doc as a draft and in
-page_versions.wireframe_doc as immutable snapshots, and is sent to the
-generation pipeline alongside the existing prose/image inputs at Build time.
+A WireframeDoc represents a page's design as a tree of Sections, each holding
+Components placed on a 2D grid (default 12 columns × 6 rows). Each Component
+carries its own grid placement (col, row, colSpan, rowSpan) and optional data
+binding. Source of truth for Design Mode authoring; lives in pages.wireframe_doc
+as a draft and in page_versions.wireframe_doc as immutable snapshots; sent to
+the generation pipeline alongside prose/image inputs at Build time.
 
-Humans never see the JSON directly — the canvas renders it. Only the model
-reads the raw structure.
+Generation maps grid placements directly to CSS Grid in the rendered React.
+This is more explicit and less ambiguous than the prior Section/Row/Column flow
+model, and lets the model produce correct multi-row/column layouts on the
+first try.
+
+Humans never see the JSON. The canvas renders it; the model reads it.
 
 Bindings reference (connection_id, schema.table) for sources and bare field
-names for fields. Reads allow dotted notation for joined refs (customer.name);
-writes (Form.fields, Button.action.create) reject dots — you can't write
-through a relationship in this grammar.
+names for fields. Reads allow dotted notation (customer.name); writes
+(Form.fields, Button.action.create) reject dots. `source` is Optional so a
+draft mid-sketch (palette dropped, not yet bound) is valid; the validator
+flags missing sources at Build time.
 
 Storage columns are nullable: prose-only pages keep working unchanged.
 """
 
 from typing import Annotated, Literal, Union, Callable, Optional
 from pydantic import BaseModel, ConfigDict, Field
+
+
+# ───── Grid placement ───────────────────────────────────────────────────────
+
+class GridLayout(BaseModel):
+    """Where on the section's 12×6 grid this component sits. 1-indexed."""
+    model_config = ConfigDict(extra='forbid')
+    col: int = 1
+    row: int = 1
+    colSpan: int = 2
+    rowSpan: int = 1
 
 
 # ───── Bindings ─────────────────────────────────────────────────────────────
@@ -35,6 +52,7 @@ class HeadingComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['heading'] = 'heading'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
     text: str
     level: Literal[1, 2, 3] = 2
 
@@ -43,6 +61,7 @@ class TextComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['text'] = 'text'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
     text: str
 
 
@@ -50,6 +69,7 @@ class ImageComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['image'] = 'image'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
     src: Optional[str] = None
     alt: Optional[str] = None
 
@@ -58,19 +78,29 @@ class DividerComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['divider'] = 'divider'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+
+
+class VerticalLineComponent(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['verticalLine'] = 'verticalLine'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
 
 
 class Tab(BaseModel):
+    """A single tab within a TabsComponent — itself a mini-grid of components."""
     model_config = ConfigDict(extra='forbid')
     id: str
     label: str
-    rows: list['Row'] = []
+    components: list['Component'] = []  # placed on the tab's grid
 
 
 class TabsComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['tabs'] = 'tabs'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
     tabs: list[Tab] = []
 
 
@@ -80,7 +110,8 @@ class TableComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['table'] = 'table'
-    source: SourceRef
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    source: Optional[SourceRef] = None
     columns: list[str] = []
     rowAction: Optional[Literal['detail', 'edit', 'none']] = None
 
@@ -89,8 +120,9 @@ class CardGridComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['cardGrid'] = 'cardGrid'
-    source: SourceRef
-    titleField: str
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    source: Optional[SourceRef] = None
+    titleField: str = ''
     bodyFields: list[str] = []
     imageField: Optional[str] = None
 
@@ -99,9 +131,10 @@ class KanbanComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['kanban'] = 'kanban'
-    source: SourceRef
-    groupBy: str
-    titleField: str
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    source: Optional[SourceRef] = None
+    groupBy: str = ''
+    titleField: str = ''
     bodyFields: list[str] = []
 
 
@@ -109,16 +142,18 @@ class FormComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['form'] = 'form'
-    source: SourceRef
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    source: Optional[SourceRef] = None
     mode: Literal['create', 'edit'] = 'create'
-    fields: list[str] = []  # empty = all editable fields, model picks
+    fields: list[str] = []  # empty = all editable fields
 
 
 class DetailComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['detail'] = 'detail'
-    source: SourceRef
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    source: Optional[SourceRef] = None
     fields: list[str] = []  # empty = all visible fields
 
 
@@ -126,8 +161,9 @@ class KpiComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['kpi'] = 'kpi'
-    source: SourceRef
-    metric: str
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    source: Optional[SourceRef] = None
+    metric: str = ''
     aggregation: Literal['sum', 'avg', 'count', 'min', 'max'] = 'sum'
     label: Optional[str] = None
 
@@ -136,10 +172,11 @@ class ChartComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['chart'] = 'chart'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
     chartType: Literal['bar', 'line', 'pie'] = 'bar'
-    source: SourceRef
-    xAxis: str
-    yAxis: str
+    source: Optional[SourceRef] = None
+    xAxis: str = ''
+    yAxis: str = ''
     aggregation: Literal['sum', 'avg', 'count'] = 'sum'
 
 
@@ -147,7 +184,8 @@ class FilterBarComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['filterBar'] = 'filterBar'
-    source: SourceRef
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    source: Optional[SourceRef] = None
     fields: list[str] = []
 
 
@@ -160,7 +198,7 @@ class ButtonNavigateAction(BaseModel):
 class ButtonCreateAction(BaseModel):
     model_config = ConfigDict(extra='forbid')
     type: Literal['create'] = 'create'
-    source: SourceRef
+    source: Optional[SourceRef] = None
 
 
 class ButtonCustomAction(BaseModel):
@@ -179,6 +217,7 @@ class ButtonComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['button'] = 'button'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
     label: str
     action: ButtonAction
 
@@ -188,7 +227,7 @@ class ButtonComponent(BaseModel):
 Component = Annotated[
     Union[
         HeadingComponent, TextComponent, ImageComponent, DividerComponent,
-        TabsComponent,
+        VerticalLineComponent, TabsComponent,
         TableComponent, CardGridComponent, KanbanComponent,
         FormComponent, DetailComponent, KpiComponent, ChartComponent,
         FilterBarComponent, ButtonComponent,
@@ -197,32 +236,19 @@ Component = Annotated[
 ]
 
 
-# ───── Structural nodes ─────────────────────────────────────────────────────
-
-class Column(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    id: str
-    kind: Literal['column'] = 'column'
-    span: int = 12
-    components: list[Component] = []
-
-
-class Row(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    id: str
-    kind: Literal['row'] = 'row'
-    columns: list[Column] = []
-
+# ───── Section ──────────────────────────────────────────────────────────────
 
 class Section(BaseModel):
+    """A section of the page. Holds Components directly (no row/column nesting).
+    Each Component's gridLayout places it on the section's 12×6 grid."""
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['section'] = 'section'
     title: Optional[str] = None
-    rows: list[Row] = []
+    components: list[Component] = []
 
 
-# Resolve forward references between Tab → Row → Column → Component → Tabs.
+# Resolve forward references for Tab → Component → Tabs (recursion through Tabs).
 Tab.model_rebuild()
 TabsComponent.model_rebuild()
 
@@ -290,15 +316,16 @@ def validate_wireframe_doc(
     Pydantic handles shape validation when constructing WireframeDoc. This
     function adds the semantic checks the model can't enforce structurally:
 
-    - Every SourceRef.connectionId must be in allowed_connection_ids
-      (the page's pages.connection_ids list).
+    - Every SourceRef.connectionId must be in allowed_connection_ids.
     - Every SourceRef.table must be visible in the catalog for that connection.
     - Bare (non-dotted) field references must exist on the parent table.
-    - Dotted field references are accepted in read contexts and pass through
-      to the model unverified beyond the first segment.
+    - Dotted field references pass through to the model unverified beyond the
+      first segment (FK resolution requires catalog FK metadata; not yet exposed).
     - Form.fields and Button.action.create reject dotted refs entirely.
-    - Column.span is in [1, 12]; spans within a Row sum to ≤12.
+    - Component.gridLayout.col/row are 1-indexed; col+colSpan ≤ 13, row+rowSpan ≤ 7.
     - All node ids across the tree are unique.
+    - Unbound data widgets (source is None) — flagged but not fatal here; the
+      Build pipeline rejects unbound widgets, but drafts can be incomplete.
     """
     result = ValidationResult(ok=True)
 
@@ -314,6 +341,16 @@ def validate_wireframe_doc(
         if node_id in seen_ids:
             result.add(path, f'Duplicate node id: {node_id}')
         seen_ids.add(node_id)
+
+    def check_grid_bounds(layout: GridLayout, path: str, max_cols: int = 12, max_rows: int = 6) -> None:
+        if layout.col < 1 or layout.col > max_cols:
+            result.add(f'{path}.col', f'col must be in 1..{max_cols}, got {layout.col}')
+        if layout.row < 1 or layout.row > max_rows:
+            result.add(f'{path}.row', f'row must be in 1..{max_rows}, got {layout.row}')
+        if layout.colSpan < 1 or layout.col + layout.colSpan - 1 > max_cols:
+            result.add(f'{path}.colSpan', f'col+colSpan exceeds grid width ({max_cols})')
+        if layout.rowSpan < 1 or layout.row + layout.rowSpan - 1 > max_rows:
+            result.add(f'{path}.rowSpan', f'row+rowSpan exceeds grid height ({max_rows})')
 
     def validate_source(source: SourceRef, path: str) -> Optional[dict]:
         if source.connectionId not in allowed_connection_ids:
@@ -333,13 +370,9 @@ def validate_wireframe_doc(
             if not dotted_ok:
                 result.add(path, f"Dotted field reference {field!r} not allowed here (writes can't traverse relationships)")
                 return
-            # Read context: validate first segment only — deeper segments are
-            # resolved by the model at generation time. (Strict FK walking
-            # awaits capability.py exposing relationship metadata.)
             head = field.split('.', 1)[0]
             if cat is not None and head not in cat['fields']:
-                # Could be a relation name rather than a field — capability
-                # doesn't yet distinguish, so accept it conservatively.
+                # Could be a relation name; capability.py doesn't yet distinguish.
                 # Tighten this once FK metadata is surfaced.
                 pass
         else:
@@ -348,23 +381,30 @@ def validate_wireframe_doc(
 
     def validate_component(comp, path: str) -> None:
         check_id(comp.id, f'{path}.id')
+        if hasattr(comp, 'gridLayout') and comp.gridLayout is not None:
+            check_grid_bounds(comp.gridLayout, f'{path}.gridLayout')
+
         kind = comp.kind
 
-        if kind in ('heading', 'text', 'image', 'divider'):
+        if kind in ('heading', 'text', 'image', 'divider', 'verticalLine'):
             return
 
         if kind == 'tabs':
             for i, tab in enumerate(comp.tabs):
                 check_id(tab.id, f'{path}.tabs[{i}].id')
-                for j, row in enumerate(tab.rows):
-                    validate_row(row, f'{path}.tabs[{i}].rows[{j}]')
+                for j, child in enumerate(tab.components):
+                    validate_component(child, f'{path}.tabs[{i}].components[{j}]')
             return
 
         if kind == 'button':
-            if comp.action.type == 'create':
+            if comp.action.type == 'create' and comp.action.source is not None:
                 validate_source(comp.action.source, f'{path}.action.source')
             return
 
+        # Unbound data widgets (still being sketched) have no source. Skip
+        # field-level checks; the missing source will surface at Build time.
+        if comp.source is None:
+            return
         cat = validate_source(comp.source, f'{path}.source')
         dotted_ok = kind in READ_DOTTED_OK
 
@@ -372,14 +412,17 @@ def validate_wireframe_doc(
             for i, fld in enumerate(comp.columns):
                 validate_field(fld, cat, f'{path}.columns[{i}]', dotted_ok)
         elif kind == 'cardGrid':
-            validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
+            if comp.titleField:
+                validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
             for i, fld in enumerate(comp.bodyFields):
                 validate_field(fld, cat, f'{path}.bodyFields[{i}]', dotted_ok)
             if comp.imageField is not None:
                 validate_field(comp.imageField, cat, f'{path}.imageField', dotted_ok)
         elif kind == 'kanban':
-            validate_field(comp.groupBy, cat, f'{path}.groupBy', dotted_ok)
-            validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
+            if comp.groupBy:
+                validate_field(comp.groupBy, cat, f'{path}.groupBy', dotted_ok)
+            if comp.titleField:
+                validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
             for i, fld in enumerate(comp.bodyFields):
                 validate_field(fld, cat, f'{path}.bodyFields[{i}]', dotted_ok)
         elif kind == 'form':
@@ -389,33 +432,21 @@ def validate_wireframe_doc(
             for i, fld in enumerate(comp.fields):
                 validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok)
         elif kind == 'kpi':
-            validate_field(comp.metric, cat, f'{path}.metric', dotted_ok)
+            if comp.metric:
+                validate_field(comp.metric, cat, f'{path}.metric', dotted_ok)
         elif kind == 'chart':
-            validate_field(comp.xAxis, cat, f'{path}.xAxis', dotted_ok)
-            validate_field(comp.yAxis, cat, f'{path}.yAxis', dotted_ok)
+            if comp.xAxis:
+                validate_field(comp.xAxis, cat, f'{path}.xAxis', dotted_ok)
+            if comp.yAxis:
+                validate_field(comp.yAxis, cat, f'{path}.yAxis', dotted_ok)
         elif kind == 'filterBar':
             for i, fld in enumerate(comp.fields):
                 validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok)
 
-    def validate_column(col: Column, path: str) -> None:
-        check_id(col.id, f'{path}.id')
-        if col.span < 1 or col.span > 12:
-            result.add(f'{path}.span', f'Span must be 1–12, got {col.span}')
-        for i, comp in enumerate(col.components):
-            validate_component(comp, f'{path}.components[{i}]')
-
-    def validate_row(row: Row, path: str) -> None:
-        check_id(row.id, f'{path}.id')
-        total = sum(c.span for c in row.columns)
-        if total > 12:
-            result.add(path, f'Column spans sum to {total}, must be ≤12')
-        for i, col in enumerate(row.columns):
-            validate_column(col, f'{path}.columns[{i}]')
-
     def validate_section(sec: Section, path: str) -> None:
         check_id(sec.id, f'{path}.id')
-        for i, row in enumerate(sec.rows):
-            validate_row(row, f'{path}.rows[{i}]')
+        for i, comp in enumerate(sec.components):
+            validate_component(comp, f'{path}.components[{i}]')
 
     for i, sec in enumerate(wf.layout):
         validate_section(sec, f'layout[{i}]')

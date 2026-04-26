@@ -108,6 +108,96 @@ If Team Directory is NOT in the available data sources for this page, the
 user has chosen not to attach it; show the raw id and don't fabricate names.
 """.strip() + "\n"
 
+WIREFRAME_PRIMER = """
+=================================================================
+LAYOUT INTENT FROM DESIGN MODE — AUTHORITATIVE
+=================================================================
+A WireframeDoc below describes the page's intended layout and data
+bindings. Treat it as the AUTHORITATIVE specification for layout
+structure and which data each widget shows. The user's prose prompt
+is supplementary — use it for styling, behavior, copy, and details
+the wireframe doesn't pin down. When prose conflicts with the
+wireframe on layout/structure, the wireframe wins.
+
+GRAMMAR
+- The page is a list of Sections, top to bottom.
+- Each Section is a CSS Grid: 12 columns × 6 rows. Render each section as:
+    React.createElement('div', {{ style: {{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(12, 1fr)',
+        gridTemplateRows: 'repeat(6, minmax(64px, auto))',
+        gap: '12px'
+    }} }}, ...components)
+- Each component carries gridLayout: {{ col, row, colSpan, rowSpan }} — 1-indexed,
+  with col+colSpan-1 ≤ 12 and row+rowSpan-1 ≤ 6 enforced by the editor.
+  Place each component with:
+    style: {{
+        gridColumn: gridLayout.col + ' / span ' + gridLayout.colSpan,
+        gridRow:    gridLayout.row + ' / span ' + gridLayout.rowSpan,
+        ...
+    }}
+- Components NEVER overlap (the editor rejects overlap). Empty cells are
+  intentional whitespace; do NOT fill them in.
+
+COMPONENT KINDS
+- heading       — large text. Render h1/h2/h3 by comp.level, content from comp.text.
+- text          — paragraph text from comp.text.
+- image         — <img src={{comp.src}}> with comp.alt; render an empty bordered box if no src.
+- divider       — horizontal rule.
+- verticalLine  — vertical 1px-wide rule, full cell height.
+- tabs          — tabbed UI; comp.tabs[].label as headers; each tab.components is its own
+                  list (treat each tab body as another 12×6 grid if components have gridLayout).
+- table         — data table. comp.source = which API to use; comp.columns = ordered field
+                  refs to display. Fetch /data/<connectionId>/<schema>/<table>; render a
+                  proper <table> with header + rows. overflow:auto inside the cell.
+- cardGrid      — grid of cards. Title from comp.titleField, body fields from comp.bodyFields,
+                  optional thumbnail from comp.imageField. Same data API as table.
+- kanban        — column board grouped by comp.groupBy field; each card shows comp.titleField
+                  + comp.bodyFields. Columns are the distinct values of groupBy.
+- form          — input form on comp.source; comp.mode ∈ {{create, edit}}; comp.fields = which
+                  fields to expose (empty = all editable). OBEY THE FORM SUBMISSION RULE.
+- detail        — read-only display of one record; comp.fields = which to show (empty = all).
+                  When the page nav_path contains :id, fetch by that id.
+- kpi           — large metric: AGG(comp.metric) using comp.aggregation
+                  ∈ {{sum, avg, count, min, max}}. Optional comp.label below.
+- chart         — comp.chartType ∈ {{bar, line, pie}}; comp.xAxis groups, comp.yAxis is the
+                  numeric value aggregated by comp.aggregation.
+- filterBar     — horizontal row of filter inputs for comp.fields. Each filter narrows
+                  sibling data widgets that share its source (use the bus 'filter' event).
+- button        — action: action.type='navigate' (Conjure.router.go(action.to)),
+                  'create' (post to action.source), or 'custom' (use action.description).
+
+BINDINGS
+- source: {{ connectionId, table }} — query/POST to /data/<connectionId>/<schema>/<table>.
+  Match this to the listed data sources above.
+- Field references can be:
+  - bare        (e.g. "total"): a column on source.table.
+  - dotted      (e.g. "customer.name", "status.color"): a relationship traversal. Look at
+                source.table's columns for a foreign-key column whose target matches the
+                dotted prefix (e.g. status_id → status_table). JOIN through it and pull
+                the deeper field. If the relationship name is unclear, the prefix is the
+                foreign table's bare name; join via the most-likely FK column.
+
+INCOMPLETE WIREFRAMES — drafts may be partial:
+- Component with no source: render a clearly-labeled placeholder (an empty bordered box
+  with the component kind as a caption) and continue. DO NOT fabricate data or invent
+  a table.
+- Required slot left empty (KPI without metric, Chart without axes, Form without fields):
+  render a placeholder ("—" for KPI, empty axes labels for Chart, "No fields configured"
+  for Form/Detail) rather than guessing.
+- Field reference that doesn't resolve: use the reference name as the column header /
+  label, but skip the data fetch for that column.
+
+LAYOUT FIDELITY
+- Each component's rendered content MUST stay within its grid cell. Tables, lists,
+  long content must scroll inside the cell (overflow:auto), not break out of it.
+- Maintain colSpan/rowSpan exactly. The user sized things deliberately.
+- Section background, padding, and styling are yours to choose tastefully per the
+  brand pack.
+
+THE WIREFRAME (structured input):
+""".strip() + "\n"
+
 WIDGET_PROTOCOL = """
 --- Widget protocol (applies when building a widget, purpose=widget) ---
 
@@ -928,6 +1018,7 @@ async def generate(body: GenerateRequest):
     existing_widget_settings = None
     existing_purpose = None
     existing_build_options = body.build_options or {}
+    existing_wireframe = None
     effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
@@ -962,6 +1053,23 @@ async def generate(body: GenerateRequest):
                 if isinstance(stored, str):
                     stored = _json2.loads(stored)
                 effective_conn_ids = stored
+            # Pull the WireframeDoc draft so it can drive layout intent in the
+            # system prompt. Skip if empty (no sections or no components placed
+            # yet) so we don't add prompt overhead for unused wireframes.
+            wf_raw = page.get("wireframe_doc")
+            if wf_raw:
+                if isinstance(wf_raw, str):
+                    try:
+                        import json as _json5
+                        wf_parsed = _json5.loads(wf_raw)
+                    except Exception:
+                        wf_parsed = None
+                else:
+                    wf_parsed = wf_raw
+                if wf_parsed and any(
+                    (s or {}).get("components") for s in (wf_parsed.get("layout") or [])
+                ):
+                    existing_wireframe = wf_parsed
 
     # Auto-detect selected_tables for upload connections from existing code
     effective_selected_tables = body.selected_tables
@@ -1090,6 +1198,13 @@ async def generate(body: GenerateRequest):
         )
 
     build_options_block = _build_options_prompt(existing_build_options)
+
+    # Wireframe context — present only when the page has a non-empty WireframeDoc.
+    # Placed at the very end of the system prompt so it lands closest to the
+    # user's prose prompt and is treated as the most-attended-to instruction.
+    wireframe_block = ""
+    if existing_wireframe is not None:
+        wireframe_block = "\n" + WIREFRAME_PRIMER + _json.dumps(existing_wireframe, indent=2) + "\n"
 
     context = capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + f"""
 
@@ -1257,7 +1372,7 @@ Return a clarification response with this JSON shape:
   - User mentions "contacts" but no contacts table exists
   - User asks to combine data sources in a way that's unclear
   - A required relationship (e.g. customer names for customer_id) has no backing table
-"""
+""" + wireframe_block
 
     messages = []
     if existing_code:
@@ -1917,6 +2032,28 @@ async def detach_available_media(page_id: str, media_id: str, user_id: str = Dep
     if not row:
         raise HTTPException(status_code=404, detail="Page not found")
     return {"available_media": row["available_media"]}
+
+
+class SetWireframeDocRequest(BaseModel):
+    wireframe_doc: dict | None  # full doc, or null to clear
+
+
+@router.put("/pages/{page_id}/wireframe-doc")
+async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest):
+    """Persist the working WireframeDoc draft on the page row. Called by the
+    Design Mode canvas on every edit (debounced client-side). No validation
+    here — drafts can be incomplete (missing bindings, partial structure).
+    Validation happens at Build time, not at save."""
+    pool = await get_conjure_pool()
+    import json as _json
+    payload = _json.dumps(body.wireframe_doc) if body.wireframe_doc is not None else None
+    row = await pool.fetchrow(
+        "UPDATE pages SET wireframe_doc = $1::jsonb, updated_at = now() WHERE id = $2 RETURNING id, wireframe_doc",
+        payload, page_id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return {"status": "ok"}
 
 
 @router.post("/pages/{page_id}/set-connection-ids")

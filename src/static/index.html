@@ -906,10 +906,10 @@ function collectBoundFields(wireframeDoc) {
     if (!comp) return;
     const k = comp.kind;
     if (k === 'tabs') {
-      (comp.tabs || []).forEach(tab => (tab.rows || []).forEach(visitRow));
+      (comp.tabs || []).forEach(tab => (tab.components || []).forEach(visitComponent));
       return;
     }
-    if (k === 'button' || k === 'heading' || k === 'text' || k === 'image' || k === 'divider') return;
+    if (k === 'button' || k === 'heading' || k === 'text' || k === 'image' || k === 'divider' || k === 'verticalLine') return;
     const src = comp.source;
     if (!src) return;
     if (k === 'table') (comp.columns || []).forEach(f => addField(src, f));
@@ -929,118 +929,820 @@ function collectBoundFields(wireframeDoc) {
     else if (k === 'kpi') addField(src, comp.metric);
     else if (k === 'chart') { addField(src, comp.xAxis); addField(src, comp.yAxis); }
   };
-  const visitColumn = (col) => (col.components || []).forEach(visitComponent);
-  const visitRow = (row) => (row.columns || []).forEach(visitColumn);
-  const visitSection = (sec) => (sec.rows || []).forEach(visitRow);
+  const visitSection = (sec) => (sec.components || []).forEach(visitComponent);
   wireframeDoc.layout.forEach(visitSection);
   return out;
 }
 
-// ── SchemaBrowser ─────────────────────────────────────────────────────────────
-// Renders attached connections as a collapsible Connection → Schema → Table → Field
-// tree. Receives data as props so it can be reused outside Design Mode later.
-// Items are clickable for expansion in v1; drag wiring lands in Step 4.
-function SchemaBrowser({ connections, loading, boundFields }) {
-  const [search, setSearch] = useState('');
-  const [collapsed, setCollapsed] = useState({}); // {[key]: true}  — default expanded
-  const isCollapsed = (key) => collapsed[key] === true;
-  const toggle = (key) => setCollapsed(c => ({ ...c, [key]: !c[key] }));
+// ── WireframeDoc helpers (operate on plain JSON; mirror the Pydantic types) ──
+const emptyWireframeDoc = () => ({ schemaVersion: 1, brand: null, layout: [] });
 
-  const q = search.trim().toLowerCase();
-  const matches = (s) => !q || (s || '').toLowerCase().includes(q);
+const newId = () => (typeof crypto !== 'undefined' && crypto.randomUUID)
+  ? crypto.randomUUID()
+  : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 
-  const fieldKey = (connId, qualified, fname) => connId + '|' + qualified + '|' + fname;
+function isNumericType(dt) {
+  return /^(integer|bigint|smallint|serial|decimal|numeric|real|double|float|money|int)/i.test(dt || '');
+}
 
-  // Filter logic: when searching, hide non-matching nodes; auto-expand matches.
-  const filteredConnections = (connections || []).map(conn => {
-    const filteredSchemas = (conn.schemas || []).map(schema => {
-      const filteredTables = (schema.tables || []).filter(t => {
-        if (!q) return true;
-        if (matches(t.name) || matches(t.description) || matches(t.qualified)) return true;
-        return (t.fields || []).some(f => matches(f.name) || matches(f.description));
-      }).map(t => ({
-        ...t,
-        // When searching, only retain fields that match (or all if the table itself matched)
-        _filteredFields: !q
-          ? t.fields
-          : (matches(t.name) || matches(t.qualified))
-            ? t.fields
-            : (t.fields || []).filter(f => matches(f.name) || matches(f.description))
-      }));
-      return { ...schema, _filteredTables: filteredTables };
-    }).filter(s => s._filteredTables.length > 0);
-    return { ...conn, _filteredSchemas: filteredSchemas };
-  }).filter(c => c._filteredSchemas.length > 0);
+// Grid dimensions — fixed for v1 (per-section variance can come later via Section.grid).
+const GRID_COLS = 12;
+const GRID_ROWS = 6;
+const GRID_ROW_HEIGHT_PX = 64;
+const DEFAULT_GRID_LAYOUT = { col: 1, row: 1, colSpan: 2, rowSpan: 1 };
 
-  // When searching, override collapsed state to fully expand.
-  const showOpen = (key) => q ? true : !isCollapsed(key);
+// Module-level DnD coordination: HTML5 dragover can't read the dataTransfer
+// payload (security restriction), so we stash the cell offset where the user
+// grabbed the widget at dragstart and apply it during dragover so the widget's
+// top-left lands where the user expects, not where the cursor happens to be.
+// Reset to {0,0} for palette drops (cursor maps to top-left) and at the start
+// of each move drag.
+let _dndDragOffset = { col: 0, row: 0 };
 
-  const labelStyle = { fontSize: 11, color: 'var(--brand-text)', cursor: 'pointer', userSelect: 'none' };
-  const mutedStyle = { fontSize: 10, color: 'var(--brand-text-secondary)' };
+function emptySection() {
+  return { id: newId(), kind: 'section', components: [] };
+}
+
+// Locate a component by id; returns { section, sectionIdx, comp, compIdx } or null.
+function findComponentContext(doc, componentId) {
+  if (!doc || !Array.isArray(doc.layout)) return null;
+  for (let si = 0; si < doc.layout.length; si++) {
+    const section = doc.layout[si];
+    for (let ci = 0; ci < (section.components || []).length; ci++) {
+      if (section.components[ci].id === componentId) {
+        return { section, sectionIdx: si, comp: section.components[ci], compIdx: ci };
+      }
+    }
+  }
+  return null;
+}
+
+// Locate a section by id.
+function findSectionContext(doc, sectionId) {
+  if (!doc || !Array.isArray(doc.layout)) return null;
+  for (let si = 0; si < doc.layout.length; si++) {
+    if (doc.layout[si].id === sectionId) {
+      return { section: doc.layout[si], sectionIdx: si };
+    }
+  }
+  return null;
+}
+
+// Two grid rectangles overlap?
+function gridOverlaps(a, b) {
+  return !(a.col + a.colSpan <= b.col ||
+           b.col + b.colSpan <= a.col ||
+           a.row + a.rowSpan <= b.row ||
+           b.row + b.rowSpan <= a.row);
+}
+
+// Does a layout collide with any other component in the section (ignoring excludeId)?
+function gridCollides(section, layout, excludeId) {
+  for (const c of (section.components || [])) {
+    if (c.id === excludeId) continue;
+    if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return true;
+  }
+  return false;
+}
+
+// Clamp a layout into the grid bounds (col+colSpan ≤ cols+1, row+rowSpan ≤ rows+1).
+function clampGridLayout(layout) {
+  const colSpan = Math.max(1, Math.min(GRID_COLS, layout.colSpan));
+  const rowSpan = Math.max(1, Math.min(GRID_ROWS, layout.rowSpan));
+  const col = Math.max(1, Math.min(GRID_COLS - colSpan + 1, layout.col));
+  const row = Math.max(1, Math.min(GRID_ROWS - rowSpan + 1, layout.row));
+  return { col, row, colSpan, rowSpan };
+}
+
+// Compute the cell (col, row) under the cursor inside a section element. 1-indexed.
+function cellFromCursor(sectionEl, clientX, clientY) {
+  const rect = sectionEl.getBoundingClientRect();
+  const colW = rect.width / GRID_COLS;
+  const rowH = rect.height / GRID_ROWS;
+  const col = Math.max(1, Math.min(GRID_COLS, Math.floor((clientX - rect.left) / colW) + 1));
+  const row = Math.max(1, Math.min(GRID_ROWS, Math.floor((clientY - rect.top) / rowH) + 1));
+  return { col, row };
+}
+
+// Place a component into a specific section at a specific layout. Mutates a clone.
+function placeComponentAt(doc, sectionId, comp, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findSectionContext(next, sectionId);
+  if (!ctx) return doc;
+  ctx.section.components.push({ ...comp, gridLayout });
+  return next;
+}
+
+// Append a brand-new section with a single placed component.
+function appendSectionWithComponent(doc, comp, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  next.layout = next.layout || [];
+  const sec = emptySection();
+  sec.components.push({ ...comp, gridLayout });
+  next.layout.push(sec);
+  return next;
+}
+
+// Append a brand-new empty section.
+function appendEmptySection(doc) {
+  return { ...doc, layout: [...(doc.layout || []), emptySection()] };
+}
+
+// Move an existing component to a (possibly different) section + grid layout.
+// Removes from source. Cascades source-section delete if it becomes empty AND
+// it isn't the last remaining section.
+function moveComponentTo(doc, componentId, targetSectionId, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const src = findComponentContext(next, componentId);
+  if (!src) return doc;
+  const moving = src.comp;
+  src.section.components.splice(src.compIdx, 1);
+  // Find target — note section indices may have shifted if source section was last
+  // and is now empty; we leave it for cascade later.
+  const tgt = findSectionContext(next, targetSectionId);
+  if (!tgt) return doc;
+  tgt.section.components.push({ ...moving, gridLayout });
+  // Cascade: drop now-empty source section unless it's the only one
+  if (src.section.components.length === 0 && next.layout.length > 1) {
+    const stillThere = findSectionContext(next, src.section.id);
+    if (stillThere && stillThere.section.id !== targetSectionId) {
+      next.layout.splice(stillThere.sectionIdx, 1);
+    }
+  }
+  return next;
+}
+
+// Update a component's gridLayout in place.
+function updateComponentLayout(doc, componentId, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx) return doc;
+  ctx.comp.gridLayout = gridLayout;
+  return next;
+}
+
+// Remove a component. Cascade-clean an empty section unless it's the only one.
+function removeComponent(doc, componentId) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx) return doc;
+  ctx.section.components.splice(ctx.compIdx, 1);
+  if (ctx.section.components.length === 0 && next.layout.length > 1) {
+    next.layout.splice(ctx.sectionIdx, 1);
+  }
+  return next;
+}
+
+// ── Binding helpers ──────────────────────────────────────────────────────────
+
+// Set or unset a data widget's source binding. Pass null to unbind.
+// Clearing source also clears all dependent field bindings (otherwise they'd
+// reference a table that's no longer the context).
+function setComponentSource(doc, componentId, source) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx || !ctx.comp) return doc;
+  ctx.comp.source = source;
+  if (source === null) {
+    if (Array.isArray(ctx.comp.columns)) ctx.comp.columns = [];
+    if (Array.isArray(ctx.comp.fields)) ctx.comp.fields = [];
+    if (Array.isArray(ctx.comp.bodyFields)) ctx.comp.bodyFields = [];
+    if (typeof ctx.comp.titleField === 'string') ctx.comp.titleField = '';
+    if (typeof ctx.comp.imageField === 'string') ctx.comp.imageField = '';
+    if (typeof ctx.comp.groupBy === 'string') ctx.comp.groupBy = '';
+    if (typeof ctx.comp.metric === 'string') ctx.comp.metric = '';
+    if (typeof ctx.comp.xAxis === 'string') ctx.comp.xAxis = '';
+    if (typeof ctx.comp.yAxis === 'string') ctx.comp.yAxis = '';
+  }
+  return next;
+}
+
+// Set a single named field slot ('titleField', 'metric', 'xAxis', 'imageField',
+// 'groupBy', 'yAxis'). Pass empty string to clear.
+function setComponentField(doc, componentId, slot, fieldName) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx || !ctx.comp) return doc;
+  ctx.comp[slot] = fieldName || '';
+  return next;
+}
+
+// Append a field to an array slot ('columns', 'fields', 'bodyFields').
+// No-op if already present.
+function appendField(doc, componentId, slot, fieldName) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx || !ctx.comp) return doc;
+  if (!Array.isArray(ctx.comp[slot])) ctx.comp[slot] = [];
+  if (!ctx.comp[slot].includes(fieldName)) {
+    ctx.comp[slot].push(fieldName);
+  }
+  return next;
+}
+
+// Replace the field at index `idx` in an array slot.
+function setFieldAt(doc, componentId, slot, idx, fieldName) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx || !ctx.comp || !Array.isArray(ctx.comp[slot])) return doc;
+  if (idx < 0 || idx >= ctx.comp[slot].length) return doc;
+  ctx.comp[slot][idx] = fieldName;
+  return next;
+}
+
+// Remove the field at index `idx` from an array slot.
+function removeFieldAt(doc, componentId, slot, idx) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx || !ctx.comp || !Array.isArray(ctx.comp[slot])) return doc;
+  if (idx < 0 || idx >= ctx.comp[slot].length) return doc;
+  ctx.comp[slot].splice(idx, 1);
+  return next;
+}
+
+// Encode a field reference as a dotted ref if it comes from a different table
+// than the component's source. Same-table → bare; cross-table → "<table>.<field>".
+function encodeFieldRef(componentSource, pickedFromTable, fieldName) {
+  if (!componentSource) return fieldName;
+  if (!pickedFromTable || pickedFromTable === componentSource.table) return fieldName;
+  return pickedFromTable.split('.').pop() + '.' + fieldName;
+}
+
+// Read a drag payload from a drop event. Returns null when the drag isn't ours.
+function readDragPayload(e) {
+  try {
+    const raw = e.dataTransfer.getData('application/json');
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch { return null; }
+}
+
+// ── Popover (binding pickers) ────────────────────────────────────────────────
+// Anchored, click-outside-to-dismiss popover used by the table-context picker
+// (gear icon) and the field-context picker (right-click on a field rectangle
+// or click on an empty binding well). Positioned via fixed coordinates derived
+// from the trigger element's bounding rect.
+function Popover({ anchor, onClose, children }) {
+  const ref = useRef(null);
+
+  useEffect(() => {
+    function onDown(e) {
+      if (ref.current && !ref.current.contains(e.target)) onClose();
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') onClose();
+    }
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  // Anchor coords are { x, y } in viewport pixels; popover renders below/right.
+  // Naive placement; flips off-screen edges.
+  const width = 280;
+  const maxHeight = 380;
+  const left = Math.min(anchor.x, window.innerWidth - width - 12);
+  const top = Math.min(anchor.y, window.innerHeight - maxHeight - 12);
 
   return (
-    <div style={{ width: 260, flexShrink: 0, borderRight: '1px solid var(--brand-border)',
-                  background: 'var(--brand-surface)', display: 'flex', flexDirection: 'column',
-                  overflow: 'hidden' }}>
+    <div ref={ref}
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        position: 'fixed', zIndex: 1000, top, left, width, maxHeight,
+        background: 'var(--brand-surface)', color: 'var(--brand-text)',
+        border: '1px solid var(--brand-border)', borderRadius: 8,
+        boxShadow: '0 12px 32px rgba(0,0,0,0.4)',
+        display: 'flex', flexDirection: 'column', overflow: 'hidden',
+      }}>
+      {children}
+    </div>
+  );
+}
+
+// ── TablePicker ──────────────────────────────────────────────────────────────
+// Searchable, connection-grouped table list. Closes after a pick.
+function TablePicker({ anchor, pageSchema, currentSource, onPick, onUnbind, onClose }) {
+  const [q, setQ] = useState('');
+  const lc = q.trim().toLowerCase();
+  const matches = (s) => !lc || (s || '').toLowerCase().includes(lc);
+  const connections = (pageSchema && pageSchema.connections) || [];
+
+  const groups = connections.map(conn => {
+    const tables = [];
+    for (const sch of (conn.schemas || [])) {
+      for (const t of (sch.tables || [])) {
+        if (!lc || matches(t.qualified) || matches(t.name) || matches(t.description)) {
+          tables.push(t);
+        }
+      }
+    }
+    return { conn, tables };
+  }).filter(g => g.tables.length > 0);
+
+  return (
+    <Popover anchor={anchor} onClose={onClose}>
       <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--brand-border)' }}>
-        <input value={search} onChange={e => setSearch(e.target.value)}
-          placeholder="Search tables and fields..."
-          style={{ width: '100%', fontSize: 11, padding: '4px 8px', borderRadius: 'var(--brand-radius)',
-                   border: '1px solid var(--brand-border)', background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+        <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
+                       letterSpacing: 0.5, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>
+          Bind to data source
+        </div>
+        <input autoFocus value={q} onChange={e => setQ(e.target.value)}
+          placeholder="Search tables..."
+          style={{ width: '100%', fontSize: 12, padding: '5px 8px',
+                   borderRadius: 'var(--brand-radius)',
+                   border: '1px solid var(--brand-border)',
+                   background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
       </div>
       <div style={{ flex: 1, overflowY: 'auto', padding: '6px 0' }}>
-        {loading && (
-          <div style={{ ...mutedStyle, padding: '6px 12px', fontStyle: 'italic' }}>Loading schema…</div>
-        )}
-        {!loading && filteredConnections.length === 0 && (
-          <div style={{ ...mutedStyle, padding: '6px 12px', fontStyle: 'italic' }}>
-            {q ? 'No matches.' : (connections && connections.length === 0 ? 'No data sources attached. Add connections in Settings.' : 'No accessible tables.')}
+        {connections.length === 0 && (
+          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                         padding: '6px 12px', fontStyle: 'italic' }}>
+            No connections attached. Add data sources via Settings.
           </div>
         )}
-        {filteredConnections.map(conn => (
+        {groups.map(({ conn, tables }) => (
           <div key={conn.id} style={{ marginBottom: 4 }}>
-            <div onClick={() => toggle('c|' + conn.id)} style={{ ...labelStyle, padding: '4px 10px', fontWeight: 600,
-                  display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 10, color: 'var(--brand-text-secondary)' }}>{showOpen('c|' + conn.id) ? '▾' : '▸'}</span>
-              <span style={{ flex: 1 }}>{conn.name}</span>
-              <span style={mutedStyle}>{conn.conn_type}</span>
+            <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           padding: '4px 12px' }}>
+              {conn.name}
             </div>
-            {showOpen('c|' + conn.id) && conn._filteredSchemas.map(schema => (
-              <div key={conn.id + '/' + schema.name}>
-                {conn._filteredSchemas.length > 1 && (
-                  <div style={{ ...mutedStyle, padding: '2px 26px', textTransform: 'uppercase', letterSpacing: 0.5 }}>{schema.name}</div>
-                )}
-                {schema._filteredTables.map(table => {
-                  const tableKey = 't|' + conn.id + '|' + table.qualified;
-                  const open = showOpen(tableKey);
-                  const canRead = table.permissions && table.permissions.read;
-                  return (
-                    <div key={tableKey}>
-                      <div onClick={() => toggle(tableKey)}
-                        style={{ ...labelStyle, padding: '3px 10px 3px 26px', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span style={{ width: 10, color: 'var(--brand-text-secondary)' }}>{open ? '▾' : '▸'}</span>
-                        <span style={{ flex: 1 }} title={table.description || table.qualified}>{table.name}</span>
-                        {!canRead && <span style={{ ...mutedStyle, fontSize: 9 }}>read-only</span>}
-                      </div>
-                      {open && (table._filteredFields || []).map(f => {
-                        const bound = boundFields && boundFields.has(fieldKey(conn.id, table.qualified, f.name));
-                        return (
-                          <div key={tableKey + '|' + f.name}
-                            title={f.description || f.data_type}
-                            style={{ ...labelStyle, padding: '2px 10px 2px 46px', display: 'flex',
-                                      alignItems: 'center', gap: 6 }}>
-                            <span style={{ width: 6, height: 6, borderRadius: '50%',
-                                            background: bound ? '#22c55e' : 'transparent',
-                                            border: bound ? 'none' : '1px solid var(--brand-border)' }} />
-                            <span style={{ flex: 1 }}>{f.name}</span>
-                            <span style={mutedStyle}>{f.data_type}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-              </div>
+            {tables.map(t => {
+              const isCurrent = currentSource && currentSource.connectionId === conn.id
+                              && currentSource.table === t.qualified;
+              return (
+                <div key={conn.id + '|' + t.qualified}
+                  onClick={() => onPick({ connectionId: conn.id, table: t.qualified })}
+                  style={{ padding: '4px 14px', fontSize: 12, cursor: 'pointer',
+                           color: isCurrent ? 'var(--brand-primary)' : 'var(--brand-text)',
+                           background: isCurrent ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+                           display: 'flex', alignItems: 'center', gap: 6 }}
+                  onMouseEnter={e => { if (!isCurrent) e.currentTarget.style.background = 'var(--brand-bg)'; }}
+                  onMouseLeave={e => { if (!isCurrent) e.currentTarget.style.background = 'transparent'; }}>
+                  <span style={{ flex: 1 }}>{t.qualified}</span>
+                  {isCurrent && <span style={{ fontSize: 10 }}>✓</span>}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      {currentSource && onUnbind && (
+        <div onClick={onUnbind}
+          style={{ padding: '8px 12px', fontSize: 11, color: '#ef4444',
+                   borderTop: '1px solid var(--brand-border)', cursor: 'pointer',
+                   textAlign: 'center', userSelect: 'none' }}>
+          Clear binding (will also clear field selections)
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+// ── FieldPicker ──────────────────────────────────────────────────────────────
+// Field list scoped to the widget's bound source. Direct fields shown; joined
+// fields will appear in step D once the relationships layer (step C) lands.
+function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear, onClose, hint }) {
+  const [q, setQ] = useState('');
+  const lc = q.trim().toLowerCase();
+  const matches = (s) => !lc || (s || '').toLowerCase().includes(lc);
+
+  let table = null;
+  if (source && pageSchema && pageSchema.connections) {
+    const conn = pageSchema.connections.find(c => c.id === source.connectionId);
+    if (conn) {
+      for (const sch of (conn.schemas || [])) {
+        const t = (sch.tables || []).find(t => t.qualified === source.table);
+        if (t) { table = t; break; }
+      }
+    }
+  }
+
+  const fields = table ? (table.fields || []).filter(f => matches(f.name) || matches(f.description)) : [];
+
+  return (
+    <Popover anchor={anchor} onClose={onClose}>
+      <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--brand-border)' }}>
+        <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
+                       letterSpacing: 0.5, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>
+          Bind field
+        </div>
+        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>
+          {source ? source.table : 'Bind a table first (gear icon).'}
+        </div>
+        {source && (
+          <input autoFocus value={q} onChange={e => setQ(e.target.value)}
+            placeholder="Search fields..."
+            style={{ width: '100%', fontSize: 12, padding: '5px 8px',
+                     borderRadius: 'var(--brand-radius)',
+                     border: '1px solid var(--brand-border)',
+                     background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+        )}
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', padding: '6px 0' }}>
+        {!source && (
+          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                         padding: '6px 12px', fontStyle: 'italic' }}>
+            Click the gear on this widget to choose a data source.
+          </div>
+        )}
+        {source && !table && (
+          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                         padding: '6px 12px', fontStyle: 'italic' }}>
+            Bound table not visible (permissions or schema changed).
+          </div>
+        )}
+        {fields.map(f => {
+          const isCurrent = currentField === f.name;
+          return (
+            <div key={f.name}
+              onClick={() => onPick({ field: f.name, fromTable: source.table, dataType: f.data_type })}
+              style={{ padding: '5px 14px', fontSize: 12, cursor: 'pointer',
+                       color: isCurrent ? 'var(--brand-primary)' : 'var(--brand-text)',
+                       background: isCurrent ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+                       display: 'flex', alignItems: 'center', gap: 6 }}
+              onMouseEnter={e => { if (!isCurrent) e.currentTarget.style.background = 'var(--brand-bg)'; }}
+              onMouseLeave={e => { if (!isCurrent) e.currentTarget.style.background = 'transparent'; }}>
+              <span style={{ flex: 1 }}>{f.name}</span>
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{f.data_type}</span>
+              {isCurrent && <span style={{ fontSize: 10 }}>✓</span>}
+            </div>
+          );
+        })}
+        {source && table && (
+          <div style={{ padding: '8px 12px', borderTop: '1px dashed var(--brand-border)',
+                         marginTop: 6, fontSize: 10, color: 'var(--brand-text-secondary)',
+                         fontStyle: 'italic' }}>
+            Joined fields appear here once relationships are configured (admin · Data Connections, coming next).
+          </div>
+        )}
+      </div>
+      {currentField && onClear && (
+        <div onClick={onClear}
+          style={{ padding: '8px 12px', fontSize: 11, color: '#ef4444',
+                   borderTop: '1px solid var(--brand-border)', cursor: 'pointer',
+                   textAlign: 'center', userSelect: 'none' }}>
+          Unbind this field
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+// ── PaletteStrip ──────────────────────────────────────────────────────────────
+// Top-strip palette of draggable widget templates. Two groups: visual primitives
+// (Heading, Text, Image, Horizontal/Vertical Line, Tabs) and data widgets
+// (Table, Card Grid, Kanban, Form, Detail, KPI, Chart, FilterBar, Button).
+// Drag a tile onto the canvas → drop creates an unbound placeholder of that
+// kind. Binding is a separate action, performed on the placed widget itself
+// (gear icon — wired in step B).
+const PALETTE_ITEMS = [
+  // Visual primitives
+  { widgetType: 'heading',      label: 'Heading',  glyph: 'H',     group: 'visual' },
+  { widgetType: 'text',         label: 'Text',     glyph: '¶',     group: 'visual' },
+  { widgetType: 'image',        label: 'Image',    glyph: '🖼',    group: 'visual' },
+  { widgetType: 'divider',      label: 'H-Line',   glyph: '─',     group: 'visual' },
+  { widgetType: 'verticalLine', label: 'V-Line',   glyph: '│',     group: 'visual' },
+  { widgetType: 'tabs',         label: 'Tabs',     glyph: '▭▭▭',   group: 'visual' },
+  // Data widgets — unbound on drop, bind via gear icon (step B)
+  { widgetType: 'table',        label: 'Table',    glyph: '▦',     group: 'data' },
+  { widgetType: 'cardGrid',     label: 'Cards',    glyph: '⬚⬚⬚',   group: 'data' },
+  { widgetType: 'kanban',       label: 'Kanban',   glyph: '⫼',     group: 'data' },
+  { widgetType: 'form',         label: 'Form',     glyph: '☰',     group: 'data' },
+  { widgetType: 'detail',       label: 'Detail',   glyph: '≡',     group: 'data' },
+  { widgetType: 'kpi',          label: 'KPI',      glyph: '#',     group: 'data' },
+  { widgetType: 'chart',        label: 'Chart',    glyph: '▁▃▆▅',  group: 'data' },
+  { widgetType: 'filterBar',    label: 'Filters',  glyph: '⚲',     group: 'data' },
+  { widgetType: 'button',       label: 'Button',   glyph: '▭',     group: 'data' },
+];
+
+function PaletteStrip() {
+  const tileStyle = {
+    display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+    minWidth: 56, height: 48, padding: '4px 6px',
+    border: '1.5px dashed var(--brand-text-secondary)', borderRadius: 6,
+    background: 'var(--brand-bg)', color: 'var(--brand-text)',
+    cursor: 'grab', userSelect: 'none',
+    fontSize: 11, gap: 2,
+  };
+  const groupSepStyle = {
+    width: 1, alignSelf: 'stretch', margin: '0 8px',
+    background: 'var(--brand-border)', flexShrink: 0,
+  };
+
+  const items = (group) => PALETTE_ITEMS.filter(i => i.group === group);
+
+  const renderItem = (item) => (
+    <div
+      key={item.widgetType}
+      draggable={true}
+      title={item.label + ' — drag onto canvas'}
+      onDragStart={(e) => {
+        e.stopPropagation();
+        _dndDragOffset = { col: 0, row: 0 };  // palette drops land at cursor cell
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.setData('application/json', JSON.stringify({
+          kind: 'palette',
+          widgetType: item.widgetType,
+        }));
+      }}
+      style={tileStyle}>
+      <div style={{ fontSize: 14, lineHeight: 1, color: 'var(--brand-primary)' }}>{item.glyph}</div>
+      <div style={{ fontSize: 10 }}>{item.label}</div>
+    </div>
+  );
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6,
+                   padding: '8px 12px', background: 'var(--brand-surface)',
+                   borderBottom: '1px solid var(--brand-border)', flexShrink: 0,
+                   overflowX: 'auto' }}>
+      {items('visual').map(renderItem)}
+      <div style={groupSepStyle} />
+      {items('data').map(renderItem)}
+    </div>
+  );
+}
+
+// Build a fresh, unbound Component of the given kind. Drop this onto the canvas
+// from a palette tile. Source/binding fields are intentionally null — wireframing
+// captures layout intent first, binding comes second (step B).
+function buildEmptyComponent(widgetType) {
+  const id = newId();
+  switch (widgetType) {
+    case 'heading':      return { id, kind: 'heading', text: 'Heading', level: 2 };
+    case 'text':         return { id, kind: 'text', text: 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.' };
+    case 'image':        return { id, kind: 'image' };
+    case 'divider':      return { id, kind: 'divider' };
+    case 'verticalLine': return { id, kind: 'verticalLine' };
+    case 'tabs':         return { id, kind: 'tabs', tabs: [
+      { id: newId(), label: 'Tab 1', rows: [] },
+      { id: newId(), label: 'Tab 2', rows: [] },
+      { id: newId(), label: 'Tab 3', rows: [] },
+    ] };
+    case 'table':        return { id, kind: 'table', source: null, columns: [], rowAction: 'detail' };
+    case 'cardGrid':     return { id, kind: 'cardGrid', source: null, titleField: '', bodyFields: [] };
+    case 'kanban':       return { id, kind: 'kanban', source: null, groupBy: '', titleField: '', bodyFields: [] };
+    case 'form':         return { id, kind: 'form', source: null, mode: 'create', fields: [] };
+    case 'detail':       return { id, kind: 'detail', source: null, fields: [] };
+    case 'kpi':           return { id, kind: 'kpi', source: null, metric: '', aggregation: 'sum' };
+    case 'chart':        return { id, kind: 'chart', source: null, chartType: 'bar', xAxis: '', yAxis: '', aggregation: 'sum' };
+    case 'filterBar':    return { id, kind: 'filterBar', source: null, fields: [] };
+    case 'button':       return { id, kind: 'button', label: 'Button', action: { type: 'navigate', to: '' } };
+  }
+  return null;
+}
+
+// ── Widget mockups (Balsamiq-flavored renderings per kind) ────────────────────
+// Each function returns the *body* of a widget — recognizable as a sketch of
+// what that widget will become on a generated page. Unbound widgets show
+// placeholder shapes. Bound data widgets fill in the real source/columns.
+
+const KIND_LABELS = {
+  heading: 'HEADING', text: 'TEXT', image: 'IMAGE', divider: 'H-LINE', verticalLine: 'V-LINE',
+  tabs: 'TABS', table: 'TABLE', cardGrid: 'CARD GRID', kanban: 'KANBAN', form: 'FORM',
+  detail: 'DETAIL', kpi: 'KPI', chart: 'CHART', filterBar: 'FILTERS', button: 'BUTTON',
+};
+
+const SKETCH_COLOR = 'var(--brand-text-secondary)';
+const SKETCH_BORDER = '1.5px dashed ' + SKETCH_COLOR;
+const FAINT_BORDER = '1px dashed color-mix(in srgb, var(--brand-text-secondary) 40%, transparent 60%)';
+
+function _placeholderLine(width, opacity) {
+  return { height: 6, width, borderRadius: 2,
+           background: 'color-mix(in srgb, var(--brand-text-secondary) ' + Math.round(opacity * 100) + '%, transparent)' };
+}
+
+// Compute popover anchor coords from a click event. Pin under the clicked element.
+function _anchorBelow(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  return { x: r.left, y: r.bottom + 4 };
+}
+
+// Reusable field rectangle: displays a bound field name or a placeholder, opens
+// the field picker on click/right-click, and shows a × on hover for removal.
+function FieldChip({ value, placeholder, onPick, onRemove, fontSize = 11, padH = 6, padV = 3 }) {
+  const [hover, setHover] = useState(false);
+  const filled = !!value;
+  return (
+    <div
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onClick={(e) => { e.stopPropagation(); onPick(_anchorBelow(e)); }}
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onPick(_anchorBelow(e)); }}
+      style={{ position: 'relative', cursor: 'pointer',
+               padding: padV + 'px ' + padH + 'px',
+               border: filled ? '1px solid color-mix(in srgb, var(--brand-primary) 60%, transparent 40%)' : '1px dashed var(--brand-text-secondary)',
+               borderRadius: 4, fontSize, lineHeight: 1.3,
+               background: filled ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'transparent',
+               color: filled ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+               whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      {filled ? value : (placeholder || '+ field')}
+      {filled && hover && onRemove && (
+        <span
+          onClick={(e) => { e.stopPropagation(); onRemove(); }}
+          title="Unbind this field"
+          style={{ position: 'absolute', top: -7, right: -7, width: 14, height: 14,
+                   borderRadius: '50%', background: 'var(--brand-bg)',
+                   border: '1px solid #ef4444', color: '#ef4444',
+                   fontSize: 10, lineHeight: '11px', textAlign: 'center', cursor: 'pointer' }}>×</span>
+      )}
+    </div>
+  );
+}
+
+// "+ field" affordance — opens the picker in append mode for an array slot.
+function AddFieldChip({ onAppend, label = '+ field' }) {
+  return (
+    <div
+      onClick={(e) => { e.stopPropagation(); onAppend(_anchorBelow(e)); }}
+      style={{ cursor: 'pointer', padding: '3px 8px', borderRadius: 4,
+               border: '1px dashed var(--brand-primary)', fontSize: 11,
+               color: 'var(--brand-primary)', background: 'transparent',
+               whiteSpace: 'nowrap' }}>
+      {label}
+    </div>
+  );
+}
+
+function MockHeading({ comp }) {
+  return <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--brand-text)' }}>{comp.text || 'Heading'}</div>;
+}
+
+function MockText({ comp }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+      {[ '92%', '85%', '78%', '60%' ].map((w, i) => <div key={i} style={_placeholderLine(w, 0.4)} />)}
+    </div>
+  );
+}
+
+function MockImage() {
+  return (
+    <div style={{ height: 80, border: FAINT_BORDER, borderRadius: 4, position: 'relative',
+                   display: 'flex', alignItems: 'center', justifyContent: 'center', color: SKETCH_COLOR }}>
+      <svg width="100%" height="100%" viewBox="0 0 100 60" preserveAspectRatio="none"
+           style={{ position: 'absolute', inset: 0, opacity: 0.5 }}>
+        <line x1="0" y1="0" x2="100" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
+        <line x1="100" y1="0" x2="0" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
+      </svg>
+      <span style={{ fontSize: 11, fontStyle: 'italic', position: 'relative' }}>Image</span>
+    </div>
+  );
+}
+
+function MockDivider() {
+  return <div style={{ height: 0, borderTop: '1.5px solid ' + SKETCH_COLOR, margin: '12px 0' }} />;
+}
+
+function MockVerticalLine() {
+  return (
+    <div style={{ minHeight: 80, display: 'flex', justifyContent: 'center' }}>
+      <div style={{ width: 0, borderLeft: '1.5px solid ' + SKETCH_COLOR }} />
+    </div>
+  );
+}
+
+function MockTabs({ comp }) {
+  const tabs = (comp.tabs && comp.tabs.length) ? comp.tabs : [{ label: 'Tab 1' }, { label: 'Tab 2' }, { label: 'Tab 3' }];
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 0, borderBottom: SKETCH_BORDER }}>
+        {tabs.map((t, i) => (
+          <div key={i} style={{ padding: '4px 12px', fontSize: 11, color: 'var(--brand-text)',
+                                 borderTopLeftRadius: 4, borderTopRightRadius: 4,
+                                 borderTop: SKETCH_BORDER, borderLeft: SKETCH_BORDER, borderRight: SKETCH_BORDER,
+                                 marginBottom: -1.5,
+                                 background: i === 0 ? 'var(--brand-bg)' : 'transparent' }}>
+            {t.label || ('Tab ' + (i + 1))}
+          </div>
+        ))}
+      </div>
+      <div style={{ height: 60, background: 'var(--brand-bg)', borderLeft: SKETCH_BORDER, borderRight: SKETCH_BORDER, borderBottom: SKETCH_BORDER, borderBottomLeftRadius: 4, borderBottomRightRadius: 4 }} />
+    </div>
+  );
+}
+
+function MockTable({ comp, onOpenFieldPicker, onRemoveField }) {
+  const bound = !!comp.source;
+  const cols = comp.columns || [];
+  const display = cols.length > 0 ? cols : ['—', '—', '—', '—'];
+  return (
+    <div style={{ border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden' }}>
+      {/* Header row — each column is interactive when bound */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: 6,
+                     borderBottom: SKETCH_BORDER,
+                     background: 'color-mix(in srgb, var(--brand-text-secondary) 12%, transparent 88%)' }}>
+        {bound
+          ? cols.map((c, i) => (
+              <FieldChip key={i} value={c}
+                onPick={(anchor) => onOpenFieldPicker('columns', i, 'replace', anchor)}
+                onRemove={() => onRemoveField('columns', i)} />
+            ))
+          : display.map((c, i) => (
+              <span key={i} style={{ fontSize: 11, color: SKETCH_COLOR, padding: '3px 6px',
+                                       border: '1px dashed ' + SKETCH_COLOR, borderRadius: 4 }}>{c}</span>
+            ))}
+        {bound && (
+          <AddFieldChip onAppend={(anchor) => onOpenFieldPicker('columns', null, 'append', anchor)}
+                         label="+ column" />
+        )}
+      </div>
+      {/* Sample rows for visual fidelity */}
+      {[0, 1].map(r => (
+        <div key={r} style={{ display: 'grid',
+                               gridTemplateColumns: 'repeat(' + Math.max(1, display.length) + ', 1fr)',
+                               borderBottom: r < 1 ? FAINT_BORDER : 'none' }}>
+          {display.map((_, i) => (
+            <div key={i} style={{ padding: '5px 6px', borderRight: i < display.length - 1 ? FAINT_BORDER : 'none' }}>
+              <div style={_placeholderLine('70%', 0.3)} />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MockCardGrid({ comp, onOpenFieldPicker, onRemoveField }) {
+  const bound = !!comp.source;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {bound && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>title:</span>
+          <FieldChip value={comp.titleField} placeholder="set title field"
+            onPick={(a) => onOpenFieldPicker('titleField', null, 'replace', a)}
+            onRemove={() => onRemoveField('titleField', null)} />
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 8 }}>image:</span>
+          <FieldChip value={comp.imageField} placeholder="optional image field"
+            onPick={(a) => onOpenFieldPicker('imageField', null, 'replace', a)}
+            onRemove={() => onRemoveField('imageField', null)} />
+        </div>
+      )}
+      {bound && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>body:</span>
+          {(comp.bodyFields || []).map((f, i) => (
+            <FieldChip key={i} value={f}
+              onPick={(a) => onOpenFieldPicker('bodyFields', i, 'replace', a)}
+              onRemove={() => onRemoveField('bodyFields', i)} />
+          ))}
+          <AddFieldChip onAppend={(a) => onOpenFieldPicker('bodyFields', null, 'append', a)} label="+ body" />
+        </div>
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+        {[0,1,2,3,4,5].map(i => (
+          <div key={i} style={{ height: 36, border: SKETCH_BORDER, borderRadius: 4,
+                                 display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 4, padding: 6 }}>
+            <div style={_placeholderLine('70%', 0.55)} />
+            <div style={_placeholderLine('45%', 0.3)} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MockKanban({ comp, onOpenFieldPicker, onRemoveField }) {
+  const bound = !!comp.source;
+  const cols = ['To Do', 'Doing', 'Done'];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {bound && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>group by:</span>
+          <FieldChip value={comp.groupBy} placeholder="set status field"
+            onPick={(a) => onOpenFieldPicker('groupBy', null, 'replace', a)}
+            onRemove={() => onRemoveField('groupBy', null)} />
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 8 }}>title:</span>
+          <FieldChip value={comp.titleField} placeholder="set card title"
+            onPick={(a) => onOpenFieldPicker('titleField', null, 'replace', a)}
+            onRemove={() => onRemoveField('titleField', null)} />
+        </div>
+      )}
+      {bound && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>body:</span>
+          {(comp.bodyFields || []).map((f, i) => (
+            <FieldChip key={i} value={f}
+              onPick={(a) => onOpenFieldPicker('bodyFields', i, 'replace', a)}
+              onRemove={() => onRemoveField('bodyFields', i)} />
+          ))}
+          <AddFieldChip onAppend={(a) => onOpenFieldPicker('bodyFields', null, 'append', a)} label="+ body" />
+        </div>
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+        {cols.map((label, i) => (
+          <div key={i} style={{ border: SKETCH_BORDER, borderRadius: 4, padding: 4,
+                                 display: 'flex', flexDirection: 'column', gap: 4, minHeight: 70 }}>
+            <div style={{ fontSize: 10, fontWeight: 700, color: SKETCH_COLOR, textTransform: 'uppercase',
+                           padding: '2px 4px', borderBottom: FAINT_BORDER, marginBottom: 2 }}>{label}</div>
+            {[0, 1].map(c => (
+              <div key={c} style={{ height: 18, border: FAINT_BORDER, borderRadius: 3 }} />
             ))}
           </div>
         ))}
@@ -1049,33 +1751,644 @@ function SchemaBrowser({ connections, loading, boundFields }) {
   );
 }
 
+function MockForm({ comp, onOpenFieldPicker, onRemoveField }) {
+  const bound = !!comp.source;
+  const fields = comp.fields || [];
+  const display = fields.length > 0 ? fields : ['Field A', 'Field B', 'Field C'];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {bound ? (
+        fields.map((f, i) => (
+          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <FieldChip value={f}
+              onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
+              onRemove={() => onRemoveField('fields', i)} />
+            <div style={{ flex: 1, height: 22, border: SKETCH_BORDER, borderRadius: 3,
+                           background: 'var(--brand-bg)' }} />
+          </div>
+        ))
+      ) : (
+        display.map((f, i) => (
+          <div key={i}>
+            <div style={{ fontSize: 10, color: SKETCH_COLOR, marginBottom: 2 }}>{f}</div>
+            <div style={{ height: 22, border: SKETCH_BORDER, borderRadius: 3, background: 'var(--brand-bg)' }} />
+          </div>
+        ))
+      )}
+      {bound && (
+        <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ field" />
+      )}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+        <div style={{ padding: '4px 12px', border: SKETCH_BORDER, borderRadius: 3,
+                       fontSize: 11, color: 'var(--brand-primary)' }}>{comp.mode === 'edit' ? 'Save' : 'Create'}</div>
+      </div>
+    </div>
+  );
+}
+
+function MockDetail({ comp, onOpenFieldPicker, onRemoveField }) {
+  const bound = !!comp.source;
+  const fields = comp.fields || [];
+  const display = fields.length > 0 ? fields : ['Field A', 'Field B', 'Field C'];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {bound ? (
+        fields.map((f, i) => (
+          <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <FieldChip value={f}
+              onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
+              onRemove={() => onRemoveField('fields', i)} />
+            <div style={{ flex: 1, ..._placeholderLine('100%', 0.3) }} />
+          </div>
+        ))
+      ) : (
+        display.map((f, i) => (
+          <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div style={{ fontSize: 10, color: SKETCH_COLOR, width: '30%' }}>{f}</div>
+            <div style={{ flex: 1, ..._placeholderLine('100%', 0.3) }} />
+          </div>
+        ))
+      )}
+      {bound && (
+        <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ field" />
+      )}
+    </div>
+  );
+}
+
+function MockKpi({ comp, onOpenFieldPicker, onRemoveField }) {
+  const bound = !!comp.source;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                   gap: 6, padding: '4px 0' }}>
+      <div style={{ fontSize: 28, fontWeight: 700, color: 'var(--brand-text)', lineHeight: 1 }}>
+        {comp.metric ? (comp.aggregation || 'sum').toUpperCase() + '(' + comp.metric + ')' : '###'}
+      </div>
+      {bound && (
+        <FieldChip value={comp.metric} placeholder="set metric"
+          onPick={(a) => onOpenFieldPicker('metric', null, 'replace', a)}
+          onRemove={() => onRemoveField('metric', null)} fontSize={11} />
+      )}
+      {!bound && <div style={{ fontSize: 11, color: SKETCH_COLOR }}>KPI label</div>}
+    </div>
+  );
+}
+
+function MockChart({ comp, onOpenFieldPicker, onRemoveField }) {
+  const heights = [40, 65, 30, 80, 55, 70];
+  const bound = !!comp.source;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {bound && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>X:</span>
+          <FieldChip value={comp.xAxis} placeholder="set x-axis"
+            onPick={(a) => onOpenFieldPicker('xAxis', null, 'replace', a)}
+            onRemove={() => onRemoveField('xAxis', null)} />
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 8 }}>Y:</span>
+          <FieldChip value={comp.yAxis} placeholder="set y-axis"
+            onPick={(a) => onOpenFieldPicker('yAxis', null, 'replace', a)}
+            onRemove={() => onRemoveField('yAxis', null)} />
+        </div>
+      )}
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 64,
+                     borderBottom: '1.5px solid ' + SKETCH_COLOR, padding: '0 4px' }}>
+        {heights.map((h, i) => (
+          <div key={i} style={{ flex: 1, height: h + '%',
+                                 background: 'color-mix(in srgb, var(--brand-primary) 50%, transparent 50%)',
+                                 borderTop: '1.5px solid var(--brand-primary)',
+                                 borderRadius: '2px 2px 0 0' }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MockFilterBar({ comp, onOpenFieldPicker, onRemoveField }) {
+  const bound = !!comp.source;
+  const fields = comp.fields || [];
+  const display = fields.length > 0 ? fields : ['Status', 'Date', 'Owner'];
+  return (
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+      {bound
+        ? fields.map((f, i) => (
+            <FieldChip key={i} value={f}
+              onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
+              onRemove={() => onRemoveField('fields', i)} />
+          ))
+        : display.map((f, i) => (
+            <span key={i} style={{ padding: '2px 10px', borderRadius: 999, border: SKETCH_BORDER,
+                                     fontSize: 10, color: SKETCH_COLOR }}>{f} ▾</span>
+          ))}
+      {bound && (
+        <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ filter" />
+      )}
+    </div>
+  );
+}
+
+function MockButton({ comp }) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+      <div style={{ padding: '6px 16px', borderRadius: 4, border: '1.5px solid var(--brand-primary)',
+                     fontSize: 12, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
+        {comp.label || 'Button'}
+      </div>
+    </div>
+  );
+}
+
+function MockUnknown({ comp }) {
+  return <div style={{ fontSize: 11, color: SKETCH_COLOR, fontStyle: 'italic' }}>{comp.kind}</div>;
+}
+
+const KIND_RENDERERS = {
+  heading: MockHeading, text: MockText, image: MockImage, divider: MockDivider,
+  verticalLine: MockVerticalLine, tabs: MockTabs, table: MockTable, cardGrid: MockCardGrid,
+  kanban: MockKanban, form: MockForm, detail: MockDetail, kpi: MockKpi, chart: MockChart,
+  filterBar: MockFilterBar, button: MockButton,
+};
+
+const DATA_WIDGET_KINDS = new Set(['table', 'cardGrid', 'kanban', 'form', 'detail', 'kpi', 'chart', 'filterBar']);
+
+// ── ComponentCard ─────────────────────────────────────────────────────────────
+// A placed Component, positioned in the parent Section's CSS Grid via gridLayout.
+// Owns: selection click, delete ×, gear icon, draggable for move, corner resize
+// handle (drags both colSpan and rowSpan via mouse). Drop targeting is the
+// Section's job — components don't intercept dragOver themselves.
+function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDelete,
+                          onResize, onDragStart, onDragEnd,
+                          onOpenTablePicker, onOpenFieldPicker, onRemoveField }) {
+  const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
+  const isUnbound = isDataWidget && !comp.source;
+  const layout = comp.gridLayout || DEFAULT_GRID_LAYOUT;
+
+  const handleCornerResizeMouseDown = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const sectionEl = document.querySelector('[data-section-id="' + sectionId + '"]');
+    if (!sectionEl) return;
+    const rect = sectionEl.getBoundingClientRect();
+    const cellW = rect.width / GRID_COLS;
+    const cellH = rect.height / GRID_ROWS;
+    const startX = e.clientX, startY = e.clientY;
+    const startCol = layout.colSpan, startRow = layout.rowSpan;
+
+    const onMove = (mv) => {
+      const newColSpan = Math.max(1, Math.min(GRID_COLS - layout.col + 1,
+        startCol + Math.round((mv.clientX - startX) / cellW)));
+      const newRowSpan = Math.max(1, Math.min(GRID_ROWS - layout.row + 1,
+        startRow + Math.round((mv.clientY - startY) / cellH)));
+      if (newColSpan !== layout.colSpan || newRowSpan !== layout.rowSpan) {
+        onResize(comp.id, { ...layout, colSpan: newColSpan, rowSpan: newRowSpan });
+      }
+    };
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+
+  const baseStyle = {
+    gridColumn: layout.col + ' / span ' + layout.colSpan,
+    gridRow: layout.row + ' / span ' + layout.rowSpan,
+    border: isSelected ? '2px solid var(--brand-primary)' : SKETCH_BORDER,
+    borderRadius: 6,
+    padding: '20px 12px 12px 12px',
+    background: 'var(--brand-surface)',
+    color: 'var(--brand-text)',
+    cursor: 'grab',
+    position: 'relative',
+    overflow: 'hidden',
+    opacity: isDragging ? 0.35 : 1,
+    transition: 'opacity 100ms ease',
+    zIndex: 1,
+  };
+
+  const Renderer = KIND_RENDERERS[comp.kind] || MockUnknown;
+
+  return (
+    <div
+      data-comp-id={comp.id}
+      draggable={true}
+      onDragStart={(e) => {
+        e.stopPropagation();
+        // Capture grab offset (in cells) so the dragover handler can place the
+        // widget's top-left at cursor minus offset, matching where the user
+        // mentally "holds" the widget rather than where the cursor literally is.
+        const cardRect = e.currentTarget.getBoundingClientRect();
+        const sectionEl = document.querySelector('[data-section-id="' + sectionId + '"]');
+        if (sectionEl) {
+          const sRect = sectionEl.getBoundingClientRect();
+          const cellW = sRect.width / GRID_COLS;
+          const cellH = sRect.height / GRID_ROWS;
+          _dndDragOffset = {
+            col: Math.floor((e.clientX - cardRect.left) / cellW),
+            row: Math.floor((e.clientY - cardRect.top) / cellH),
+          };
+        } else {
+          _dndDragOffset = { col: 0, row: 0 };
+        }
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('application/json', JSON.stringify({
+          kind: 'move-component',
+          componentId: comp.id,
+          sourceSectionId: sectionId,
+          gridLayout: layout,
+        }));
+        onDragStart(comp.id);
+      }}
+      onDragEnd={() => onDragEnd()}
+      onClick={(e) => { e.stopPropagation(); onSelect(comp.id); }}
+      style={baseStyle}>
+
+      {/* Kind label badge — top-left, always visible. */}
+      <div style={{ position: 'absolute', top: 4, left: 8, fontSize: 9, fontWeight: 700,
+                     letterSpacing: 0.5, color: 'var(--brand-text-secondary)', pointerEvents: 'none' }}>
+        {KIND_LABELS[comp.kind] || comp.kind.toUpperCase()}
+        {isUnbound && <span style={{ color: 'var(--brand-primary)', marginLeft: 6 }}>· unbound</span>}
+        {isDataWidget && !isUnbound && (
+          <span style={{ color: 'var(--brand-primary)', marginLeft: 6 }}>· {comp.source.table}</span>
+        )}
+      </div>
+
+      {/* Gear icon — opens TablePicker for this widget's source. */}
+      {isDataWidget && (
+        <span
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            onOpenTablePicker(comp.id, { x: r.right + 4, y: r.top });
+          }}
+          title="Bind this widget to a data source"
+          style={{ position: 'absolute', top: 4, right: 8, fontSize: 12,
+                   color: 'var(--brand-primary)', cursor: 'pointer', userSelect: 'none', zIndex: 3 }}>
+          ⚙
+        </span>
+      )}
+
+      {isSelected && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onDelete(comp.id); }}
+          title="Delete this component"
+          style={{ position: 'absolute', top: -8, right: -8, width: 20, height: 20,
+                   borderRadius: '50%', border: '1.5px solid var(--brand-primary)',
+                   background: 'var(--brand-bg)', color: 'var(--brand-primary)',
+                   cursor: 'pointer', fontSize: 12, lineHeight: '16px',
+                   display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, zIndex: 3 }}>
+          ×
+        </button>
+      )}
+
+      {/* Corner resize handle — bottom-right. Drags both colSpan (X) and rowSpan (Y). */}
+      {isSelected && (
+        <div
+          onMouseDown={handleCornerResizeMouseDown}
+          title="Drag corner to resize widget (both width and height)"
+          style={{ position: 'absolute', right: 0, bottom: 0, width: 14, height: 14,
+                   cursor: 'nwse-resize', zIndex: 3,
+                   background: 'var(--brand-primary)',
+                   clipPath: 'polygon(100% 0, 100% 100%, 0 100%)' }} />
+      )}
+
+      <Renderer
+        comp={comp}
+        onOpenFieldPicker={(slot, index, mode, anchor) =>
+          onOpenFieldPicker(comp.id, slot, index, mode, anchor)}
+        onRemoveField={(slot, index) => onRemoveField(comp.id, slot, index)} />
+    </div>
+  );
+}
+
+// ── SectionGrid ───────────────────────────────────────────────────────────────
+// One section rendered as a 12×6 CSS Grid. Holds its own ghost-during-drag
+// state. Placed components live in the same grid via gridLayout. Drop on a
+// cell places (palette) or moves (existing) at that cell. Overlaps are
+// rejected — ghost goes red, drop is suppressed.
+function SectionGrid({ section, draggingComponent, selectedNodeId,
+                        onSelect, onDelete, onResize, onDragStart, onDragEnd, onDrop,
+                        onOpenTablePicker, onOpenFieldPicker, onRemoveField }) {
+  const sectionRef = useRef(null);
+  const [ghost, setGhost] = useState(null);  // { layout, valid } | null
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!sectionRef.current) return;
+    const cell = cellFromCursor(sectionRef.current, e.clientX, e.clientY);
+    let baseSize = DEFAULT_GRID_LAYOUT;
+    let excludeId = null;
+    if (draggingComponent) {
+      excludeId = draggingComponent.id;
+      baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+    }
+    // Apply the grab offset so a widget held by its middle still lands at the
+    // cursor's column intent, not 5 cells to the right of it.
+    const layout = clampGridLayout({
+      col: cell.col - _dndDragOffset.col,
+      row: cell.row - _dndDragOffset.row,
+      colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
+    });
+    const collides = gridCollides(section, layout, excludeId);
+    setGhost({ layout, valid: !collides });
+  };
+
+  const handleDragLeave = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setGhost(null);
+  };
+
+  const handleDropEvent = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const local = ghost;
+    setGhost(null);
+    if (!local || !local.valid) return;
+    const payload = readDragPayload(e);
+    if (!payload) return;
+    onDrop(section.id, payload, local.layout);
+  };
+
+  // Faint grid backdrop — 72 cells with dashed borders. Brightens when ghost present.
+  const placeholders = [];
+  const backdropOpacity = ghost ? 0.45 : 0.25;
+  for (let r = 1; r <= GRID_ROWS; r++) {
+    for (let c = 1; c <= GRID_COLS; c++) {
+      placeholders.push(
+        <div key={r + '-' + c}
+          style={{
+            gridColumn: c, gridRow: r,
+            border: '1px dashed color-mix(in srgb, var(--brand-text-secondary) ' +
+                     Math.round(backdropOpacity * 100) + '%, transparent ' +
+                     Math.round((1 - backdropOpacity) * 100) + '%)',
+            background: 'transparent',
+            pointerEvents: 'none',
+          }} />
+      );
+    }
+  }
+
+  return (
+    <div
+      ref={sectionRef}
+      data-section-id={section.id}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDropEvent}
+      onClick={(e) => { e.stopPropagation(); onSelect(null); }}
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(' + GRID_COLS + ', 1fr)',
+        gridTemplateRows: 'repeat(' + GRID_ROWS + ', ' + GRID_ROW_HEIGHT_PX + 'px)',
+        gap: 0, position: 'relative',
+        border: '1.5px dashed var(--brand-text-secondary)',
+        borderRadius: 8,
+        background: 'var(--brand-bg)',
+        overflow: 'hidden',
+      }}>
+      {placeholders}
+      {ghost && (
+        <div style={{
+          gridColumn: ghost.layout.col + ' / span ' + ghost.layout.colSpan,
+          gridRow: ghost.layout.row + ' / span ' + ghost.layout.rowSpan,
+          border: ghost.valid ? '2px solid var(--brand-primary)' : '2px solid #ef4444',
+          background: ghost.valid
+            ? 'color-mix(in srgb, var(--brand-primary) 18%, transparent 82%)'
+            : 'color-mix(in srgb, #ef4444 18%, transparent 82%)',
+          borderRadius: 6, pointerEvents: 'none', zIndex: 2,
+        }} />
+      )}
+      {(section.components || []).map(comp => (
+        <ComponentCard key={comp.id}
+          comp={comp}
+          sectionId={section.id}
+          isSelected={selectedNodeId === comp.id}
+          isDragging={draggingComponent && draggingComponent.id === comp.id}
+          onSelect={onSelect}
+          onDelete={onDelete}
+          onResize={onResize}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          onOpenTablePicker={onOpenTablePicker}
+          onOpenFieldPicker={onOpenFieldPicker}
+          onRemoveField={onRemoveField} />
+      ))}
+    </div>
+  );
+}
+
+// ── Canvas ────────────────────────────────────────────────────────────────────
+// Stacks SectionGrids vertically. Materializes a first empty section so the
+// user always sees a real grid to drop onto. A "+ section" zone at the bottom
+// appends a new section.
+function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
+                    onOpenTablePicker, onOpenFieldPicker, onRemoveField }) {
+  const doc = wireframeDoc || emptyWireframeDoc();
+  const [draggingComponentId, setDraggingComponentId] = useState(null);
+  const [newSectionDragOver, setNewSectionDragOver] = useState(false);
+
+  // Materialize the first section on first interaction so the user lands on a
+  // real grid rather than an abstract drop zone. Idempotent — only fires once.
+  useEffect(() => {
+    if (doc.layout && doc.layout.length === 0) {
+      onChange(appendEmptySection(doc));
+    }
+  }, [doc.layout && doc.layout.length]);
+
+  // Look up the dragging component (across all sections) for ghost-sizing.
+  const draggingComponent = React.useMemo(() => {
+    if (!draggingComponentId) return null;
+    const ctx = findComponentContext(doc, draggingComponentId);
+    return ctx ? ctx.comp : null;
+  }, [draggingComponentId, doc]);
+
+  const handleSectionDrop = (sectionId, payload, gridLayout) => {
+    if (payload.kind === 'palette') {
+      const comp = buildEmptyComponent(payload.widgetType);
+      if (!comp) return;
+      onChange(placeComponentAt(doc, sectionId, comp, gridLayout));
+    } else if (payload.kind === 'move-component') {
+      onChange(moveComponentTo(doc, payload.componentId, sectionId, gridLayout));
+    }
+  };
+
+  const handleNewSectionDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setNewSectionDragOver(false);
+    const payload = readDragPayload(e);
+    if (!payload) return;
+    if (payload.kind === 'palette') {
+      const comp = buildEmptyComponent(payload.widgetType);
+      if (!comp) return;
+      onChange(appendSectionWithComponent(doc, comp, { ...DEFAULT_GRID_LAYOUT }));
+    } else if (payload.kind === 'move-component') {
+      const next = appendEmptySection(doc);
+      const newSec = next.layout[next.layout.length - 1];
+      onChange(moveComponentTo(next, payload.componentId, newSec.id, { ...DEFAULT_GRID_LAYOUT }));
+    }
+  };
+
+  const handleDelete = (componentId) => {
+    onChange(removeComponent(doc, componentId));
+    onSelect(null);
+  };
+
+  const handleResize = (componentId, newLayout) => {
+    onChange(updateComponentLayout(doc, componentId, newLayout));
+  };
+
+  const sections = doc.layout || [];
+
+  return (
+    <div
+      onClick={() => onSelect(null)}
+      style={{ flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto',
+               padding: 24, gap: 20, background: 'var(--brand-bg)' }}>
+      {sections.map(section => (
+        <SectionGrid key={section.id}
+          section={section}
+          draggingComponent={draggingComponent}
+          selectedNodeId={selectedNodeId}
+          onSelect={onSelect}
+          onDelete={handleDelete}
+          onResize={handleResize}
+          onDragStart={setDraggingComponentId}
+          onDragEnd={() => setDraggingComponentId(null)}
+          onDrop={handleSectionDrop}
+          onOpenTablePicker={onOpenTablePicker}
+          onOpenFieldPicker={onOpenFieldPicker}
+          onRemoveField={onRemoveField} />
+      ))}
+      <div
+        onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setNewSectionDragOver(true); }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setNewSectionDragOver(false); }}
+        onDrop={handleNewSectionDrop}
+        style={{
+          border: '1.5px dashed var(--brand-border)',
+          borderRadius: 8, padding: '14px 12px', textAlign: 'center',
+          color: newSectionDragOver ? 'var(--brand-primary)' : 'var(--brand-text-secondary)',
+          fontSize: 12, fontStyle: 'italic',
+          background: newSectionDragOver ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+          borderColor: newSectionDragOver ? 'var(--brand-primary)' : 'var(--brand-border)',
+          transition: 'background 120ms ease, border-color 120ms ease',
+        }}>
+        Drop here to add a new section below
+      </div>
+    </div>
+  );
+}
+
 // ── DesignSurface ─────────────────────────────────────────────────────────────
-// The render-area shell that hosts the Schema Browser, the (forthcoming) canvas,
-// the (forthcoming) palette strip, and the (forthcoming) properties panel.
-// Mounted in place of the iframe when designMode is on.
-function DesignSurface({ pageSchema, pageSchemaLoading, wireframeDoc }) {
-  const boundFields = React.useMemo(() => collectBoundFields(wireframeDoc), [wireframeDoc]);
-  const stubStyle = { color: 'var(--brand-text-secondary)', fontSize: 11, fontStyle: 'italic' };
+// Render-area shell: real palette strip across the top, canvas filling the rest.
+// No left-hand schema panel — the canvas owns the full width. Data binding
+// (table-context via gear icon, field-context via right-click) is performed on
+// the placed widgets themselves; the connection list lives in the WelcomeScreen
+// and Settings drawer, not the canvas. Properties drawer mounts in step 6.
+function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSelect, pageSchema }) {
+  // openPicker shape:
+  //   {type: 'table', componentId, anchor: {x, y}}
+  //   {type: 'field', componentId, slot, index?, mode: 'replace'|'append', anchor: {x, y}}
+  const [openPicker, setOpenPicker] = useState(null);
+  const closePicker = () => setOpenPicker(null);
+
+  const doc = wireframeDoc;
+  const targetComp = openPicker
+    ? (findComponentContext(doc, openPicker.componentId) || {}).comp
+    : null;
+
+  const handleOpenTablePicker = (componentId, anchor) => {
+    setOpenPicker({ type: 'table', componentId, anchor });
+  };
+  const handleOpenFieldPicker = (componentId, slot, index, mode, anchor) => {
+    setOpenPicker({ type: 'field', componentId, slot, index, mode, anchor });
+  };
+
+  const handlePickTable = (source) => {
+    if (!openPicker) return;
+    onWireframeChange(setComponentSource(doc, openPicker.componentId, source));
+    closePicker();
+  };
+  const handleUnbindTable = () => {
+    if (!openPicker) return;
+    onWireframeChange(setComponentSource(doc, openPicker.componentId, null));
+    closePicker();
+  };
+
+  const handlePickField = ({ field, fromTable }) => {
+    if (!openPicker || !targetComp) return;
+    const ref = encodeFieldRef(targetComp.source, fromTable, field);
+    let next;
+    if (openPicker.mode === 'append') {
+      next = appendField(doc, openPicker.componentId, openPicker.slot, ref);
+    } else if (openPicker.index !== undefined && openPicker.index !== null) {
+      next = setFieldAt(doc, openPicker.componentId, openPicker.slot, openPicker.index, ref);
+    } else {
+      // Scalar slot (titleField, metric, xAxis, etc.)
+      next = setComponentField(doc, openPicker.componentId, openPicker.slot, ref);
+    }
+    onWireframeChange(next);
+    closePicker();
+  };
+  const handleClearField = () => {
+    if (!openPicker || !targetComp) return;
+    let next;
+    if (openPicker.index !== undefined && openPicker.index !== null) {
+      next = removeFieldAt(doc, openPicker.componentId, openPicker.slot, openPicker.index);
+    } else {
+      next = setComponentField(doc, openPicker.componentId, openPicker.slot, '');
+    }
+    onWireframeChange(next);
+    closePicker();
+  };
+
+  // Read currentField for the field picker — depends on slot type.
+  const currentFieldForOpenPicker = () => {
+    if (!openPicker || openPicker.type !== 'field' || !targetComp) return '';
+    const slot = openPicker.slot;
+    const v = targetComp[slot];
+    if (Array.isArray(v)) {
+      if (openPicker.mode === 'append') return '';
+      return openPicker.index != null ? (v[openPicker.index] || '') : '';
+    }
+    return v || '';
+  };
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column',
                   background: 'var(--brand-bg)', overflow: 'hidden' }}>
-      <div style={{ padding: '6px 12px', background: 'var(--brand-surface)',
-                    borderBottom: '1px solid var(--brand-border)', flexShrink: 0,
-                    display: 'flex', gap: 8, alignItems: 'center', ...stubStyle }}>
-        Palette: Section · Row · Column · Tabs · Heading · Text · Image · Divider
-        <span style={{ marginLeft: 'auto', fontSize: 10 }}>(drag-to-canvas — coming next)</span>
-      </div>
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        <SchemaBrowser
-          connections={(pageSchema && pageSchema.connections) || []}
-          loading={pageSchemaLoading}
-          boundFields={boundFields} />
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', ...stubStyle }}>
-          Canvas — Section/Row/Column tree, drop targets, and dnd-kit integration coming next
-        </div>
-        {/* Properties panel hides when no component is selected (per brief). Will mount in Step 6. */}
-      </div>
+      <PaletteStrip />
+      <Canvas
+        wireframeDoc={wireframeDoc}
+        selectedNodeId={selectedNodeId}
+        onChange={onWireframeChange}
+        onSelect={onSelect}
+        onOpenTablePicker={handleOpenTablePicker}
+        onOpenFieldPicker={handleOpenFieldPicker}
+        onRemoveField={(componentId, slot, index) => {
+          onWireframeChange(removeFieldAt(doc, componentId, slot, index));
+        }} />
+      {openPicker && openPicker.type === 'table' && (
+        <TablePicker
+          anchor={openPicker.anchor}
+          pageSchema={pageSchema}
+          currentSource={targetComp ? targetComp.source : null}
+          onPick={handlePickTable}
+          onUnbind={targetComp && targetComp.source ? handleUnbindTable : null}
+          onClose={closePicker} />
+      )}
+      {openPicker && openPicker.type === 'field' && (
+        <FieldPicker
+          anchor={openPicker.anchor}
+          pageSchema={pageSchema}
+          source={targetComp ? targetComp.source : null}
+          currentField={currentFieldForOpenPicker()}
+          onPick={handlePickField}
+          onClear={openPicker.mode !== 'append' && currentFieldForOpenPicker() ? handleClearField : null}
+          onClose={closePicker} />
+      )}
     </div>
   );
 }
@@ -1145,6 +2458,10 @@ function App() {
   const [designMode, setDesignMode]               = useState(false);
   const [pageSchema, setPageSchema]               = useState(null);   // {connections: [...]}
   const [pageSchemaLoading, setPageSchemaLoading] = useState(false);
+  const [wireframeDoc, setWireframeDoc]           = useState(null);   // working draft, mirrors pages.wireframe_doc
+  const [selectedNodeId, setSelectedNodeId]       = useState(null);
+  const wireframeSaveTimer = useRef(null);
+  const wireframeLoadedFor = useRef(null);  // page id whose wireframe is currently loaded; suppresses save-on-load
   const [showAddField, setShowAddField]     = useState(false);
   const [availTables, setAvailTables]       = useState([]);
   const [availConnections, setAvailConnections] = useState([]);
@@ -1780,6 +3097,22 @@ function App() {
 
     const userId = user.id;
     const pageId = activePage ? activePage.id : null;
+
+    // Flush any pending wireframe autosave before generation. The autosave
+    // debounce is 500ms; if the user clicks Build inside that window the
+    // server-side fetch would read a stale wireframe_doc. Cancel the timer
+    // and fire an immediate PUT so /generate sees current state.
+    if (pageId && wireframeSaveTimer.current) {
+      clearTimeout(wireframeSaveTimer.current);
+      wireframeSaveTimer.current = null;
+      try {
+        await fetch('/conjure/pages/' + pageId + '/wireframe-doc', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ wireframe_doc: wireframeDoc }),
+        });
+      } catch (e) { console.error('Failed to flush wireframe before Build', e); }
+    }
 
     // Use page's saved target if editing, otherwise use current picker state
     const effectiveTargetType = pageId && activePage ? (activePage.target_type || 'self') : targetType;
@@ -2759,6 +4092,48 @@ RULES FOR THIS REBUILD:
     return () => { cancelled = true; };
   }, [designMode, activePage && activePage.id, user && user.id, activePage && activePage.target_type, activePage && activePage.target_role_id]);
 
+  // Load the working WireframeDoc when activePage changes. Mark this load on a
+  // ref so the auto-save handler can distinguish "page just switched" from
+  // "user is editing" and skip the redundant save-back of state we just loaded.
+  useEffect(() => {
+    if (!activePage) {
+      setWireframeDoc(null);
+      setSelectedNodeId(null);
+      wireframeLoadedFor.current = null;
+      return;
+    }
+    let raw = activePage.wireframe_doc;
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch { raw = null; }
+    }
+    setWireframeDoc(raw || emptyWireframeDoc());
+    setSelectedNodeId(null);
+    wireframeLoadedFor.current = activePage.id;
+  }, [activePage && activePage.id]);
+
+  // Apply a wireframe edit + queue a debounced save. Drafts can be incomplete;
+  // server-side validation only fires at Build time, so any in-progress shape
+  // is fine to persist. ~500ms debounce keeps writes calm during rapid drags.
+  const handleWireframeChange = useCallback((nextDoc) => {
+    setWireframeDoc(nextDoc);
+    if (wireframeSaveTimer.current) clearTimeout(wireframeSaveTimer.current);
+    const targetPageId = activePage && activePage.id;
+    if (!targetPageId) return;
+    wireframeSaveTimer.current = setTimeout(() => {
+      // Bail if the user has switched pages between the edit and the save fire.
+      if (wireframeLoadedFor.current !== targetPageId) return;
+      fetch('/conjure/pages/' + targetPageId + '/wireframe-doc', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wireframe_doc: nextDoc }),
+      }).then(() => {
+        // Keep activePage in sync so navigating away and back doesn't read a
+        // stale wireframe_doc from a pages-list snapshot that predates this save.
+        setActive(prev => (prev && prev.id === targetPageId) ? { ...prev, wireframe_doc: nextDoc } : prev);
+      }).catch(e => console.error('Failed to save wireframe', e));
+    }, 500);
+  }, [activePage && activePage.id]);
+
   // Build nav display from user's nav_tree, collecting orphans
   function collectUsedIds(nodes, ids) {
     for (const n of (nodes || [])) {
@@ -3162,9 +4537,11 @@ RULES FOR THIS REBUILD:
               />
               {designMode && (
                 <DesignSurface
+                  wireframeDoc={wireframeDoc}
+                  onWireframeChange={handleWireframeChange}
+                  selectedNodeId={selectedNodeId}
+                  onSelect={setSelectedNodeId}
                   pageSchema={pageSchema}
-                  pageSchemaLoading={pageSchemaLoading}
-                  wireframeDoc={activePage && activePage.wireframe_doc}
                 />
               )}
               {pageError && (() => {
