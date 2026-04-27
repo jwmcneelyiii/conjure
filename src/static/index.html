@@ -909,7 +909,15 @@ function collectBoundFields(wireframeDoc) {
       (comp.tabs || []).forEach(tab => (tab.components || []).forEach(visitComponent));
       return;
     }
-    if (k === 'button' || k === 'heading' || k === 'text' || k === 'image' || k === 'divider' || k === 'verticalLine') return;
+    // Visual / non-data primitives — nothing to record. (iconButton can have
+    // a state binding handled below.)
+    if (k === 'button' || k === 'heading' || k === 'text' || k === 'image'
+        || k === 'divider' || k === 'verticalLine') return;
+    if (k === 'iconButton') {
+      // page-level iconButton has no data source today; row-template state
+      // bindings are resolved against the row's table at Build, not here.
+      return;
+    }
     const src = comp.source;
     if (!src) return;
     if (k === 'table') (comp.columns || []).forEach(f => addField(src, f));
@@ -928,6 +936,16 @@ function collectBoundFields(wireframeDoc) {
     }
     else if (k === 'kpi') addField(src, comp.metric);
     else if (k === 'chart') { addField(src, comp.xAxis); addField(src, comp.yAxis); }
+    else if (k === 'richTextEditor') addField(src, comp.field);
+    else if (k === 'input') {
+      addField(src, comp.field);
+      // Dropdown options reference a separate table.
+      if (comp.optionsSource) {
+        addField(comp.optionsSource, comp.optionsLabelField);
+        if (comp.optionsValueField) addField(comp.optionsSource, comp.optionsValueField);
+      }
+    }
+    else if (k === 'checkbox') addField(src, comp.field);
   };
   const visitSection = (sec) => (sec.components || []).forEach(visitComponent);
   wireframeDoc.layout.forEach(visitSection);
@@ -955,6 +973,21 @@ const GRID_ROWS = 24;
 const GRID_ROW_HEIGHT_PX = 32;
 const DEFAULT_GRID_LAYOUT = { col: 1, row: 1, colSpan: 4, rowSpan: 4 };
 
+// Per-kind default sizes for palette drops. Atomic primitives drop small —
+// dragging an icon onto the canvas should produce a 1×1 icon, not a 4×4 card
+// the user has to resize. Other kinds use the generic 4×4 default.
+function defaultGridLayoutForKind(kind) {
+  switch (kind) {
+    case 'iconButton':   return { col: 1, row: 1, colSpan: 1, rowSpan: 1 };
+    case 'checkbox':     return { col: 1, row: 1, colSpan: 1, rowSpan: 1 };
+    case 'button':       return { col: 1, row: 1, colSpan: 2, rowSpan: 1 };
+    case 'input':        return { col: 1, row: 1, colSpan: 2, rowSpan: 1 };
+    case 'divider':      return { col: 1, row: 1, colSpan: 6, rowSpan: 1 };
+    case 'verticalLine': return { col: 1, row: 1, colSpan: 1, rowSpan: 4 };
+    default:             return DEFAULT_GRID_LAYOUT;
+  }
+}
+
 // Module-level DnD coordination: HTML5 dragover can't read the dataTransfer
 // payload (security restriction), so we stash the cell offset where the user
 // grabbed the widget at dragstart and apply it during dragover so the widget's
@@ -962,6 +995,12 @@ const DEFAULT_GRID_LAYOUT = { col: 1, row: 1, colSpan: 4, rowSpan: 4 };
 // Reset to {0,0} for palette drops (cursor maps to top-left) and at the start
 // of each move drag.
 let _dndDragOffset = { col: 0, row: 0 };
+
+// Module-level: which palette widget is currently being dragged. Set on
+// palette item dragstart, cleared on dragend. Read in handleDragOver to size
+// the ghost preview correctly per kind (without it, dragOver always uses the
+// generic DEFAULT_GRID_LAYOUT and primitives appear ghost-sized 4×4).
+let _dndPaletteWidgetType = null;
 
 function emptySection() {
   return { id: newId(), kind: 'section', components: [] };
@@ -1260,6 +1299,21 @@ function setComponentField(doc, componentId, slot, fieldName) {
   return next;
 }
 
+// Atomically set MULTIPLE slots on a component in one doc copy. Use this when
+// two or more interrelated fields need to change together — calling
+// setComponentField twice in a row hits the closure `doc` twice, batching
+// produces a doc that only reflects the last call. Values pass through
+// unchanged (no `|| ''` coercion), so null/objects/numbers all preserved.
+function setComponentFields(doc, componentId, updates) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx || !ctx.comp) return doc;
+  for (const k of Object.keys(updates)) {
+    ctx.comp[k] = updates[k];
+  }
+  return next;
+}
+
 // Append a field to an array slot ('columns', 'fields', 'bodyFields').
 // No-op if already present.
 function appendField(doc, componentId, slot, fieldName) {
@@ -1315,7 +1369,7 @@ function readDragPayload(e) {
 // (gear icon) and the field-context picker (right-click on a field rectangle
 // or click on an empty binding well). Positioned via fixed coordinates derived
 // from the trigger element's bounding rect.
-function Popover({ anchor, onClose, children }) {
+function Popover({ anchor, onClose, children, width: widthProp }) {
   const ref = useRef(null);
 
   useEffect(() => {
@@ -1340,9 +1394,12 @@ function Popover({ anchor, onClose, children }) {
   }, [onClose]);
 
   // Anchor coords are { x, y } in viewport pixels; popover renders below/right.
-  // Naive placement; flips off-screen edges.
-  const width = 280;
-  const maxHeight = 380;
+  // Naive placement; flips off-screen edges. maxHeight is sized to ~80% of
+  // the viewport up to a hard cap, so dense settings popovers (like Input in
+  // dropdownSingle mode with all sections expanded) fit without clipping the
+  // bottom rows. Vertical scroll kicks in when even that isn't enough.
+  const width = widthProp || 280;
+  const maxHeight = Math.min(Math.floor(window.innerHeight * 0.8), 600);
   const left = Math.min(Math.max(8, anchor.x), window.innerWidth - width - 12);
   const top = Math.min(anchor.y, window.innerHeight - maxHeight - 12);
 
@@ -1359,7 +1416,8 @@ function Popover({ anchor, onClose, children }) {
         background: 'var(--brand-surface)', color: 'var(--brand-text)',
         border: '1px solid var(--brand-border)', borderRadius: 8,
         boxShadow: '0 12px 32px rgba(0,0,0,0.4)',
-        display: 'flex', flexDirection: 'column', overflow: 'hidden',
+        display: 'flex', flexDirection: 'column',
+        overflowY: 'auto', overflowX: 'hidden',
       }}>
       {children}
     </div>,
@@ -1538,30 +1596,50 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
 }
 
 // ── PaletteStrip ──────────────────────────────────────────────────────────────
-// Top-strip palette of draggable widget templates. Two groups: visual primitives
-// (Heading, Text, Image, Horizontal/Vertical Line, Tabs) and data widgets
-// (Table, Card Grid, Kanban, Form, Detail, KPI, Chart, FilterBar, Button).
+// Top-strip palette of draggable widget templates. Five groups, rendered in
+// order with vertical separators between:
+//
+//   display      — non-interactive content: Heading, Text, Image, lines
+//   primitives   — atomic interactive bits: Button, Input, Icon Btn, Checkbox
+//   containers   — hold/arrange other widgets: Tabs
+//   records      — show or edit data rows: Table, Form, Detail, Cards, ...
+//   insights     — derived from data: KPI, Chart, Filters
+//
+// Within each group, items are ordered by frequency-of-use (most common first).
 // Drag a tile onto the canvas → drop creates an unbound placeholder of that
 // kind. Binding is a separate action, performed on the placed widget itself
-// (gear icon — wired in step B).
+// (gear icon or right-click).
+
+// Group display order. Used to render groups in this order with a separator
+// between each. Adding a new group: append the key here, set group='<key>'
+// on the new PALETTE_ITEMS entries, and label it in PALETTE_GROUP_LABELS.
+const PALETTE_GROUP_ORDER = ['display', 'primitives', 'containers', 'records', 'insights'];
+
 const PALETTE_ITEMS = [
-  // Visual primitives
-  { widgetType: 'heading',      label: 'Heading',  glyph: 'H',     group: 'visual' },
-  { widgetType: 'text',         label: 'Text',     glyph: '¶',     group: 'visual' },
-  { widgetType: 'image',        label: 'Image',    glyph: '🖼',    group: 'visual' },
-  { widgetType: 'divider',      label: 'H-Line',   glyph: '─',     group: 'visual' },
-  { widgetType: 'verticalLine', label: 'V-Line',   glyph: '│',     group: 'visual' },
-  { widgetType: 'tabs',         label: 'Tabs',     glyph: '▭▭▭',   group: 'visual' },
-  // Data widgets — unbound on drop, bind via gear icon (step B)
-  { widgetType: 'table',        label: 'Table',    glyph: '▦',     group: 'data' },
-  { widgetType: 'cardGrid',     label: 'Cards',    glyph: '⬚⬚⬚',   group: 'data' },
-  { widgetType: 'kanban',       label: 'Kanban',   glyph: '⫼',     group: 'data' },
-  { widgetType: 'form',         label: 'Form',     glyph: '☰',     group: 'data' },
-  { widgetType: 'detail',       label: 'Detail',   glyph: '≡',     group: 'data' },
-  { widgetType: 'kpi',          label: 'KPI',      glyph: '#',     group: 'data' },
-  { widgetType: 'chart',        label: 'Chart',    glyph: '▁▃▆▅',  group: 'data' },
-  { widgetType: 'filterBar',    label: 'Filters',  glyph: '⚲',     group: 'data' },
-  { widgetType: 'button',       label: 'Button',   glyph: '▭',     group: 'data' },
+  // Display — no interaction, just chrome / content.
+  { widgetType: 'heading',        label: 'Heading',   glyph: 'H',     group: 'display' },
+  { widgetType: 'text',           label: 'Text',      glyph: '¶',     group: 'display' },
+  { widgetType: 'image',          label: 'Image',     glyph: '🖼',    group: 'display' },
+  { widgetType: 'divider',        label: 'H-Line',    glyph: '─',     group: 'display' },
+  { widgetType: 'verticalLine',   label: 'V-Line',    glyph: '│',     group: 'display' },
+  // Primitives — atomic interactive elements; render naked on the canvas.
+  { widgetType: 'button',         label: 'Button',    glyph: '▭',     group: 'primitives' },
+  { widgetType: 'input',          label: 'Input',     glyph: '▭▭',    group: 'primitives' },
+  { widgetType: 'iconButton',     label: 'Icon Btn',  glyph: '◉',     group: 'primitives' },
+  { widgetType: 'checkbox',       label: 'Checkbox',  glyph: '☐',     group: 'primitives' },
+  // Containers — hold sub-grids of other widgets.
+  { widgetType: 'tabs',           label: 'Tabs',      glyph: '▭▭▭',   group: 'containers' },
+  // Records — bound to a SourceRef, show or edit rows.
+  { widgetType: 'table',          label: 'Table',     glyph: '▦',     group: 'records' },
+  { widgetType: 'form',           label: 'Form',      glyph: '☰',     group: 'records' },
+  { widgetType: 'detail',         label: 'Detail',    glyph: '≡',     group: 'records' },
+  { widgetType: 'cardGrid',       label: 'Cards',     glyph: '⬚⬚⬚',   group: 'records' },
+  { widgetType: 'kanban',         label: 'Kanban',    glyph: '⫼',     group: 'records' },
+  { widgetType: 'richTextEditor', label: 'Rich Text', glyph: '✎',     group: 'records' },
+  // Insights — derived from data, not the data itself.
+  { widgetType: 'kpi',            label: 'KPI',       glyph: '#',     group: 'insights' },
+  { widgetType: 'chart',          label: 'Chart',     glyph: '▁▃▆▅',  group: 'insights' },
+  { widgetType: 'filterBar',      label: 'Filters',   glyph: '⚲',     group: 'insights' },
 ];
 
 function PaletteStrip() {
@@ -1588,26 +1666,38 @@ function PaletteStrip() {
       onDragStart={(e) => {
         e.stopPropagation();
         _dndDragOffset = { col: 0, row: 0 };  // palette drops land at cursor cell
+        _dndPaletteWidgetType = item.widgetType;
         e.dataTransfer.effectAllowed = 'copy';
         e.dataTransfer.setData('application/json', JSON.stringify({
           kind: 'palette',
           widgetType: item.widgetType,
         }));
       }}
+      onDragEnd={() => { _dndPaletteWidgetType = null; }}
       style={tileStyle}>
       <div style={{ fontSize: 14, lineHeight: 1, color: 'var(--brand-primary)' }}>{item.glyph}</div>
       <div style={{ fontSize: 10 }}>{item.label}</div>
     </div>
   );
 
+  // Walk the group order, rendering each group's tiles followed by a
+  // separator (skip the trailing separator after the last group).
+  const sections = [];
+  PALETTE_GROUP_ORDER.forEach((groupKey, gIdx) => {
+    const tiles = items(groupKey);
+    if (tiles.length === 0) return;
+    if (sections.length > 0) {
+      sections.push(<div key={'sep-' + groupKey} style={groupSepStyle} />);
+    }
+    tiles.forEach(t => sections.push(renderItem(t)));
+  });
+
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6,
                    padding: '8px 12px', background: 'var(--brand-surface)',
                    borderBottom: '1px solid var(--brand-border)', flexShrink: 0,
                    overflowX: 'auto' }}>
-      {items('visual').map(renderItem)}
-      <div style={groupSepStyle} />
-      {items('data').map(renderItem)}
+      {sections}
     </div>
   );
 }
@@ -1618,11 +1708,11 @@ function PaletteStrip() {
 function buildEmptyComponent(widgetType) {
   const id = newId();
   switch (widgetType) {
-    case 'heading':      return { id, kind: 'heading', text: 'Heading', level: 2 };
+    case 'heading':      return { id, kind: 'heading', text: 'Heading', level: 1 };
     case 'text':         return { id, kind: 'text', text: 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.' };
     case 'image':        return { id, kind: 'image' };
-    case 'divider':      return { id, kind: 'divider' };
-    case 'verticalLine': return { id, kind: 'verticalLine' };
+    case 'divider':      return { id, kind: 'divider', thickness: 1 };
+    case 'verticalLine': return { id, kind: 'verticalLine', thickness: 1 };
     case 'tabs':         return { id, kind: 'tabs',
       tabStyle: 'traditional',
       tabColors: {},
@@ -1638,6 +1728,16 @@ function buildEmptyComponent(widgetType) {
     case 'kpi':           return { id, kind: 'kpi', source: null, metric: '', aggregation: 'sum' };
     case 'chart':        return { id, kind: 'chart', source: null, chartType: 'bar', xAxis: '', yAxis: '', aggregation: 'sum' };
     case 'filterBar':    return { id, kind: 'filterBar', source: null, fields: [] };
+    case 'richTextEditor': return { id, kind: 'richTextEditor',
+      source: null, field: '', placeholder: '',
+      toolbar: ['bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link'] };
+    case 'input': return { id, kind: 'input', mode: 'plain',
+      source: null, field: '', placeholder: '',
+      optionsSource: null, optionsLabelField: '', optionsStatic: [] };
+    case 'iconButton': return { id, kind: 'iconButton',
+      icon: 'star', action: { type: 'navigate', to: '' } };
+    case 'checkbox': return { id, kind: 'checkbox',
+      source: null, field: '', label: '', style: 'box' };
     case 'button':       return { id, kind: 'button', label: 'Button', action: { type: 'navigate', to: '' } };
   }
   return null;
@@ -1651,7 +1751,9 @@ function buildEmptyComponent(widgetType) {
 const KIND_LABELS = {
   heading: 'HEADING', text: 'TEXT', image: 'IMAGE', divider: 'H-LINE', verticalLine: 'V-LINE',
   tabs: 'TABS', table: 'TABLE', cardGrid: 'CARD GRID', kanban: 'KANBAN', form: 'FORM',
-  detail: 'DETAIL', kpi: 'KPI', chart: 'CHART', filterBar: 'FILTERS', button: 'BUTTON',
+  detail: 'DETAIL', kpi: 'KPI', chart: 'CHART', filterBar: 'FILTERS',
+  richTextEditor: 'RICH TEXT', input: 'INPUT', iconButton: 'ICON BTN',
+  checkbox: 'CHECKBOX', button: 'BUTTON',
 };
 
 const SKETCH_COLOR = 'var(--brand-text-secondary)';
@@ -1753,7 +1855,7 @@ function _loadTipTap() {
     _tiptapCache = {
       Editor,
       extensions: [
-        StarterKit.configure({ heading: { levels: [2, 3] } }),
+        StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
         TextStyle,
         Color,
       ],
@@ -1779,6 +1881,7 @@ function _ensureTipTapStyles() {
   style.id = 'conjure-tiptap-styles';
   style.textContent = [
     '.conjure-tiptap .ProseMirror { outline: none; min-height: 60px; padding: 6px 0; cursor: text; color: var(--brand-text); font-size: 13px; line-height: 1.5; }',
+    '.conjure-tiptap .ProseMirror h1 { font-size: 1.8em; font-weight: 700; margin: 0.5em 0 0.3em; line-height: 1.2; }',
     '.conjure-tiptap .ProseMirror h2 { font-size: 1.4em; font-weight: 700; margin: 0.5em 0 0.3em; }',
     '.conjure-tiptap .ProseMirror h3 { font-size: 1.15em; font-weight: 700; margin: 0.4em 0 0.25em; }',
     '.conjure-tiptap .ProseMirror p { margin: 0 0 0.5em; }',
@@ -1831,10 +1934,13 @@ class TipTapErrorBoundary extends React.Component {
   }
 }
 
+// Heading widget — small, simple, no editor chrome. Inline input that fills
+// its grid cell and scales font-size by level. Optional comp.textColor and
+// comp.background overrides; otherwise the brand pack styles it at Build.
 const HEADING_FONT_SIZE = { 1: 28, 2: 22, 3: 18 };
 
 function MockHeading({ comp, onUpdateProp }) {
-  const fontSize = HEADING_FONT_SIZE[comp.level || 2];
+  const fontSize = HEADING_FONT_SIZE[comp.level || 1];
   return (
     <input
       {..._editableProps}
@@ -1844,7 +1950,8 @@ function MockHeading({ comp, onUpdateProp }) {
       style={{
         width: '100%', padding: 0, margin: 0,
         background: 'transparent', border: 'none', outline: 'none',
-        fontSize, fontWeight: 700, color: 'var(--brand-text)',
+        fontSize, fontWeight: 700,
+        color: comp.textColor || 'var(--brand-text)',
         font: 'inherit', fontFamily: 'inherit',
       }} />
   );
@@ -1926,6 +2033,7 @@ function _TipTapEditorImpl({ initialDoc, isSelected, onChangeJson }) {
       {isSelected && e && (
         <div style={{ flexShrink: 0, display: 'flex', flexWrap: 'wrap', gap: 3, padding: '4px 0',
                        borderBottom: '1px dashed var(--brand-border)', marginBottom: 4 }}>
+          {btn('H1', () => e.chain().focus().toggleHeading({ level: 1 }).run(), e.isActive('heading', { level: 1 }), 'Heading 1')}
           {btn('H2', () => e.chain().focus().toggleHeading({ level: 2 }).run(), e.isActive('heading', { level: 2 }), 'Heading 2')}
           {btn('H3', () => e.chain().focus().toggleHeading({ level: 3 }).run(), e.isActive('heading', { level: 3 }), 'Heading 3')}
           {btn(<b>B</b>, () => e.chain().focus().toggleBold().run(), e.isActive('bold'), 'Bold')}
@@ -1980,15 +2088,25 @@ function _resolveColor(preset) {
 }
 
 // Renders the picker contents. Caller wraps in a Popover (or uses inline).
-function ColorSwatchPicker({ currentColor, onPick, onClear, clearLabel, customLabel = 'Custom…' }) {
-  const Swatch = ({ color, label, isActive }) => (
+//
+// Callbacks split:
+//   onPick(color)  — fires for EVERY color change (swatch click, native picker
+//                    drag/click). Always update the value here.
+//   onClear()      — fires when the Clear/Default button is clicked.
+//   onCommit()     — fires only on USER-DRIVEN COMMIT events: a swatch click
+//                    or Clear. Native picker changes do NOT fire onCommit, so
+//                    the parent can keep its host popover open while the user
+//                    drags through colors in the OS picker.
+function ColorSwatchPicker({ currentColor, onPick, onClear, onCommit, clearLabel, customLabel = 'Custom…', allowTransparent = true }) {
+  const commit = () => { if (onCommit) onCommit(); };
+  const Swatch = ({ color, label, isActive, swatchBackground }) => (
     <span
       onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-      onClick={(ev) => { ev.stopPropagation(); onPick(color); }}
+      onClick={(ev) => { ev.stopPropagation(); onPick(color); commit(); }}
       title={label + ' — ' + color}
       style={{
         width: 20, height: 20, borderRadius: 4, cursor: 'pointer',
-        background: color,
+        background: swatchBackground || color,
         border: isActive ? '2px solid var(--brand-text)' : '1px solid var(--brand-border)',
         boxSizing: 'border-box', flexShrink: 0,
       }} />
@@ -2000,7 +2118,19 @@ function ColorSwatchPicker({ currentColor, onPick, onClear, clearLabel, customLa
   };
   return (
     <div style={{ width: '100%' }}>
-      <div style={{ ...sectionLabel, marginTop: 0 }}>Brand</div>
+      {allowTransparent && (
+        <>
+          <div style={{ ...sectionLabel, marginTop: 0 }}>No fill</div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <Swatch
+              color="transparent"
+              label="Transparent (no fill — shows whatever is behind)"
+              isActive={currentColor === 'transparent'}
+              swatchBackground={_CHECKER_BG} />
+          </div>
+        </>
+      )}
+      <div style={{ ...sectionLabel, marginTop: allowTransparent ? 8 : 0 }}>Brand</div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
         {_COLOR_BRAND.map(c => {
           const v = _resolveColor(c);
@@ -2026,6 +2156,14 @@ function ColorSwatchPicker({ currentColor, onPick, onClear, clearLabel, customLa
           <input type="color"
                  value={(currentColor && currentColor.startsWith('#')) ? currentColor : '#ffffff'}
                  onMouseDown={(ev) => ev.stopPropagation()}
+                 // onInput fires LIVE during drag in the OS picker; onChange
+                 // fires on each commit (and also when the OS picker closes).
+                 // Both update the value via onPick, but neither calls
+                 // onCommit — the user may want to keep dragging through
+                 // colors. Closing happens when they click outside or pick a
+                 // swatch above. (Previous bug: onChange auto-closed the host
+                 // popover, killing drag-to-review.)
+                 onInput={(ev) => { ev.stopPropagation(); onPick(ev.target.value); }}
                  onChange={(ev) => { ev.stopPropagation(); onPick(ev.target.value); }}
                  style={{ width: 28, height: 22, padding: 0, border: '1px solid var(--brand-border)',
                           borderRadius: 3, cursor: 'pointer', background: 'transparent' }} />
@@ -2034,7 +2172,7 @@ function ColorSwatchPicker({ currentColor, onPick, onClear, clearLabel, customLa
         <span style={{ flex: 1 }} />
         {onClear && (
           <button onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-                  onClick={(ev) => { ev.stopPropagation(); onClear(); }}
+                  onClick={(ev) => { ev.stopPropagation(); onClear(); commit(); }}
                   style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, cursor: 'pointer',
                            border: '1px solid var(--brand-text-secondary)',
                            background: 'transparent', color: 'var(--brand-text-secondary)' }}>
@@ -2082,9 +2220,11 @@ function _TipTapColorPicker({ editor }) {
                            marginBottom: 6 }}>Text color</div>
             <ColorSwatchPicker
               currentColor={current}
-              onPick={(c) => { editor.chain().focus().setColor(c).run(); setAnchor(null); }}
-              onClear={current ? () => { editor.chain().focus().unsetColor().run(); setAnchor(null); } : null}
-              clearLabel="Clear" />
+              onPick={(c) => editor.chain().focus().setColor(c).run()}
+              onClear={current ? () => editor.chain().focus().unsetColor().run() : null}
+              onCommit={() => setAnchor(null)}
+              clearLabel="Clear"
+              allowTransparent={false} />
           </div>
         </Popover>
       )}
@@ -2433,14 +2573,22 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
   );
 }
 
-function MockDivider() {
-  return <div style={{ height: 0, borderTop: '1.5px solid ' + SKETCH_COLOR, margin: '12px 0' }} />;
+function MockDivider({ comp }) {
+  const t = Math.max(1, comp.thickness || 1);
+  const color = comp.lineColor || SKETCH_COLOR;
+  return (
+    <div style={{ height: '100%', display: 'flex', alignItems: 'center' }}>
+      <div style={{ flex: 1, height: 0, borderTop: t + 'px solid ' + color }} />
+    </div>
+  );
 }
 
-function MockVerticalLine() {
+function MockVerticalLine({ comp }) {
+  const t = Math.max(1, comp.thickness || 1);
+  const color = comp.lineColor || SKETCH_COLOR;
   return (
-    <div style={{ minHeight: 80, display: 'flex', justifyContent: 'center' }}>
-      <div style={{ width: 0, borderLeft: '1.5px solid ' + SKETCH_COLOR }} />
+    <div style={{ height: '100%', display: 'flex', justifyContent: 'center' }}>
+      <div style={{ width: 0, height: '100%', borderLeft: t + 'px solid ' + color }} />
     </div>
   );
 }
@@ -2522,9 +2670,10 @@ function tabLabelStyle(active, resolved) {
 // cells, mirrored 1:1 with the section grid's behavior. Children are rendered
 // via recursive ComponentCard so they get the same drag/resize/select machinery.
 function MockTabs({ comp, isSelected, tabsHandlers, draggingComponent, selectedNodeId,
-                     rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp,
+                     rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
                      onOpenTablePicker, onSelect, onDelete, onResize,
-                     onDragStart, onDragEnd, activePage, onPageMediaChange }) {
+                     onDragStart, onDragEnd, activePage, onPageMediaChange,
+                     pageSchema }) {
   const tabs = (Array.isArray(comp.tabs) && comp.tabs.length) ? comp.tabs : [];
   const [activeIdx, setActiveIdx] = useState(0);
   const [renamingIdx, setRenamingIdx] = useState(null);
@@ -2595,7 +2744,10 @@ function MockTabs({ comp, isSelected, tabsHandlers, draggingComponent, selectedN
     e.stopPropagation();
     if (!innerGridRef.current) return;
     const cell = cellFromCursor(innerGridRef.current, e.clientX, e.clientY, innerCols, innerRows);
-    let baseSize = DEFAULT_GRID_LAYOUT;
+    // Palette drop → kind-specific default; widget move → keep current size.
+    let baseSize = _dndPaletteWidgetType
+      ? defaultGridLayoutForKind(_dndPaletteWidgetType)
+      : DEFAULT_GRID_LAYOUT;
     let excludeId = null;
     if (draggingComponent) {
       excludeId = draggingComponent.id;
@@ -2769,13 +2921,15 @@ function MockTabs({ comp, isSelected, tabsHandlers, draggingComponent, selectedN
             onOpenFieldPicker={rawOnOpenFieldPicker}
             onRemoveField={rawOnRemoveField}
             onUpdateProp={rawOnUpdateProp}
+            onUpdateProps={rawOnUpdateProps}
             activePage={activePage}
             onPageMediaChange={onPageMediaChange}
             tabsHandlers={tabsHandlers}
             draggingComponent={draggingComponent}
             selectedNodeId={selectedNodeId}
             parentCols={innerCols}
-            parentRows={innerRows} />
+            parentRows={innerRows}
+            pageSchema={pageSchema} />
         ))}
       </div>
     </div>
@@ -3043,12 +3197,266 @@ function MockFilterBar({ comp, onOpenFieldPicker, onRemoveField }) {
   );
 }
 
-function MockButton({ comp }) {
+// ── Icon library (lucide-style SVG paths) ─────────────────────────────────
+// A curated set of icons usable by IconButton and (later) row-template cells.
+// Each entry is just the path data — the `Icon` helper wraps it in an <svg>
+// with shared stroke attributes. Adding a new icon here automatically adds
+// it to the icon picker grid in _IconButtonSettingsButton.
+const ICONS = {
+  search:        'M21 21l-4.3-4.3 M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16z',
+  edit:          'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7 M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z',
+  trash:         'M3 6h18 M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2 M10 11v6 M14 11v6',
+  eye:           'M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  copy:          'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2 M9 2h6a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z',
+  star:          'M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z',
+  heart:         'M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z',
+  share:         'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8 M16 6l-4-4-4 4 M12 2v13',
+  download:      'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+  upload:        'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12',
+  plus:          'M12 5v14 M5 12h14',
+  minus:         'M5 12h14',
+  check:         'M20 6L9 17l-5-5',
+  x:             'M18 6L6 18 M6 6l12 12',
+  more:          'M5 12h.01 M12 12h.01 M19 12h.01',
+  'chevron-right': 'M9 18l6-6-6-6',
+  'chevron-left':  'M15 18l-6-6 6-6',
+  'chevron-down':  'M6 9l6 6 6-6',
+  'chevron-up':    'M18 15l-6-6-6 6',
+  settings:      'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+  info:          'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01',
+  bell:          'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.73 21a2 2 0 0 1-3.46 0',
+  bookmark:      'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z',
+  filter:        'M22 3H2l8 9.46V19l4 2v-8.54L22 3z',
+};
+const ICON_NAMES = Object.keys(ICONS);
+
+// Render an icon at the given size + color. fillVariants param toggles
+// stroke-only vs filled-icon look; some icons (star, heart, bookmark) read
+// as "on/active" when filled and "off" when stroke-only.
+function Icon({ name, size = 16, color = 'currentColor', fill = false, strokeWidth = 2 }) {
+  const path = ICONS[name];
+  if (!path) return null;
+  const segments = path.split(/(?:M)/g).filter(s => s.trim()).map(s => 'M' + s);
   return (
-    <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
-      <div style={{ padding: '6px 16px', borderRadius: 4, border: '1.5px solid var(--brand-primary)',
-                     fontSize: 12, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
-        {comp.label || 'Button'}
+    <svg width={size} height={size} viewBox="0 0 24 24"
+         fill={fill ? color : 'none'}
+         stroke={color} strokeWidth={strokeWidth}
+         strokeLinecap="round" strokeLinejoin="round"
+         style={{ display: 'block', flexShrink: 0 }}>
+      {segments.map((d, i) => <path key={i} d={d} />)}
+    </svg>
+  );
+}
+
+// Visual symbols for each toolbar feature in the canvas mock preview.
+const _RTE_FEATURE_GLYPHS = {
+  bold: 'B', italic: 'I', headings: 'H',
+  bulletList: '•', orderedList: '1.', blockquote: '❝',
+  inlineCode: '<>', codeBlock: '{ }', link: '🔗',
+  textColor: 'A',  clearFormatting: '⌫',
+};
+const _RTE_FEATURE_LABELS = {
+  bold: 'Bold', italic: 'Italic', headings: 'Headings (H1/H2/H3)',
+  bulletList: 'Bulleted list', orderedList: 'Numbered list',
+  blockquote: 'Blockquote', inlineCode: 'Inline code', codeBlock: 'Code block',
+  link: 'Link', textColor: 'Text color', clearFormatting: 'Clear formatting',
+};
+const _RTE_FEATURE_ORDER = [
+  'bold', 'italic', 'headings', 'bulletList', 'orderedList',
+  'blockquote', 'inlineCode', 'codeBlock', 'link', 'textColor', 'clearFormatting',
+];
+
+function MockRichTextEditor({ comp }) {
+  const bound = !!comp.source && !!comp.field;
+  const toolbar = comp.toolbar || [];
+  return (
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
+                   border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden',
+                   minHeight: 0 }}>
+      {/* Toolbar strip — sketchy buttons for each enabled feature. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, padding: '4px 6px',
+                     borderBottom: FAINT_BORDER,
+                     background: 'color-mix(in srgb, var(--brand-text-secondary) 6%, transparent 94%)' }}>
+        {toolbar.length === 0 ? (
+          <span style={{ fontSize: 9, color: SKETCH_COLOR, fontStyle: 'italic',
+                          padding: '2px 4px' }}>no toolbar</span>
+        ) : toolbar.map(key => (
+          <span key={key} title={_RTE_FEATURE_LABELS[key] || key}
+            style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px',
+                      borderRadius: 3, border: '1px solid ' + SKETCH_COLOR,
+                      color: 'var(--brand-text)',
+                      background: 'var(--brand-bg)', minWidth: 14, textAlign: 'center' }}>
+            {_RTE_FEATURE_GLYPHS[key] || key}
+          </span>
+        ))}
+      </div>
+
+      {/* Content area — placeholder line + binding label. */}
+      <div style={{ flex: '1 1 auto', minHeight: 0, padding: 8,
+                     display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {bound ? (
+          <>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+              {comp.source.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
+            </div>
+            <div style={_placeholderLine('80%', 0.4)} />
+            <div style={_placeholderLine('60%', 0.3)} />
+            <div style={_placeholderLine('70%', 0.3)} />
+          </>
+        ) : (
+          <div style={{ fontSize: 10, color: SKETCH_COLOR, fontStyle: 'italic' }}>
+            unbound — open settings to choose a table and field
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// MockInput — text input or dropdown (mode-driven). Shows the binding label
+// when bound, the placeholder when not.
+function MockInput({ comp }) {
+  const mode = comp.mode || 'plain';
+  const bound = !!comp.source && !!comp.field;
+  const placeholder = comp.placeholder || (
+    mode === 'plain' ? 'text input…' :
+    mode === 'dropdownSingle' ? 'choose one…' :
+    'choose multiple…'
+  );
+  const isDropdown = mode === 'dropdownSingle' || mode === 'dropdownMulti';
+  const bg = comp.background && comp.background !== 'transparent'
+    ? comp.background
+    : 'var(--brand-bg)';
+  const text = comp.textColor || 'var(--brand-text)';
+  return (
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
+                   gap: 4, minHeight: 0, justifyContent: 'center' }}>
+      {bound && (
+        <div style={{ fontSize: 9, color: 'var(--brand-text-secondary)' }}>
+          {comp.source.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
+        </div>
+      )}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6,
+                     padding: '5px 8px', borderRadius: 4,
+                     border: '1px solid var(--brand-border)',
+                     background: bg, color: text, fontSize: 12,
+                     minHeight: 26 }}>
+        <span style={{ flex: 1, color: 'var(--brand-text-secondary)',
+                        fontStyle: 'italic', overflow: 'hidden',
+                        textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {placeholder}
+        </span>
+        {isDropdown && <Icon name="chevron-down" size={14}
+                              color="var(--brand-text-secondary)" />}
+      </div>
+    </div>
+  );
+}
+
+// MockIconButton — an icon-only button. When stateField is set, the canvas
+// shows the "off" appearance (since we don't have row data here to evaluate);
+// the user can still see what each state looks like in the settings popover.
+function MockIconButton({ comp }) {
+  const iconName = comp.icon || 'star';
+  const color = comp.iconColor || 'var(--brand-primary)';
+  const bg = comp.background && comp.background !== 'transparent'
+    ? comp.background
+    : 'transparent';
+  // Hint that this button has stateful visuals — show a tiny dot indicator.
+  const isStateful = !!comp.stateField;
+  return (
+    <div style={{ height: '100%', display: 'flex', alignItems: 'center',
+                   justifyContent: 'flex-start' }}>
+      <div style={{ position: 'relative', width: 32, height: 32,
+                     display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                     borderRadius: 4, background: bg,
+                     border: bg === 'transparent' ? 'none' : '1px solid var(--brand-border)' }}>
+        <Icon name={iconName} size={18} color={color} />
+        {isStateful && (
+          <span title={'state binding: ' + comp.stateField}
+            style={{ position: 'absolute', top: -3, right: -3, width: 6, height: 6,
+                      borderRadius: '50%', background: 'var(--brand-primary)' }} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// MockCheckbox — small checkbox + optional label. Shows binding label when
+// bound to a field; unbound state suggests a row-selection checkbox.
+function MockCheckbox({ comp }) {
+  const bound = !!comp.source && !!comp.field;
+  const isSwitch = comp.style === 'switch';
+  const color = comp.textColor || 'var(--brand-text)';
+  return (
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
+                   gap: 2, minHeight: 0, justifyContent: 'center' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {isSwitch ? (
+          <div style={{ width: 28, height: 16, borderRadius: 8,
+                         border: '1.5px solid var(--brand-text-secondary)',
+                         background: 'transparent', position: 'relative',
+                         flexShrink: 0 }}>
+            <div style={{ position: 'absolute', top: 1, left: 1,
+                           width: 11, height: 11, borderRadius: '50%',
+                           background: 'var(--brand-text-secondary)' }} />
+          </div>
+        ) : (
+          <div style={{ width: 16, height: 16, borderRadius: 3,
+                         border: '1.5px solid var(--brand-text-secondary)',
+                         background: 'transparent', flexShrink: 0 }} />
+        )}
+        {comp.label ? (
+          <span style={{ fontSize: 12, color }}>{comp.label}</span>
+        ) : !bound && (
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                          fontStyle: 'italic' }}>(unbound — row select)</span>
+        )}
+      </div>
+      {bound && (
+        <div style={{ fontSize: 9, color: 'var(--brand-text-secondary)',
+                        marginLeft: isSwitch ? 36 : 24 }}>
+          {comp.source.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MockButton({ comp, onUpdateProp }) {
+  // Resolve effective colors. comp.background empty / 'transparent' →
+  // outlined look. comp.background filled → primary look. textColor mirrors.
+  const bgRaw = comp.background;
+  const isTransparentBg = !bgRaw || bgRaw === 'transparent';
+  const effectiveBg = isTransparentBg
+    ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)'
+    : bgRaw;
+  const effectiveText = comp.textColor
+    || (isTransparentBg ? 'var(--brand-primary)' : 'var(--brand-text-on-primary)');
+  const borderColor = isTransparentBg
+    ? 'var(--brand-primary)'
+    : 'transparent';
+  return (
+    <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }}>
+      <div style={{
+        padding: '6px 16px', borderRadius: 4,
+        border: '1.5px solid ' + borderColor,
+        background: effectiveBg,
+        display: 'inline-flex', alignItems: 'center',
+      }}>
+        <input
+          {..._editableProps}
+          value={comp.label || ''}
+          onChange={(e) => onUpdateProp('label', e.target.value)}
+          placeholder="Button"
+          style={{
+            padding: 0, margin: 0, background: 'transparent',
+            border: 'none', outline: 'none',
+            fontSize: 12, fontWeight: 600,
+            color: effectiveText,
+            font: 'inherit', fontFamily: 'inherit',
+            minWidth: 60, textAlign: 'center',
+          }} />
       </div>
     </div>
   );
@@ -3062,16 +3470,32 @@ const KIND_RENDERERS = {
   heading: MockHeading, text: MockText, image: MockImage, divider: MockDivider,
   verticalLine: MockVerticalLine, tabs: MockTabs, table: MockTable, cardGrid: MockCardGrid,
   kanban: MockKanban, form: MockForm, detail: MockDetail, kpi: MockKpi, chart: MockChart,
-  filterBar: MockFilterBar, button: MockButton,
+  filterBar: MockFilterBar, richTextEditor: MockRichTextEditor,
+  input: MockInput, iconButton: MockIconButton, checkbox: MockCheckbox,
+  button: MockButton,
 };
 
-const DATA_WIDGET_KINDS = new Set(['table', 'cardGrid', 'kanban', 'form', 'detail', 'kpi', 'chart', 'filterBar']);
+// "Data widget" here means: shows the source-name suffix on the kind badge
+// when bound, and counted in collectVisibleFields. Input/Checkbox bind to a
+// field; IconButton may bind via stateField. All three live here so the
+// "table.field" label can appear on the canvas badge when bound.
+const DATA_WIDGET_KINDS = new Set([
+  'table', 'cardGrid', 'kanban', 'form', 'detail', 'kpi', 'chart', 'filterBar',
+  'richTextEditor', 'input', 'iconButton', 'checkbox',
+]);
 
 // Per-kind default background fill for the canvas card AND the rendered cell.
 // Visual primitives that should "show through" (image, divider, vertical line)
 // default to transparent; everything else gets a card-style surface fill.
 // When the user explicitly sets comp.background, that wins.
 const _CARD_TRANSPARENT_KINDS = new Set(['image', 'divider', 'verticalLine']);
+
+// "Naked" kinds render WITHOUT card chrome — no dashed border, no kind label
+// badge, no visible gear button. Right-click is the entry point for settings.
+// Hover shows a faint outline; selection shows the full primary outline + ×
+// + corner resize handle. The point is that primitive elements (button,
+// icon, checkbox, input, lines) look like the actual element — pixel-honest.
+const _NAKED_KINDS = new Set(['button', 'iconButton', 'checkbox', 'input', 'divider', 'verticalLine']);
 function defaultKindBackground(kind) {
   return _CARD_TRANSPARENT_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
 }
@@ -3190,7 +3614,13 @@ function _ColorRow({ label, value, defaultPreview, onPick, onClear }) {
           }}
           title={value ? value : 'Default — click to override'}
           style={{ width: 28, height: 22, padding: 0, cursor: 'pointer',
-                   borderRadius: 3, border: '1px solid var(--brand-border)',
+                   borderRadius: 3,
+                   // Stronger border than var(--brand-border) so the swatch
+                   // stays visible when its fill matches the popover surface
+                   // (e.g. white-on-white). Box-shadow inset adds a faint
+                   // inner ring on light fills for extra definition.
+                   border: '1.5px solid color-mix(in srgb, var(--brand-text-secondary) 60%, transparent 40%)',
+                   boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--brand-text) 8%, transparent 92%)',
                    background: isTransparent ? _CHECKER_BG : effective }} />
       </div>
       {anchor && (
@@ -3201,8 +3631,9 @@ function _ColorRow({ label, value, defaultPreview, onPick, onClear }) {
                            marginBottom: 6 }}>{label}</div>
             <ColorSwatchPicker
               currentColor={value || ''}
-              onPick={(c) => { onPick(c); setAnchor(null); }}
-              onClear={() => { onClear(); setAnchor(null); }}
+              onPick={(c) => onPick(c)}
+              onClear={() => onClear()}
+              onCommit={() => setAnchor(null)}
               clearLabel="Default" />
           </div>
         </Popover>
@@ -3213,8 +3644,1233 @@ function _ColorRow({ label, value, defaultPreview, onPick, onClear }) {
 
 // Tabs settings popover — opened by the gear on a Tabs widget. Style radio
 // (visual thumbnails), color rows that vary by active style, and a live preview.
-function _TabsSettingsButton({ comp, onUpdateProp, positionRight }) {
+// Reusable settings-gear icon button. The popover body is supplied by callers
+// — every kind-specific settings popover uses this same button + the standard
+// Popover shell, so the chrome is uniform across widget kinds.
+function _SettingsGearButton({ title, positionRight, onOpen }) {
+  return (
+    <button
+      onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+      onClick={(ev) => {
+        ev.stopPropagation();
+        const r = ev.currentTarget.getBoundingClientRect();
+        onOpen({ x: r.right - 280, y: r.bottom + 4 });
+      }}
+      title={title || 'Widget settings'}
+      style={{
+        position: 'absolute', top: 4, right: positionRight, zIndex: 3,
+        width: 22, height: 22, borderRadius: 4, padding: 0,
+        border: '1px solid var(--brand-border)',
+        background: 'var(--brand-bg)',
+        color: 'var(--brand-text)',
+        cursor: 'pointer',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+      }}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+      </svg>
+    </button>
+  );
+}
+
+// Small section header used inside settings popovers.
+function _SettingsSectionLabel({ children }) {
+  return (
+    <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                   letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                   marginBottom: 4, marginTop: 6 }}>{children}</div>
+  );
+}
+
+// Heading widget settings — Level radio + Background fill + Text color.
+// Both color rows show the resolved brand default; user only overrides when
+// they specifically want a non-brand splash heading.
+function _HeadingSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const level = comp.level || 1;
+  const bg = comp.background || '';
+  const textColor = comp.textColor || '';
+
+  const levelBtnStyle = (active) => ({
+    flex: 1, padding: '6px 0', fontSize: 12, fontWeight: 700,
+    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: 'var(--brand-text)',
+  });
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Heading settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Level</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+              {[1, 2, 3].map(L => (
+                <div key={L}
+                  onClick={() => onUpdateProp('level', L)}
+                  style={levelBtnStyle(level === L)}>
+                  {'H' + L}
+                </div>
+              ))}
+            </div>
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Card background"
+              value={bg}
+              defaultPreview={defaultKindBackground('heading')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Text color</_SettingsSectionLabel>
+            <_ColorRow
+              label="Heading text"
+              value={textColor}
+              defaultPreview={'var(--brand-text)'}
+              onPick={(c) => onUpdateProp('textColor', c)}
+              onClear={() => onUpdateProp('textColor', null)} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Helper: build the data-source dropdown options for a data widget. permKey
+// selects which permission must be true on the table ('read', 'create',
+// 'update', 'delete'). Returns an array of {id, name, tables} groups for
+// optgroup rendering.
+function _buildDataSourceOptions(pageSchema, permKey) {
+  const conns = (pageSchema && pageSchema.connections) || [];
+  const groups = [];
+  for (const conn of conns) {
+    const tables = [];
+    for (const sch of (conn.schemas || [])) {
+      for (const t of (sch.tables || [])) {
+        if (t.permissions && t.permissions[permKey]) {
+          tables.push({ qualified: t.qualified, fields: t.fields || [] });
+        }
+      }
+    }
+    if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
+  }
+  return groups;
+}
+
+// Reusable section: data source picker. Renders the empty state when no
+// tables qualify, otherwise the dropdown. Uses onUpdateProps for atomic
+// source change so any dependent fields can be cleared in one shot.
+function _DataSourceRow({ source, options, onSourceChange, emptyMessage }) {
+  const value = source ? (source.connectionId + '|' + source.table) : '';
+  if (options.length === 0) {
+    return (
+      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                      fontStyle: 'italic', padding: '8px 10px',
+                      border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+        {emptyMessage}
+      </div>
+    );
+  }
+  return (
+    <select
+      value={value}
+      onChange={(e) => {
+        const v = e.target.value;
+        if (!v) { onSourceChange(null); return; }
+        const sep = v.indexOf('|');
+        onSourceChange({ connectionId: v.slice(0, sep), table: v.slice(sep + 1) });
+      }}
+      onMouseDown={(ev) => ev.stopPropagation()}
+      onClick={(ev) => ev.stopPropagation()}
+      style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                border: '1px solid var(--brand-border)', borderRadius: 4,
+                background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+      <option value="">— pick a table —</option>
+      {options.map(g => (
+        <optgroup key={g.id} label={g.name}>
+          {g.tables.map(t => (
+            <option key={g.id + '|' + t.qualified}
+                    value={g.id + '|' + t.qualified}>{t.qualified}</option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+}
+
+// Table widget settings — data source (read-allowed), row action, background.
+// Column selection stays inline on the canvas (the field chips in MockTable's
+// header) where it's most visible and editable.
+function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const rowAction = comp.rowAction || 'detail';
+  const bg = comp.background || '';
+  const tableOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    // Atomic — picking a different table invalidates the existing column
+    // selections (they may not exist on the new table).
+    if (next === null) { onUpdateProps({ source: null, columns: [] }); return; }
+    const isSameTable = source
+      && source.connectionId === next.connectionId
+      && source.table === next.table;
+    if (isSameTable) { onUpdateProp('source', next); return; }
+    onUpdateProps({ source: next, columns: [] });
+  };
+
+  const radioBtnStyle = (active) => ({
+    flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 600,
+    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: 'var(--brand-text)',
+  });
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Table settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow
+              source={source}
+              options={tableOptions}
+              onSourceChange={setSource}
+              emptyMessage="No tables available — the page's target audience doesn't have read permission on any attached table." />
+
+            <_SettingsSectionLabel>Row action</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
+              <div onClick={() => onUpdateProp('rowAction', 'detail')}
+                   style={radioBtnStyle(rowAction === 'detail')}>Detail</div>
+              <div onClick={() => onUpdateProp('rowAction', 'edit')}
+                   style={radioBtnStyle(rowAction === 'edit')}>Edit</div>
+              <div onClick={() => onUpdateProp('rowAction', 'none')}
+                   style={radioBtnStyle(rowAction === 'none')}>None</div>
+            </div>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+              {rowAction === 'detail' && 'Clicking a row navigates to its detail page.'}
+              {rowAction === 'edit' && 'Clicking a row opens an inline edit form for that record.'}
+              {rowAction === 'none' && 'Rows are static — no click handler.'}
+            </span>
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Card background"
+              value={bg}
+              defaultPreview={defaultKindBackground('table')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Reusable: select<table.field> dropdown filtered by data type. opts is an
+// array of {qualified, fields:[{name,data_type,...}]} groups. typeRegex
+// filters fields by their data_type; null = show all.
+function _FieldDropdown({ source, options, currentField, typeRegex, onPick, emptyMsg }) {
+  const fields = (() => {
+    if (!source) return [];
+    for (const g of options) {
+      if (g.id !== source.connectionId) continue;
+      for (const t of g.tables) {
+        if (t.qualified !== source.table) continue;
+        return (t.fields || []).filter(f => !typeRegex || typeRegex.test(f.data_type || ''));
+      }
+    }
+    return [];
+  })();
+  if (!source) {
+    return (
+      <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                      fontStyle: 'italic' }}>Pick a source first.</div>
+    );
+  }
+  if (fields.length === 0) {
+    return (
+      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                      fontStyle: 'italic', padding: '8px 10px',
+                      border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+        {emptyMsg || 'No matching fields on this table.'}
+      </div>
+    );
+  }
+  return (
+    <select
+      value={currentField || ''}
+      onChange={(e) => onPick(e.target.value)}
+      onMouseDown={(ev) => ev.stopPropagation()}
+      onClick={(ev) => ev.stopPropagation()}
+      style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                border: '1px solid var(--brand-border)', borderRadius: 4,
+                background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+      <option value="">— pick a field —</option>
+      {fields.map(f => (
+        <option key={f.name} value={f.name}>
+          {f.name} ({f.data_type})
+        </option>
+      ))}
+    </select>
+  );
+}
+
+// Input widget settings — Mode + Source/Field + (dropdown) Options + Background.
+function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const mode = comp.mode || 'plain';
+  const source = comp.source || null;
+  const field = comp.field || '';
+  const placeholder = comp.placeholder || '';
+  const optionsSource = comp.optionsSource || null;
+  const optionsLabelField = comp.optionsLabelField || '';
+  const bg = comp.background || '';
+  const textColor = comp.textColor || '';
+
+  // Tables the audience has read+update on (for write-back binding).
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'update');
+  // Tables the audience has read on (for dropdown options).
+  const optionsTableOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    // Atomic: changing tables also clears the field (it doesn't exist on the
+    // new table). Keep optionsSource/Label since those reference a separate
+    // table.
+    if (!next) { onUpdateProps({ source: null, field: '' }); return; }
+    onUpdateProps({ source: next, field: '' });
+  };
+
+  const setOptionsSource = (next) => {
+    if (!next) { onUpdateProps({ optionsSource: null, optionsLabelField: '' }); return; }
+    onUpdateProps({ optionsSource: next, optionsLabelField: '' });
+  };
+
+  const modeBtnStyle = (active) => ({
+    flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 600,
+    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: 'var(--brand-text)',
+  });
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Input settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+              <div onClick={() => onUpdateProp('mode', 'plain')}
+                   style={modeBtnStyle(mode === 'plain')}>Plain</div>
+              <div onClick={() => onUpdateProp('mode', 'dropdownSingle')}
+                   style={modeBtnStyle(mode === 'dropdownSingle')}>Single</div>
+              <div onClick={() => onUpdateProp('mode', 'dropdownMulti')}
+                   style={modeBtnStyle(mode === 'dropdownMulti')}>Multi</div>
+            </div>
+
+            <_SettingsSectionLabel>Bind to (optional)</_SettingsSectionLabel>
+            <_DataSourceRow
+              source={source}
+              options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No update-allowed tables — leave unbound for ephemeral inputs (search, filter)." />
+            {source && (
+              <div style={{ marginTop: 6 }}>
+                <_FieldDropdown
+                  source={source}
+                  options={sourceOptions}
+                  currentField={field}
+                  typeRegex={null}
+                  onPick={(v) => onUpdateProp('field', v)}
+                  emptyMsg="No fields on this table." />
+              </div>
+            )}
+
+            {(mode === 'dropdownSingle' || mode === 'dropdownMulti') && (
+              <>
+                <_SettingsSectionLabel>Options from</_SettingsSectionLabel>
+                <_DataSourceRow
+                  source={optionsSource}
+                  options={optionsTableOptions}
+                  onSourceChange={setOptionsSource}
+                  emptyMessage="No readable tables for option lookup." />
+                {optionsSource && (
+                  <div style={{ marginTop: 6 }}>
+                    <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                      Field used as the visible option label:
+                    </span>
+                    <_FieldDropdown
+                      source={optionsSource}
+                      options={optionsTableOptions}
+                      currentField={optionsLabelField}
+                      typeRegex={null}
+                      onPick={(v) => onUpdateProp('optionsLabelField', v)} />
+                  </div>
+                )}
+              </>
+            )}
+
+            <_SettingsSectionLabel>Placeholder</_SettingsSectionLabel>
+            <input
+              value={placeholder}
+              onChange={(e) => onUpdateProp('placeholder', e.target.value)}
+              placeholder="Shown when empty…"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                        border: '1px solid var(--brand-border)', borderRadius: 4,
+                        background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Input background"
+              value={bg}
+              defaultPreview="var(--brand-bg)"
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Text color</_SettingsSectionLabel>
+            <_ColorRow
+              label="Input text"
+              value={textColor}
+              defaultPreview="var(--brand-text)"
+              onPick={(c) => onUpdateProp('textColor', c)}
+              onClear={() => onUpdateProp('textColor', null)} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Reusable icon picker grid. Click → onPick(name). currentName highlights.
+function _IconPickerGrid({ currentName, onPick }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, 1fr)', gap: 4 }}>
+      {ICON_NAMES.map(name => {
+        const active = name === currentName;
+        return (
+          <div key={name}
+            onClick={() => onPick(name)}
+            title={name}
+            style={{ width: '100%', aspectRatio: '1 / 1',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      cursor: 'pointer', borderRadius: 4,
+                      border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+                      background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+                      color: active ? 'var(--brand-primary)' : 'var(--brand-text)' }}>
+            <Icon name={name} size={16} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// IconButton settings — Icon, Action, optional State binding (toggle visual).
+function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const action = comp.action || { type: 'navigate', to: '' };
+  const actionType = action.type || 'navigate';
+  const icon = comp.icon || 'star';
+  const iconColor = comp.iconColor || '';
+  const stateField = comp.stateField || '';
+  const stateOnIcon = comp.stateOnIcon || '';
+  const stateOnColor = comp.stateOnColor || '';
+  const bg = comp.background || '';
+
+  const setActionType = (next) => {
+    if (next === actionType) return;
+    if (next === 'navigate') onUpdateProp('action', { type: 'navigate', to: '' });
+    else if (next === 'create') onUpdateProp('action', { type: 'create', source: null });
+    else onUpdateProp('action', { type: 'custom', description: '' });
+  };
+  const updateActionField = (field, value) =>
+    onUpdateProp('action', { ...action, [field]: value });
+
+  const createOptions = _buildDataSourceOptions(pageSchema, 'create');
+
+  const radioBtnStyle = (active) => ({
+    flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 600,
+    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: 'var(--brand-text)',
+  });
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Icon Button settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Icon</_SettingsSectionLabel>
+            <_IconPickerGrid currentName={icon}
+                              onPick={(n) => onUpdateProp('icon', n)} />
+
+            <_SettingsSectionLabel>Icon color</_SettingsSectionLabel>
+            <_ColorRow
+              label="Default icon color"
+              value={iconColor}
+              defaultPreview="var(--brand-primary)"
+              onPick={(c) => onUpdateProp('iconColor', c)}
+              onClear={() => onUpdateProp('iconColor', null)} />
+
+            <_SettingsSectionLabel>Action</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+              <div onClick={() => setActionType('navigate')}
+                   style={radioBtnStyle(actionType === 'navigate')}>Navigate</div>
+              <div onClick={() => setActionType('create')}
+                   style={radioBtnStyle(actionType === 'create')}>Create</div>
+              <div onClick={() => setActionType('custom')}
+                   style={radioBtnStyle(actionType === 'custom')}>Custom</div>
+            </div>
+            {actionType === 'navigate' && (
+              <input
+                value={action.to || ''}
+                onChange={(e) => updateActionField('to', e.target.value)}
+                placeholder="/path/to/page"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+            )}
+            {actionType === 'create' && (
+              createOptions.length === 0 ? (
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                                fontStyle: 'italic', padding: '8px 10px',
+                                border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                  No tables with create permission for the page audience.
+                </div>
+              ) : (
+                <select
+                  value={action.source ? (action.source.connectionId + '|' + action.source.table) : ''}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (!v) { updateActionField('source', null); return; }
+                    const sep = v.indexOf('|');
+                    updateActionField('source', { connectionId: v.slice(0, sep), table: v.slice(sep + 1) });
+                  }}
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                  style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                            border: '1px solid var(--brand-border)', borderRadius: 4,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                  <option value="">— pick a table —</option>
+                  {createOptions.map(g => (
+                    <optgroup key={g.id} label={g.name}>
+                      {g.tables.map(t => (
+                        <option key={g.id + '|' + t.qualified}
+                                value={g.id + '|' + t.qualified}>{t.qualified}</option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              )
+            )}
+            {actionType === 'custom' && (
+              <textarea
+                value={action.description || ''}
+                onChange={(e) => updateActionField('description', e.target.value)}
+                placeholder="Describe what should happen when this icon is clicked"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                rows={3}
+                style={{ padding: '6px 8px', fontSize: 12, fontFamily: 'inherit', width: '100%',
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                          resize: 'vertical' }} />
+            )}
+
+            <_SettingsSectionLabel>State binding (optional)</_SettingsSectionLabel>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+              When set, the icon flips appearance based on the field's truthiness
+              (e.g. star-filled when starred). Leave empty for a static icon.
+            </span>
+            <input
+              value={stateField}
+              onChange={(e) => onUpdateProp('stateField', e.target.value)}
+              placeholder="field name (e.g. starred, archived)"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={{ padding: '6px 8px', fontSize: 12, width: '100%', marginTop: 4,
+                        border: '1px solid var(--brand-border)', borderRadius: 4,
+                        background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+            {stateField && (
+              <>
+                <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                marginTop: 8, marginBottom: 4 }}>
+                  When the field is truthy, show this icon instead (optional):
+                </div>
+                <_IconPickerGrid currentName={stateOnIcon || icon}
+                                  onPick={(n) => onUpdateProp('stateOnIcon', n)} />
+                <div style={{ marginTop: 6 }}>
+                  <_ColorRow
+                    label="Icon color when on"
+                    value={stateOnColor}
+                    defaultPreview={iconColor || 'var(--brand-primary)'}
+                    onPick={(c) => onUpdateProp('stateOnColor', c)}
+                    onClear={() => onUpdateProp('stateOnColor', null)} />
+                </div>
+              </>
+            )}
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Button background"
+              value={bg}
+              defaultPreview="transparent"
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Checkbox settings — bind-to (table+field), label, style, colors.
+function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const field = comp.field || '';
+  const label = comp.label || '';
+  const style = comp.style || 'box';
+  const bg = comp.background || '';
+  const textColor = comp.textColor || '';
+
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'update');
+  const BOOLEAN_TYPES = /^(boolean|bool)/i;
+
+  const setSource = (next) => {
+    if (!next) { onUpdateProps({ source: null, field: '' }); return; }
+    onUpdateProps({ source: next, field: '' });
+  };
+
+  const styleBtnStyle = (active) => ({
+    flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 600,
+    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: 'var(--brand-text)',
+  });
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Checkbox settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Style</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+              <div onClick={() => onUpdateProp('style', 'box')}
+                   style={styleBtnStyle(style === 'box')}>Box</div>
+              <div onClick={() => onUpdateProp('style', 'switch')}
+                   style={styleBtnStyle(style === 'switch')}>Switch</div>
+            </div>
+
+            <_SettingsSectionLabel>Bind to (optional)</_SettingsSectionLabel>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+              Leave unbound for row-selection / bulk-select. Bind to a boolean
+              field to toggle that field's value in place.
+            </span>
+            <div style={{ marginTop: 6 }}>
+              <_DataSourceRow
+                source={source}
+                options={sourceOptions}
+                onSourceChange={setSource}
+                emptyMessage="No update-allowed tables — leave unbound for selection state." />
+            </div>
+            {source && (
+              <div style={{ marginTop: 6 }}>
+                <_FieldDropdown
+                  source={source}
+                  options={sourceOptions}
+                  currentField={field}
+                  typeRegex={BOOLEAN_TYPES}
+                  onPick={(v) => onUpdateProp('field', v)}
+                  emptyMsg="No boolean fields visible on this table." />
+              </div>
+            )}
+
+            <_SettingsSectionLabel>Label (optional)</_SettingsSectionLabel>
+            <input
+              value={label}
+              onChange={(e) => onUpdateProp('label', e.target.value)}
+              placeholder="text shown next to the checkbox"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                        border: '1px solid var(--brand-border)', borderRadius: 4,
+                        background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Card background"
+              value={bg}
+              defaultPreview="transparent"
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Label color</_SettingsSectionLabel>
+            <_ColorRow
+              label="Label text color"
+              value={textColor}
+              defaultPreview="var(--brand-text)"
+              onPick={(c) => onUpdateProp('textColor', c)}
+              onClear={() => onUpdateProp('textColor', null)} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Rich Text Editor widget settings — data source, field (filtered to text/jsonb),
+// toolbar feature checkboxes, placeholder, background fill.
+//
+// Data source uses a dropdown grouped by connection (mirrors the Button Create
+// chooser pattern). Field is filtered to text-shaped fields on the chosen
+// table where the page's target audience has UPDATE permission. Toolbar is a
+// checkbox list of supported TipTap features.
+function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const fieldName = comp.field || '';
+  const placeholder = comp.placeholder || '';
+  const toolbar = comp.toolbar || [];
+  const bg = comp.background || '';
+
+  // Tables where the target audience has UPDATE permission. Editing a record
+  // requires update; create-only tables are excluded since RTE writes back to
+  // an existing row.
+  const tableOptions = (() => {
+    const conns = (pageSchema && pageSchema.connections) || [];
+    const groups = [];
+    for (const conn of conns) {
+      const tables = [];
+      for (const sch of (conn.schemas || [])) {
+        for (const t of (sch.tables || [])) {
+          if (t.permissions && t.permissions.update) {
+            tables.push({ qualified: t.qualified, fields: t.fields || [] });
+          }
+        }
+      }
+      if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
+    }
+    return groups;
+  })();
+
+  // Resolve the selected table's field list (for the field dropdown).
+  const TEXT_TYPES = /^(text|jsonb|character varying|varchar|character|char)/i;
+  const fieldOptions = (() => {
+    if (!source) return [];
+    for (const g of tableOptions) {
+      if (g.id !== source.connectionId) continue;
+      for (const t of g.tables) {
+        if (t.qualified !== source.table) continue;
+        return t.fields.filter(f => TEXT_TYPES.test(f.data_type || ''));
+      }
+    }
+    return [];
+  })();
+
+  const setSource = (v) => {
+    // Atomic two-slot update: source AND field clear in one doc copy. Calling
+    // onUpdateProp twice would batch both calls against the closure doc and
+    // the second would overwrite the first.
+    if (!v) { onUpdateProps({ source: null, field: '' }); return; }
+    const sep = v.indexOf('|');
+    onUpdateProps({
+      source: { connectionId: v.slice(0, sep), table: v.slice(sep + 1) },
+      field: '',
+    });
+  };
+
+  const toggleFeature = (key) => {
+    const next = toolbar.includes(key)
+      ? toolbar.filter(k => k !== key)
+      : [...toolbar, key];
+    onUpdateProp('toolbar', next);
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Rich Text Editor settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            {tableOptions.length === 0 ? (
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic', padding: '8px 10px',
+                              border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                No tables available — the target audience for this page doesn't
+                have update permission on any attached table.
+              </div>
+            ) : (
+              <select
+                value={source ? (source.connectionId + '|' + source.table) : ''}
+                onChange={(e) => setSource(e.target.value)}
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                <option value="">— pick a table —</option>
+                {tableOptions.map(g => (
+                  <optgroup key={g.id} label={g.name}>
+                    {g.tables.map(t => (
+                      <option key={g.id + '|' + t.qualified}
+                              value={g.id + '|' + t.qualified}>{t.qualified}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+
+            <_SettingsSectionLabel>Field</_SettingsSectionLabel>
+            {!source ? (
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic' }}>Pick a table first.</div>
+            ) : fieldOptions.length === 0 ? (
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic', padding: '8px 10px',
+                              border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                No text or jsonb fields visible on this table.
+              </div>
+            ) : (
+              <select
+                value={fieldName}
+                onChange={(e) => onUpdateProp('field', e.target.value)}
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                <option value="">— pick a field —</option>
+                {fieldOptions.map(f => (
+                  <option key={f.name} value={f.name}>
+                    {f.name} <span style={{ color: 'var(--brand-text-secondary)' }}>({f.data_type})</span>
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <_SettingsSectionLabel>Toolbar</_SettingsSectionLabel>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {_RTE_FEATURE_ORDER.map(key => {
+                const on = toolbar.includes(key);
+                return (
+                  <div key={key}
+                    onClick={() => toggleFeature(key)}
+                    title={_RTE_FEATURE_LABELS[key]}
+                    style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+                              userSelect: 'none', borderRadius: 4,
+                              border: on ? '1.5px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+                              background: on ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+                              color: on ? 'var(--brand-primary)' : 'var(--brand-text)',
+                              fontWeight: on ? 600 : 400,
+                              display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span style={{ fontWeight: 700 }}>{_RTE_FEATURE_GLYPHS[key]}</span>
+                    <span>{_RTE_FEATURE_LABELS[key].split(' (')[0]}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <_SettingsSectionLabel>Placeholder</_SettingsSectionLabel>
+            <input
+              value={placeholder}
+              onChange={(e) => onUpdateProp('placeholder', e.target.value)}
+              placeholder="Shown when the field is empty…"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                        border: '1px solid var(--brand-border)', borderRadius: 4,
+                        background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Card background"
+              value={bg}
+              defaultPreview={defaultKindBackground('richTextEditor')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Button widget settings — Action (type + detail) + Background + Text color.
+// Action is the meaningful field: type ∈ {navigate, create, custom}; detail
+// shape varies by type. The visual style is governed by the chosen colors —
+// transparent bg reads as outlined, filled bg as primary. AI resolves border
+// and contrast at Build time.
+function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const action = comp.action || { type: 'navigate', to: '' };
+  const actionType = action.type || 'navigate';
+  const bg = comp.background || '';
+  const textColor = comp.textColor || '';
+
+  const setActionType = (next) => {
+    if (next === actionType) return;
+    if (next === 'navigate') onUpdateProp('action', { type: 'navigate', to: '' });
+    else if (next === 'create') onUpdateProp('action', { type: 'create', source: null });
+    else onUpdateProp('action', { type: 'custom', description: '' });
+  };
+
+  const updateActionField = (field, value) => {
+    onUpdateProp('action', { ...action, [field]: value });
+  };
+
+  // Build the filtered table list for Create-action picking. Only tables
+  // whose effective permissions include create=true (intersection of creator
+  // role and target audience role, computed by /pages/{id}/schema). If
+  // pageSchema is still loading or has no eligible tables, callers see a
+  // helpful message instead of an empty void.
+  const createOptions = (() => {
+    const conns = (pageSchema && pageSchema.connections) || [];
+    const groups = [];
+    for (const conn of conns) {
+      const tables = [];
+      for (const sch of (conn.schemas || [])) {
+        for (const t of (sch.tables || [])) {
+          if (t.permissions && t.permissions.create) {
+            tables.push({ qualified: t.qualified, name: t.name });
+          }
+        }
+      }
+      if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
+    }
+    return groups;
+  })();
+
+  const currentSrc = (actionType === 'create' && action.source) ? action.source : null;
+
+  const typeBtnStyle = (active) => ({
+    flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 600,
+    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: 'var(--brand-text)',
+  });
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Button settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Action</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+              <div onClick={() => setActionType('navigate')} style={typeBtnStyle(actionType === 'navigate')}>Navigate</div>
+              <div onClick={() => setActionType('create')} style={typeBtnStyle(actionType === 'create')}>Create</div>
+              <div onClick={() => setActionType('custom')} style={typeBtnStyle(actionType === 'custom')}>Custom</div>
+            </div>
+
+            {actionType === 'navigate' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  Path to navigate to (e.g. /customers, /dashboard/sales)
+                </span>
+                <input
+                  value={action.to || ''}
+                  onChange={(e) => updateActionField('to', e.target.value)}
+                  placeholder="/path/to/page"
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                  style={{ padding: '6px 8px', fontSize: 12,
+                            border: '1px solid var(--brand-border)', borderRadius: 4,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+              </div>
+            )}
+
+            {actionType === 'create' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  Table to create a record in. Limited to tables where the page's
+                  target audience has create permission.
+                </span>
+                {createOptions.length === 0 ? (
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic', padding: '8px 10px',
+                                  border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                    No tables available — the target audience for this page
+                    doesn't have create permission on any attached table.
+                  </div>
+                ) : (
+                  <select
+                    value={currentSrc ? (currentSrc.connectionId + '|' + currentSrc.table) : ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (!v) { updateActionField('source', null); return; }
+                      const sep = v.indexOf('|');
+                      updateActionField('source', { connectionId: v.slice(0, sep), table: v.slice(sep + 1) });
+                    }}
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => ev.stopPropagation()}
+                    style={{ padding: '6px 8px', fontSize: 12,
+                              border: '1px solid var(--brand-border)', borderRadius: 4,
+                              background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                    <option value="">— pick a table —</option>
+                    {createOptions.map(g => (
+                      <optgroup key={g.id} label={g.name}>
+                        {g.tables.map(t => (
+                          <option key={g.id + '|' + t.qualified}
+                                  value={g.id + '|' + t.qualified}>{t.qualified}</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {actionType === 'custom' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  Describe what should happen — the AI implements at Build.
+                </span>
+                <textarea
+                  value={action.description || ''}
+                  onChange={(e) => updateActionField('description', e.target.value)}
+                  placeholder="Send a Slack notification to #ops when clicked"
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                  rows={3}
+                  style={{ padding: '6px 8px', fontSize: 12, fontFamily: 'inherit',
+                            border: '1px solid var(--brand-border)', borderRadius: 4,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                            resize: 'vertical' }} />
+              </div>
+            )}
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Button background"
+              value={bg}
+              defaultPreview={'var(--brand-primary)'}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Text color</_SettingsSectionLabel>
+            <_ColorRow
+              label="Button text"
+              value={textColor}
+              defaultPreview={'var(--brand-text-on-primary)'}
+              onPick={(c) => onUpdateProp('textColor', c)}
+              onClear={() => onUpdateProp('textColor', null)} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Line widget settings — used by both `divider` (H-line) and `verticalLine`.
+// Sections: Line color, Thickness presets (each thumbnail shows the actual
+// thickness it'll apply), Card background. The thickness presets render the
+// sample line in the kind's actual orientation so the user picks visually.
+const _THICKNESS_PRESETS = [1, 2, 3, 4, 6, 8];
+
+function _LineSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const isVertical = comp.kind === 'verticalLine';
+  const t = comp.thickness || 1;
+  const lineColor = comp.lineColor || '';
+  const bg = comp.background || '';
+  const resolvedLineColor = lineColor || 'var(--brand-text-secondary)';
+
+  const ThicknessTile = ({ value }) => {
+    const active = t === value;
+    const sample = isVertical
+      ? <div style={{ width: 0, height: 28, borderLeft: value + 'px solid ' + resolvedLineColor }} />
+      : <div style={{ width: 28, height: 0, borderTop: value + 'px solid ' + resolvedLineColor }} />;
+    return (
+      <div
+        onClick={() => onUpdateProp('thickness', value)}
+        title={value + 'px'}
+        style={{
+          flex: 1, height: 36, padding: 4, cursor: 'pointer',
+          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2,
+          border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+          borderRadius: 4,
+          background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+        }}>
+        {sample}
+        <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)' }}>{value}px</span>
+      </div>
+    );
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title={(isVertical ? 'Vertical line' : 'Horizontal line') + ' settings'}
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Line color</_SettingsSectionLabel>
+            <_ColorRow
+              label="Line color"
+              value={lineColor}
+              defaultPreview="var(--brand-text-secondary)"
+              onPick={(c) => onUpdateProp('lineColor', c)}
+              onClear={() => onUpdateProp('lineColor', null)} />
+
+            <_SettingsSectionLabel>Thickness</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {_THICKNESS_PRESETS.map(v => <ThicknessTile key={v} value={v} />)}
+            </div>
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Card background"
+              value={bg}
+              defaultPreview={defaultKindBackground(comp.kind)}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Image widget settings — Background fill. The image src/alt are managed
+// inline via the corner ⤴ button on the widget itself; this panel is purely
+// for the cell background (e.g. for setting a contrasting backdrop behind
+// transparent PNGs). Default is 'transparent' per the kind defaults.
+function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const bg = comp.background || '';
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Image widget settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Card background"
+              value={bg}
+              defaultPreview={defaultKindBackground('image')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Text widget settings — Background fill. (TipTap toolbar handles all the
+// rich-text formatting; this panel is for everything outside the editor.)
+function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const bg = comp.background || '';
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton
+          title="Text widget settings"
+          positionRight={positionRight}
+          onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow
+              label="Card background"
+              value={bg}
+              defaultPreview={defaultKindBackground('text')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+function _TabsSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
   const style = comp.tabStyle || 'traditional';
   const colors = comp.tabColors || {};
   const resolved = resolveTabColors(comp);
@@ -3268,6 +4924,7 @@ function _TabsSettingsButton({ comp, onUpdateProp, positionRight }) {
 
   return (
     <>
+      {!hideGear && (
       <button
         onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
         onClick={(ev) => {
@@ -3294,6 +4951,7 @@ function _TabsSettingsButton({ comp, onUpdateProp, positionRight }) {
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
       </button>
+      )}
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)}>
           <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
@@ -3383,8 +5041,9 @@ function _FillSwatchButton({ comp, onUpdateProp, positionRight }) {
                            marginBottom: 6 }}>Background fill</div>
             <ColorSwatchPicker
               currentColor={current}
-              onPick={(c) => { onUpdateProp('background', c); setAnchor(null); }}
-              onClear={() => { onUpdateProp('background', 'transparent'); setAnchor(null); }}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')}
+              onCommit={() => setAnchor(null)}
               clearLabel="None" />
           </div>
         </Popover>
@@ -3401,9 +5060,9 @@ function _FillSwatchButton({ comp, onUpdateProp, positionRight }) {
 function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDelete,
                           onResize, onDragStart, onDragEnd,
                           onOpenTablePicker, onOpenFieldPicker, onRemoveField,
-                          onUpdateProp, activePage, onPageMediaChange,
+                          onUpdateProp, onUpdateProps, activePage, onPageMediaChange,
                           tabsHandlers, draggingComponent, selectedNodeId,
-                          parentCols, parentRows }) {
+                          parentCols, parentRows, pageSchema }) {
   const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
   const isUnbound = isDataWidget && !comp.source;
   const layout = comp.gridLayout || DEFAULT_GRID_LAYOUT;
@@ -3411,6 +5070,34 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
   // pass their parent Tabs widget's auto-derived inner dimensions.
   const cols = parentCols || GRID_COLS;
   const rows = parentRows || GRID_ROWS;
+  // Naked vs card chrome. Naked kinds (button, iconButton, checkbox, input,
+  // divider, verticalLine) render the actual element with no card wrapper —
+  // hover shows a faint outline, selection a solid one. Right-click is the
+  // settings entry point.
+  const isNaked = _NAKED_KINDS.has(comp.kind);
+  const [isHovered, setIsHovered] = useState(false);
+  // Settings popover ref — populated by whichever settings button mounts.
+  // Right-click on the card calls this to open the settings popover at
+  // cursor coords. Universal: works for naked kinds (where the gear is
+  // hidden) AND for card kinds (alongside the visible gear).
+  const settingsOpenRef = useRef(null);
+
+  const handleContextMenu = (e) => {
+    // Prefer the settings popover for migrated kinds. Fall back to legacy
+    // TablePicker for unmigrated data widgets so right-click "does something
+    // useful" everywhere.
+    if (settingsOpenRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      settingsOpenRef.current({ x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (isDataWidget && onOpenTablePicker) {
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenTablePicker(comp.id, { x: e.clientX, y: e.clientY });
+    }
+  };
 
   const handleCornerResizeMouseDown = (e) => {
     e.preventDefault();
@@ -3440,28 +5127,52 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
     document.addEventListener('mouseup', onUp);
   };
 
-  const baseStyle = {
-    gridColumn: layout.col + ' / span ' + layout.colSpan,
-    gridRow: layout.row + ' / span ' + layout.rowSpan,
-    border: isSelected ? '2px solid var(--brand-primary)' : SKETCH_BORDER,
-    borderRadius: 6,
-    padding: '20px 12px 12px 12px',
-    background: effectiveCardBackground(comp),
-    color: 'var(--brand-text)',
-    cursor: 'grab',
-    position: 'relative',
-    overflow: 'hidden',
-    // Grid items default to min-width:auto / min-height:auto, which lets them
-    // grow past their cell when content is large. Forcing 0 keeps the card
-    // bounded by its cell so the resize handle stays anchored to the actual
-    // bottom-right and content beyond the cell is clipped (or scrolled by
-    // widget-internal mechanics).
-    minWidth: 0,
-    minHeight: 0,
-    opacity: isDragging ? 0.35 : 1,
-    transition: 'opacity 100ms ease',
-    zIndex: 1,
-  };
+  const baseStyle = isNaked
+    ? {
+        gridColumn: layout.col + ' / span ' + layout.colSpan,
+        gridRow: layout.row + ' / span ' + layout.rowSpan,
+        // No default border. Faint primary outline on hover. Solid primary
+        // on select. The element itself fills the cell; no padding around it.
+        border: isSelected
+          ? '2px solid var(--brand-primary)'
+          : isHovered
+            ? '1px solid color-mix(in srgb, var(--brand-primary) 50%, transparent 50%)'
+            : '1px solid transparent',
+        borderRadius: 4,
+        padding: 0,
+        background: 'transparent',
+        color: 'var(--brand-text)',
+        cursor: 'grab',
+        position: 'relative',
+        overflow: 'visible',
+        minWidth: 0,
+        minHeight: 0,
+        opacity: isDragging ? 0.35 : 1,
+        transition: 'opacity 100ms ease, border-color 80ms ease',
+        zIndex: 1,
+      }
+    : {
+        gridColumn: layout.col + ' / span ' + layout.colSpan,
+        gridRow: layout.row + ' / span ' + layout.rowSpan,
+        border: isSelected ? '2px solid var(--brand-primary)' : SKETCH_BORDER,
+        borderRadius: 6,
+        padding: '20px 12px 12px 12px',
+        background: effectiveCardBackground(comp),
+        color: 'var(--brand-text)',
+        cursor: 'grab',
+        position: 'relative',
+        overflow: 'hidden',
+        // Grid items default to min-width:auto / min-height:auto, which lets them
+        // grow past their cell when content is large. Forcing 0 keeps the card
+        // bounded by its cell so the resize handle stays anchored to the actual
+        // bottom-right and content beyond the cell is clipped (or scrolled by
+        // widget-internal mechanics).
+        minWidth: 0,
+        minHeight: 0,
+        opacity: isDragging ? 0.35 : 1,
+        transition: 'opacity 100ms ease',
+        zIndex: 1,
+      };
 
   const Renderer = KIND_RENDERERS[comp.kind] || MockUnknown;
 
@@ -3498,21 +5209,30 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
       }}
       onDragEnd={() => onDragEnd()}
       onClick={(e) => { e.stopPropagation(); onSelect(comp.id); }}
+      onContextMenu={handleContextMenu}
+      onMouseEnter={isNaked ? () => setIsHovered(true) : undefined}
+      onMouseLeave={isNaked ? () => setIsHovered(false) : undefined}
       style={baseStyle}>
 
-      {/* Kind label badge — top-left, always visible. */}
-      <div style={{ position: 'absolute', top: 4, left: 8, fontSize: 9, fontWeight: 700,
-                     letterSpacing: 0.5, color: 'var(--brand-text-secondary)', pointerEvents: 'none' }}>
-        {KIND_LABELS[comp.kind] || comp.kind.toUpperCase()}
-        {isUnbound && <span style={{ color: 'var(--brand-primary)', marginLeft: 6 }}>· unbound</span>}
-        {isDataWidget && !isUnbound && (
-          <span style={{ color: 'var(--brand-primary)', marginLeft: 6 }}>· {comp.source.table}</span>
-        )}
-      </div>
+      {/* Kind label badge — top-left, hidden for naked kinds (their actual
+          rendered element IS the visual identity, no label needed). */}
+      {!isNaked && (
+        <div style={{ position: 'absolute', top: 4, left: 8, fontSize: 9, fontWeight: 700,
+                       letterSpacing: 0.5, color: 'var(--brand-text-secondary)', pointerEvents: 'none' }}>
+          {KIND_LABELS[comp.kind] || comp.kind.toUpperCase()}
+          {isUnbound && <span style={{ color: 'var(--brand-primary)', marginLeft: 6 }}>· unbound</span>}
+          {isDataWidget && !isUnbound && (
+            <span style={{ color: 'var(--brand-primary)', marginLeft: 6 }}>· {comp.source.table}</span>
+          )}
+        </div>
+      )}
 
-      {/* Gear icon — opens TablePicker for data widgets, settings popover
-          for kinds with their own settings (Tabs is the first; more to come). */}
-      {isDataWidget && (
+      {/* Gear icon — opens TablePicker for data widgets that haven't been
+          migrated to a unified settings popover yet. Migrated kinds (Tabs,
+          Heading, Text, Image, Line, Button, RichTextEditor, Table, Input,
+          IconButton, Checkbox) render their own gear button further below. */}
+      {isDataWidget && comp.kind !== 'richTextEditor' && comp.kind !== 'table'
+       && comp.kind !== 'input' && comp.kind !== 'iconButton' && comp.kind !== 'checkbox' && (
         <span
           onClick={(e) => {
             e.stopPropagation();
@@ -3528,13 +5248,88 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
       {comp.kind === 'tabs' && (
         <_TabsSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
-          positionRight={8} />
+          positionRight={8}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'text' && (
+        <_TextSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'heading' && (
+        <_HeadingSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'image' && (
+        <_ImageSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {(comp.kind === 'divider' || comp.kind === 'verticalLine') && (
+        <_LineSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'button' && (
+        <_ButtonSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'richTextEditor' && (
+        <_RichTextEditorSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'table' && (
+        <_TableSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'input' && (
+        <_InputSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'iconButton' && (
+        <_IconButtonSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'checkbox' && (
+        <_CheckboxSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
       )}
 
-      {/* Fill swatch — kinds without a kind-specific settings panel get the
-          quick paint-bucket here. Tabs is migrated: its background lives in
-          the gear's settings panel (contentBg etc.), so no paint bucket. */}
-      {comp.kind !== 'tabs' && (
+      {/* Fill swatch — legacy paint bucket, still on kinds whose settings
+          panel hasn't been built yet. Each kind we migrate (tabs, text, ...)
+          drops its bucket and moves bg into its gear's panel. */}
+      {comp.kind !== 'tabs' && comp.kind !== 'text' && comp.kind !== 'heading'
+       && comp.kind !== 'image' && comp.kind !== 'divider' && comp.kind !== 'verticalLine'
+       && comp.kind !== 'button' && comp.kind !== 'richTextEditor' && comp.kind !== 'table'
+       && comp.kind !== 'input' && comp.kind !== 'iconButton' && comp.kind !== 'checkbox' && (
         <_FillSwatchButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={isDataWidget ? 28 : 8} />
@@ -3579,6 +5374,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         rawOnOpenFieldPicker={onOpenFieldPicker}
         rawOnRemoveField={onRemoveField}
         rawOnUpdateProp={onUpdateProp}
+        rawOnUpdateProps={onUpdateProps}
         tabsHandlers={tabsHandlers}
         draggingComponent={draggingComponent}
         selectedNodeId={selectedNodeId}
@@ -3587,7 +5383,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         onDelete={onDelete}
         onResize={onResize}
         onDragStart={onDragStart}
-        onDragEnd={onDragEnd} />
+        onDragEnd={onDragEnd}
+        pageSchema={pageSchema} />
     </div>
   );
 }
@@ -3599,8 +5396,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 // rejected — ghost goes red, drop is suppressed.
 function SectionGrid({ section, draggingComponent, selectedNodeId,
                         onSelect, onDelete, onResize, onDragStart, onDragEnd, onDrop,
-                        onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp,
-                        activePage, onPageMediaChange, tabsHandlers }) {
+                        onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp, onUpdateProps,
+                        activePage, onPageMediaChange, tabsHandlers, pageSchema }) {
   const sectionRef = useRef(null);
   const [ghost, setGhost] = useState(null);  // { layout, valid } | null
 
@@ -3623,7 +5420,10 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
     e.stopPropagation();
     if (!sectionRef.current) return;
     const cell = cellFromCursor(sectionRef.current, e.clientX, e.clientY);
-    let baseSize = DEFAULT_GRID_LAYOUT;
+    // Palette drop → kind-specific default; widget move → keep current size.
+    let baseSize = _dndPaletteWidgetType
+      ? defaultGridLayoutForKind(_dndPaletteWidgetType)
+      : DEFAULT_GRID_LAYOUT;
     let excludeId = null;
     if (draggingComponent) {
       excludeId = draggingComponent.id;
@@ -3730,11 +5530,13 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
           onOpenFieldPicker={onOpenFieldPicker}
           onRemoveField={onRemoveField}
           onUpdateProp={onUpdateProp}
+          onUpdateProps={onUpdateProps}
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
           tabsHandlers={tabsHandlers}
           draggingComponent={draggingComponent}
-          selectedNodeId={selectedNodeId} />
+          selectedNodeId={selectedNodeId}
+          pageSchema={pageSchema} />
       ))}
     </div>
   );
@@ -3746,7 +5548,7 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
 // appends a new section.
 function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
                     onOpenTablePicker, onOpenFieldPicker, onRemoveField,
-                    activePage, onPageMediaChange }) {
+                    activePage, onPageMediaChange, pageSchema }) {
   const doc = wireframeDoc || emptyWireframeDoc();
   const [draggingComponentId, setDraggingComponentId] = useState(null);
   const [newSectionDragOver, setNewSectionDragOver] = useState(false);
@@ -3808,6 +5610,13 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
     onChange(setComponentField(doc, componentId, slot, value));
   };
 
+  // Atomically update multiple slots on a component (e.g. RTE picking a new
+  // table simultaneously clears the field). Avoids the closure-doc trap where
+  // two consecutive handleUpdateProp calls overwrite each other.
+  const handleUpdateProps = (componentId, updates) => {
+    onChange(setComponentFields(doc, componentId, updates));
+  };
+
   // Tabs operations — bundled handlers that MockTabs uses internally.
   const tabsHandlers = React.useMemo(() => ({
     addTab: (componentId) => onChange(addTab(doc, componentId)),
@@ -3847,9 +5656,11 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
           onOpenFieldPicker={onOpenFieldPicker}
           onRemoveField={onRemoveField}
           onUpdateProp={handleUpdateProp}
+          onUpdateProps={handleUpdateProps}
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
-          tabsHandlers={tabsHandlers} />
+          tabsHandlers={tabsHandlers}
+          pageSchema={pageSchema} />
       ))}
       <div
         onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setNewSectionDragOver(true); }}
@@ -3961,7 +5772,8 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
           onWireframeChange(removeFieldAt(doc, componentId, slot, index));
         }}
         activePage={activePage}
-        onPageMediaChange={onPageMediaChange} />
+        onPageMediaChange={onPageMediaChange}
+        pageSchema={pageSchema} />
       {openPicker && openPicker.type === 'table' && (
         <TablePicker
           anchor={openPicker.anchor}
@@ -4999,7 +6811,25 @@ function App() {
   <script src="https://cdn.tailwindcss.com"><\/script>
   <script src="https://unpkg.com/react@18/umd/react.development.js"><\/script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>
-  <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}</style>
+  <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}
+  /* Tailwind CDN runtime injects its reset AFTER this style tag, so plain
+     ul rules lose to Tailwind list-style none. We win by bumping specificity
+     with html body prefixes (specificity 0,0,3 vs Tailwind 0,0,1) which
+     beats the injected reset regardless of source order. To opt out (e.g.
+     a nav list), add Tailwind list-none which ships with !important via the
+     CDN and still beats us. */
+  html body ul { list-style: disc; padding-left: 1.5em; margin: 0.25em 0 0.5em; }
+  html body ol { list-style: decimal; padding-left: 1.5em; margin: 0.25em 0 0.5em; }
+  html body li { margin: 0.1em 0; }
+  html body li > p { margin: 0; }
+  html body blockquote {
+    padding: 0.25em 1em;
+    border-left: 3px solid var(--brand-text-secondary);
+    color: var(--brand-text-secondary);
+    margin: 0.5em 0;
+    font-style: italic;
+  }
+  </style>
 </head>
 <body>
   <div id="app"></div>

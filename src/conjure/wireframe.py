@@ -49,11 +49,15 @@ class SourceRef(BaseModel):
 # ───── Visual components ────────────────────────────────────────────────────
 
 class HeadingComponent(BaseModel):
+    """A heading at one of three sizes. Wireframe intent: render at level 1/2/3
+    with brand-default sizing/coloring unless `background` or `textColor` are
+    explicitly set, in which case those override the brand pack at Build time."""
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['heading'] = 'heading'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
-    background: Optional[str] = None  # CSS color string, or None to use kind default
+    background: Optional[str] = None  # CSS color, or None to use brand default
+    textColor: Optional[str] = None   # CSS color, or None to use brand default
     text: str
     level: Literal[1, 2, 3] = 2
 
@@ -82,7 +86,9 @@ class DividerComponent(BaseModel):
     id: str
     kind: Literal['divider'] = 'divider'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
-    background: Optional[str] = None  # CSS color string, or None to use kind default
+    background: Optional[str] = None  # cell bg, or None for transparent (default)
+    lineColor: Optional[str] = None   # CSS color, or None for brand default
+    thickness: int = 1                # px
 
 
 class VerticalLineComponent(BaseModel):
@@ -90,7 +96,9 @@ class VerticalLineComponent(BaseModel):
     id: str
     kind: Literal['verticalLine'] = 'verticalLine'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
-    background: Optional[str] = None  # CSS color string, or None to use kind default
+    background: Optional[str] = None  # cell bg, or None for transparent (default)
+    lineColor: Optional[str] = None   # CSS color, or None for brand default
+    thickness: int = 1                # px
 
 
 class Tab(BaseModel):
@@ -219,6 +227,105 @@ class FilterBarComponent(BaseModel):
     fields: list[str] = []
 
 
+# Generic INPUT primitive — text input or dropdown, depending on `mode`. Lives
+# at the page level (search box, filter, ad-hoc form input) and inside row
+# templates (editable cell). One IR shape, three behaviors.
+class InputComponent(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['input'] = 'input'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None
+    textColor: Optional[str] = None
+    mode: Literal['plain', 'dropdownSingle', 'dropdownMulti'] = 'plain'
+    # Where the value reads/writes (Optional — unbound inputs are useful as
+    # search/filter widgets that emit events to siblings). At row-template
+    # level, source defaults to the row record and field references a column.
+    source: Optional[SourceRef] = None
+    field: str = ''
+    placeholder: Optional[str] = None
+    # For dropdown modes — options come from a related table OR a static list.
+    optionsSource: Optional[SourceRef] = None
+    optionsLabelField: str = ''   # field on optionsSource to display
+    optionsValueField: Optional[str] = None  # field stored as value (defaults to id)
+    optionsStatic: list[str] = []  # alt to optionsSource — fixed list
+
+
+# Curated icon set for IconButtonComponent. Names map to lucide-style SVGs at
+# render time. Add more as needed; keep this list short to drive UI choice.
+ICON_NAMES = Literal[
+    'search', 'edit', 'trash', 'eye', 'copy', 'star', 'heart', 'share',
+    'download', 'upload', 'plus', 'minus', 'check', 'x', 'more',
+    'chevron-right', 'chevron-left', 'chevron-down', 'chevron-up',
+    'settings', 'info', 'bell', 'bookmark', 'filter',
+]
+
+
+# Icon-only button. Action governs onClick; optional state binding flips the
+# visual between two looks (filled/hollow star, on/off heart, etc.).
+class IconButtonComponent(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['iconButton'] = 'iconButton'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # button bg
+    icon: ICON_NAMES = 'star'
+    iconColor: Optional[str] = None
+    action: 'ButtonAction'
+    # Optional state binding. When stateField is set on a field that resolves
+    # to truthy, render with stateOnIcon/stateOnColor (each falling back to
+    # the default icon/iconColor when absent). At row-template level,
+    # stateField references a column on the current row record.
+    stateField: Optional[str] = None
+    stateOnIcon: Optional[ICON_NAMES] = None
+    stateOnColor: Optional[str] = None
+
+
+# Checkbox — toggleable boolean. Bound to a field for in-place editing OR
+# unbound for row-selection / bulk-select use.
+class CheckboxComponent(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['checkbox'] = 'checkbox'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None
+    textColor: Optional[str] = None
+    source: Optional[SourceRef] = None
+    field: str = ''  # boolean field on source
+    label: Optional[str] = None  # text rendered next to the box
+    style: Literal['box', 'switch'] = 'box'
+
+
+# Allowed toolbar feature keys on a RichTextEditorComponent. Subset of TipTap
+# capabilities the primer + Build pipeline know how to wire up.
+RTE_TOOLBAR_FEATURES = Literal[
+    'bold', 'italic', 'headings', 'bulletList', 'orderedList',
+    'blockquote', 'inlineCode', 'codeBlock', 'link', 'textColor',
+    'clearFormatting',
+]
+
+
+class RichTextEditorComponent(BaseModel):
+    """Inline rich-text editor that writes back to a single text/jsonb field.
+    Inverse of the read-only `text` widget — this one is editable by the END
+    USER of the rendered page (CMS post body, product description, etc.).
+    The Build pipeline implements it via the existing `rich_text_editor`
+    pattern (TipTap loaded at runtime). Bindings target a specific row's
+    field; the row id comes from detail-page context (path :id) when present
+    or the wireframe's row_key resolution otherwise."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['richTextEditor'] = 'richTextEditor'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None
+    source: Optional[SourceRef] = None  # table containing the editable field
+    field: str = ''                     # column name to read/write
+    placeholder: Optional[str] = None   # shown when content is empty
+    toolbar: list[RTE_TOOLBAR_FEATURES] = [  # which formatting controls to show
+        'bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link',
+    ]
+
+
 class ButtonNavigateAction(BaseModel):
     model_config = ConfigDict(extra='forbid')
     type: Literal['navigate'] = 'navigate'
@@ -248,7 +355,8 @@ class ButtonComponent(BaseModel):
     id: str
     kind: Literal['button'] = 'button'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
-    background: Optional[str] = None  # CSS color string, or None to use kind default
+    background: Optional[str] = None  # CSS color string, or None to use brand default
+    textColor: Optional[str] = None   # CSS color, or None to use brand default
     label: str
     action: ButtonAction
 
@@ -261,7 +369,9 @@ Component = Annotated[
         VerticalLineComponent, TabsComponent,
         TableComponent, CardGridComponent, KanbanComponent,
         FormComponent, DetailComponent, KpiComponent, ChartComponent,
-        FilterBarComponent, ButtonComponent,
+        FilterBarComponent, RichTextEditorComponent,
+        InputComponent, IconButtonComponent, CheckboxComponent,
+        ButtonComponent,
     ],
     Field(discriminator='kind'),
 ]
@@ -442,6 +552,14 @@ def validate_wireframe_doc(
                 validate_source(comp.action.source, f'{path}.action.source')
             return
 
+        if kind == 'iconButton':
+            if comp.action.type == 'create' and comp.action.source is not None:
+                validate_source(comp.action.source, f'{path}.action.source')
+            # State binding lives on the row record at row-template-time, so
+            # there's no source to validate here. The row-template validator
+            # (future) will enforce stateField against the row's table.
+            return
+
         # Unbound data widgets (still being sketched) have no source. Skip
         # field-level checks; the missing source will surface at Build time.
         if comp.source is None:
@@ -483,6 +601,32 @@ def validate_wireframe_doc(
         elif kind == 'filterBar':
             for i, fld in enumerate(comp.fields):
                 validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok)
+        elif kind == 'richTextEditor':
+            # Single field, write target — dotted refs forbidden (writes can't
+            # traverse joins).
+            if comp.field:
+                validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
+        elif kind == 'input':
+            # The bound write target. Dotted refs forbidden — writes don't
+            # traverse joins.
+            if comp.field:
+                validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
+            # Dropdown options — separately-sourced reference data.
+            if comp.optionsSource is not None:
+                opts_cat = validate_source(comp.optionsSource, f'{path}.optionsSource')
+                if comp.optionsLabelField:
+                    validate_field(
+                        comp.optionsLabelField, opts_cat,
+                        f'{path}.optionsLabelField', dotted_ok=False,
+                    )
+                if comp.optionsValueField:
+                    validate_field(
+                        comp.optionsValueField, opts_cat,
+                        f'{path}.optionsValueField', dotted_ok=False,
+                    )
+        elif kind == 'checkbox':
+            if comp.field:
+                validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
 
     def validate_section(sec: Section, path: str) -> None:
         check_id(sec.id, f'{path}.id')

@@ -145,10 +145,33 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
 (3) For every component that does appear in the wireframe, the
     wireframe's values override the existing code's values for ALL
     wireframe-tracked fields. Re-derive these from the wireframe:
-      - image src         ← comp.src
+      - image src         ← comp.src (non-empty src REQUIRES a real <img>;
+                                       replace any prior <img src=...> AND any
+                                       placeholder <div> from a previous Build)
       - heading text      ← comp.text
-      - text content      ← comp.text
+      - heading level     ← comp.level (1, 2, or 3)
+      - heading text color ← comp.textColor (or brand default if unset)
+      - text content      ← comp.text  (rich-text TipTap doc; see TEXT WIDGETS)
+      - line color        ← comp.lineColor (divider/verticalLine; brand default if unset)
+      - line thickness    ← comp.thickness (divider/verticalLine; px integer)
+      - button label      ← comp.label
+      - button action     ← comp.action (full object; type drives onClick handler)
+      - button text color ← comp.textColor (brand default if unset)
+      - rich-text source  ← comp.source (table the editor writes to)
+      - rich-text field   ← comp.field (column on that table)
+      - rich-text toolbar ← comp.toolbar (list of enabled toolbar features)
+      - rich-text placeholder ← comp.placeholder (or sensible default)
+      - input mode/binding/options ← comp.mode + source/field + optionsSource/optionsLabelField/optionsStatic
+      - input placeholder ← comp.placeholder
+      - icon button icon  ← comp.icon (and comp.stateOnIcon when stateField truthy)
+      - icon button color ← comp.iconColor (and comp.stateOnColor when stateField truthy)
+      - icon button action ← comp.action (full object — same shape as Button)
+      - icon button state ← comp.stateField (field name driving the on/off visual)
+      - checkbox binding  ← comp.source + comp.field
+      - checkbox style    ← comp.style ('box' | 'switch')
+      - checkbox label    ← comp.label
       - table columns     ← comp.columns
+      - table row action  ← comp.rowAction ('detail' | 'edit' | 'none')
       - KPI metric        ← comp.metric / comp.aggregation
       - chart axes        ← comp.xAxis / comp.yAxis / comp.aggregation
       - widget source     ← comp.source
@@ -225,15 +248,67 @@ BACKGROUND FILL — per component
   render correctly against whatever's behind the page.
 
 COMPONENT KINDS
-- heading       — large text. Render h1/h2/h3 by comp.level, content from comp.text.
-- text          — paragraph text from comp.text.
+- heading       — single-line heading. Render h1/h2/h3 by comp.level (1/2/3),
+                  content from comp.text. Sizing/weight comes from the brand
+                  pack — pick appropriate brand font sizes for each level.
+                  Optional overrides:
+                    comp.background — CSS color for the heading's cell bg.
+                                       Defaults to brand surface (or transparent
+                                       per the kind defaults). When set, paint
+                                       the cell with this color.
+                    comp.textColor   — CSS color for the heading text itself.
+                                       When unset, use the brand text color.
+                                       When set, the wireframe wins over brand.
+                  This is the wireframe's "intent" for headings — keep it
+                  simple. Don't add subtitles, dividers, or extra structure
+                  the wireframe didn't ask for.
+- text          — formatted text content. comp.text is a TipTap doc JSON string
+                  in most cases (h1/h2/h3 headings, bold/italic/code, lists,
+                  links, color marks); plain string for legacy/simple content.
+                  See TEXT WIDGETS — RICH-TEXT CONTENT below for the rendering
+                  rules. Use this for paragraphs and longer formatted blocks;
+                  use the `heading` kind for top-of-section single-line titles.
 - image         — render an <img> with src=comp.src and alt=comp.alt. Apply
                   style {{ width: '100%', height: '100%', objectFit: 'contain' }}
                   so the image SCALES (does not crop or stretch) to fit the
-                  grid cell while preserving its aspect ratio. If comp.src is
-                  empty, render an empty bordered placeholder box.
-- divider       — horizontal rule.
-- verticalLine  — vertical 1px-wide rule, full cell height.
+                  grid cell while preserving its aspect ratio.
+
+                  CRITICAL — if comp.src is a non-empty string, the rendered
+                  output MUST be a real <img> element with that exact src.
+                  Do NOT render a placeholder <div>"Image"</div> in this case,
+                  even if the existing code (from a previous Build) had one.
+                  The override rule "image src ← comp.src" applies REGARDLESS
+                  of what the existing code looks like — if the prior render
+                  was a placeholder div and the wireframe now has a src, you
+                  REPLACE the placeholder div with an <img>. Same widget, new
+                  rendering.
+
+                  Render a placeholder ONLY when comp.src is genuinely empty
+                  (missing, null, or empty string). A non-empty src — even if
+                  it looks unusual like '/media/abc-123' — is a real image URL
+                  and must be rendered as such. The path '/media/<id>' is
+                  served by the Conjure backend and resolves correctly inside
+                  the iframe (the page has a <base href> set to the origin).
+- divider       — horizontal rule, full cell width. Render as a div with
+                  `borderTop: <thickness>px solid <color>` centered vertically:
+                      const t = comp.thickness || 1;
+                      const color = comp.lineColor || 'var(--brand-text-secondary)';
+                      <div style={{{{ height: '100%', display: 'flex',
+                                      alignItems: 'center' }}}}>
+                        <div style={{{{ flex: 1, borderTop: t + 'px solid ' + color }}}} />
+                      </div>
+                  Optional comp.background paints the cell behind the rule
+                  (transparent default).
+- verticalLine  — vertical rule, full cell height. Render as a div with
+                  `borderLeft: <thickness>px solid <color>` centered horizontally:
+                      const t = comp.thickness || 1;
+                      const color = comp.lineColor || 'var(--brand-text-secondary)';
+                      <div style={{{{ height: '100%', display: 'flex',
+                                      justifyContent: 'center' }}}}>
+                        <div style={{{{ height: '100%', borderLeft: t + 'px solid ' + color }}}} />
+                      </div>
+                  Optional comp.background paints the cell behind the rule
+                  (transparent default).
 - tabs          — tabbed UI. comp.tabs[] is a list of tabs, each with `label` (str) and
                   `components` (list of Components). The Tabs widget is a RECURSIVE
                   container — it has its own grid placement in the parent grid, AND
@@ -383,9 +458,35 @@ COMPONENT KINDS
                   Inactive keys (e.g. underlineColor when tabStyle='pills') may be
                   present in the IR — preserve them across style switches but do not
                   apply them to the rendered output.
-- table         — data table. comp.source = which API to use; comp.columns = ordered field
-                  refs to display. Fetch /data/<connectionId>/<schema>/<table>; render a
-                  proper <table> with header + rows. overflow:auto inside the cell.
+- table         — data table. comp.source = which API to fetch from; comp.columns
+                  = ordered field refs to display. Fetch /data/<connectionId>/<schema>/<table>;
+                  render a proper <table> with header + rows. overflow:auto
+                  inside the cell so long lists scroll inside the grid cell.
+
+                  Each row's click behavior comes from comp.rowAction (Optional
+                  Literal['detail', 'edit', 'none'], default 'detail'):
+
+                    'detail' — clicking a row navigates to that record's detail
+                               page. Use the router convention: navigate to
+                               `<schema>.<table>/<row.id>` (or whatever the
+                               table's row_key is). Wire onClick on each <tr>:
+                                 onClick={{() => Conjure.router.go(navPath + '/' + row.id)}}
+                               where navPath is the table's qualified name
+                               turned into a path.
+
+                    'edit'   — clicking a row opens an inline edit form for
+                               that record. Render a modal/drawer with fields
+                               from the table; on save POST back to
+                               /data/<connectionId>/<schema>/<table>/<id>. Use
+                               the brand pack's modal/dialog conventions if
+                               available; otherwise a centered overlay.
+
+                    'none'   — rows are static display only. No onClick on the
+                               row, no hover affordance suggesting clickability
+                               (no cursor:pointer). Cells render as plain text.
+
+                  When 'detail' or 'edit', rows should have cursor:pointer and
+                  a subtle hover background to signal interactivity.
 - cardGrid      — grid of cards. Title from comp.titleField, body fields from comp.bodyFields,
                   optional thumbnail from comp.imageField. Same data API as table.
 - kanban        — column board grouped by comp.groupBy field; each card shows comp.titleField
@@ -400,8 +501,132 @@ COMPONENT KINDS
                   numeric value aggregated by comp.aggregation.
 - filterBar     — horizontal row of filter inputs for comp.fields. Each filter narrows
                   sibling data widgets that share its source (use the bus 'filter' event).
-- button        — action: action.type='navigate' (Conjure.router.go(action.to)),
-                  'create' (post to action.source), or 'custom' (use action.description).
+- richTextEditor — INLINE rich-text editor for the END USER of the rendered
+                   page (CMS post body, product description, comments, etc.).
+                   This is the editable inverse of the read-only `text` widget.
+
+                   Bindings:
+                     comp.source — table containing the editable field.
+                     comp.field  — the column to read/write (typically text/jsonb).
+
+                   Row resolution: edit the row implied by detail-page context.
+                   When the page nav_path contains :id, fetch that row by id and
+                   bind to that record. Otherwise (rare) use the table's row_key
+                   convention to identify the current record. POST changes back
+                   to /data/<connectionId>/<schema>/<table>/<id>.
+
+                   Toolbar: comp.toolbar is a list of feature keys. Render ONLY
+                   those toolbar buttons (not the full set). Recognized keys:
+                     bold, italic, headings, bulletList, orderedList,
+                     blockquote, inlineCode, codeBlock, link, textColor,
+                     clearFormatting.
+                   For 'headings' show buttons for H1, H2, H3 grouped together.
+
+                   Implementation: use the SAME runtime pattern as the
+                   `rich_text_editor` build option (TipTap loaded via dynamic
+                   import, module-level singleton cache, ProseMirror styles
+                   injected once). Configure StarterKit with the matching
+                   extensions for the toolbar features that need them.
+
+                   Empty state: when the field's value is null/empty, show
+                   comp.placeholder (or a sensible default like "Start typing…").
+
+                   Save behavior: debounce-save on edit (e.g. 600ms after the
+                   user stops typing), or save-on-blur. Persist comp.text as
+                   the TipTap doc JSON string (stringified ProseMirror doc).
+                   When the column is jsonb, store the parsed object directly;
+                   when it's text, store the JSON-stringified doc.
+- input         — generic INPUT primitive. comp.mode determines the shape:
+                    'plain' — render an <input type="text"> bound to
+                              source/field if present, otherwise an unbound
+                              field (useful for search/filter widgets). Save
+                              on blur (or debounced) when bound; emit a
+                              'filter' event when unbound and the page has
+                              sibling data widgets keyed off the same source.
+                    'dropdownSingle' — render a <select>. Options come from
+                              comp.optionsSource + comp.optionsLabelField (a
+                              fetched table; render each row as
+                              <option value={row[optionsValueField || 'id']}>{row[optionsLabelField]}</option>)
+                              OR comp.optionsStatic (a fixed string list).
+                              Selecting a value writes back through source/field.
+                    'dropdownMulti' — same as dropdownSingle but supports multi-
+                              selection (multiple attribute, or a multi-select
+                              custom UI). Bound field must be array-shaped.
+                  comp.placeholder shown when empty (textbox or first option).
+                  comp.background / comp.textColor override the input chrome.
+- iconButton    — icon-only action button. Render as a <button> containing a
+                  small SVG icon. comp.icon names a lucide-style glyph (one of:
+                  search, edit, trash, eye, copy, star, heart, share, download,
+                  upload, plus, minus, check, x, more, chevron-right,
+                  chevron-left, chevron-down, chevron-up, settings, info, bell,
+                  bookmark, filter). comp.iconColor sets stroke color.
+
+                  comp.action is the same shape as a Button's: navigate / create
+                  / custom — same handlers, same wiring.
+
+                  STATE BINDING — when comp.stateField is set, the icon flips
+                  appearance based on the field's truthiness:
+                    if (row[comp.stateField]) {{
+                      icon = comp.stateOnIcon || comp.icon;   // override if set
+                      color = comp.stateOnColor || comp.iconColor;
+                    }} else {{
+                      icon = comp.icon;
+                      color = comp.iconColor;
+                    }}
+                  Filled-vs-stroke nuance: for icons that have a natural
+                  filled/hollow pair (star, heart, bookmark), set fill={true}
+                  on the <svg> when displaying the "on" state, false otherwise.
+                  Clicking the icon should typically toggle stateField (action
+                  type 'custom' with description like "toggle starred field").
+                  At page level, stateField is a column on comp.action.source's
+                  table or otherwise resolved against an ambient row context.
+                  At row-template level, stateField references a column on the
+                  current row's record.
+- checkbox      — toggleable boolean. comp.style ∈ {{'box', 'switch'}}; render
+                  a styled <input type="checkbox"> for 'box' or a switch toggle
+                  for 'switch'. Bound mode (comp.source + comp.field): the
+                  checkbox reflects the field's value and toggling writes back
+                  via PATCH/POST to /data/<connectionId>/<schema>/<table>/<id>.
+                  Unbound mode: tracks local row-selection state; emits a
+                  'select' event for sibling widgets and contributes to a
+                  bulk-select bar if one is present. comp.label renders as
+                  text adjacent to the box (use the brand pack for typography).
+- button        — clickable action button. Render a <button> element with
+                  comp.label as its text and an onClick handler driven by
+                  comp.action.type:
+
+                    'navigate' — call Conjure.router.go(comp.action.to). Treat
+                                 comp.action.to as a path-style string ('/customers',
+                                 '/dashboard/sales'); leading slash optional.
+                    'create'   — POST a new record to /data/<connectionId>/<schema>/<table>
+                                 using comp.action.source. Typically you'd open
+                                 a modal form or navigate to the table's create
+                                 page; use whichever pattern the rest of the app
+                                 uses.
+                    'custom'   — implement the behavior described in
+                                 comp.action.description. This is free-text intent
+                                 from the user (e.g. "Send a Slack notification",
+                                 "Open share dialog"). Do your best with the
+                                 surrounding context — call an existing helper,
+                                 wire up an embed, fetch an internal endpoint,
+                                 etc. If the description is ambiguous, render a
+                                 working button that console.logs the description
+                                 and add a TODO comment in the code.
+
+                  VISUAL — the rendered look derives from comp.background and
+                  comp.textColor:
+                    * comp.background is empty / 'transparent' → render an
+                      OUTLINED button: transparent fill, 1.5px border in
+                      var(--brand-primary), text color var(--brand-primary)
+                      (or comp.textColor if set).
+                    * comp.background is a filled color (any non-transparent
+                      value, including 'var(--brand-primary)') → render a
+                      FILLED button: that color as the background, no border,
+                      text color var(--brand-text-on-primary) (or
+                      comp.textColor if set; pick a contrasting brand color
+                      for legibility against comp.background).
+                  Padding ~6px 16px, borderRadius matches the brand pack.
+                  Text size scales modestly with the cell height.
 
 BINDINGS
 - source: {{ connectionId, table }} — query/POST to /data/<connectionId>/<schema>/<table>.
@@ -437,7 +662,7 @@ The `text` component's `text` field may be one of:
       render as STATIC formatted output via React.createElement calls. Mapping:
         - doc           → wrap children in React.Fragment
         - paragraph     → 'p'
-        - heading       → 'h2' or 'h3' (use attrs.level; only 2 and 3 are emitted)
+        - heading       → 'h1', 'h2', or 'h3' (use attrs.level; levels 1, 2, 3 are emitted)
         - bulletList    → 'ul';   orderedList → 'ol';   listItem → 'li'
         - blockquote    → 'blockquote'
         - hardBreak     → 'br'
@@ -714,7 +939,7 @@ BUILD_OPTIONS = [
             "to a Promise.all of the three imports above. When the promise resolves:\n"
             "    - Destructure defensively: const StarterKit = sk.default || sk.StarterKit || sk; "
             "(same pattern for Link and Editor)\n"
-            "    - Call .configure() ONCE: const extensions = [StarterKit.configure({heading:{levels:[2,3]}}), "
+            "    - Call .configure() ONCE: const extensions = [StarterKit.configure({heading:{levels:[1,2,3]}}), "
             "Link.configure({openOnClick:false})];\n"
             "    - Store {Editor, extensions} in tiptapCache and return it.\n"
             "  Call getTipTap() immediately at module scope to pre-warm the cache.\n\n"
@@ -748,10 +973,14 @@ BUILD_OPTIONS = [
             ".ProseMirror content. Use a guard: if (!document.getElementById('prosemirror-conjure-styles')) "
             "to prevent duplicates on hot reload. The stylesheet must cover at minimum:\n"
             "    - .ProseMirror { outline:none; min-height:200px; padding:14px 16px; cursor:text; }\n"
+            "    - h1: largest font-size (1.9em), bold, margin above/below\n"
             "    - h2: larger font-size (1.5em), bold, margin above/below\n"
             "    - h3: medium font-size (1.2em), bold\n"
             "    - strong/b: font-weight 700\n"
             "    - em/i: font-style italic\n"
+            "    - ul: list-style disc, padding-left 1.5em (Tailwind's reset strips this)\n"
+            "    - ol: list-style decimal, padding-left 1.5em (same — must be restored)\n"
+            "    - li: margin 0.1em 0; nested 'li > p' margin 0 (TipTap wraps li content in <p>)\n"
             "    - code: monospace font, subtle background\n"
             "    - pre/code blocks: dark background, light text, padding, border-radius\n"
             "    - ul: list-style disc, left padding\n"
