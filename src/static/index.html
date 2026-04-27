@@ -3313,11 +3313,11 @@ function MockRichTextEditor({ comp }) {
   );
 }
 
-// MockInput — text input or dropdown (mode-driven). Shows the binding label
-// when bound, the placeholder when not.
+// MockInput — pixel-honest preview: just the input/dropdown as it will
+// render. Binding info lives behind the gear / right-click; nothing on the
+// canvas besides what the rendered page will actually show.
 function MockInput({ comp }) {
   const mode = comp.mode || 'plain';
-  const bound = !!comp.source && !!comp.field;
   const placeholder = comp.placeholder || (
     mode === 'plain' ? 'text input…' :
     mode === 'dropdownSingle' ? 'choose one…' :
@@ -3329,15 +3329,10 @@ function MockInput({ comp }) {
     : 'var(--brand-bg)';
   const text = comp.textColor || 'var(--brand-text)';
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
-                   gap: 4, minHeight: 0, justifyContent: 'center' }}>
-      {bound && (
-        <div style={{ fontSize: 9, color: 'var(--brand-text-secondary)' }}>
-          {comp.source.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
-        </div>
-      )}
+    <div style={{ height: '100%', display: 'flex', alignItems: 'center',
+                   minHeight: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6,
-                     padding: '5px 8px', borderRadius: 4,
+                     padding: '5px 8px', borderRadius: 4, width: '100%',
                      border: '1px solid var(--brand-border)',
                      background: bg, color: text, fontSize: 12,
                      minHeight: 26 }}>
@@ -3353,71 +3348,52 @@ function MockInput({ comp }) {
   );
 }
 
-// MockIconButton — an icon-only button. When stateField is set, the canvas
-// shows the "off" appearance (since we don't have row data here to evaluate);
-// the user can still see what each state looks like in the settings popover.
+// MockIconButton — pixel-honest preview: just the icon as it'll render.
+// State binding (when stateField is set) shows the "off" appearance here;
+// the gear panel lets the user preview both states explicitly.
 function MockIconButton({ comp }) {
   const iconName = comp.icon || 'star';
   const color = comp.iconColor || 'var(--brand-primary)';
   const bg = comp.background && comp.background !== 'transparent'
     ? comp.background
     : 'transparent';
-  // Hint that this button has stateful visuals — show a tiny dot indicator.
-  const isStateful = !!comp.stateField;
   return (
     <div style={{ height: '100%', display: 'flex', alignItems: 'center',
                    justifyContent: 'flex-start' }}>
-      <div style={{ position: 'relative', width: 32, height: 32,
+      <div style={{ width: '100%', height: '100%',
                      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                      borderRadius: 4, background: bg,
                      border: bg === 'transparent' ? 'none' : '1px solid var(--brand-border)' }}>
         <Icon name={iconName} size={18} color={color} />
-        {isStateful && (
-          <span title={'state binding: ' + comp.stateField}
-            style={{ position: 'absolute', top: -3, right: -3, width: 6, height: 6,
-                      borderRadius: '50%', background: 'var(--brand-primary)' }} />
-        )}
       </div>
     </div>
   );
 }
 
-// MockCheckbox — small checkbox + optional label. Shows binding label when
-// bound to a field; unbound state suggests a row-selection checkbox.
+// MockCheckbox — pixel-honest preview: just the checkbox (or switch) and
+// its optional label. Binding info lives behind the gear / right-click.
 function MockCheckbox({ comp }) {
-  const bound = !!comp.source && !!comp.field;
   const isSwitch = comp.style === 'switch';
   const color = comp.textColor || 'var(--brand-text)';
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
-                   gap: 2, minHeight: 0, justifyContent: 'center' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        {isSwitch ? (
-          <div style={{ width: 28, height: 16, borderRadius: 8,
-                         border: '1.5px solid var(--brand-text-secondary)',
-                         background: 'transparent', position: 'relative',
-                         flexShrink: 0 }}>
-            <div style={{ position: 'absolute', top: 1, left: 1,
-                           width: 11, height: 11, borderRadius: '50%',
-                           background: 'var(--brand-text-secondary)' }} />
-          </div>
-        ) : (
-          <div style={{ width: 16, height: 16, borderRadius: 3,
-                         border: '1.5px solid var(--brand-text-secondary)',
-                         background: 'transparent', flexShrink: 0 }} />
-        )}
-        {comp.label ? (
-          <span style={{ fontSize: 12, color }}>{comp.label}</span>
-        ) : !bound && (
-          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
-                          fontStyle: 'italic' }}>(unbound — row select)</span>
-        )}
-      </div>
-      {bound && (
-        <div style={{ fontSize: 9, color: 'var(--brand-text-secondary)',
-                        marginLeft: isSwitch ? 36 : 24 }}>
-          {comp.source.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
+    <div style={{ height: '100%', display: 'flex', alignItems: 'center',
+                   gap: 8, minHeight: 0 }}>
+      {isSwitch ? (
+        <div style={{ width: 28, height: 16, borderRadius: 8,
+                       border: '1.5px solid var(--brand-text-secondary)',
+                       background: 'transparent', position: 'relative',
+                       flexShrink: 0 }}>
+          <div style={{ position: 'absolute', top: 1, left: 1,
+                         width: 11, height: 11, borderRadius: '50%',
+                         background: 'var(--brand-text-secondary)' }} />
         </div>
+      ) : (
+        <div style={{ width: 16, height: 16, borderRadius: 3,
+                       border: '1.5px solid var(--brand-text-secondary)',
+                       background: 'transparent', flexShrink: 0 }} />
+      )}
+      {comp.label && (
+        <span style={{ fontSize: 12, color }}>{comp.label}</span>
       )}
     </div>
   );
@@ -3934,6 +3910,409 @@ function _FieldDropdown({ source, options, currentField, typeRegex, onPick, empt
         </option>
       ))}
     </select>
+  );
+}
+
+// Reusable radio-row style for settings panels (Mode / Type / Aggregation).
+const _radioRowBtnStyle = (active) => ({
+  flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 600,
+  cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+  border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+  borderRadius: 4,
+  background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+  color: 'var(--brand-text)',
+});
+
+// KPI settings — data source + aggregation + label + background. The metric
+// field stays inline as a chip in MockKpi.
+function _KpiSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const aggregation = comp.aggregation || 'sum';
+  const label = comp.label || '';
+  const bg = comp.background || '';
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    // Atomic: changing tables clears the metric field (likely doesn't exist
+    // on the new table).
+    if (!next) { onUpdateProps({ source: null, metric: '' }); return; }
+    onUpdateProps({ source: next, metric: '' });
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="KPI settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No readable tables for this page audience." />
+
+            <_SettingsSectionLabel>Aggregation</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {['sum', 'avg', 'count', 'min', 'max'].map(a => (
+                <div key={a} onClick={() => onUpdateProp('aggregation', a)}
+                     style={_radioRowBtnStyle(aggregation === a)}>
+                  {a.toUpperCase()}
+                </div>
+              ))}
+            </div>
+
+            <_SettingsSectionLabel>Label (optional)</_SettingsSectionLabel>
+            <input
+              value={label}
+              onChange={(e) => onUpdateProp('label', e.target.value)}
+              placeholder="e.g. Total revenue"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                        border: '1px solid var(--brand-border)', borderRadius: 4,
+                        background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow label="Card background" value={bg}
+              defaultPreview={defaultKindBackground('kpi')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Chart settings — data source + chart type + aggregation + background. The
+// xAxis / yAxis fields stay inline as chips in MockChart.
+function _ChartSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const chartType = comp.chartType || 'bar';
+  const aggregation = comp.aggregation || 'sum';
+  const bg = comp.background || '';
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    if (!next) { onUpdateProps({ source: null, xAxis: '', yAxis: '' }); return; }
+    onUpdateProps({ source: next, xAxis: '', yAxis: '' });
+  };
+
+  // Tiny visual thumbnails so the user picks the chart type by shape.
+  const ChartTypeThumb = ({ type, active }) => {
+    const stroke = active ? 'var(--brand-primary)' : 'var(--brand-text-secondary)';
+    return (
+      <svg width="32" height="20" viewBox="0 0 32 20" style={{ display: 'block' }}>
+        {type === 'bar' && <>
+          <rect x="3" y="10" width="5" height="8" fill={stroke} />
+          <rect x="11" y="6" width="5" height="12" fill={stroke} />
+          <rect x="19" y="3" width="5" height="15" fill={stroke} />
+          <rect x="27" y="8" width="3" height="10" fill={stroke} />
+        </>}
+        {type === 'line' && (
+          <polyline points="2,16 9,10 16,12 23,5 30,8"
+                    fill="none" stroke={stroke} strokeWidth="2"
+                    strokeLinecap="round" strokeLinejoin="round" />
+        )}
+        {type === 'pie' && <>
+          <circle cx="16" cy="10" r="8" fill="none" stroke={stroke} strokeWidth="1.5" />
+          <path d="M16 10 L16 2 A8 8 0 0 1 22.93 14 z" fill={stroke} />
+        </>}
+      </svg>
+    );
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Chart settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No readable tables for this page audience." />
+
+            <_SettingsSectionLabel>Chart type</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {['bar', 'line', 'pie'].map(t => {
+                const active = chartType === t;
+                return (
+                  <div key={t} onClick={() => onUpdateProp('chartType', t)}
+                    title={t.charAt(0).toUpperCase() + t.slice(1)}
+                    style={{ flex: 1, cursor: 'pointer', padding: 6, borderRadius: 4,
+                              border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+                              background: active ? 'color-mix(in srgb, var(--brand-primary) 8%, transparent 92%)' : 'var(--brand-bg)',
+                              display: 'flex', flexDirection: 'column',
+                              alignItems: 'center', gap: 4 }}>
+                    <ChartTypeThumb type={t} active={active} />
+                    <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                    textTransform: 'capitalize' }}>{t}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <_SettingsSectionLabel>Aggregation</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {['sum', 'avg', 'count'].map(a => (
+                <div key={a} onClick={() => onUpdateProp('aggregation', a)}
+                     style={_radioRowBtnStyle(aggregation === a)}>
+                  {a.toUpperCase()}
+                </div>
+              ))}
+            </div>
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow label="Card background" value={bg}
+              defaultPreview={defaultKindBackground('chart')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Form settings — data source + mode + background. The fields stay inline as
+// chips in MockForm. Source filter depends on mode: create-mode needs create
+// permission, edit-mode needs update permission.
+function _FormSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const mode = comp.mode || 'create';
+  const bg = comp.background || '';
+  const permKey = mode === 'create' ? 'create' : 'update';
+  const sourceOptions = _buildDataSourceOptions(pageSchema, permKey);
+
+  const setSource = (next) => {
+    if (!next) { onUpdateProps({ source: null, fields: [] }); return; }
+    onUpdateProps({ source: next, fields: [] });
+  };
+
+  const setMode = (next) => {
+    if (next === mode) return;
+    // Switching modes might invalidate the source (a create-allowed table
+    // isn't necessarily update-allowed). Clear source + fields atomically.
+    onUpdateProps({ mode: next, source: null, fields: [] });
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Form settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <div onClick={() => setMode('create')}
+                   style={_radioRowBtnStyle(mode === 'create')}>Create</div>
+              <div onClick={() => setMode('edit')}
+                   style={_radioRowBtnStyle(mode === 'edit')}>Edit</div>
+            </div>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            display: 'block', marginTop: 4 }}>
+              {mode === 'create'
+                ? 'Form posts a new record. Tables must allow create for this audience.'
+                : 'Form edits an existing record (uses :id from the page nav_path). Tables must allow update.'}
+            </span>
+
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage={'No tables with ' + permKey + ' permission for this audience.'} />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow label="Card background" value={bg}
+              defaultPreview={defaultKindBackground('form')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Detail settings — data source + background. Fields stay inline.
+function _DetailSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const bg = comp.background || '';
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    if (!next) { onUpdateProps({ source: null, fields: [] }); return; }
+    onUpdateProps({ source: next, fields: [] });
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Detail settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No readable tables for this page audience." />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow label="Card background" value={bg}
+              defaultPreview={defaultKindBackground('detail')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// CardGrid settings — data source + background. Title/body/image fields stay inline.
+function _CardGridSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const bg = comp.background || '';
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    if (!next) {
+      onUpdateProps({ source: null, titleField: '', bodyFields: [], imageField: '' });
+      return;
+    }
+    onUpdateProps({ source: next, titleField: '', bodyFields: [], imageField: '' });
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Cards settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No readable tables for this page audience." />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow label="Card background" value={bg}
+              defaultPreview={defaultKindBackground('cardGrid')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Kanban settings — data source + background. groupBy/title/body fields stay inline.
+function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const bg = comp.background || '';
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    if (!next) {
+      onUpdateProps({ source: null, groupBy: '', titleField: '', bodyFields: [] });
+      return;
+    }
+    onUpdateProps({ source: next, groupBy: '', titleField: '', bodyFields: [] });
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Kanban settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No readable tables for this page audience." />
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow label="Card background" value={bg}
+              defaultPreview={defaultKindBackground('kanban')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// FilterBar settings — data source + background. Fields stay inline as chips.
+function _FilterBarSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const source = comp.source || null;
+  const bg = comp.background || '';
+  const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
+
+  const setSource = (next) => {
+    if (!next) { onUpdateProps({ source: null, fields: [] }); return; }
+    onUpdateProps({ source: next, fields: [] });
+  };
+
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Filters settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No readable tables for this page audience." />
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            display: 'block', marginTop: 4 }}>
+              Filter widgets emit a 'filter' event for sibling data widgets that
+              share the same source. Add filter fields by clicking the chips
+              inline on the canvas.
+            </span>
+
+            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
+            <_ColorRow label="Card background" value={bg}
+              defaultPreview={defaultKindBackground('filterBar')}
+              onPick={(c) => onUpdateProp('background', c)}
+              onClear={() => onUpdateProp('background', 'transparent')} />
+          </div>
+        </Popover>
+      )}
+    </>
   );
 }
 
@@ -5083,20 +5462,11 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
   const settingsOpenRef = useRef(null);
 
   const handleContextMenu = (e) => {
-    // Prefer the settings popover for migrated kinds. Fall back to legacy
-    // TablePicker for unmigrated data widgets so right-click "does something
-    // useful" everywhere.
-    if (settingsOpenRef.current) {
-      e.preventDefault();
-      e.stopPropagation();
-      settingsOpenRef.current({ x: e.clientX, y: e.clientY });
-      return;
-    }
-    if (isDataWidget && onOpenTablePicker) {
-      e.preventDefault();
-      e.stopPropagation();
-      onOpenTablePicker(comp.id, { x: e.clientX, y: e.clientY });
-    }
+    // Every kind now mounts a settings popover that populates settingsOpenRef.
+    if (!settingsOpenRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    settingsOpenRef.current({ x: e.clientX, y: e.clientY });
   };
 
   const handleCornerResizeMouseDown = (e) => {
@@ -5227,24 +5597,9 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         </div>
       )}
 
-      {/* Gear icon — opens TablePicker for data widgets that haven't been
-          migrated to a unified settings popover yet. Migrated kinds (Tabs,
-          Heading, Text, Image, Line, Button, RichTextEditor, Table, Input,
-          IconButton, Checkbox) render their own gear button further below. */}
-      {isDataWidget && comp.kind !== 'richTextEditor' && comp.kind !== 'table'
-       && comp.kind !== 'input' && comp.kind !== 'iconButton' && comp.kind !== 'checkbox' && (
-        <span
-          onClick={(e) => {
-            e.stopPropagation();
-            const r = e.currentTarget.getBoundingClientRect();
-            onOpenTablePicker(comp.id, { x: r.right + 4, y: r.top });
-          }}
-          title="Bind this widget to a data source"
-          style={{ position: 'absolute', top: 4, right: 8, fontSize: 12,
-                   color: 'var(--brand-primary)', cursor: 'pointer', userSelect: 'none', zIndex: 3 }}>
-          ⚙
-        </span>
-      )}
+      {/* Legacy ⚙ TablePicker gear is gone — every kind has a settings popover
+          mounted further below. Right-click on any widget opens its settings
+          via settingsOpenRef. */}
       {comp.kind === 'tabs' && (
         <_TabsSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
@@ -5322,18 +5677,65 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           pageSchema={pageSchema}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
-
-      {/* Fill swatch — legacy paint bucket, still on kinds whose settings
-          panel hasn't been built yet. Each kind we migrate (tabs, text, ...)
-          drops its bucket and moves bg into its gear's panel. */}
-      {comp.kind !== 'tabs' && comp.kind !== 'text' && comp.kind !== 'heading'
-       && comp.kind !== 'image' && comp.kind !== 'divider' && comp.kind !== 'verticalLine'
-       && comp.kind !== 'button' && comp.kind !== 'richTextEditor' && comp.kind !== 'table'
-       && comp.kind !== 'input' && comp.kind !== 'iconButton' && comp.kind !== 'checkbox' && (
-        <_FillSwatchButton comp={comp}
+      {comp.kind === 'kpi' && (
+        <_KpiSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
-          positionRight={isDataWidget ? 28 : 8} />
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
       )}
+      {comp.kind === 'chart' && (
+        <_ChartSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'form' && (
+        <_FormSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'detail' && (
+        <_DetailSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'cardGrid' && (
+        <_CardGridSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'kanban' && (
+        <_KanbanSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+      {comp.kind === 'filterBar' && (
+        <_FilterBarSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          positionRight={8}
+          pageSchema={pageSchema}
+          openRef={settingsOpenRef} hideGear={isNaked} />
+      )}
+
+      {/* Legacy paint-bucket fill swatch is gone — every kind has its own
+          settings popover that handles background fill (and friends). */}
 
       {isSelected && (
         <button
@@ -5345,6 +5747,31 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
                    cursor: 'pointer', fontSize: 12, lineHeight: '16px',
                    display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, zIndex: 3 }}>
           ×
+        </button>
+      )}
+
+      {/* Floating settings gear — naked widgets hide their inline gear (no
+          card chrome), so when selected they get a small gear positioned
+          OUTSIDE the widget rect, next to the × delete. Right-click also
+          opens the settings; this is the click-discoverable equivalent. */}
+      {isNaked && isSelected && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            if (settingsOpenRef.current) {
+              settingsOpenRef.current({ x: r.right + 4, y: r.top });
+            }
+          }}
+          onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+          title="Widget settings (or right-click)"
+          style={{ position: 'absolute', top: -8, right: 18, width: 20, height: 20,
+                   borderRadius: '50%', border: '1.5px solid var(--brand-primary)',
+                   background: 'var(--brand-bg)', color: 'var(--brand-primary)',
+                   cursor: 'pointer',
+                   display: 'flex', alignItems: 'center', justifyContent: 'center',
+                   padding: 0, zIndex: 3 }}>
+          <Icon name="settings" size={11} color="currentColor" />
         </button>
       )}
 
