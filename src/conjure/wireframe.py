@@ -53,6 +53,7 @@ class HeadingComponent(BaseModel):
     id: str
     kind: Literal['heading'] = 'heading'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     text: str
     level: Literal[1, 2, 3] = 2
 
@@ -62,6 +63,7 @@ class TextComponent(BaseModel):
     id: str
     kind: Literal['text'] = 'text'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     text: str
 
 
@@ -70,6 +72,7 @@ class ImageComponent(BaseModel):
     id: str
     kind: Literal['image'] = 'image'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     src: Optional[str] = None
     alt: Optional[str] = None
 
@@ -79,6 +82,7 @@ class DividerComponent(BaseModel):
     id: str
     kind: Literal['divider'] = 'divider'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
 
 
 class VerticalLineComponent(BaseModel):
@@ -86,6 +90,7 @@ class VerticalLineComponent(BaseModel):
     id: str
     kind: Literal['verticalLine'] = 'verticalLine'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
 
 
 class Tab(BaseModel):
@@ -96,12 +101,29 @@ class Tab(BaseModel):
     components: list['Component'] = []  # placed on the tab's grid
 
 
+class TabColors(BaseModel):
+    """Per-Tabs-widget color overrides. Each field is a CSS color string or
+    None to fall back to brand defaults (resolved at render time per tabStyle).
+    Inactive keys for the current style are still stored — switching styles
+    preserves the user's palette."""
+    model_config = ConfigDict(extra='forbid')
+    contentBg: Optional[str] = None        # background of the active-tab content area
+    tabUnselectedBg: Optional[str] = None  # background of inactive tab labels
+    tabSelectedBg: Optional[str] = None    # pills only; traditional auto-equals contentBg
+    textSelected: Optional[str] = None     # text color on active tab label
+    textUnselected: Optional[str] = None   # text color on inactive tab labels
+    underlineColor: Optional[str] = None   # underline style only — color of the indicator
+
+
 class TabsComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['tabs'] = 'tabs'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     tabs: list[Tab] = []
+    tabStyle: Literal['traditional', 'pills', 'underline'] = 'traditional'
+    tabColors: TabColors = Field(default_factory=TabColors)
 
 
 # ───── Data components ──────────────────────────────────────────────────────
@@ -111,6 +133,7 @@ class TableComponent(BaseModel):
     id: str
     kind: Literal['table'] = 'table'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     columns: list[str] = []
     rowAction: Optional[Literal['detail', 'edit', 'none']] = None
@@ -121,6 +144,7 @@ class CardGridComponent(BaseModel):
     id: str
     kind: Literal['cardGrid'] = 'cardGrid'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     titleField: str = ''
     bodyFields: list[str] = []
@@ -132,6 +156,7 @@ class KanbanComponent(BaseModel):
     id: str
     kind: Literal['kanban'] = 'kanban'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     groupBy: str = ''
     titleField: str = ''
@@ -143,6 +168,7 @@ class FormComponent(BaseModel):
     id: str
     kind: Literal['form'] = 'form'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     mode: Literal['create', 'edit'] = 'create'
     fields: list[str] = []  # empty = all editable fields
@@ -153,6 +179,7 @@ class DetailComponent(BaseModel):
     id: str
     kind: Literal['detail'] = 'detail'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     fields: list[str] = []  # empty = all visible fields
 
@@ -162,6 +189,7 @@ class KpiComponent(BaseModel):
     id: str
     kind: Literal['kpi'] = 'kpi'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     metric: str = ''
     aggregation: Literal['sum', 'avg', 'count', 'min', 'max'] = 'sum'
@@ -173,6 +201,7 @@ class ChartComponent(BaseModel):
     id: str
     kind: Literal['chart'] = 'chart'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     chartType: Literal['bar', 'line', 'pie'] = 'bar'
     source: Optional[SourceRef] = None
     xAxis: str = ''
@@ -185,6 +214,7 @@ class FilterBarComponent(BaseModel):
     id: str
     kind: Literal['filterBar'] = 'filterBar'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     fields: list[str] = []
 
@@ -218,6 +248,7 @@ class ButtonComponent(BaseModel):
     id: str
     kind: Literal['button'] = 'button'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None  # CSS color string, or None to use kind default
     label: str
     action: ButtonAction
 
@@ -342,7 +373,7 @@ def validate_wireframe_doc(
             result.add(path, f'Duplicate node id: {node_id}')
         seen_ids.add(node_id)
 
-    def check_grid_bounds(layout: GridLayout, path: str, max_cols: int = 12, max_rows: int = 6) -> None:
+    def check_grid_bounds(layout: GridLayout, path: str, max_cols: int = 24, max_rows: int = 24) -> None:
         if layout.col < 1 or layout.col > max_cols:
             result.add(f'{path}.col', f'col must be in 1..{max_cols}, got {layout.col}')
         if layout.row < 1 or layout.row > max_rows:
@@ -379,10 +410,10 @@ def validate_wireframe_doc(
             if cat is not None and field not in cat['fields']:
                 result.add(path, f"Field {field!r} not found on {cat.get('table_name', 'table')}")
 
-    def validate_component(comp, path: str) -> None:
+    def validate_component(comp, path: str, max_cols: int = 24, max_rows: int = 24) -> None:
         check_id(comp.id, f'{path}.id')
         if hasattr(comp, 'gridLayout') and comp.gridLayout is not None:
-            check_grid_bounds(comp.gridLayout, f'{path}.gridLayout')
+            check_grid_bounds(comp.gridLayout, f'{path}.gridLayout', max_cols, max_rows)
 
         kind = comp.kind
 
@@ -390,10 +421,20 @@ def validate_wireframe_doc(
             return
 
         if kind == 'tabs':
+            # Inner-grid bounds are auto-derived: tab strip claims row 1, the
+            # remaining (rowSpan-1) rows × colSpan cols form the tab canvas.
+            cgl = comp.gridLayout or GridLayout()
+            inner_cols = cgl.colSpan
+            inner_rows = max(1, cgl.rowSpan - 1)
             for i, tab in enumerate(comp.tabs):
                 check_id(tab.id, f'{path}.tabs[{i}].id')
                 for j, child in enumerate(tab.components):
-                    validate_component(child, f'{path}.tabs[{i}].components[{j}]')
+                    validate_component(
+                        child,
+                        f'{path}.tabs[{i}].components[{j}]',
+                        max_cols=inner_cols,
+                        max_rows=inner_rows,
+                    )
             return
 
         if kind == 'button':

@@ -945,11 +945,15 @@ function isNumericType(dt) {
   return /^(integer|bigint|smallint|serial|decimal|numeric|real|double|float|money|int)/i.test(dt || '');
 }
 
-// Grid dimensions — fixed for v1 (per-section variance can come later via Section.grid).
-const GRID_COLS = 12;
-const GRID_ROWS = 6;
-const GRID_ROW_HEIGHT_PX = 64;
-const DEFAULT_GRID_LAYOUT = { col: 1, row: 1, colSpan: 2, rowSpan: 1 };
+// Grid dimensions — fine 24×24 grid so single-row chrome (tab strips, header
+// bars, toolbars) sits at a natural ~30–40px height on typical viewports
+// instead of wasting 1/6 of the screen. Default newly-dropped widget = 4×4
+// cells, which preserves the same visual size as the old 2×1 in 12×6 (both
+// occupy ~16.7% × 16.7% of the section).
+const GRID_COLS = 24;
+const GRID_ROWS = 24;
+const GRID_ROW_HEIGHT_PX = 32;
+const DEFAULT_GRID_LAYOUT = { col: 1, row: 1, colSpan: 4, rowSpan: 4 };
 
 // Module-level DnD coordination: HTML5 dragover can't read the dataTransfer
 // payload (security restriction), so we stash the cell offset where the user
@@ -963,16 +967,51 @@ function emptySection() {
   return { id: newId(), kind: 'section', components: [] };
 }
 
-// Locate a component by id; returns { section, sectionIdx, comp, compIdx } or null.
+// Locate a component by id, recursing through tabs[].components for nesting.
+// Returns:
+//   {
+//     parentComponents,      // the array containing comp (mutate this directly)
+//     parentBounds,          // {cols, rows} of the container that owns parentComponents
+//     comp, compIdx,
+//     section,               // top-level section the component lives in (always set)
+//     sectionIdx,
+//   }
+// or null if not found.
 function findComponentContext(doc, componentId) {
   if (!doc || !Array.isArray(doc.layout)) return null;
-  for (let si = 0; si < doc.layout.length; si++) {
-    const section = doc.layout[si];
-    for (let ci = 0; ci < (section.components || []).length; ci++) {
-      if (section.components[ci].id === componentId) {
-        return { section, sectionIdx: si, comp: section.components[ci], compIdx: ci };
+
+  // Recursive walk inside a components array. cols/rows describe the grid the
+  // array's components are placed in (so callers can clamp/collision-check
+  // against the right dimensions when the component lives inside a tab).
+  function walk(arr, cols, rows, section, sectionIdx) {
+    for (let i = 0; i < (arr || []).length; i++) {
+      const c = arr[i];
+      if (c.id === componentId) {
+        return {
+          parentComponents: arr,
+          parentBounds: { cols, rows },
+          comp: c, compIdx: i,
+          section, sectionIdx,
+        };
+      }
+      // Tabs is the only kind whose contents are themselves grid placements.
+      if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+        const cgl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+        const innerCols = cgl.colSpan;
+        const innerRows = Math.max(1, cgl.rowSpan - 1);  // tab strip eats 1 row
+        for (const tab of c.tabs) {
+          const found = walk(tab.components, innerCols, innerRows, section, sectionIdx);
+          if (found) return found;
+        }
       }
     }
+    return null;
+  }
+
+  for (let si = 0; si < doc.layout.length; si++) {
+    const section = doc.layout[si];
+    const found = walk(section.components, GRID_COLS, GRID_ROWS, section, si);
+    if (found) return found;
   }
   return null;
 }
@@ -988,6 +1027,26 @@ function findSectionContext(doc, sectionId) {
   return null;
 }
 
+// Locate a specific tab inside a Tabs component. Returns:
+//   { tabsComp, tab, tabIdx, parentComponents, parentBounds }
+// where parentComponents/parentBounds describe the tab's INNER grid (the place
+// to add child components). Returns null if not found.
+function findTabContext(doc, tabsComponentId, tabIdx) {
+  const ctx = findComponentContext(doc, tabsComponentId);
+  if (!ctx || ctx.comp.kind !== 'tabs') return null;
+  const tab = (ctx.comp.tabs || [])[tabIdx];
+  if (!tab) return null;
+  if (!Array.isArray(tab.components)) tab.components = [];
+  const cgl = ctx.comp.gridLayout || DEFAULT_GRID_LAYOUT;
+  return {
+    tabsComp: ctx.comp,
+    tab,
+    tabIdx,
+    parentComponents: tab.components,
+    parentBounds: { cols: cgl.colSpan, rows: Math.max(1, cgl.rowSpan - 1) },
+  };
+}
+
 // Two grid rectangles overlap?
 function gridOverlaps(a, b) {
   return !(a.col + a.colSpan <= b.col ||
@@ -996,31 +1055,38 @@ function gridOverlaps(a, b) {
            b.row + b.rowSpan <= a.row);
 }
 
-// Does a layout collide with any other component in the section (ignoring excludeId)?
-function gridCollides(section, layout, excludeId) {
-  for (const c of (section.components || [])) {
+// Does a layout collide with any other component in this components array
+// (ignoring excludeId)? Works for section-level components OR tab-level
+// components — caller passes whichever array.
+function gridCollides(componentsArray, layout, excludeId) {
+  for (const c of (componentsArray || [])) {
     if (c.id === excludeId) continue;
     if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return true;
   }
   return false;
 }
 
-// Clamp a layout into the grid bounds (col+colSpan ≤ cols+1, row+rowSpan ≤ rows+1).
-function clampGridLayout(layout) {
-  const colSpan = Math.max(1, Math.min(GRID_COLS, layout.colSpan));
-  const rowSpan = Math.max(1, Math.min(GRID_ROWS, layout.rowSpan));
-  const col = Math.max(1, Math.min(GRID_COLS - colSpan + 1, layout.col));
-  const row = Math.max(1, Math.min(GRID_ROWS - rowSpan + 1, layout.row));
+// Clamp a layout into bounded grid (col+colSpan ≤ cols+1, row+rowSpan ≤ rows+1).
+function clampGridLayout(layout, cols, rows) {
+  const C = cols || GRID_COLS;
+  const R = rows || GRID_ROWS;
+  const colSpan = Math.max(1, Math.min(C, layout.colSpan));
+  const rowSpan = Math.max(1, Math.min(R, layout.rowSpan));
+  const col = Math.max(1, Math.min(C - colSpan + 1, layout.col));
+  const row = Math.max(1, Math.min(R - rowSpan + 1, layout.row));
   return { col, row, colSpan, rowSpan };
 }
 
-// Compute the cell (col, row) under the cursor inside a section element. 1-indexed.
-function cellFromCursor(sectionEl, clientX, clientY) {
-  const rect = sectionEl.getBoundingClientRect();
-  const colW = rect.width / GRID_COLS;
-  const rowH = rect.height / GRID_ROWS;
-  const col = Math.max(1, Math.min(GRID_COLS, Math.floor((clientX - rect.left) / colW) + 1));
-  const row = Math.max(1, Math.min(GRID_ROWS, Math.floor((clientY - rect.top) / rowH) + 1));
+// Compute the cell (col, row) under the cursor inside a grid element using its
+// declared dimensions. 1-indexed. Defaults to GRID_COLS/GRID_ROWS for sections.
+function cellFromCursor(gridEl, clientX, clientY, cols, rows) {
+  const C = cols || GRID_COLS;
+  const R = rows || GRID_ROWS;
+  const rect = gridEl.getBoundingClientRect();
+  const colW = rect.width / C;
+  const rowH = rect.height / R;
+  const col = Math.max(1, Math.min(C, Math.floor((clientX - rect.left) / colW) + 1));
+  const row = Math.max(1, Math.min(R, Math.floor((clientY - rect.top) / rowH) + 1));
   return { col, row };
 }
 
@@ -1030,6 +1096,15 @@ function placeComponentAt(doc, sectionId, comp, gridLayout) {
   const ctx = findSectionContext(next, sectionId);
   if (!ctx) return doc;
   ctx.section.components.push({ ...comp, gridLayout });
+  return next;
+}
+
+// Place a component inside a specific tab of a Tabs component.
+function placeComponentInTab(doc, tabsComponentId, tabIdx, comp, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findTabContext(next, tabsComponentId, tabIdx);
+  if (!ctx) return doc;
+  ctx.parentComponents.push({ ...comp, gridLayout });
   return next;
 }
 
@@ -1048,27 +1123,43 @@ function appendEmptySection(doc) {
   return { ...doc, layout: [...(doc.layout || []), emptySection()] };
 }
 
-// Move an existing component to a (possibly different) section + grid layout.
-// Removes from source. Cascades source-section delete if it becomes empty AND
-// it isn't the last remaining section.
+// Move an existing component to a section as the new container.
+// Source can be ANY container (section.components OR tab.components).
 function moveComponentTo(doc, componentId, targetSectionId, gridLayout) {
   const next = JSON.parse(JSON.stringify(doc));
   const src = findComponentContext(next, componentId);
   if (!src) return doc;
   const moving = src.comp;
-  src.section.components.splice(src.compIdx, 1);
-  // Find target — note section indices may have shifted if source section was last
-  // and is now empty; we leave it for cascade later.
+  src.parentComponents.splice(src.compIdx, 1);
   const tgt = findSectionContext(next, targetSectionId);
   if (!tgt) return doc;
   tgt.section.components.push({ ...moving, gridLayout });
-  // Cascade: drop now-empty source section unless it's the only one
-  if (src.section.components.length === 0 && next.layout.length > 1) {
-    const stillThere = findSectionContext(next, src.section.id);
-    if (stillThere && stillThere.section.id !== targetSectionId) {
-      next.layout.splice(stillThere.sectionIdx, 1);
+  // Cascade: drop now-empty source section if it's still empty AND not the last.
+  if (next.layout.length > 1) {
+    for (let si = next.layout.length - 1; si >= 0; si--) {
+      const s = next.layout[si];
+      if (s.id === targetSectionId) continue;
+      if (Array.isArray(s.components) && s.components.length === 0) {
+        next.layout.splice(si, 1);
+        break;
+      }
     }
   }
+  return next;
+}
+
+// Move an existing component into a specific tab of a Tabs component.
+function moveComponentToTab(doc, componentId, targetTabsComponentId, targetTabIdx, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const src = findComponentContext(next, componentId);
+  if (!src) return doc;
+  // Reject moving a Tabs component into itself or one of its descendants — would create a cycle.
+  if (componentId === targetTabsComponentId) return doc;
+  const moving = src.comp;
+  src.parentComponents.splice(src.compIdx, 1);
+  const tgt = findTabContext(next, targetTabsComponentId, targetTabIdx);
+  if (!tgt) return doc;
+  tgt.parentComponents.push({ ...moving, gridLayout });
   return next;
 }
 
@@ -1081,15 +1172,57 @@ function updateComponentLayout(doc, componentId, gridLayout) {
   return next;
 }
 
-// Remove a component. Cascade-clean an empty section unless it's the only one.
+// Remove a component. Cascade-clean an empty top-level section unless it's the only one.
 function removeComponent(doc, componentId) {
   const next = JSON.parse(JSON.stringify(doc));
   const ctx = findComponentContext(next, componentId);
   if (!ctx) return doc;
-  ctx.section.components.splice(ctx.compIdx, 1);
-  if (ctx.section.components.length === 0 && next.layout.length > 1) {
+  ctx.parentComponents.splice(ctx.compIdx, 1);
+  // Section-level cascade only — tabs stay even when their components empty.
+  if (ctx.section && ctx.section.components === ctx.parentComponents
+      && ctx.section.components.length === 0 && next.layout.length > 1) {
     next.layout.splice(ctx.sectionIdx, 1);
   }
+  return next;
+}
+
+// ── Tabs IR helpers ─────────────────────────────────────────────────────────
+function emptyTab(label) {
+  return { id: newId(), label: label || 'Tab', components: [] };
+}
+
+// Add a new empty tab to a Tabs component.
+function addTab(doc, tabsComponentId, label) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, tabsComponentId);
+  if (!ctx || ctx.comp.kind !== 'tabs') return doc;
+  if (!Array.isArray(ctx.comp.tabs)) ctx.comp.tabs = [];
+  const n = ctx.comp.tabs.length + 1;
+  ctx.comp.tabs.push(emptyTab(label || ('Tab ' + n)));
+  return next;
+}
+
+// Remove a tab and all its components.
+function removeTab(doc, tabsComponentId, tabIdx) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, tabsComponentId);
+  if (!ctx || ctx.comp.kind !== 'tabs') return doc;
+  if (!Array.isArray(ctx.comp.tabs)) return doc;
+  if (tabIdx < 0 || tabIdx >= ctx.comp.tabs.length) return doc;
+  ctx.comp.tabs.splice(tabIdx, 1);
+  // Don't allow zero tabs — auto-add a placeholder if the user just deleted the last one.
+  if (ctx.comp.tabs.length === 0) ctx.comp.tabs.push(emptyTab('Tab 1'));
+  return next;
+}
+
+// Rename a tab.
+function renameTab(doc, tabsComponentId, tabIdx, label) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, tabsComponentId);
+  if (!ctx || ctx.comp.kind !== 'tabs') return doc;
+  if (!Array.isArray(ctx.comp.tabs)) return doc;
+  if (tabIdx < 0 || tabIdx >= ctx.comp.tabs.length) return doc;
+  ctx.comp.tabs[tabIdx].label = label;
   return next;
 }
 
@@ -1187,7 +1320,13 @@ function Popover({ anchor, onClose, children }) {
 
   useEffect(() => {
     function onDown(e) {
-      if (ref.current && !ref.current.contains(e.target)) onClose();
+      if (ref.current && ref.current.contains(e.target)) return;
+      // Ignore clicks that land inside ANOTHER popover — nested popovers
+      // (e.g. a color picker opened from inside the Tabs settings) are also
+      // portal'd to body and would otherwise trigger this outer popover's
+      // close handler.
+      if (e.target && e.target.closest && e.target.closest('[data-popover="true"]')) return;
+      onClose();
     }
     function onKey(e) {
       if (e.key === 'Escape') onClose();
@@ -1204,11 +1343,16 @@ function Popover({ anchor, onClose, children }) {
   // Naive placement; flips off-screen edges.
   const width = 280;
   const maxHeight = 380;
-  const left = Math.min(anchor.x, window.innerWidth - width - 12);
+  const left = Math.min(Math.max(8, anchor.x), window.innerWidth - width - 12);
   const top = Math.min(anchor.y, window.innerHeight - maxHeight - 12);
 
-  return (
+  // Portal to document.body so the popover escapes every ancestor's stacking
+  // context (ComponentCard, SectionGrid, DesignSurface, etc.). Without this,
+  // zIndex 1000 was scoped to the ComponentCard's local stacking context and
+  // sibling cards rendered later in the DOM would paint over the popover.
+  return ReactDOM.createPortal(
     <div ref={ref}
+      data-popover="true"
       onClick={(e) => e.stopPropagation()}
       style={{
         position: 'fixed', zIndex: 1000, top, left, width, maxHeight,
@@ -1218,7 +1362,8 @@ function Popover({ anchor, onClose, children }) {
         display: 'flex', flexDirection: 'column', overflow: 'hidden',
       }}>
       {children}
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -1478,11 +1623,13 @@ function buildEmptyComponent(widgetType) {
     case 'image':        return { id, kind: 'image' };
     case 'divider':      return { id, kind: 'divider' };
     case 'verticalLine': return { id, kind: 'verticalLine' };
-    case 'tabs':         return { id, kind: 'tabs', tabs: [
-      { id: newId(), label: 'Tab 1', rows: [] },
-      { id: newId(), label: 'Tab 2', rows: [] },
-      { id: newId(), label: 'Tab 3', rows: [] },
-    ] };
+    case 'tabs':         return { id, kind: 'tabs',
+      tabStyle: 'traditional',
+      tabColors: {},
+      tabs: [
+        { id: newId(), label: 'Tab 1', components: [] },
+        { id: newId(), label: 'Tab 2', components: [] },
+      ] };
     case 'table':        return { id, kind: 'table', source: null, columns: [], rowAction: 'detail' };
     case 'cardGrid':     return { id, kind: 'cardGrid', source: null, titleField: '', bodyFields: [] };
     case 'kanban':       return { id, kind: 'kanban', source: null, groupBy: '', titleField: '', bodyFields: [] };
@@ -1795,29 +1942,36 @@ function _TipTapEditorImpl({ initialDoc, isSelected, onChangeJson }) {
   );
 }
 
-// Color picker for the TipTap toolbar — brand swatches + status swatches +
-// native picker + clear, in a small popover anchored to a toggle button.
-const _TIPTAP_BRAND_COLORS = [
+// ── Shared color picker ──────────────────────────────────────────────────────
+// Used by the TipTap text-color toolbar and by every widget's background-fill
+// chooser. Brand swatches read from CSS variables so they update automatically
+// when the active branding changes. The trailing "clear" action is configurable
+// per caller — TipTap uses it to unset the color mark; widget backgrounds use
+// it to set an explicit transparent fill ("None").
+const _COLOR_BRAND = [
   { name: 'Brand primary',   cssVar: '--brand-primary' },
   { name: 'Brand secondary', cssVar: '--brand-secondary' },
   { name: 'Body text',       cssVar: '--brand-text' },
   { name: 'Muted text',      cssVar: '--brand-text-secondary' },
+  { name: 'Page background', cssVar: '--brand-bg' },
+  { name: 'Surface',         cssVar: '--brand-surface' },
 ];
-const _TIPTAP_STATUS_COLORS = [
+const _COLOR_STATUS = [
   { name: 'Success',  value: '#22c55e' },
   { name: 'Caution',  value: '#f59e0b' },
   { name: 'Danger',   value: '#ef4444' },
 ];
-const _TIPTAP_ACCENT_COLORS = [
+const _COLOR_ACCENT = [
   { name: 'Blue',   value: '#3b82f6' },
   { name: 'Purple', value: '#a855f7' },
   { name: 'Teal',   value: '#14b8a6' },
   { name: 'Pink',   value: '#ec4899' },
   { name: 'Slate',  value: '#475569' },
   { name: 'Black',  value: '#0f172a' },
+  { name: 'White',  value: '#ffffff' },
 ];
 
-function _resolveTipTapColor(preset) {
+function _resolveColor(preset) {
   if (preset.cssVar) {
     const v = getComputedStyle(document.documentElement).getPropertyValue(preset.cssVar).trim();
     if (v) return v;
@@ -1825,59 +1979,86 @@ function _resolveTipTapColor(preset) {
   return preset.value || '#ffffff';
 }
 
-function _TipTapColorPicker({ editor }) {
-  const [open, setOpen] = useState(false);
-  const wrapperRef = useRef(null);
-  const current = (editor && editor.getAttributes('textStyle').color) || '';
-
-  useEffect(() => {
-    if (!open) return;
-    function onDown(e) {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) setOpen(false);
-    }
-    function onKey(e) { if (e.key === 'Escape') setOpen(false); }
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  const apply = (color) => {
-    editor.chain().focus().setColor(color).run();
-    setOpen(false);
-  };
-  const clear = () => {
-    editor.chain().focus().unsetColor().run();
-    setOpen(false);
-  };
-
+// Renders the picker contents. Caller wraps in a Popover (or uses inline).
+function ColorSwatchPicker({ currentColor, onPick, onClear, clearLabel, customLabel = 'Custom…' }) {
   const Swatch = ({ color, label, isActive }) => (
     <span
       onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-      onClick={(ev) => { ev.stopPropagation(); apply(color); }}
+      onClick={(ev) => { ev.stopPropagation(); onPick(color); }}
       title={label + ' — ' + color}
       style={{
         width: 20, height: 20, borderRadius: 4, cursor: 'pointer',
         background: color,
         border: isActive ? '2px solid var(--brand-text)' : '1px solid var(--brand-border)',
-        boxSizing: 'border-box',
-        flexShrink: 0,
+        boxSizing: 'border-box', flexShrink: 0,
       }} />
   );
-
   const sectionLabel = {
     fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
     letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
     marginBottom: 4, marginTop: 6,
   };
-
   return (
-    <div ref={wrapperRef} style={{ position: 'relative' }}>
+    <div style={{ width: '100%' }}>
+      <div style={{ ...sectionLabel, marginTop: 0 }}>Brand</div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        {_COLOR_BRAND.map(c => {
+          const v = _resolveColor(c);
+          return <Swatch key={c.cssVar} color={v} label={c.name} isActive={currentColor === v} />;
+        })}
+      </div>
+      <div style={sectionLabel}>Status</div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        {_COLOR_STATUS.map(c => (
+          <Swatch key={c.value} color={c.value} label={c.name} isActive={currentColor === c.value} />
+        ))}
+      </div>
+      <div style={sectionLabel}>Accent</div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        {_COLOR_ACCENT.map(c => (
+          <Swatch key={c.value} color={c.value} label={c.name} isActive={currentColor === c.value} />
+        ))}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10,
+                     paddingTop: 8, borderTop: '1px solid var(--brand-border)' }}>
+        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                         display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+          <input type="color"
+                 value={(currentColor && currentColor.startsWith('#')) ? currentColor : '#ffffff'}
+                 onMouseDown={(ev) => ev.stopPropagation()}
+                 onChange={(ev) => { ev.stopPropagation(); onPick(ev.target.value); }}
+                 style={{ width: 28, height: 22, padding: 0, border: '1px solid var(--brand-border)',
+                          borderRadius: 3, cursor: 'pointer', background: 'transparent' }} />
+          {customLabel}
+        </label>
+        <span style={{ flex: 1 }} />
+        {onClear && (
+          <button onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+                  onClick={(ev) => { ev.stopPropagation(); onClear(); }}
+                  style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, cursor: 'pointer',
+                           border: '1px solid var(--brand-text-secondary)',
+                           background: 'transparent', color: 'var(--brand-text-secondary)' }}>
+            {clearLabel || 'Clear'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function _TipTapColorPicker({ editor }) {
+  const [anchor, setAnchor] = useState(null);
+  const current = (editor && editor.getAttributes('textStyle').color) || '';
+  return (
+    <>
       <button
         onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-        onClick={(ev) => { ev.stopPropagation(); setOpen(o => !o); }}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          if (anchor) { setAnchor(null); return; }
+          const r = ev.currentTarget.getBoundingClientRect();
+          setAnchor({ x: r.left, y: r.bottom + 4 });
+        }}
         title={current ? ('Text color: ' + current) : 'Text color'}
         style={{
           padding: '2px 6px', fontSize: 11, lineHeight: 1.3,
@@ -1893,65 +2074,21 @@ function _TipTapColorPicker({ editor }) {
         }} />
         Color
       </button>
-      {open && (
-        <div
-          onClick={(ev) => ev.stopPropagation()}
-          onMouseDown={(ev) => ev.stopPropagation()}
-          style={{
-            position: 'absolute', top: '100%', left: 0, marginTop: 4,
-            width: 220, padding: 8, borderRadius: 6,
-            background: 'var(--brand-surface)',
-            border: '1px solid var(--brand-border)',
-            boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
-            zIndex: 100,
-          }}>
-          <div style={{ ...sectionLabel, marginTop: 0 }}>Brand</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {_TIPTAP_BRAND_COLORS.map(c => {
-              const v = _resolveTipTapColor(c);
-              return <Swatch key={c.cssVar} color={v} label={c.name} isActive={current === v} />;
-            })}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: '8px 10px' }}>
+            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>Text color</div>
+            <ColorSwatchPicker
+              currentColor={current}
+              onPick={(c) => { editor.chain().focus().setColor(c).run(); setAnchor(null); }}
+              onClear={current ? () => { editor.chain().focus().unsetColor().run(); setAnchor(null); } : null}
+              clearLabel="Clear" />
           </div>
-
-          <div style={sectionLabel}>Status</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {_TIPTAP_STATUS_COLORS.map(c => (
-              <Swatch key={c.value} color={c.value} label={c.name} isActive={current === c.value} />
-            ))}
-          </div>
-
-          <div style={sectionLabel}>Accent</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {_TIPTAP_ACCENT_COLORS.map(c => (
-              <Swatch key={c.value} color={c.value} label={c.name} isActive={current === c.value} />
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10,
-                         paddingTop: 8, borderTop: '1px solid var(--brand-border)' }}>
-            <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
-                             display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input type="color"
-                     value={current || '#ffffff'}
-                     onMouseDown={(ev) => ev.stopPropagation()}
-                     onChange={(ev) => { ev.stopPropagation(); editor.chain().focus().setColor(ev.target.value).run(); }}
-                     style={{ width: 28, height: 22, padding: 0, border: '1px solid var(--brand-border)',
-                              borderRadius: 3, cursor: 'pointer', background: 'transparent' }} />
-              Custom…
-            </label>
-            <span style={{ flex: 1 }} />
-            {current && (
-              <button onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-                      onClick={clear}
-                      style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, cursor: 'pointer',
-                               border: '1px solid #ef4444', background: 'transparent', color: '#ef4444' }}>
-                Clear
-              </button>
-            )}
-          </div>
-        </div>
+        </Popover>
       )}
-    </div>
+    </>
   );
 }
 
@@ -1971,16 +2108,327 @@ function MockText({ comp, isSelected, onUpdateProp }) {
   );
 }
 
-function MockImage() {
+// Parse activePage.available_media into a Set<media_id> for "attached" filtering.
+function _parsePageMediaSet(activePage) {
+  if (!activePage) return new Set();
+  let raw = activePage.available_media;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { raw = []; }
+  }
+  if (!Array.isArray(raw)) raw = [];
+  return new Set(raw.map(String));
+}
+
+// Upload a single file → /conjure/media (creates row, stores in S3) → returns
+// the new media item including its id and stable /media/<id> URL form. Then
+// attach to the page so the model's prompt context lists it as available.
+async function _uploadAndAttachMedia(file, pageId) {
+  const token = localStorage.getItem('conjure_token');
+  const fd = new FormData();
+  fd.append('file', file);
+  const upRes = await fetch('/conjure/media', {
+    method: 'POST', headers: { 'Authorization': 'Bearer ' + token }, body: fd,
+  });
+  if (!upRes.ok) {
+    let msg = 'Upload failed (' + upRes.status + ')';
+    try { msg = (await upRes.json()).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  const item = await upRes.json();
+  if (pageId) {
+    try {
+      const atRes = await fetch('/conjure/pages/' + pageId + '/available-media/' + item.id, {
+        method: 'POST', headers: { 'Authorization': 'Bearer ' + token },
+      });
+      if (atRes.ok) {
+        const r = await atRes.json();
+        item._updated_available_media = r.available_media;
+      }
+    } catch (e) { console.error('Attach to page failed', e); }
+  }
+  return item;
+}
+
+// ── ImagePicker ──────────────────────────────────────────────────────────────
+// Popover for choosing an image. Shows page-attached media first (highlighted),
+// then the rest of the media library, then an upload control + file drop zone.
+function ImagePicker({ anchor, activePage, onPick, onClear, onPageMediaChange, onClose }) {
+  const [items, setItems] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState(null);
+  const fileInputRef = useRef(null);
+  const pageMediaSet = _parsePageMediaSet(activePage);
+
+  const refreshItems = async () => {
+    setLoading(true);
+    try {
+      const token = localStorage.getItem('conjure_token');
+      const r = await fetch('/conjure/media', { headers: { 'Authorization': 'Bearer ' + token } });
+      if (r.ok) setItems(await r.json());
+      else setItems([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { refreshItems(); }, []);
+
+  const handleFiles = async (files) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    setError(null);
+    try {
+      // Upload each file (in order). The LAST upload becomes the selected one
+      // (matches the user's "top of the list from an upload becomes selected").
+      let lastItem = null;
+      for (const f of files) {
+        const item = await _uploadAndAttachMedia(f, activePage && activePage.id);
+        if (item._updated_available_media !== undefined && onPageMediaChange) {
+          onPageMediaChange(item._updated_available_media);
+        }
+        lastItem = item;
+      }
+      await refreshItems();
+      if (lastItem) {
+        onPick('/media/' + lastItem.id);
+      }
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const onDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length > 0) handleFiles(files);
+  };
+
+  // Split into attached + library while preserving the API's created_at DESC order.
+  const attached = (items || []).filter(it => pageMediaSet.has(String(it.id)));
+  const library = (items || []).filter(it => !pageMediaSet.has(String(it.id)));
+
+  const Tile = ({ item, attached }) => (
+    <div
+      onClick={(ev) => { ev.stopPropagation(); onPick('/media/' + item.id); }}
+      title={item.name}
+      style={{
+        position: 'relative', width: 72, height: 72, borderRadius: 4,
+        border: attached ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+        background: 'var(--brand-bg)', cursor: 'pointer', overflow: 'hidden',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+      }}>
+      <img src={'/media/' + item.id} alt={item.name}
+           style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+    </div>
+  );
+
+  const sectionLabel = {
+    fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+    letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+    margin: '8px 0 4px',
+  };
+
   return (
-    <div style={{ height: 80, border: FAINT_BORDER, borderRadius: 4, position: 'relative',
-                   display: 'flex', alignItems: 'center', justifyContent: 'center', color: SKETCH_COLOR }}>
-      <svg width="100%" height="100%" viewBox="0 0 100 60" preserveAspectRatio="none"
-           style={{ position: 'absolute', inset: 0, opacity: 0.5 }}>
-        <line x1="0" y1="0" x2="100" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
-        <line x1="100" y1="0" x2="0" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
-      </svg>
-      <span style={{ fontSize: 11, fontStyle: 'italic', position: 'relative' }}>Image</span>
+    <Popover anchor={anchor} onClose={onClose}>
+      <div onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
+           onDrop={onDrop}
+           style={{ width: '100%', maxHeight: 380, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--brand-border)' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
+                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)' }}>
+            Choose image
+          </div>
+          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+            <button onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                    disabled={uploading}
+                    style={{ flex: 1, padding: '5px 8px', fontSize: 11, borderRadius: 3,
+                             cursor: uploading ? 'wait' : 'pointer',
+                             border: '1px solid var(--brand-primary)',
+                             background: 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)',
+                             color: 'var(--brand-primary)' }}>
+              {uploading ? 'Uploading…' : 'Upload from computer'}
+            </button>
+            <input ref={fileInputRef} type="file" accept="image/*" multiple
+                   style={{ display: 'none' }}
+                   onChange={(e) => handleFiles(e.target.files)} />
+          </div>
+          <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 4, fontStyle: 'italic' }}>
+            …or drop image files anywhere in this panel.
+          </div>
+          {error && <div style={{ fontSize: 10, color: '#ef4444', marginTop: 4 }}>{error}</div>}
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto', padding: '6px 10px' }}>
+          {loading && (
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 6 }}>
+              Loading…
+            </div>
+          )}
+          {!loading && attached.length === 0 && library.length === 0 && (
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 6 }}>
+              No images yet. Upload one above.
+            </div>
+          )}
+          {attached.length > 0 && (
+            <>
+              <div style={sectionLabel}>On this page</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {attached.map(it => <Tile key={it.id} item={it} attached={true} />)}
+              </div>
+            </>
+          )}
+          {library.length > 0 && (
+            <>
+              <div style={sectionLabel}>Media library</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {library.map(it => <Tile key={it.id} item={it} attached={false} />)}
+              </div>
+            </>
+          )}
+        </div>
+        {onClear && (
+          <div onClick={onClear}
+               style={{ padding: '8px 10px', fontSize: 11, color: '#ef4444',
+                        borderTop: '1px solid var(--brand-border)', cursor: 'pointer',
+                        textAlign: 'center', userSelect: 'none' }}>
+            Clear image
+          </div>
+        )}
+      </div>
+    </Popover>
+  );
+}
+
+function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChange }) {
+  const [pickerAnchor, setPickerAnchor] = useState(null);
+  const [dropOver, setDropOver] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const wrapperRef = useRef(null);
+  const hasImage = !!comp.src;
+
+  // Open the picker. Always called from an explicit affordance (the centered
+  // "Choose image" button when unbound, the corner icon when bound) — never
+  // from a click on the widget body, so widget-body clicks remain free to
+  // select the widget for move/resize.
+  const openPicker = (ev) => {
+    ev.stopPropagation();
+    const r = ev.currentTarget.getBoundingClientRect();
+    setPickerAnchor({ x: r.left, y: r.bottom + 4 });
+  };
+
+  const handleDirectDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropOver(false);
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || files.length === 0) return;
+    setBusy(true);
+    try {
+      let lastItem = null;
+      for (const f of files) {
+        const item = await _uploadAndAttachMedia(f, activePage && activePage.id);
+        if (item._updated_available_media !== undefined && onPageMediaChange) {
+          onPageMediaChange(item._updated_available_media);
+        }
+        lastItem = item;
+      }
+      if (lastItem) onUpdateProp('src', '/media/' + lastItem.id);
+    } catch (err) {
+      console.error('Image drop upload failed', err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div ref={wrapperRef}
+         onDragOver={(e) => {
+           if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+             e.preventDefault();
+             e.stopPropagation();
+             setDropOver(true);
+           }
+         }}
+         onDragLeave={(e) => {
+           if (!e.currentTarget.contains(e.relatedTarget)) setDropOver(false);
+         }}
+         onDrop={(e) => {
+           if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+             handleDirectDrop(e);
+           }
+         }}
+         style={{
+           height: '100%', width: '100%', borderRadius: 4, overflow: 'hidden',
+           position: 'relative',
+           border: dropOver
+             ? '2px solid var(--brand-primary)'
+             : (hasImage ? '1px solid var(--brand-border)' : FAINT_BORDER),
+           background: dropOver ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+           minHeight: 60,
+           display: 'flex', alignItems: 'center', justifyContent: 'center',
+         }}>
+      {hasImage ? (
+        <>
+          <img src={comp.src} alt={comp.alt || ''}
+               style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' }} />
+          {/* Corner change-image button — distinct affordance, doesn't conflict
+              with widget-body click-to-select. Same top-right pattern as the
+              gear on data widgets. */}
+          <button
+            onClick={openPicker}
+            onMouseDown={(ev) => ev.stopPropagation()}
+            title="Change image"
+            style={{
+              position: 'absolute', top: 4, right: 4,
+              width: 22, height: 22, borderRadius: '50%',
+              border: '1px solid var(--brand-border)',
+              background: 'color-mix(in srgb, var(--brand-bg) 85%, transparent 15%)',
+              color: 'var(--brand-text)', cursor: 'pointer',
+              fontSize: 11, lineHeight: '20px', textAlign: 'center', padding: 0,
+              backdropFilter: 'blur(4px)',
+            }}>
+            ⤴
+          </button>
+        </>
+      ) : (
+        <>
+          <svg width="100%" height="100%" viewBox="0 0 100 60" preserveAspectRatio="none"
+               style={{ position: 'absolute', inset: 0, opacity: 0.4 }}>
+            <line x1="0" y1="0" x2="100" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
+            <line x1="100" y1="0" x2="0" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
+          </svg>
+          <div style={{ position: 'relative', display: 'flex', flexDirection: 'column',
+                         alignItems: 'center', gap: 6, padding: 8 }}>
+            {/* Explicit "Choose image" target — click this for the picker.
+                Click anywhere else on the widget body still selects normally. */}
+            <button
+              onClick={openPicker}
+              onMouseDown={(ev) => ev.stopPropagation()}
+              style={{
+                padding: '5px 12px', fontSize: 11, fontWeight: 600,
+                borderRadius: 4, cursor: 'pointer',
+                border: '1px solid var(--brand-primary)',
+                background: 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)',
+                color: 'var(--brand-primary)',
+              }}>
+              {busy ? 'Uploading…' : 'Choose image'}
+            </button>
+            <div style={{ fontSize: 10, color: SKETCH_COLOR, fontStyle: 'italic' }}>
+              or drop an image file here
+            </div>
+          </div>
+        </>
+      )}
+      {pickerAnchor && (
+        <ImagePicker anchor={pickerAnchor}
+          activePage={activePage}
+          onPageMediaChange={onPageMediaChange}
+          onPick={(url) => { onUpdateProp('src', url); setPickerAnchor(null); }}
+          onClear={hasImage ? () => { onUpdateProp('src', ''); setPickerAnchor(null); } : null}
+          onClose={() => setPickerAnchor(null)} />
+      )}
     </div>
   );
 }
@@ -1997,22 +2445,339 @@ function MockVerticalLine() {
   );
 }
 
-function MockTabs({ comp }) {
-  const tabs = (comp.tabs && comp.tabs.length) ? comp.tabs : [{ label: 'Tab 1' }, { label: 'Tab 2' }, { label: 'Tab 3' }];
+// Resolve effective colors for a Tabs widget by style. Falls back to brand
+// defaults for any unset key. Stored colors for inactive keys are preserved
+// in the IR but ignored here — switching styles doesn't lose customization.
+function resolveTabColors(comp) {
+  const style = comp.tabStyle || 'traditional';
+  const c = comp.tabColors || {};
+  const contentBg = c.contentBg || 'var(--brand-bg)';
+  const textSelected = c.textSelected || 'var(--brand-text)';
+  const textUnselected = c.textUnselected || 'var(--brand-text-secondary)';
+  let tabSelectedBg, tabUnselectedBg, underlineColor;
+  if (style === 'traditional') {
+    // Hard rule: selected tab bg merges with content area so the folder
+    // visually attaches.
+    tabSelectedBg = contentBg;
+    tabUnselectedBg = c.tabUnselectedBg
+      || 'color-mix(in srgb, var(--brand-text-secondary) 8%, transparent 92%)';
+    underlineColor = null;
+  } else if (style === 'pills') {
+    tabSelectedBg = c.tabSelectedBg || 'var(--brand-primary)';
+    tabUnselectedBg = c.tabUnselectedBg || 'transparent';
+    underlineColor = null;
+  } else {
+    tabSelectedBg = 'transparent';
+    tabUnselectedBg = 'transparent';
+    underlineColor = c.underlineColor || 'var(--brand-primary)';
+  }
+  return { style, contentBg, tabSelectedBg, tabUnselectedBg, textSelected, textUnselected, underlineColor };
+}
+
+// Compute the style for a single tab label by the active tab style + selected.
+function tabLabelStyle(active, resolved) {
+  const base = {
+    cursor: 'pointer', userSelect: 'none',
+    display: 'inline-flex', alignItems: 'center', gap: 6,
+    fontSize: 11,
+  };
+  if (resolved.style === 'traditional') {
+    return { ...base,
+      padding: '4px 12px',
+      color: active ? resolved.textSelected : resolved.textUnselected,
+      borderTopLeftRadius: 6, borderTopRightRadius: 6,
+      borderTop: '1px solid var(--brand-border)',
+      borderLeft: '1px solid var(--brand-border)',
+      borderRight: '1px solid var(--brand-border)',
+      borderBottom: 'none',
+      marginBottom: -1,
+      background: active ? resolved.tabSelectedBg : resolved.tabUnselectedBg,
+      position: 'relative',
+      zIndex: active ? 2 : 1,
+    };
+  }
+  if (resolved.style === 'pills') {
+    return { ...base,
+      padding: '4px 12px',
+      color: active ? resolved.textSelected : resolved.textUnselected,
+      borderRadius: 6,
+      border: '1px solid ' + (active ? 'transparent' : 'var(--brand-border)'),
+      background: active ? resolved.tabSelectedBg : resolved.tabUnselectedBg,
+      fontWeight: active ? 600 : 400,
+    };
+  }
+  return { ...base,
+    padding: '4px 12px 6px 12px',
+    color: active ? resolved.textSelected : resolved.textUnselected,
+    border: 'none',
+    borderBottom: active ? ('2px solid ' + resolved.underlineColor) : '2px solid transparent',
+    background: 'transparent',
+    fontWeight: active ? 600 : 400,
+    marginBottom: -1,
+  };
+}
+
+// MockTabs is a real interactive container. The tab strip occupies row 1 of
+// the parent's grid cell; the inner grid auto-derives to colSpan × (rowSpan-1)
+// cells, mirrored 1:1 with the section grid's behavior. Children are rendered
+// via recursive ComponentCard so they get the same drag/resize/select machinery.
+function MockTabs({ comp, isSelected, tabsHandlers, draggingComponent, selectedNodeId,
+                     rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp,
+                     onOpenTablePicker, onSelect, onDelete, onResize,
+                     onDragStart, onDragEnd, activePage, onPageMediaChange }) {
+  const tabs = (Array.isArray(comp.tabs) && comp.tabs.length) ? comp.tabs : [];
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [renamingIdx, setRenamingIdx] = useState(null);
+  const [pendingLabel, setPendingLabel] = useState('');
+  const [ghost, setGhost] = useState(null);
+  const innerGridRef = useRef(null);
+
+  // Clear stuck ghost when any drag operation ends — covers paths that don't
+  // fire dragLeave or drop on the inner grid (Escape-cancel, drop outside the
+  // tab area, drop on a sibling that bubbles past us). dragend always fires
+  // on the source and bubbles to window.
+  useEffect(() => {
+    const onAnyDragEnd = () => setGhost(null);
+    window.addEventListener('dragend', onAnyDragEnd);
+    window.addEventListener('drop', onAnyDragEnd);
+    return () => {
+      window.removeEventListener('dragend', onAnyDragEnd);
+      window.removeEventListener('drop', onAnyDragEnd);
+    };
+  }, []);
+
+  // Clamp active index when tabs are removed.
+  const safeActiveIdx = Math.min(activeIdx, Math.max(0, tabs.length - 1));
+  const activeTab = tabs[safeActiveIdx];
+
+  // Inner grid dimensions derived from parent widget cell size. The tab strip
+  // takes the equivalent of "row 1"; remaining (rowSpan-1) rows form the inner
+  // canvas. Width is the full colSpan.
+  const cgl = comp.gridLayout || DEFAULT_GRID_LAYOUT;
+  const innerCols = cgl.colSpan;
+  const innerRows = Math.max(1, cgl.rowSpan - 1);
+  const innerSectionId = 'tab-' + comp.id + '-' + safeActiveIdx;
+
+  // ── Tab strip handlers ─────────────────────────────────────────────────────
+  const handleTabClick = (e, i) => {
+    e.stopPropagation();
+    if (renamingIdx !== null) return;
+    setActiveIdx(i);
+  };
+  const handleTabDoubleClick = (e, i) => {
+    e.stopPropagation();
+    setRenamingIdx(i);
+    setPendingLabel(tabs[i].label || ('Tab ' + (i + 1)));
+  };
+  const commitRename = () => {
+    if (renamingIdx === null) return;
+    const label = pendingLabel.trim() || ('Tab ' + (renamingIdx + 1));
+    tabsHandlers && tabsHandlers.renameTab(comp.id, renamingIdx, label);
+    setRenamingIdx(null);
+    setPendingLabel('');
+  };
+  const cancelRename = () => { setRenamingIdx(null); setPendingLabel(''); };
+  const handleAddTab = (e) => {
+    e.stopPropagation();
+    tabsHandlers && tabsHandlers.addTab(comp.id);
+    // Switch focus to the new tab once React reflows.
+    setTimeout(() => setActiveIdx(tabs.length), 0);
+  };
+  const handleRemoveTab = (e, i) => {
+    e.stopPropagation();
+    tabsHandlers && tabsHandlers.removeTab(comp.id, i);
+    if (i <= safeActiveIdx) setActiveIdx(Math.max(0, safeActiveIdx - 1));
+  };
+
+  // ── Inner-grid drop handlers ───────────────────────────────────────────────
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!innerGridRef.current) return;
+    const cell = cellFromCursor(innerGridRef.current, e.clientX, e.clientY, innerCols, innerRows);
+    let baseSize = DEFAULT_GRID_LAYOUT;
+    let excludeId = null;
+    if (draggingComponent) {
+      excludeId = draggingComponent.id;
+      baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+    }
+    const layout = clampGridLayout({
+      col: cell.col - _dndDragOffset.col,
+      row: cell.row - _dndDragOffset.row,
+      colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
+    }, innerCols, innerRows);
+    const collides = gridCollides(activeTab && activeTab.components, layout, excludeId);
+    setGhost({ layout, valid: !collides });
+  };
+  const handleDragLeave = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setGhost(null);
+  };
+  const handleDropEvent = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const local = ghost;
+    setGhost(null);
+    if (!local || !local.valid) return;
+    const payload = readDragPayload(e);
+    if (!payload) return;
+    tabsHandlers && tabsHandlers.placeInTab(comp.id, safeActiveIdx, payload, local.layout);
+  };
+
+  // Faint grid backdrop, scaled to inner dimensions.
+  const placeholders = [];
+  const backdropOpacity = ghost ? 0.3 : 0.12;
+  for (let r = 1; r <= innerRows; r++) {
+    for (let c = 1; c <= innerCols; c++) {
+      placeholders.push(
+        <div key={r + '-' + c}
+          style={{
+            gridColumn: c, gridRow: r,
+            border: '1px dashed color-mix(in srgb, var(--brand-text-secondary) ' +
+                     Math.round(backdropOpacity * 100) + '%, transparent ' +
+                     Math.round((1 - backdropOpacity) * 100) + '%)',
+            background: 'transparent',
+            pointerEvents: 'none',
+          }} />
+      );
+    }
+  }
+
+  const resolved = resolveTabColors(comp);
+
+  // Tab strip container styling — varies by style. The strip itself is ALWAYS
+  // transparent; only the tab labels (and the active one in traditional/pills)
+  // ever paint a background. Empty strip space — to the right of the last tab,
+  // and any padding above tabs — must show whatever's behind the widget, not
+  // the contentBg.
+  const stripStyle = (() => {
+    const base = { display: 'flex', alignItems: 'flex-end', gap: 0,
+                    flex: '0 0 auto', minHeight: 24,
+                    background: 'transparent' };
+    if (resolved.style === 'pills') {
+      return { ...base, gap: 6, padding: '4px 4px 0 4px', alignItems: 'center' };
+    }
+    return { ...base, borderBottom: '1px solid var(--brand-border)' };
+  })();
+
+  // Inner grid border — traditional uses none top (tabs merge); others get a top rule.
+  const innerGridBorders = (() => {
+    if (resolved.style === 'pills') {
+      return { border: '1px solid var(--brand-border)', borderRadius: 4 };
+    }
+    return { borderTop: 'none' };
+  })();
+
   return (
-    <div>
-      <div style={{ display: 'flex', gap: 0, borderBottom: SKETCH_BORDER }}>
-        {tabs.map((t, i) => (
-          <div key={i} style={{ padding: '4px 12px', fontSize: 11, color: 'var(--brand-text)',
-                                 borderTopLeftRadius: 4, borderTopRightRadius: 4,
-                                 borderTop: SKETCH_BORDER, borderLeft: SKETCH_BORDER, borderRight: SKETCH_BORDER,
-                                 marginBottom: -1.5,
-                                 background: i === 0 ? 'var(--brand-bg)' : 'transparent' }}>
-            {t.label || ('Tab ' + (i + 1))}
-          </div>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%',
+                   minWidth: 0, minHeight: 0 }}>
+      {/* Tab strip — visually claims row 1 of the parent's cell. */}
+      <div style={stripStyle}>
+        {tabs.map((t, i) => {
+          const active = i === safeActiveIdx;
+          const isRenaming = renamingIdx === i;
+          return (
+            <div key={t.id || i}
+              onClick={(e) => handleTabClick(e, i)}
+              onDoubleClick={(e) => handleTabDoubleClick(e, i)}
+              style={tabLabelStyle(active, resolved)}>
+              {isRenaming ? (
+                <input
+                  autoFocus
+                  value={pendingLabel}
+                  onChange={(e) => setPendingLabel(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  onBlur={commitRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
+                    else if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
+                  }}
+                  style={{ fontSize: 11, padding: '0 4px', border: '1px solid var(--brand-primary)',
+                            borderRadius: 3, background: 'var(--brand-bg)',
+                            color: 'inherit', minWidth: 60, maxWidth: 140 }} />
+              ) : (
+                <span>{t.label || ('Tab ' + (i + 1))}</span>
+              )}
+              {/* × remove — admin chrome; neutral so it doesn't fight the style. */}
+              {!isRenaming && (
+                <span
+                  onClick={(e) => handleRemoveTab(e, i)}
+                  title="Remove this tab and all its contents"
+                  style={{ fontSize: 11, lineHeight: '11px', cursor: 'pointer',
+                            color: 'var(--brand-text-secondary)',
+                            opacity: active ? 0.85 : 0.5 }}>
+                  ×
+                </span>
+              )}
+            </div>
+          );
+        })}
+        {/* + add tab */}
+        <div
+          onClick={handleAddTab}
+          title="Add a new tab"
+          style={{ padding: '2px 10px', fontSize: 14, lineHeight: '14px',
+                    color: 'var(--brand-primary)', cursor: 'pointer', userSelect: 'none',
+                    marginBottom: resolved.style === 'traditional' ? -1 : 0 }}>
+          +
+        </div>
+      </div>
+
+      {/* Inner grid — recursive design canvas for the active tab. */}
+      <div
+        ref={innerGridRef}
+        data-section-id={innerSectionId}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDropEvent}
+        onClick={(e) => { e.stopPropagation(); onSelect && onSelect(null); }}
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
+          gridTemplateRows: 'repeat(' + innerRows + ', 1fr)',
+          gap: 0, position: 'relative',
+          background: resolved.contentBg,
+          flex: '1 1 auto',
+          minHeight: 0,
+          overflow: 'hidden',
+          ...innerGridBorders,
+        }}>
+        {placeholders}
+        {ghost && (
+          <div style={{
+            gridColumn: ghost.layout.col + ' / span ' + ghost.layout.colSpan,
+            gridRow: ghost.layout.row + ' / span ' + ghost.layout.rowSpan,
+            border: ghost.valid ? '2px solid var(--brand-primary)' : '2px solid #ef4444',
+            background: ghost.valid
+              ? 'color-mix(in srgb, var(--brand-primary) 18%, transparent 82%)'
+              : 'color-mix(in srgb, #ef4444 18%, transparent 82%)',
+            borderRadius: 6, pointerEvents: 'none', zIndex: 2,
+          }} />
+        )}
+        {(activeTab && activeTab.components || []).map(child => (
+          <ComponentCard key={child.id}
+            comp={child}
+            sectionId={innerSectionId}
+            isSelected={selectedNodeId === child.id}
+            isDragging={draggingComponent && draggingComponent.id === child.id}
+            onSelect={onSelect}
+            onDelete={onDelete}
+            onResize={onResize}
+            onDragStart={onDragStart}
+            onDragEnd={onDragEnd}
+            onOpenTablePicker={onOpenTablePicker}
+            onOpenFieldPicker={rawOnOpenFieldPicker}
+            onRemoveField={rawOnRemoveField}
+            onUpdateProp={rawOnUpdateProp}
+            activePage={activePage}
+            onPageMediaChange={onPageMediaChange}
+            tabsHandlers={tabsHandlers}
+            draggingComponent={draggingComponent}
+            selectedNodeId={selectedNodeId}
+            parentCols={innerCols}
+            parentRows={innerRows} />
         ))}
       </div>
-      <div style={{ height: 60, background: 'var(--brand-bg)', borderLeft: SKETCH_BORDER, borderRight: SKETCH_BORDER, borderBottom: SKETCH_BORDER, borderBottomLeftRadius: 4, borderBottomRightRadius: 4 }} />
     </div>
   );
 }
@@ -2302,6 +3067,332 @@ const KIND_RENDERERS = {
 
 const DATA_WIDGET_KINDS = new Set(['table', 'cardGrid', 'kanban', 'form', 'detail', 'kpi', 'chart', 'filterBar']);
 
+// Per-kind default background fill for the canvas card AND the rendered cell.
+// Visual primitives that should "show through" (image, divider, vertical line)
+// default to transparent; everything else gets a card-style surface fill.
+// When the user explicitly sets comp.background, that wins.
+const _CARD_TRANSPARENT_KINDS = new Set(['image', 'divider', 'verticalLine']);
+function defaultKindBackground(kind) {
+  return _CARD_TRANSPARENT_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
+}
+function effectiveCardBackground(comp) {
+  // Tabs is a special case: its colors are governed entirely by its settings
+  // panel (contentBg etc.), and the area BEHIND the tab strip is supposed to
+  // show the canvas through. comp.background is therefore unused for tabs.
+  if (comp && comp.kind === 'tabs') return 'transparent';
+  if (comp && typeof comp.background === 'string' && comp.background.length > 0) {
+    return comp.background;
+  }
+  return defaultKindBackground(comp ? comp.kind : '');
+}
+
+// Small fill-swatch button shown in every widget's chrome. Click opens a
+// fixed-positioned Popover (escapes the card's overflow:hidden so the picker
+// is fully visible even on a 1-row widget). The swatch shows the current
+// resolved fill; a chevron in the corner signals it's a dropdown.
+// Small thumbnail showing what each tab style looks like. Used inside the
+// style radio so the choice is visual, not vocabulary.
+function _TabStyleThumb({ style, isActive }) {
+  const w = 56, h = 22;
+  const tabBg = isActive ? 'var(--brand-primary)' : 'var(--brand-text-secondary)';
+  const accent = 'var(--brand-primary)';
+  if (style === 'traditional') {
+    return (
+      <svg width={w} height={h} viewBox="0 0 56 22" style={{ display: 'block' }}>
+        <path d="M0 21 H56" stroke="var(--brand-border)" strokeWidth="1" fill="none" />
+        <path d="M2 21 V8 H22 V21 Z" fill="var(--brand-bg)" stroke={accent} strokeWidth="1.2" />
+        <path d="M22 21 V12 H42 V21 Z" fill="none" stroke="var(--brand-border)" strokeWidth="1" />
+      </svg>
+    );
+  }
+  if (style === 'pills') {
+    return (
+      <svg width={w} height={h} viewBox="0 0 56 22" style={{ display: 'block' }}>
+        <rect x="2"  y="6" width="22" height="12" rx="3" ry="3" fill={accent} />
+        <rect x="28" y="6" width="22" height="12" rx="3" ry="3" fill="none" stroke="var(--brand-border)" strokeWidth="1" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={w} height={h} viewBox="0 0 56 22" style={{ display: 'block' }}>
+      <line x1="0" y1="20" x2="56" y2="20" stroke="var(--brand-border)" strokeWidth="1" />
+      <text x="6"  y="13" fontSize="9" fill="var(--brand-text)" fontWeight="600">Tab</text>
+      <line x1="2" y1="20" x2="22" y2="20" stroke={accent} strokeWidth="2" />
+      <text x="30" y="13" fontSize="9" fill="var(--brand-text-secondary)">Tab</text>
+    </svg>
+  );
+}
+
+// Live preview of a tabs widget at the chosen style + colors. Shows two
+// fake tabs and a thin content slab so the user can see the effect of every
+// color change.
+function _TabsLivePreview({ comp }) {
+  const resolved = resolveTabColors(comp);
+  const stripStyle = (() => {
+    const base = { display: 'flex', alignItems: 'flex-end', gap: 0,
+                    flex: '0 0 auto', minHeight: 24 };
+    if (resolved.style === 'pills') {
+      return { ...base, gap: 6, padding: '4px 4px 0 4px', alignItems: 'center' };
+    }
+    return { ...base, borderBottom: '1px solid var(--brand-border)' };
+  })();
+  const innerStyle = {
+    flex: '1 1 auto', height: 60, minHeight: 0,
+    background: resolved.contentBg,
+    ...(resolved.style === 'pills'
+        ? { border: '1px solid var(--brand-border)', borderRadius: 4 }
+        : { borderTop: 'none' }),
+  };
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column',
+                   width: '100%', minWidth: 0,
+                   border: '1px solid var(--brand-border)', borderRadius: 4,
+                   padding: 6, background: 'var(--brand-bg)' }}>
+      <div style={stripStyle}>
+        <div style={tabLabelStyle(true,  resolved)}><span>Tab 1</span></div>
+        <div style={tabLabelStyle(false, resolved)}><span>Tab 2</span></div>
+      </div>
+      <div style={innerStyle} />
+    </div>
+  );
+}
+
+// Color row: label + a swatch that opens a nested ColorSwatchPicker popover.
+// When no override is set, the swatch shows the *resolved* brand default so
+// the user can see the actual color in effect, with an italic "default" tag
+// to indicate it isn't customized. Transparent values render as a checker
+// pattern so they're still visible as a control.
+const _CHECKER_BG =
+  'repeating-linear-gradient(45deg, ' +
+  'color-mix(in srgb, var(--brand-text-secondary) 30%, transparent 70%), ' +
+  'color-mix(in srgb, var(--brand-text-secondary) 30%, transparent 70%) 3px, ' +
+  'transparent 3px, transparent 6px)';
+function _ColorRow({ label, value, defaultPreview, onPick, onClear }) {
+  const [anchor, setAnchor] = useState(null);
+  const effective = value || defaultPreview || 'transparent';
+  const isTransparent = effective === 'transparent';
+  return (
+    <>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8,
+                     padding: '4px 0' }}>
+        <span style={{ flex: 1, fontSize: 11, color: 'var(--brand-text)' }}>{label}</span>
+        {!value && (
+          <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)',
+                          fontStyle: 'italic' }}>default</span>
+        )}
+        <button
+          onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            if (anchor) { setAnchor(null); return; }
+            const r = ev.currentTarget.getBoundingClientRect();
+            setAnchor({ x: r.right - 240, y: r.bottom + 4 });
+          }}
+          title={value ? value : 'Default — click to override'}
+          style={{ width: 28, height: 22, padding: 0, cursor: 'pointer',
+                   borderRadius: 3, border: '1px solid var(--brand-border)',
+                   background: isTransparent ? _CHECKER_BG : effective }} />
+      </div>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: '8px 10px' }}>
+            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>{label}</div>
+            <ColorSwatchPicker
+              currentColor={value || ''}
+              onPick={(c) => { onPick(c); setAnchor(null); }}
+              onClear={() => { onClear(); setAnchor(null); }}
+              clearLabel="Default" />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Tabs settings popover — opened by the gear on a Tabs widget. Style radio
+// (visual thumbnails), color rows that vary by active style, and a live preview.
+function _TabsSettingsButton({ comp, onUpdateProp, positionRight }) {
+  const [anchor, setAnchor] = useState(null);
+  const style = comp.tabStyle || 'traditional';
+  const colors = comp.tabColors || {};
+  const resolved = resolveTabColors(comp);
+
+  const setStyle = (next) => onUpdateProp('tabStyle', next);
+  const setColor = (key, value) => {
+    const nextColors = { ...colors };
+    if (value === null || value === '') delete nextColors[key];
+    else nextColors[key] = value;
+    onUpdateProp('tabColors', nextColors);
+  };
+
+  // Resolved brand defaults per key — feeds the swatch's display color when
+  // the user hasn't overridden that key, so the swatch shows the real color
+  // in effect rather than empty space.
+  const defaultByKey = {
+    contentBg: resolved.contentBg,
+    tabUnselectedBg: resolved.tabUnselectedBg,
+    tabSelectedBg: resolved.tabSelectedBg,
+    textSelected: resolved.textSelected,
+    textUnselected: resolved.textUnselected,
+    underlineColor: resolved.underlineColor,
+  };
+
+  // Color rows by active style.
+  const styleRows = (() => {
+    if (style === 'traditional') {
+      return [
+        ['Content background', 'contentBg'],
+        ['Inactive tab background', 'tabUnselectedBg'],
+        ['Selected tab text', 'textSelected'],
+        ['Inactive tab text', 'textUnselected'],
+      ];
+    }
+    if (style === 'pills') {
+      return [
+        ['Content background', 'contentBg'],
+        ['Selected pill background', 'tabSelectedBg'],
+        ['Inactive pill background', 'tabUnselectedBg'],
+        ['Selected pill text', 'textSelected'],
+        ['Inactive pill text', 'textUnselected'],
+      ];
+    }
+    return [
+      ['Content background', 'contentBg'],
+      ['Underline color', 'underlineColor'],
+      ['Selected tab text', 'textSelected'],
+      ['Inactive tab text', 'textUnselected'],
+    ];
+  })();
+
+  return (
+    <>
+      <button
+        onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          if (anchor) { setAnchor(null); return; }
+          const r = ev.currentTarget.getBoundingClientRect();
+          setAnchor({ x: r.right - 280, y: r.bottom + 4 });
+        }}
+        title="Tabs settings"
+        style={{
+          position: 'absolute', top: 4, right: positionRight, zIndex: 3,
+          width: 22, height: 22, borderRadius: 4, padding: 0,
+          border: '1px solid var(--brand-border)',
+          background: 'var(--brand-bg)',
+          color: 'var(--brand-text)',
+          cursor: 'pointer',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>
+        {/* Settings cog */}
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" strokeWidth="2"
+             strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
+            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>Tab style</div>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
+              {['traditional', 'pills', 'underline'].map(s => (
+                <div key={s}
+                  onClick={() => setStyle(s)}
+                  title={s.charAt(0).toUpperCase() + s.slice(1)}
+                  style={{ flex: 1, cursor: 'pointer', padding: 6, borderRadius: 4,
+                            border: style === s ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+                            background: style === s ? 'color-mix(in srgb, var(--brand-primary) 8%, transparent 92%)' : 'var(--brand-bg)',
+                            display: 'flex', flexDirection: 'column',
+                            alignItems: 'center', gap: 4 }}>
+                  <_TabStyleThumb style={s} isActive={style === s} />
+                  <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                  textTransform: 'capitalize' }}>{s}</span>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           marginBottom: 4 }}>Colors</div>
+            {styleRows.map(([label, key]) => (
+              <_ColorRow key={key}
+                label={label}
+                value={colors[key] || ''}
+                defaultPreview={defaultByKey[key]}
+                onPick={(c) => setColor(key, c)}
+                onClear={() => setColor(key, null)} />
+            ))}
+
+            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           marginTop: 12, marginBottom: 6 }}>Preview</div>
+            <_TabsLivePreview comp={comp} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+function _FillSwatchButton({ comp, onUpdateProp, positionRight }) {
+  const [anchor, setAnchor] = useState(null);
+  const current = comp.background || '';
+  const isTransparent = current === 'transparent';
+
+  return (
+    <>
+      <button
+        onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          if (anchor) { setAnchor(null); return; }
+          const r = ev.currentTarget.getBoundingClientRect();
+          setAnchor({ x: r.right - 240, y: r.bottom + 4 });
+        }}
+        title={isTransparent ? 'Background fill: None (click to change)' : (current ? 'Background fill: ' + current + ' (click to change)' : 'Background fill (click to change)')}
+        style={{
+          position: 'absolute', top: 4, right: positionRight, zIndex: 3,
+          width: 22, height: 22, borderRadius: 4, padding: 0,
+          border: '1px solid var(--brand-border)',
+          background: 'var(--brand-bg)',
+          color: 'var(--brand-text)',
+          cursor: 'pointer',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>
+        {/* Paint-bucket icon — universal "fill color" affordance. */}
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" strokeWidth="2"
+             strokeLinecap="round" strokeLinejoin="round">
+          <path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z" />
+          <path d="m5 2 5 5" />
+          <path d="M2 13h15" />
+          <path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z" />
+        </svg>
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: '8px 10px' }}>
+            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>Background fill</div>
+            <ColorSwatchPicker
+              currentColor={current}
+              onPick={(c) => { onUpdateProp('background', c); setAnchor(null); }}
+              onClear={() => { onUpdateProp('background', 'transparent'); setAnchor(null); }}
+              clearLabel="None" />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // ── ComponentCard ─────────────────────────────────────────────────────────────
 // A placed Component, positioned in the parent Section's CSS Grid via gridLayout.
 // Owns: selection click, delete ×, gear icon, draggable for move, corner resize
@@ -2310,10 +3401,16 @@ const DATA_WIDGET_KINDS = new Set(['table', 'cardGrid', 'kanban', 'form', 'detai
 function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDelete,
                           onResize, onDragStart, onDragEnd,
                           onOpenTablePicker, onOpenFieldPicker, onRemoveField,
-                          onUpdateProp }) {
+                          onUpdateProp, activePage, onPageMediaChange,
+                          tabsHandlers, draggingComponent, selectedNodeId,
+                          parentCols, parentRows }) {
   const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
   const isUnbound = isDataWidget && !comp.source;
   const layout = comp.gridLayout || DEFAULT_GRID_LAYOUT;
+  // Container dimensions — defaults to top-level section grid; tab children
+  // pass their parent Tabs widget's auto-derived inner dimensions.
+  const cols = parentCols || GRID_COLS;
+  const rows = parentRows || GRID_ROWS;
 
   const handleCornerResizeMouseDown = (e) => {
     e.preventDefault();
@@ -2321,15 +3418,15 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
     const sectionEl = document.querySelector('[data-section-id="' + sectionId + '"]');
     if (!sectionEl) return;
     const rect = sectionEl.getBoundingClientRect();
-    const cellW = rect.width / GRID_COLS;
-    const cellH = rect.height / GRID_ROWS;
+    const cellW = rect.width / cols;
+    const cellH = rect.height / rows;
     const startX = e.clientX, startY = e.clientY;
     const startCol = layout.colSpan, startRow = layout.rowSpan;
 
     const onMove = (mv) => {
-      const newColSpan = Math.max(1, Math.min(GRID_COLS - layout.col + 1,
+      const newColSpan = Math.max(1, Math.min(cols - layout.col + 1,
         startCol + Math.round((mv.clientX - startX) / cellW)));
-      const newRowSpan = Math.max(1, Math.min(GRID_ROWS - layout.row + 1,
+      const newRowSpan = Math.max(1, Math.min(rows - layout.row + 1,
         startRow + Math.round((mv.clientY - startY) / cellH)));
       if (newColSpan !== layout.colSpan || newRowSpan !== layout.rowSpan) {
         onResize(comp.id, { ...layout, colSpan: newColSpan, rowSpan: newRowSpan });
@@ -2349,7 +3446,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
     border: isSelected ? '2px solid var(--brand-primary)' : SKETCH_BORDER,
     borderRadius: 6,
     padding: '20px 12px 12px 12px',
-    background: 'var(--brand-surface)',
+    background: effectiveCardBackground(comp),
     color: 'var(--brand-text)',
     cursor: 'grab',
     position: 'relative',
@@ -2381,8 +3478,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         const sectionEl = document.querySelector('[data-section-id="' + sectionId + '"]');
         if (sectionEl) {
           const sRect = sectionEl.getBoundingClientRect();
-          const cellW = sRect.width / GRID_COLS;
-          const cellH = sRect.height / GRID_ROWS;
+          const cellW = sRect.width / cols;
+          const cellH = sRect.height / rows;
           _dndDragOffset = {
             col: Math.floor((e.clientX - cardRect.left) / cellW),
             row: Math.floor((e.clientY - cardRect.top) / cellH),
@@ -2413,7 +3510,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         )}
       </div>
 
-      {/* Gear icon — opens TablePicker for this widget's source. */}
+      {/* Gear icon — opens TablePicker for data widgets, settings popover
+          for kinds with their own settings (Tabs is the first; more to come). */}
       {isDataWidget && (
         <span
           onClick={(e) => {
@@ -2426,6 +3524,20 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
                    color: 'var(--brand-primary)', cursor: 'pointer', userSelect: 'none', zIndex: 3 }}>
           ⚙
         </span>
+      )}
+      {comp.kind === 'tabs' && (
+        <_TabsSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8} />
+      )}
+
+      {/* Fill swatch — kinds without a kind-specific settings panel get the
+          quick paint-bucket here. Tabs is migrated: its background lives in
+          the gear's settings panel (contentBg etc.), so no paint bucket. */}
+      {comp.kind !== 'tabs' && (
+        <_FillSwatchButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={isDataWidget ? 28 : 8} />
       )}
 
       {isSelected && (
@@ -2455,10 +3567,27 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
       <Renderer
         comp={comp}
         isSelected={isSelected}
+        // Scoped to this component (existing convenience for the renderer's own component).
         onOpenFieldPicker={(slot, index, mode, anchor) =>
           onOpenFieldPicker(comp.id, slot, index, mode, anchor)}
         onRemoveField={(slot, index) => onRemoveField(comp.id, slot, index)}
-        onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)} />
+        onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+        activePage={activePage}
+        onPageMediaChange={onPageMediaChange}
+        // Unscoped raw callbacks — needed by container renderers (MockTabs)
+        // that nest ComponentCards for child components.
+        rawOnOpenFieldPicker={onOpenFieldPicker}
+        rawOnRemoveField={onRemoveField}
+        rawOnUpdateProp={onUpdateProp}
+        tabsHandlers={tabsHandlers}
+        draggingComponent={draggingComponent}
+        selectedNodeId={selectedNodeId}
+        onOpenTablePicker={onOpenTablePicker}
+        onSelect={onSelect}
+        onDelete={onDelete}
+        onResize={onResize}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd} />
     </div>
   );
 }
@@ -2470,9 +3599,24 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 // rejected — ghost goes red, drop is suppressed.
 function SectionGrid({ section, draggingComponent, selectedNodeId,
                         onSelect, onDelete, onResize, onDragStart, onDragEnd, onDrop,
-                        onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp }) {
+                        onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp,
+                        activePage, onPageMediaChange, tabsHandlers }) {
   const sectionRef = useRef(null);
   const [ghost, setGhost] = useState(null);  // { layout, valid } | null
+
+  // Clear stuck ghost when any drag ends — covers the case where the cursor
+  // passes over a Tabs widget (red collision ghost on the section), then drops
+  // INSIDE the inner tab grid. The tab's drop handler stops propagation, so
+  // the section's drop never fires and its ghost would otherwise persist.
+  useEffect(() => {
+    const onAnyDragEnd = () => setGhost(null);
+    window.addEventListener('dragend', onAnyDragEnd);
+    window.addEventListener('drop', onAnyDragEnd);
+    return () => {
+      window.removeEventListener('dragend', onAnyDragEnd);
+      window.removeEventListener('drop', onAnyDragEnd);
+    };
+  }, []);
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -2492,7 +3636,7 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
       row: cell.row - _dndDragOffset.row,
       colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
     });
-    const collides = gridCollides(section, layout, excludeId);
+    const collides = gridCollides(section.components, layout, excludeId);
     setGhost({ layout, valid: !collides });
   };
 
@@ -2514,7 +3658,10 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
 
   // Faint grid backdrop — 72 cells with dashed borders. Brightens when ghost present.
   const placeholders = [];
-  const backdropOpacity = ghost ? 0.45 : 0.25;
+  // Lower than the old 12×6 grid's opacity because 24×24 has 8× more cells —
+  // at the previous 0.25 baseline the canvas reads as fishnet. Brightens
+  // during a drag so the grid is legible while placing.
+  const backdropOpacity = ghost ? 0.3 : 0.12;
   for (let r = 1; r <= GRID_ROWS; r++) {
     for (let c = 1; c <= GRID_COLS; c++) {
       placeholders.push(
@@ -2582,7 +3729,12 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
           onOpenTablePicker={onOpenTablePicker}
           onOpenFieldPicker={onOpenFieldPicker}
           onRemoveField={onRemoveField}
-          onUpdateProp={onUpdateProp} />
+          onUpdateProp={onUpdateProp}
+          activePage={activePage}
+          onPageMediaChange={onPageMediaChange}
+          tabsHandlers={tabsHandlers}
+          draggingComponent={draggingComponent}
+          selectedNodeId={selectedNodeId} />
       ))}
     </div>
   );
@@ -2593,7 +3745,8 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
 // user always sees a real grid to drop onto. A "+ section" zone at the bottom
 // appends a new section.
 function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
-                    onOpenTablePicker, onOpenFieldPicker, onRemoveField }) {
+                    onOpenTablePicker, onOpenFieldPicker, onRemoveField,
+                    activePage, onPageMediaChange }) {
   const doc = wireframeDoc || emptyWireframeDoc();
   const [draggingComponentId, setDraggingComponentId] = useState(null);
   const [newSectionDragOver, setNewSectionDragOver] = useState(false);
@@ -2655,6 +3808,23 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
     onChange(setComponentField(doc, componentId, slot, value));
   };
 
+  // Tabs operations — bundled handlers that MockTabs uses internally.
+  const tabsHandlers = React.useMemo(() => ({
+    addTab: (componentId) => onChange(addTab(doc, componentId)),
+    removeTab: (componentId, tabIdx) => onChange(removeTab(doc, componentId, tabIdx)),
+    renameTab: (componentId, tabIdx, label) => onChange(renameTab(doc, componentId, tabIdx, label)),
+    // Routes a drop onto a tab's inner grid: palette → new component, move → move into tab.
+    placeInTab: (tabsCompId, tabIdx, payload, gridLayout) => {
+      if (payload.kind === 'palette') {
+        const c = buildEmptyComponent(payload.widgetType);
+        if (c) onChange(placeComponentInTab(doc, tabsCompId, tabIdx, c, gridLayout));
+      } else if (payload.kind === 'move-component') {
+        if (payload.componentId === tabsCompId) return; // can't move tabs into itself
+        onChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+      }
+    },
+  }), [doc, onChange]);
+
   const sections = doc.layout || [];
 
   return (
@@ -2676,7 +3846,10 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
           onOpenTablePicker={onOpenTablePicker}
           onOpenFieldPicker={onOpenFieldPicker}
           onRemoveField={onRemoveField}
-          onUpdateProp={handleUpdateProp} />
+          onUpdateProp={handleUpdateProp}
+          activePage={activePage}
+          onPageMediaChange={onPageMediaChange}
+          tabsHandlers={tabsHandlers} />
       ))}
       <div
         onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setNewSectionDragOver(true); }}
@@ -2703,7 +3876,8 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
 // (table-context via gear icon, field-context via right-click) is performed on
 // the placed widgets themselves; the connection list lives in the WelcomeScreen
 // and Settings drawer, not the canvas. Properties drawer mounts in step 6.
-function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSelect, pageSchema }) {
+function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSelect, pageSchema,
+                          activePage, onPageMediaChange }) {
   // openPicker shape:
   //   {type: 'table', componentId, anchor: {x, y}}
   //   {type: 'field', componentId, slot, index?, mode: 'replace'|'append', anchor: {x, y}}
@@ -2785,7 +3959,9 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
         onOpenFieldPicker={handleOpenFieldPicker}
         onRemoveField={(componentId, slot, index) => {
           onWireframeChange(removeFieldAt(doc, componentId, slot, index));
-        }} />
+        }}
+        activePage={activePage}
+        onPageMediaChange={onPageMediaChange} />
       {openPicker && openPicker.type === 'table' && (
         <TablePicker
           anchor={openPicker.anchor}
@@ -5004,6 +6180,8 @@ RULES FOR THIS REBUILD:
                     selectedNodeId={selectedNodeId}
                     onSelect={setSelectedNodeId}
                     pageSchema={pageSchema}
+                    activePage={activePage}
+                    onPageMediaChange={(updated) => setActive(prev => prev ? { ...prev, available_media: updated } : prev)}
                   />
                 </div>
               )}

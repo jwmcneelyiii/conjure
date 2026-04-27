@@ -119,6 +119,50 @@ is supplementary — use it for styling, behavior, copy, and details
 the wireframe doesn't pin down. When prose conflicts with the
 wireframe on layout/structure, the wireframe wins.
 
+WIREFRAME ALSO OVERRIDES EXISTING CODE
+When the user is updating an existing page, the wireframe is the SOLE
+source of truth for the page's STRUCTURE. The existing code is a
+reference for event wiring, helper functions, and behavioral details
+the wireframe doesn't capture — NOT for which widgets exist or what
+they contain.
+
+Rebuild the page's structure from the wireframe ONLY. Specifically:
+
+(1) The set of components that appear on the page is EXACTLY the set
+    enumerated by the wireframe — no more, no less. If the existing
+    code has a widget the wireframe does not contain, that widget has
+    been DELETED and must not appear in the rebuilt page. Do not
+    "preserve" widgets from old code "just in case."
+
+(2) For Tabs widgets specifically: the set of tabs is EXACTLY
+    comp.tabs[]. Do not carry over tabs from existing code. Each
+    tab's children are EXACTLY tab.components[]. Do not carry over
+    children from old code into a tab. If the wireframe has 2 empty
+    tabs labeled "Tab 1" and "Tab 2", the rebuilt page has 2 empty
+    tabs with those labels — even if the existing code had 4 tabs
+    full of widgets.
+
+(3) For every component that does appear in the wireframe, the
+    wireframe's values override the existing code's values for ALL
+    wireframe-tracked fields. Re-derive these from the wireframe:
+      - image src         ← comp.src
+      - heading text      ← comp.text
+      - text content      ← comp.text
+      - table columns     ← comp.columns
+      - KPI metric        ← comp.metric / comp.aggregation
+      - chart axes        ← comp.xAxis / comp.yAxis / comp.aggregation
+      - widget source     ← comp.source
+      - background fill   ← comp.background (or kind default if unset)
+      - grid placement    ← comp.gridLayout
+      - tab labels        ← comp.tabs[].label
+      - tab membership    ← comp.tabs[].components (which widgets in which tab)
+      - tab style         ← comp.tabStyle (traditional / pills / underline)
+      - tab colors        ← comp.tabColors.* (per-key, or brand default if unset)
+
+Do NOT preserve a value, a widget, or a tab from existing code when
+the wireframe specifies otherwise. The wireframe is the source of
+truth for both STRUCTURE and content.
+
 GRAMMAR
 - The page is a list of Sections, top to bottom. The page must occupy exactly
   the viewport — no more, no less — and the Sections must share that height.
@@ -129,26 +173,28 @@ GRAMMAR
         flexDirection: 'column',
         margin: 0
     }} }}, ...sections)
-- Each Section is a CSS Grid: 12 columns × 6 rows, ALL rows EQUAL height.
+- Each Section is a CSS Grid: 24 columns × 24 rows, ALL rows EQUAL height.
   Each Section uses `flex: 1` so the page's vertical space is divided evenly
-  among sections, and within each section the 6 rows are uniform. Render each
+  among sections, and within each section the 24 rows are uniform. Render each
   section as:
     React.createElement('div', {{ style: {{
         flex: 1,
         display: 'grid',
-        gridTemplateColumns: 'repeat(12, 1fr)',
-        gridTemplateRows: 'repeat(6, 1fr)',
-        gap: '12px',
+        gridTemplateColumns: 'repeat(24, 1fr)',
+        gridTemplateRows: 'repeat(24, 1fr)',
+        gap: '8px',
         minHeight: 0
     }} }}, ...components)
-  Result: with one section, each row is exactly viewport_height / 6. With N
-  sections, each row is (viewport_height / N) / 6. Resizing the window
-  recomputes everything via the `vh`/`fr` units; no JS layout math.
+  Result: with one section, each row is exactly viewport_height / 24. With N
+  sections, each row is (viewport_height / N) / 24. Resizing the window
+  recomputes everything via the `vh`/`fr` units; no JS layout math. The fine
+  grid lets one-row elements (header bars, tab strips, toolbars) be small
+  natural slivers (~30–40px on typical viewports) rather than wasted bands.
 - DO NOT use `auto`, `minmax(_, auto)`, or fixed pixel heights for row tracks.
   Auto-sizing lets rows grow to fit content, which produces unequal row heights
   and breaks the user's intended layout. The grid is GEOMETRIC, not content-fitted.
 - Each component carries gridLayout: {{ col, row, colSpan, rowSpan }} — 1-indexed,
-  with col+colSpan-1 ≤ 12 and row+rowSpan-1 ≤ 6 enforced by the editor.
+  with col+colSpan-1 ≤ 24 and row+rowSpan-1 ≤ 24 enforced by the editor.
   Place each component with:
     style: {{
         gridColumn: gridLayout.col + ' / span ' + gridLayout.colSpan,
@@ -156,6 +202,7 @@ GRAMMAR
         minWidth: 0,
         minHeight: 0,
         overflow: 'auto',
+        background: <see Background rule below>,
         ...
     }}
   The `minWidth: 0`, `minHeight: 0`, and `overflow: auto` are critical —
@@ -164,14 +211,178 @@ GRAMMAR
 - Components NEVER overlap (the editor rejects overlap). Empty cells are
   intentional whitespace; do NOT fill them in.
 
+BACKGROUND FILL — per component
+- Every component may carry a `background` string field. Apply it as the cell
+  wrapper's `style.background`. The string is a CSS color value (hex, rgb,
+  CSS variable like 'var(--brand-primary)', or the literal 'transparent').
+- If `comp.background` is missing or empty, use the kind default:
+    - 'transparent' for: image, divider, verticalLine
+    - 'var(--brand-surface)' for everything else
+  This matches the design canvas exactly, so what the user saw IS what they get.
+- For image components specifically: do NOT wrap the <img> in a container with
+  any background fill beyond what `comp.background` resolves to. The whole
+  point of the kind-default 'transparent' for images is so transparent PNGs
+  render correctly against whatever's behind the page.
+
 COMPONENT KINDS
 - heading       — large text. Render h1/h2/h3 by comp.level, content from comp.text.
 - text          — paragraph text from comp.text.
-- image         — <img src={{comp.src}}> with comp.alt; render an empty bordered box if no src.
+- image         — render an <img> with src=comp.src and alt=comp.alt. Apply
+                  style {{ width: '100%', height: '100%', objectFit: 'contain' }}
+                  so the image SCALES (does not crop or stretch) to fit the
+                  grid cell while preserving its aspect ratio. If comp.src is
+                  empty, render an empty bordered placeholder box.
 - divider       — horizontal rule.
 - verticalLine  — vertical 1px-wide rule, full cell height.
-- tabs          — tabbed UI; comp.tabs[].label as headers; each tab.components is its own
-                  list (treat each tab body as another 12×6 grid if components have gridLayout).
+- tabs          — tabbed UI. comp.tabs[] is a list of tabs, each with `label` (str) and
+                  `components` (list of Components). The Tabs widget is a RECURSIVE
+                  container — it has its own grid placement in the parent grid, AND
+                  hosts an INNER grid for the active tab's children.
+
+                  CRITICAL — the inner grid is NOT 24×24. It is AUTO-DERIVED from the
+                  Tabs widget's own gridLayout. If you render the inner grid as
+                  `repeat(24, 1fr)` you will compress every child to a fraction of its
+                  intended width and the user's design will be visibly broken. Use:
+                      const innerCols = comp.gridLayout.colSpan;
+                      const innerRows = Math.max(1, comp.gridLayout.rowSpan - 1);
+
+                  Children of `tab.components` have gridLayouts in this INNER coordinate
+                  space (col+colSpan-1 ≤ innerCols, row+rowSpan-1 ≤ innerRows), NOT the
+                  outer 24×24 space. A child with colSpan=12 means "12 of innerCols" —
+                  i.e. full width when innerCols=12, half width when innerCols=24.
+
+                  Render the Tabs cell roughly like this:
+                      const [activeIdx, setActiveIdx] = React.useState(0);
+                      const innerCols = comp.gridLayout.colSpan;
+                      const innerRows = Math.max(1, comp.gridLayout.rowSpan - 1);
+                      const activeTab = comp.tabs[activeIdx];
+
+                      React.createElement('div', {{ style: {{
+                          gridColumn: comp.gridLayout.col + ' / span ' + comp.gridLayout.colSpan,
+                          gridRow:    comp.gridLayout.row + ' / span ' + comp.gridLayout.rowSpan,
+                          display: 'flex', flexDirection: 'column',
+                          minWidth: 0, minHeight: 0, overflow: 'hidden',
+                          background: <comp.background or kind default>,
+                      }} }},
+                          // tab strip — flex row, sized to its own content
+                          React.createElement('div', {{ style: {{
+                              display: 'flex', gap: 4, flex: '0 0 auto',
+                              borderBottom: '1px solid var(--brand-border)',
+                          }} }}, comp.tabs.map((t, i) =>
+                              React.createElement('button', {{
+                                  key: t.id || i,
+                                  onClick: () => setActiveIdx(i),
+                                  style: {{
+                                      padding: '4px 12px',
+                                      background: i === activeIdx ? 'var(--brand-bg)' : 'transparent',
+                                      border: 'none', cursor: 'pointer',
+                                      fontWeight: i === activeIdx ? 600 : 400,
+                                  }},
+                              }}, t.label)
+                          )),
+                          // inner grid — auto-derived dimensions, fills remaining cell height
+                          React.createElement('div', {{ style: {{
+                              flex: '1 1 auto',
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
+                              gridTemplateRows:    'repeat(' + innerRows + ', 1fr)',
+                              minHeight: 0,
+                          }} }},
+                              ...activeTab.components.map(child => /* render child recursively
+                                  with its child.gridLayout placed in this inner grid */)
+                          )
+                      )
+
+                  Apply the SAME placement code to each child as you do for top-level
+                  components: gridColumn, gridRow, minWidth:0, minHeight:0, overflow:auto,
+                  background. A tab can contain any kind — including another Tabs widget,
+                  in which case the recursion repeats with that nested Tabs widget's
+                  colSpan/rowSpan-1 driving its own inner grid.
+
+                  Only the active tab's children are rendered. If comp.tabs is empty,
+                  render an empty bordered box with caption "Tabs (no tabs configured)".
+
+                  TAB STYLE — comp.tabStyle ∈ {{'traditional', 'pills', 'underline'}}, default 'traditional'.
+                  This is a HARD requirement. The user picked it deliberately. The
+                  three styles are visually different and not interchangeable:
+
+                    * traditional — file-folder tabs. Tab strip has a 1px bottom rule.
+                      Each tab is a label with rounded TOP corners (e.g. borderRadius:
+                      '6px 6px 0 0'), 1px border on top/left/right (no bottom border),
+                      sitting on top of the rule with marginBottom:-1 so the active
+                      tab visually merges with the content area below. Active tab's
+                      background EQUALS the content area's background — they read as
+                      one continuous surface.
+
+                    * pills — segmented buttons. Tab strip is a flex row with gap (~6px),
+                      no bottom rule. Each tab is a 6px-rounded rectangle button.
+                      Active pill has the selected background color and a slightly
+                      bolder font; inactive pills are bordered with a transparent or
+                      muted background. The inner content area below sits in its own
+                      bordered card (1px border, 4px radius), separate from the strip.
+
+                    * underline — text-only tabs. Tab strip has a 1px bottom rule.
+                      Each tab is plain text with NO background and NO border, except
+                      the active tab gets a 2px-thick bottom border in the underline
+                      color (overlapping the strip's rule with marginBottom:-1). Active
+                      text is slightly bolder.
+
+                  TAB COLORS — comp.tabColors is an object with optional CSS-color
+                  string values. Each key falls back to a brand default if absent.
+
+                  WHERE EACH COLOR PAINTS — be precise about which surfaces get
+                  which color. The Tabs widget has THREE distinct surface zones:
+
+                    (Z1) The OUTER WIDGET CONTAINER (the cell occupied by the
+                         Tabs widget in the parent grid). This is ALWAYS
+                         'transparent'. Anything behind the widget shows through.
+                         Do NOT paint contentBg here.
+
+                    (Z2) The TAB STRIP element (the horizontal row holding the
+                         tab labels). The strip element itself is ALWAYS
+                         'transparent'. Empty strip space — above the labels, to
+                         the right of the last label, between labels — shows
+                         whatever's behind the widget. Do NOT paint contentBg
+                         on the strip; that bleeds into areas the user wants
+                         clear. ONLY the tab labels themselves (and the active
+                         label in traditional/pills) ever paint a background.
+
+                    (Z3) The INNER CONTENT AREA (the sub-grid below the strip,
+                         where the active tab's children render). This DOES get
+                         contentBg — it's the only surface the user is filling
+                         when they pick contentBg.
+
+                  Apply each color key as follows:
+
+                    contentBg        — background of zone Z3 (inner content area)
+                                       only. Default: 'var(--brand-bg)'. Used by
+                                       ALL styles. For traditional, the ACTIVE
+                                       TAB LABEL also gets this same color so the
+                                       folder visually merges with the content;
+                                       no other surface gets contentBg.
+                    tabUnselectedBg  — background of inactive tab labels. For pills
+                                       and traditional. Default for traditional:
+                                       'color-mix(in srgb, var(--brand-text-secondary)
+                                       8%, transparent 92%)'. Default for pills:
+                                       'transparent'.
+                    tabSelectedBg    — background of the active tab label. For pills
+                                       only — default 'var(--brand-primary)'. For
+                                       traditional this key is IGNORED; the active
+                                       tab bg always equals contentBg by definition.
+                                       For underline this key is also IGNORED.
+                    textSelected     — text color on the active tab. Default
+                                       'var(--brand-text)' for traditional/underline,
+                                       and a high-contrast color (typically white) for
+                                       pills when tabSelectedBg is dark.
+                    textUnselected   — text color on inactive tabs. Default
+                                       'var(--brand-text-secondary)'.
+                    underlineColor   — color of the active-tab underline indicator.
+                                       Underline style only — default 'var(--brand-primary)'.
+                                       Ignored for the other two styles.
+
+                  Inactive keys (e.g. underlineColor when tabStyle='pills') may be
+                  present in the IR — preserve them across style switches but do not
+                  apply them to the rendered output.
 - table         — data table. comp.source = which API to use; comp.columns = ordered field
                   refs to display. Fetch /data/<connectionId>/<schema>/<table>; render a
                   proper <table> with header + rows. overflow:auto inside the cell.
