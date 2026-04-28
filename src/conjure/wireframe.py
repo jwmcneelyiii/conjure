@@ -49,9 +49,11 @@ class SourceRef(BaseModel):
 # ───── Visual components ────────────────────────────────────────────────────
 
 class HeadingComponent(BaseModel):
-    """A heading at one of three sizes. Wireframe intent: render at level 1/2/3
+    """A heading at one of five sizes. Wireframe intent: render at level 1-5
     with brand-default sizing/coloring unless `background` or `textColor` are
-    explicitly set, in which case those override the brand pack at Build time."""
+    explicitly set, in which case those override the brand pack at Build time.
+    Levels 4 and 5 are intentionally label-sized (bold + small) so a single
+    Heading widget covers both section titles and form-field labels."""
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['heading'] = 'heading'
@@ -59,7 +61,7 @@ class HeadingComponent(BaseModel):
     background: Optional[str] = None  # CSS color, or None to use brand default
     textColor: Optional[str] = None   # CSS color, or None to use brand default
     text: str
-    level: Literal[1, 2, 3] = 2
+    level: Literal[1, 2, 3, 4, 5] = 2
 
 
 class TextComponent(BaseModel):
@@ -136,6 +138,29 @@ class TabsComponent(BaseModel):
 
 # ───── Data components ──────────────────────────────────────────────────────
 
+class TableHeaderStrip(BaseModel):
+    """A horizontal strip of components rendered ONCE as the table's header.
+    Components are placed via their gridLayout in a `cols`-wide grid (default
+    12). Typically text labels (column titles), maybe a sort indicator or a
+    bulk-select master checkbox — but anything in the palette is allowed."""
+    model_config = ConfigDict(extra='forbid')
+    cols: int = 12
+    components: list['Component'] = []
+
+
+class TableRowTemplate(BaseModel):
+    """The repeated row body — rendered ONCE PER DATA RECORD. Components are
+    placed via their gridLayout in a `cols`-wide × `rows`-tall grid (default
+    12 × 1). At Build, each placed component renders inside an HTML row
+    whose data context is the current record; cells whose `source` matches
+    the parent table's source resolve `field` against the row."""
+    model_config = ConfigDict(extra='forbid')
+    cols: int = 12
+    rows: int = 1
+    rowHeightPx: int = 44
+    components: list['Component'] = []
+
+
 class TableComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
@@ -143,8 +168,13 @@ class TableComponent(BaseModel):
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
+    # Legacy: ordered field names. New tables use headerStrip + rowTemplate
+    # below for full layout control. When both shapes are present, rowTemplate
+    # takes precedence; columns is preserved as a fallback for legacy tables.
     columns: list[str] = []
     rowAction: Optional[Literal['detail', 'edit', 'none']] = None
+    headerStrip: Optional[TableHeaderStrip] = None
+    rowTemplate: Optional[TableRowTemplate] = None
 
 
 class CardGridComponent(BaseModel):
@@ -171,6 +201,16 @@ class KanbanComponent(BaseModel):
     bodyFields: list[str] = []
 
 
+class FormLayout(BaseModel):
+    """Grid-based form layout. The inner grid auto-derives from the FormComponent's
+    gridLayout (innerCols = colSpan, innerRows = rowSpan) so what you design IS
+    what gets rendered. Components placed via their gridLayout — Inputs bound to
+    fields on the form's source, Headings as section titles or field labels,
+    Buttons with form-context actions (formSubmit/formCancel/custom)."""
+    model_config = ConfigDict(extra='forbid')
+    components: list['Component'] = []
+
+
 class FormComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
@@ -179,7 +219,10 @@ class FormComponent(BaseModel):
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     mode: Literal['create', 'edit'] = 'create'
-    fields: list[str] = []  # empty = all editable fields
+    # Legacy: simple list of field names. New forms use `layout` for full
+    # grid-based design. When `layout` is present, AI uses it and ignores fields.
+    fields: list[str] = []
+    layout: Optional[FormLayout] = None
 
 
 class DetailComponent(BaseModel):
@@ -244,6 +287,12 @@ class InputComponent(BaseModel):
     source: Optional[SourceRef] = None
     field: str = ''
     placeholder: Optional[str] = None
+    # When True, render as a static display of the bound field's value rather
+    # than an editable control. Common for row-template cells that just SHOW
+    # data ("Name" column you can read but not type into). Independent of the
+    # mode — a readOnly dropdownSingle resolves the option label and renders
+    # it as text.
+    readOnly: bool = False
     # For dropdown modes — options come from a related table OR a static list.
     optionsSource: Optional[SourceRef] = None
     optionsLabelField: str = ''   # field on optionsSource to display
@@ -326,6 +375,8 @@ class RichTextEditorComponent(BaseModel):
     ]
 
 
+# ── Page-context actions ────────────────────────────────────────────────────
+
 class ButtonNavigateAction(BaseModel):
     model_config = ConfigDict(extra='forbid')
     type: Literal['navigate'] = 'navigate'
@@ -344,8 +395,78 @@ class ButtonCustomAction(BaseModel):
     description: str
 
 
+# ── Row-context actions ─────────────────────────────────────────────────────
+# Used by Button / IconButton placed inside a TableRowTemplate. Each fires
+# against the current row record at click time. The settings UI surfaces
+# these instead of the page-context actions when the cell is inside a row
+# template.
+
+class ButtonRowDetailAction(BaseModel):
+    """Navigate to this row's detail page — `<table>/{row.id}` (or whatever
+    the table's `row_key` is)."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['rowDetail'] = 'rowDetail'
+
+
+class ButtonRowEditAction(BaseModel):
+    """Open an inline edit form (modal/drawer) for this row."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['rowEdit'] = 'rowEdit'
+
+
+class ButtonRowDeleteAction(BaseModel):
+    """DELETE this row. When confirm=True, show a confirmation dialog first."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['rowDelete'] = 'rowDelete'
+    confirm: bool = True
+
+
+class ButtonRowDuplicateAction(BaseModel):
+    """POST a copy of this row. The duplicated row's id is generated by the
+    DB; AI may navigate to the new record after success (best effort)."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['rowDuplicate'] = 'rowDuplicate'
+
+
+class ButtonRowToggleAction(BaseModel):
+    """Toggle a boolean field on this row in place. PATCH /data/.../{row.id}
+    with {field: !current}. Pairs naturally with IconButton's stateField
+    binding so the visual flips when the toggle fires."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['rowToggle'] = 'rowToggle'
+    field: str  # the boolean field to toggle
+
+
+# ── Form-context actions ────────────────────────────────────────────────────
+# Used by Button / IconButton placed inside a FormLayout. The settings UI
+# surfaces these instead of the page-context actions when the cell is inside
+# a form layout.
+
+class ButtonFormSubmitAction(BaseModel):
+    """Submit the form: POST (create mode) or PATCH (edit mode) to
+    /data/<connectionId>/<schema>/<table> with current field values. On
+    success, the form shows an in-place confirmation; on failure, an
+    in-place error. AI may also call onSuccessNavigate if the parent page
+    expects a redirect after save."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['formSubmit'] = 'formSubmit'
+
+
+class ButtonFormCancelAction(BaseModel):
+    """Discard form changes. In a modal/drawer context, close it. On a
+    dedicated form page, navigate back. AI picks the right behavior based
+    on surrounding context."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['formCancel'] = 'formCancel'
+
+
 ButtonAction = Annotated[
-    Union[ButtonNavigateAction, ButtonCreateAction, ButtonCustomAction],
+    Union[
+        ButtonNavigateAction, ButtonCreateAction, ButtonCustomAction,
+        ButtonRowDetailAction, ButtonRowEditAction, ButtonRowDeleteAction,
+        ButtonRowDuplicateAction, ButtonRowToggleAction,
+        ButtonFormSubmitAction, ButtonFormCancelAction,
+    ],
     Field(discriminator='type'),
 ]
 
@@ -392,6 +513,11 @@ class Section(BaseModel):
 # Resolve forward references for Tab → Component → Tabs (recursion through Tabs).
 Tab.model_rebuild()
 TabsComponent.model_rebuild()
+TableHeaderStrip.model_rebuild()
+TableRowTemplate.model_rebuild()
+TableComponent.model_rebuild()
+FormLayout.model_rebuild()
+FormComponent.model_rebuild()
 
 
 # ───── Document root ────────────────────────────────────────────────────────
@@ -570,6 +696,25 @@ def validate_wireframe_doc(
         if kind == 'table':
             for i, fld in enumerate(comp.columns):
                 validate_field(fld, cat, f'{path}.columns[{i}]', dotted_ok)
+            # Header strip — components placed in a 12×1 grid; recurse with
+            # those bounds so cell gridLayouts are checked.
+            if comp.headerStrip is not None:
+                hs = comp.headerStrip
+                for j, child in enumerate(hs.components):
+                    validate_component(
+                        child,
+                        f'{path}.headerStrip.components[{j}]',
+                        max_cols=hs.cols, max_rows=1,
+                    )
+            # Row template — components placed in a cols × rows grid.
+            if comp.rowTemplate is not None:
+                rt = comp.rowTemplate
+                for j, child in enumerate(rt.components):
+                    validate_component(
+                        child,
+                        f'{path}.rowTemplate.components[{j}]',
+                        max_cols=rt.cols, max_rows=rt.rows,
+                    )
         elif kind == 'cardGrid':
             if comp.titleField:
                 validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
@@ -587,6 +732,18 @@ def validate_wireframe_doc(
         elif kind == 'form':
             for i, fld in enumerate(comp.fields):
                 validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok=False)
+            # New-shape form: recurse into the layout grid. Inner grid bounds
+            # mirror the form's outer placement (Tabs-style auto-derive).
+            if comp.layout is not None:
+                cgl = comp.gridLayout or GridLayout()
+                inner_cols = cgl.colSpan
+                inner_rows = max(1, cgl.rowSpan)
+                for j, child in enumerate(comp.layout.components):
+                    validate_component(
+                        child,
+                        f'{path}.layout.components[{j}]',
+                        max_cols=inner_cols, max_rows=inner_rows,
+                    )
         elif kind == 'detail':
             for i, fld in enumerate(comp.fields):
                 validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok)

@@ -163,6 +163,7 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - rich-text placeholder ← comp.placeholder (or sensible default)
       - input mode/binding/options ← comp.mode + source/field + optionsSource/optionsLabelField/optionsStatic
       - input placeholder ← comp.placeholder
+      - input readOnly    ← comp.readOnly (true → render as static text, no editable control)
       - icon button icon  ← comp.icon (and comp.stateOnIcon when stateField truthy)
       - icon button color ← comp.iconColor (and comp.stateOnColor when stateField truthy)
       - icon button action ← comp.action (full object — same shape as Button)
@@ -170,8 +171,14 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - checkbox binding  ← comp.source + comp.field
       - checkbox style    ← comp.style ('box' | 'switch')
       - checkbox label    ← comp.label
-      - table columns     ← comp.columns
+      - table columns     ← comp.columns (legacy shape)
       - table row action  ← comp.rowAction ('detail' | 'edit' | 'none')
+      - table header strip ← comp.headerStrip.components (row-template shape)
+      - table row template ← comp.rowTemplate.components (row-template shape;
+                              if present, takes precedence over comp.columns)
+      - form layout       ← comp.layout.components (grid shape; if present,
+                              takes precedence over comp.fields)
+      - form mode         ← comp.mode ('create' | 'edit')
       - KPI metric        ← comp.metric / comp.aggregation
       - chart axes        ← comp.xAxis / comp.yAxis / comp.aggregation
       - widget source     ← comp.source
@@ -248,9 +255,13 @@ BACKGROUND FILL — per component
   render correctly against whatever's behind the page.
 
 COMPONENT KINDS
-- heading       — single-line heading. Render h1/h2/h3 by comp.level (1/2/3),
+- heading       — single-line heading. Render h1/h2/h3/h4/h5 by comp.level (1-5),
                   content from comp.text. Sizing/weight comes from the brand
                   pack — pick appropriate brand font sizes for each level.
+                  Levels 4 and 5 are intentionally label-sized (bold + small);
+                  use them as field labels above inputs in form layouts or
+                  small section captions. Suggested sizes if the brand pack
+                  doesn't specify: h4 ≈ 14px bold, h5 ≈ 12px bold.
                   Optional overrides:
                     comp.background — CSS color for the heading's cell bg.
                                        Defaults to brand surface (or transparent
@@ -458,41 +469,196 @@ COMPONENT KINDS
                   Inactive keys (e.g. underlineColor when tabStyle='pills') may be
                   present in the IR — preserve them across style switches but do not
                   apply them to the rendered output.
-- table         — data table. comp.source = which API to fetch from; comp.columns
-                  = ordered field refs to display. Fetch /data/<connectionId>/<schema>/<table>;
-                  render a proper <table> with header + rows. overflow:auto
-                  inside the cell so long lists scroll inside the grid cell.
+- table         — data table. comp.source identifies the API to fetch from.
+                  Fetch /data/<connectionId>/<schema>/<table>; render the
+                  table per the rules below. Two layout shapes are possible:
 
-                  Each row's click behavior comes from comp.rowAction (Optional
-                  Literal['detail', 'edit', 'none'], default 'detail'):
+                  ── ROW TEMPLATE SHAPE (preferred for new tables) ──────────
+                  When comp.rowTemplate is present (and ideally comp.headerStrip
+                  too), the table is rendered as a STACK of designed strips:
 
-                    'detail' — clicking a row navigates to that record's detail
-                               page. Use the router convention: navigate to
-                               `<schema>.<table>/<row.id>` (or whatever the
-                               table's row_key is). Wire onClick on each <tr>:
-                                 onClick={{() => Conjure.router.go(navPath + '/' + row.id)}}
-                               where navPath is the table's qualified name
-                               turned into a path.
+                    comp.headerStrip { cols, components }   # rendered ONCE at top
+                    comp.rowTemplate { cols, rows, rowHeightPx, components }
+                                                            # rendered ONCE PER RECORD
 
-                    'edit'   — clicking a row opens an inline edit form for
-                               that record. Render a modal/drawer with fields
-                               from the table; on save POST back to
-                               /data/<connectionId>/<schema>/<table>/<id>. Use
-                               the brand pack's modal/dialog conventions if
-                               available; otherwise a centered overlay.
+                  Both strips are CSS Grids with `cols` columns (default 12)
+                  and the strip's row count. Each component has a gridLayout
+                  that places it within its strip's grid. Render concretely:
 
-                    'none'   — rows are static display only. No onClick on the
-                               row, no hover affordance suggesting clickability
-                               (no cursor:pointer). Cells render as plain text.
+                      const cols = comp.rowTemplate.cols || 12;
+                      const rtRows = comp.rowTemplate.rows || 1;
+                      const rowHeight = comp.rowTemplate.rowHeightPx || 44;
 
-                  When 'detail' or 'edit', rows should have cursor:pointer and
-                  a subtle hover background to signal interactivity.
+                      <table style={{{{ width: '100%', borderCollapse: 'collapse' }}}}>
+                        <thead>
+                          <tr style={{{{ display: 'grid',
+                                      gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+                                      borderBottom: '1px solid var(--brand-border)' }}}}>
+                            {{...comp.headerStrip.components.map(c =>
+                              <th style={{{{ gridColumn: c.gridLayout.col + ' / span ' + c.gridLayout.colSpan,
+                                          gridRow:    c.gridLayout.row + ' / span ' + c.gridLayout.rowSpan,
+                                          padding: 8, textAlign: 'left' }}}}>
+                                {{/* render component c per its kind */}}
+                              </th>)}}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {{rows.map(row => (
+                            <tr key={{row.id}} style={{{{
+                                  display: 'grid',
+                                  gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+                                  gridTemplateRows:    'repeat(' + rtRows + ', 1fr)',
+                                  height: (rowHeight * rtRows) + 'px',
+                                  borderBottom: '1px solid var(--brand-border)' }}}}>
+                              {{...comp.rowTemplate.components.map(c =>
+                                <td style={{{{ gridColumn: c.gridLayout.col + ' / span ' + c.gridLayout.colSpan,
+                                            gridRow:    c.gridLayout.row + ' / span ' + c.gridLayout.rowSpan,
+                                            padding: 4 }}}}>
+                                  {{/* render component c per its kind, in row context */}}
+                                </td>)}}
+                            </tr>
+                          ))}}
+                        </tbody>
+                      </table>
+
+                  CELL CONTEXT BINDING — when a cell's `source` matches the
+                  parent table's `comp.source`, resolve the cell's `field`
+                  (or relevant field property) against the CURRENT ROW
+                  variable, not by fetching independently. Examples:
+
+                    // inside the rowTemplate.components.map for one cell:
+                    if (cell.kind === 'input' && sourcesMatch(cell, comp)) {{
+                      // Render an input bound to row[cell.field]:
+                      <input value={{row[cell.field] || ''}}
+                             onChange={{e => save(row.id, cell.field, e.target.value)}} />
+                    }}
+
+                  When a cell's source DOESN'T match the parent table's source
+                  (rare — cross-table reference), the cell may need to fetch
+                  its own data. Best effort: do that fetch per-row, OR resolve
+                  via an FK on the row record if obvious. Don't crash.
+
+                  ROW-CONTEXT ACTIONS — Buttons and IconButtons inside a
+                  rowTemplate may have action.type values that fire against
+                  the current row:
+                    'rowDetail'    → navigate to <schema.table>/{{row.id}}
+                                     (or whatever the table's row_key is).
+                    'rowEdit'      → open an inline edit form for `row` (modal
+                                     or drawer; POST changes back on save).
+                    'rowDelete'    → DELETE /data/.../<row.id>; if action.confirm
+                                     is true, show a confirmation dialog first.
+                                     On success, refresh the table.
+                    'rowDuplicate' → POST a copy of `row` (typically by spreading
+                                     `row` and dropping `id`). On success refresh
+                                     the table; navigate to the new record's
+                                     detail if it has one.
+                    'rowToggle'    → PATCH /data/.../<row.id> with
+                                     {{[action.field]: !row[action.field]}}. The
+                                     button's visual state typically pairs with
+                                     the same field via stateField (filled/hollow).
+                    'custom'       → use action.description; the AI implements.
+
+                  All cell click handlers MUST call event.stopPropagation() so
+                  they don't also trigger the whole-row click (comp.rowAction).
+
+                  ── LEGACY COLUMNS SHAPE (older tables) ────────────────────
+                  When comp.rowTemplate is absent, fall back to the old
+                  column-list shape:
+                      comp.columns: list[str]   # ordered field names
+                      comp.rowAction: 'detail' | 'edit' | 'none' (default 'detail')
+                  Render a standard <table> with one <th> per column name and
+                  one <td> per column-value per row. The whole-row click
+                  follows comp.rowAction:
+
+                    'detail' → navigate to <schema.table>/<row.id>
+                    'edit'   → open inline edit modal
+                    'none'   → no row click
+
+                  When BOTH shapes are present (mid-migration), prefer the
+                  rowTemplate shape and ignore comp.columns.
 - cardGrid      — grid of cards. Title from comp.titleField, body fields from comp.bodyFields,
                   optional thumbnail from comp.imageField. Same data API as table.
 - kanban        — column board grouped by comp.groupBy field; each card shows comp.titleField
                   + comp.bodyFields. Columns are the distinct values of groupBy.
-- form          — input form on comp.source; comp.mode ∈ {{create, edit}}; comp.fields = which
-                  fields to expose (empty = all editable). OBEY THE FORM SUBMISSION RULE.
+- form          — record-creation / record-editing form on comp.source.
+                  comp.mode ∈ {{create, edit}}:
+                    * create — new record, all fields start empty
+                    * edit   — load the record identified by `:id` from the
+                               page nav_path (or row_key resolution); preload
+                               its values; PATCH back to /data/.../<id>
+
+                  TWO LAYOUT SHAPES:
+
+                  ── GRID LAYOUT (preferred) ───────────────────────────────
+                  When comp.layout is present, render the form using
+                  comp.layout.components placed on a CSS Grid. Inner grid
+                  dimensions auto-derive from the form's outer placement:
+                      const innerCols = comp.gridLayout.colSpan;
+                      const innerRows = Math.max(1, comp.gridLayout.rowSpan);
+                  Each child component renders at its own gridLayout inside
+                  this grid. Render as:
+
+                      <form style={{{{ display: 'grid',
+                                    gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
+                                    gridTemplateRows:    'repeat(' + innerRows + ', 1fr)',
+                                    gap: 8, height: '100%' }}}}
+                            onSubmit={{...}}>
+                        {{...comp.layout.components.map(c => (
+                          <div style={{{{ gridColumn: c.gridLayout.col + ' / span ' + c.gridLayout.colSpan,
+                                       gridRow:    c.gridLayout.row + ' / span ' + c.gridLayout.rowSpan }}}}>
+                            {{/* render component c per its kind, in form context */}}
+                          </div>
+                        ))}}
+                      </form>
+
+                  CELL CONTEXT BINDING — when a child cell's source matches
+                  the form's source, resolve its field against the form's
+                  current record state (a single object held in component
+                  state). For Inputs / Checkboxes / RichTextEditors:
+                    value = formState[cell.field]
+                    onChange = updateFormField(cell.field, newValue)
+                  Heading widgets in the form layout are field labels or
+                  section titles (h4/h5 are typical for field labels).
+                  Dividers separate sections. Mismatched source = unusual,
+                  AI does its best.
+
+                  SUBMIT / CANCEL BUTTONS — Buttons and IconButtons inside
+                  the form layout may have form-context action types:
+                    'formSubmit' → POST (create) / PATCH (edit) the form.
+                                   On success, show in-place success
+                                   feedback (a toast or a banner inside the
+                                   form pane) and either reset the form or
+                                   navigate per surrounding context. On
+                                   error, show the error message in a banner
+                                   at the top of the form. ALL feedback
+                                   stays within the form pane — do NOT
+                                   navigate away on error.
+                    'formCancel' → discard changes and exit. In a modal/
+                                   drawer, close it. On a dedicated form
+                                   page, navigate back. Don't reset values
+                                   without warning if the form is dirty.
+                  If the user's layout has NO formSubmit button, append a
+                  default Submit button at the bottom of the form
+                  (right-aligned, brand-primary background) so every form
+                  has a way to commit.
+
+                  IN-PLACE SUCCESS / ERROR FEEDBACK — keep all submission
+                  feedback inside the form pane. Render at the top of the
+                  form (or just below the submit button) using the brand
+                  pack's success/error colors. Auto-dismiss success after a
+                  few seconds; keep errors visible until the user retries.
+
+                  ── LEGACY FIELD LIST (older forms) ───────────────────────
+                  When comp.layout is absent, fall back to the old shape:
+                      comp.fields: list[str]  # column names to expose
+                  Render a vertical stack of labeled inputs (one per field,
+                  empty = all editable fields), with a Submit button at the
+                  bottom. Same submission semantics as above.
+
+                  FORM SUBMISSION RULE — never lose user data. Validate on
+                  submit; show field-level errors inline; on network
+                  failure preserve the form values and show retry. The form
+                  is the user's WORK — protect it.
 - detail        — read-only display of one record; comp.fields = which to show (empty = all).
                   When the page nav_path contains :id, fetch by that id.
 - kpi           — large metric: AGG(comp.metric) using comp.aggregation
@@ -554,6 +720,26 @@ COMPONENT KINDS
                               custom UI). Bound field must be array-shaped.
                   comp.placeholder shown when empty (textbox or first option).
                   comp.background / comp.textColor override the input chrome.
+
+                  READ-ONLY MODE — when comp.readOnly is true, render the
+                  bound field's value as STATIC TEXT, not an editable
+                  control. Common in row templates for "display this column
+                  but don't let the user type into it":
+
+                    if (comp.readOnly && row && comp.field) {{
+                      // Render as plain text — no <input>, no border, no chrome.
+                      // For dropdownSingle/dropdownMulti, resolve the option
+                      // label by joining/looking up via optionsSource +
+                      // optionsLabelField; show the LABEL, not the raw value.
+                      <span>{{row[comp.field] ?? ''}}</span>
+                    }} else {{
+                      // Editable: <input> / <select> as documented above.
+                    }}
+
+                  In read-only mode, ignore optionsValueField writes and
+                  placeholder editing affordances. comp.background /
+                  comp.textColor still apply (use them for the static text
+                  container).
 - iconButton    — icon-only action button. Render as a <button> containing a
                   small SVG icon. comp.icon names a lucide-style glyph (one of:
                   search, edit, trash, eye, copy, star, heart, share, download,
@@ -595,6 +781,7 @@ COMPONENT KINDS
                   comp.label as its text and an onClick handler driven by
                   comp.action.type:
 
+                  Page-context action types:
                     'navigate' — call Conjure.router.go(comp.action.to). Treat
                                  comp.action.to as a path-style string ('/customers',
                                  '/dashboard/sales'); leading slash optional.
@@ -612,6 +799,24 @@ COMPONENT KINDS
                                  etc. If the description is ambiguous, render a
                                  working button that console.logs the description
                                  and add a TODO comment in the code.
+
+                  Row-context action types (only valid INSIDE a Table.rowTemplate;
+                  see the `table` kind for full handler details):
+                    'rowDetail'    — navigate to <schema.table>/{row.id}
+                    'rowEdit'      — open inline edit form for the current row
+                    'rowDelete'    — DELETE /data/.../<row.id>; respect comp.action.confirm
+                    'rowDuplicate' — POST a copy of the current row
+                    'rowToggle'    — PATCH /data/.../<row.id> with {[action.field]: !row[action.field]}
+                  Cell click handlers MUST call e.stopPropagation() so they
+                  don't also fire the whole-row click.
+
+                  Form-context action types (only valid INSIDE a Form.layout;
+                  see the `form` kind for full handler details):
+                    'formSubmit' — submit the form (POST in create mode,
+                                    PATCH in edit mode). Show in-place
+                                    success/error feedback within the form.
+                    'formCancel' — discard changes and exit (close modal,
+                                    navigate back, etc.).
 
                   VISUAL — the rendered look derives from comp.background and
                   comp.textColor:

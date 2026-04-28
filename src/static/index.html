@@ -124,10 +124,16 @@ function applyBranding(b) {
   const radiusMap = { sharp: '2px', medium: '6px', rounded: '12px', pill: '9999px' };
   root.setProperty('--brand-radius', radiusMap[b.border_radius] || '6px');
 
-  // Load Google Fonts if specified
+  // Load Google Fonts if specified. Request 400 + 700 weights so bold actually
+  // renders bold — without explicit weight specs, Google Fonts only ships 400
+  // and the browser's faux-bold synthesis is barely perceptible (especially
+  // for tightly-designed UI fonts like Inter). Single-weight display fonts
+  // (e.g. Marcellus) silently drop unsupported weights.
   const fonts = [b.font_heading, b.font_body].filter(Boolean);
   if (fonts.length) {
-    const families = [...new Set(fonts)].map(f => f.replace(/ /g, '+')).join('&family=');
+    const families = [...new Set(fonts)]
+      .map(f => f.replace(/ /g, '+') + ':wght@400;700')
+      .join('&family=');
     const link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = `https://fonts.googleapis.com/css2?family=${families}&display=swap`;
@@ -1033,7 +1039,7 @@ function findComponentContext(doc, componentId) {
           section, sectionIdx,
         };
       }
-      // Tabs is the only kind whose contents are themselves grid placements.
+      // Container kinds: walk into their own grids.
       if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
         const cgl = c.gridLayout || DEFAULT_GRID_LAYOUT;
         const innerCols = cgl.colSpan;
@@ -1042,6 +1048,28 @@ function findComponentContext(doc, componentId) {
           const found = walk(tab.components, innerCols, innerRows, section, sectionIdx);
           if (found) return found;
         }
+      }
+      if (c.kind === 'table') {
+        // Header strip — 1 row tall, cols-wide grid.
+        if (c.headerStrip && Array.isArray(c.headerStrip.components)) {
+          const hsCols = c.headerStrip.cols || 12;
+          const found = walk(c.headerStrip.components, hsCols, 1, section, sectionIdx);
+          if (found) return found;
+        }
+        // Row template — cols × rows grid.
+        if (c.rowTemplate && Array.isArray(c.rowTemplate.components)) {
+          const rtCols = c.rowTemplate.cols || 12;
+          const rtRows = c.rowTemplate.rows || 1;
+          const found = walk(c.rowTemplate.components, rtCols, rtRows, section, sectionIdx);
+          if (found) return found;
+        }
+      }
+      if (c.kind === 'form' && c.layout && Array.isArray(c.layout.components)) {
+        // Form layout's inner grid auto-derives from the form's gridLayout
+        // (Tabs-style 1:1 mapping to outer placement).
+        const cgl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+        const found = walk(c.layout.components, cgl.colSpan, cgl.rowSpan, section, sectionIdx);
+        if (found) return found;
       }
     }
     return null;
@@ -1197,6 +1225,115 @@ function moveComponentToTab(doc, componentId, targetTabsComponentId, targetTabId
   const moving = src.comp;
   src.parentComponents.splice(src.compIdx, 1);
   const tgt = findTabContext(next, targetTabsComponentId, targetTabIdx);
+  if (!tgt) return doc;
+  tgt.parentComponents.push({ ...moving, gridLayout });
+  return next;
+}
+
+// ── Table strip helpers ─────────────────────────────────────────────────────
+// A TableComponent has two sub-grid containers: headerStrip (rendered once
+// at table top) and rowTemplate (rendered once per data record). Both behave
+// identically for design purposes — drop targets, drag-around, recursive cells.
+
+// Default empty containers; created lazily when first interacted with so we
+// never have to migrate older table IRs at read time.
+function emptyTableHeaderStrip()  { return { cols: 12, components: [] }; }
+function emptyTableRowTemplate()  { return { cols: 12, rows: 1, rowHeightPx: 44, components: [] }; }
+
+// container: 'header' | 'rowTemplate'. Returns:
+//   { tableComp, parentComponents, parentBounds }
+// or null if tableId doesn't resolve.
+function findTableStripContext(doc, tableId, container) {
+  const ctx = findComponentContext(doc, tableId);
+  if (!ctx || ctx.comp.kind !== 'table') return null;
+  const t = ctx.comp;
+  if (container === 'header') {
+    if (!t.headerStrip) t.headerStrip = emptyTableHeaderStrip();
+    if (!Array.isArray(t.headerStrip.components)) t.headerStrip.components = [];
+    return {
+      tableComp: t,
+      parentComponents: t.headerStrip.components,
+      parentBounds: { cols: t.headerStrip.cols || 12, rows: 1 },
+    };
+  }
+  // rowTemplate
+  if (!t.rowTemplate) t.rowTemplate = emptyTableRowTemplate();
+  if (!Array.isArray(t.rowTemplate.components)) t.rowTemplate.components = [];
+  return {
+    tableComp: t,
+    parentComponents: t.rowTemplate.components,
+    parentBounds: {
+      cols: t.rowTemplate.cols || 12,
+      rows: t.rowTemplate.rows || 1,
+    },
+  };
+}
+
+// Place a brand-new component into a table strip.
+function placeComponentInTableStrip(doc, tableId, container, comp, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findTableStripContext(next, tableId, container);
+  if (!ctx) return doc;
+  ctx.parentComponents.push({ ...comp, gridLayout });
+  return next;
+}
+
+// Move an existing component (from anywhere) into a table strip. Rejects
+// the no-op "move table into itself" case.
+function moveComponentToTableStrip(doc, componentId, targetTableId, container, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const src = findComponentContext(next, componentId);
+  if (!src) return doc;
+  if (componentId === targetTableId) return doc;
+  const moving = src.comp;
+  src.parentComponents.splice(src.compIdx, 1);
+  const tgt = findTableStripContext(next, targetTableId, container);
+  if (!tgt) return doc;
+  tgt.parentComponents.push({ ...moving, gridLayout });
+  return next;
+}
+
+// ── Form layout helpers ─────────────────────────────────────────────────────
+// A FormComponent has a single inner-grid container `layout` (the designed
+// form body). Drop targets and recursive cells work the same as a table strip
+// or a tab's inner grid, just for one record instead of N.
+
+function emptyFormLayout() { return { components: [] }; }
+
+// Returns:
+//   { formComp, parentComponents, parentBounds }
+// or null if formId doesn't resolve. Inner grid bounds auto-derive from the
+// form's outer gridLayout.
+function findFormLayoutContext(doc, formId) {
+  const ctx = findComponentContext(doc, formId);
+  if (!ctx || ctx.comp.kind !== 'form') return null;
+  const f = ctx.comp;
+  if (!f.layout) f.layout = emptyFormLayout();
+  if (!Array.isArray(f.layout.components)) f.layout.components = [];
+  const cgl = f.gridLayout || DEFAULT_GRID_LAYOUT;
+  return {
+    formComp: f,
+    parentComponents: f.layout.components,
+    parentBounds: { cols: cgl.colSpan, rows: cgl.rowSpan },
+  };
+}
+
+function placeComponentInFormLayout(doc, formId, comp, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findFormLayoutContext(next, formId);
+  if (!ctx) return doc;
+  ctx.parentComponents.push({ ...comp, gridLayout });
+  return next;
+}
+
+function moveComponentToFormLayout(doc, componentId, targetFormId, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const src = findComponentContext(next, componentId);
+  if (!src) return doc;
+  if (componentId === targetFormId) return doc;
+  const moving = src.comp;
+  src.parentComponents.splice(src.compIdx, 1);
+  const tgt = findFormLayoutContext(next, targetFormId);
   if (!tgt) return doc;
   tgt.parentComponents.push({ ...moving, gridLayout });
   return next;
@@ -1720,10 +1857,14 @@ function buildEmptyComponent(widgetType) {
         { id: newId(), label: 'Tab 1', components: [] },
         { id: newId(), label: 'Tab 2', components: [] },
       ] };
-    case 'table':        return { id, kind: 'table', source: null, columns: [], rowAction: 'detail' };
+    case 'table':        return { id, kind: 'table', source: null,
+      columns: [], rowAction: 'none',
+      headerStrip: emptyTableHeaderStrip(),
+      rowTemplate: emptyTableRowTemplate() };
     case 'cardGrid':     return { id, kind: 'cardGrid', source: null, titleField: '', bodyFields: [] };
     case 'kanban':       return { id, kind: 'kanban', source: null, groupBy: '', titleField: '', bodyFields: [] };
-    case 'form':         return { id, kind: 'form', source: null, mode: 'create', fields: [] };
+    case 'form':         return { id, kind: 'form', source: null, mode: 'create',
+      fields: [], layout: emptyFormLayout() };
     case 'detail':       return { id, kind: 'detail', source: null, fields: [] };
     case 'kpi':           return { id, kind: 'kpi', source: null, metric: '', aggregation: 'sum' };
     case 'chart':        return { id, kind: 'chart', source: null, chartType: 'bar', xAxis: '', yAxis: '', aggregation: 'sum' };
@@ -1732,7 +1873,7 @@ function buildEmptyComponent(widgetType) {
       source: null, field: '', placeholder: '',
       toolbar: ['bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link'] };
     case 'input': return { id, kind: 'input', mode: 'plain',
-      source: null, field: '', placeholder: '',
+      source: null, field: '', placeholder: '', readOnly: false,
       optionsSource: null, optionsLabelField: '', optionsStatic: [] };
     case 'iconButton': return { id, kind: 'iconButton',
       icon: 'star', action: { type: 'navigate', to: '' } };
@@ -1881,9 +2022,13 @@ function _ensureTipTapStyles() {
   style.id = 'conjure-tiptap-styles';
   style.textContent = [
     '.conjure-tiptap .ProseMirror { outline: none; min-height: 60px; padding: 6px 0; cursor: text; color: var(--brand-text); font-size: 13px; line-height: 1.5; }',
-    '.conjure-tiptap .ProseMirror h1 { font-size: 1.8em; font-weight: 700; margin: 0.5em 0 0.3em; line-height: 1.2; }',
-    '.conjure-tiptap .ProseMirror h2 { font-size: 1.4em; font-weight: 700; margin: 0.5em 0 0.3em; }',
-    '.conjure-tiptap .ProseMirror h3 { font-size: 1.15em; font-weight: 700; margin: 0.4em 0 0.25em; }',
+    /* !important on heading sizes/weights — without it, brand-pack font-size
+       at the iframe/section level was winning the cascade and headings
+       rendered at body size. ProseMirror itself doesn't ship CSS so we own
+       all the heading appearance here. */
+    '.conjure-tiptap .ProseMirror h1 { font-size: 1.8em !important; font-weight: 700 !important; margin: 0.5em 0 0.3em; line-height: 1.2; }',
+    '.conjure-tiptap .ProseMirror h2 { font-size: 1.4em !important; font-weight: 700 !important; margin: 0.5em 0 0.3em; }',
+    '.conjure-tiptap .ProseMirror h3 { font-size: 1.15em !important; font-weight: 700 !important; margin: 0.4em 0 0.25em; }',
     '.conjure-tiptap .ProseMirror p { margin: 0 0 0.5em; }',
     '.conjure-tiptap .ProseMirror p:last-child { margin-bottom: 0; }',
     '.conjure-tiptap .ProseMirror strong, .conjure-tiptap .ProseMirror b { font-weight: 700; }',
@@ -1937,7 +2082,9 @@ class TipTapErrorBoundary extends React.Component {
 // Heading widget — small, simple, no editor chrome. Inline input that fills
 // its grid cell and scales font-size by level. Optional comp.textColor and
 // comp.background overrides; otherwise the brand pack styles it at Build.
-const HEADING_FONT_SIZE = { 1: 28, 2: 22, 3: 18 };
+// Levels 4-5 are label-sized so the widget covers both section titles and
+// form-field labels (no separate "Label" primitive needed).
+const HEADING_FONT_SIZE = { 1: 28, 2: 22, 3: 18, 4: 14, 5: 12 };
 
 function MockHeading({ comp, onUpdateProp }) {
   const fontSize = HEADING_FONT_SIZE[comp.level || 1];
@@ -2669,7 +2816,8 @@ function tabLabelStyle(active, resolved) {
 // the parent's grid cell; the inner grid auto-derives to colSpan × (rowSpan-1)
 // cells, mirrored 1:1 with the section grid's behavior. Children are rendered
 // via recursive ComponentCard so they get the same drag/resize/select machinery.
-function MockTabs({ comp, isSelected, tabsHandlers, draggingComponent, selectedNodeId,
+function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, formHandlers,
+                     draggingComponent, selectedNodeId,
                      rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
                      onOpenTablePicker, onSelect, onDelete, onResize,
                      onDragStart, onDragEnd, activePage, onPageMediaChange,
@@ -2925,6 +3073,8 @@ function MockTabs({ comp, isSelected, tabsHandlers, draggingComponent, selectedN
             activePage={activePage}
             onPageMediaChange={onPageMediaChange}
             tabsHandlers={tabsHandlers}
+            tableHandlers={tableHandlers}
+            formHandlers={formHandlers}
             draggingComponent={draggingComponent}
             selectedNodeId={selectedNodeId}
             parentCols={innerCols}
@@ -2936,43 +3086,263 @@ function MockTabs({ comp, isSelected, tabsHandlers, draggingComponent, selectedN
   );
 }
 
-function MockTable({ comp, onOpenFieldPicker, onRemoveField }) {
-  const bound = !!comp.source;
-  const cols = comp.columns || [];
-  const display = cols.length > 0 ? cols : ['—', '—', '—', '—'];
-  return (
-    <div style={{ border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden' }}>
-      {/* Header row — each column is interactive when bound */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: 6,
-                     borderBottom: SKETCH_BORDER,
-                     background: 'color-mix(in srgb, var(--brand-text-secondary) 12%, transparent 88%)' }}>
-        {bound
-          ? cols.map((c, i) => (
-              <FieldChip key={i} value={c}
-                onPick={(anchor) => onOpenFieldPicker('columns', i, 'replace', anchor)}
-                onRemove={() => onRemoveField('columns', i)} />
-            ))
-          : display.map((c, i) => (
-              <span key={i} style={{ fontSize: 11, color: SKETCH_COLOR, padding: '3px 6px',
-                                       border: '1px dashed ' + SKETCH_COLOR, borderRadius: 4 }}>{c}</span>
+// MockTable — two stacked sub-grids:
+//   - headerStrip (1 × N cols): rendered ONCE in the table header. Drop text
+//     labels here for column titles, sort indicators, bulk-select master, etc.
+//   - rowTemplate (M × N cols): rendered ONCE PER DATA RECORD at Build. Drop
+//     cells here for the per-row content (fields, action icons, edit inputs).
+//
+// Both strips are CSS Grid drop targets with the same drag/drop/select/resize
+// machinery as a Section grid. Cell components inside each strip render via
+// recursive ComponentCard. Cells inside the rowTemplate strip get
+// `inRowTemplate=true` so their settings panel surfaces row-context actions.
+//
+// Legacy tables (pre-row-template) without headerStrip/rowTemplate fall
+// through to a backward-compat rendering using comp.columns — kept until we
+// auto-migrate.
+function MockTable({ comp, isSelected, tableHandlers, formHandlers, draggingComponent, selectedNodeId,
+                     rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
+                     onOpenTablePicker, onSelect, onDelete, onResize,
+                     onDragStart, onDragEnd, activePage, onPageMediaChange,
+                     tabsHandlers, pageSchema,
+                     onOpenFieldPicker, onRemoveField }) {
+
+  // ── Legacy fallback ──────────────────────────────────────────────────────
+  // Pre-row-template tables had only `comp.columns: list[str]`. If that's all
+  // we have, render the old chip-based UI so they keep working.
+  if (!comp.headerStrip && !comp.rowTemplate) {
+    const bound = !!comp.source;
+    const cols = comp.columns || [];
+    const display = cols.length > 0 ? cols : ['—', '—', '—', '—'];
+    return (
+      <div style={{ border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: 6,
+                       borderBottom: SKETCH_BORDER,
+                       background: 'color-mix(in srgb, var(--brand-text-secondary) 12%, transparent 88%)' }}>
+          {bound
+            ? cols.map((c, i) => (
+                <FieldChip key={i} value={c}
+                  onPick={(anchor) => onOpenFieldPicker('columns', i, 'replace', anchor)}
+                  onRemove={() => onRemoveField('columns', i)} />
+              ))
+            : display.map((c, i) => (
+                <span key={i} style={{ fontSize: 11, color: SKETCH_COLOR, padding: '3px 6px',
+                                         border: '1px dashed ' + SKETCH_COLOR, borderRadius: 4 }}>{c}</span>
+              ))}
+          {bound && (
+            <AddFieldChip onAppend={(anchor) => onOpenFieldPicker('columns', null, 'append', anchor)}
+                           label="+ column" />
+          )}
+        </div>
+        {[0, 1].map(r => (
+          <div key={r} style={{ display: 'grid',
+                                 gridTemplateColumns: 'repeat(' + Math.max(1, display.length) + ', 1fr)',
+                                 borderBottom: r < 1 ? FAINT_BORDER : 'none' }}>
+            {display.map((_, i) => (
+              <div key={i} style={{ padding: '5px 6px',
+                                     borderRight: i < display.length - 1 ? FAINT_BORDER : 'none' }}>
+                <div style={_placeholderLine('70%', 0.3)} />
+              </div>
             ))}
-        {bound && (
-          <AddFieldChip onAppend={(anchor) => onOpenFieldPicker('columns', null, 'append', anchor)}
-                         label="+ column" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // ── New row-template designer ────────────────────────────────────────────
+  const headerStrip = comp.headerStrip || emptyTableHeaderStrip();
+  const rowTemplate = comp.rowTemplate || emptyTableRowTemplate();
+  const headerCols  = headerStrip.cols  || 12;
+  const rtCols      = rowTemplate.cols  || 12;
+  const rtRows      = rowTemplate.rows  || 1;
+  const rtRowHeight = rowTemplate.rowHeightPx || 44;
+
+  // Section IDs so cell resize/drag-offset code can find the right grid.
+  const headerSectionId = 'tbl-hdr-' + comp.id;
+  const rowSectionId    = 'tbl-row-' + comp.id;
+
+  const headerRef = useRef(null);
+  const rowRef    = useRef(null);
+  const [headerGhost, setHeaderGhost] = useState(null);
+  const [rowGhost,    setRowGhost]    = useState(null);
+
+  // Stuck-ghost cleanup — same pattern as MockTabs / SectionGrid.
+  useEffect(() => {
+    const onAnyDragEnd = () => { setHeaderGhost(null); setRowGhost(null); };
+    window.addEventListener('dragend', onAnyDragEnd);
+    window.addEventListener('drop', onAnyDragEnd);
+    return () => {
+      window.removeEventListener('dragend', onAnyDragEnd);
+      window.removeEventListener('drop', onAnyDragEnd);
+    };
+  }, []);
+
+  // Build per-strip drag handlers. `which` is 'header' | 'rowTemplate'.
+  const makeStripHandlers = (which, gridRef, cols, rows, components, ghost, setGhost) => ({
+    onDragOver: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!gridRef.current) return;
+      const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, cols, rows);
+      let baseSize = _dndPaletteWidgetType
+        ? defaultGridLayoutForKind(_dndPaletteWidgetType)
+        : DEFAULT_GRID_LAYOUT;
+      let excludeId = null;
+      if (draggingComponent) {
+        excludeId = draggingComponent.id;
+        baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+      }
+      const layout = clampGridLayout({
+        col: cell.col - _dndDragOffset.col,
+        row: cell.row - _dndDragOffset.row,
+        colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
+      }, cols, rows);
+      const collides = gridCollides(components, layout, excludeId);
+      setGhost({ layout, valid: !collides });
+    },
+    onDragLeave: (e) => {
+      if (e.currentTarget.contains(e.relatedTarget)) return;
+      setGhost(null);
+    },
+    onDrop: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const local = ghost;
+      setGhost(null);
+      if (!local || !local.valid) return;
+      const payload = readDragPayload(e);
+      if (!payload) return;
+      tableHandlers && tableHandlers.placeInStrip(comp.id, which, payload, local.layout);
+    },
+  });
+
+  const headerHandlers = makeStripHandlers(
+    'header', headerRef, headerCols, 1, headerStrip.components, headerGhost, setHeaderGhost);
+  const rowHandlers = makeStripHandlers(
+    'rowTemplate', rowRef, rtCols, rtRows, rowTemplate.components, rowGhost, setRowGhost);
+
+  const renderBackdrop = (cols, rows, ghost) => {
+    const placeholders = [];
+    const opacity = ghost ? 0.3 : 0.12;
+    for (let r = 1; r <= rows; r++) {
+      for (let c = 1; c <= cols; c++) {
+        placeholders.push(
+          <div key={r + '-' + c}
+            style={{
+              gridColumn: c, gridRow: r,
+              border: '1px dashed color-mix(in srgb, var(--brand-text-secondary) ' +
+                       Math.round(opacity * 100) + '%, transparent ' +
+                       Math.round((1 - opacity) * 100) + '%)',
+              background: 'transparent',
+              pointerEvents: 'none',
+            }} />
+        );
+      }
+    }
+    return placeholders;
+  };
+
+  const renderGhost = (ghost) => ghost && (
+    <div style={{
+      gridColumn: ghost.layout.col + ' / span ' + ghost.layout.colSpan,
+      gridRow:    ghost.layout.row + ' / span ' + ghost.layout.rowSpan,
+      border: ghost.valid ? '2px solid var(--brand-primary)' : '2px solid #ef4444',
+      background: ghost.valid
+        ? 'color-mix(in srgb, var(--brand-primary) 18%, transparent 82%)'
+        : 'color-mix(in srgb, #ef4444 18%, transparent 82%)',
+      borderRadius: 6, pointerEvents: 'none', zIndex: 2,
+    }} />
+  );
+
+  const renderCells = (components, sectionId, cols, rows, isRowTemplate) => (
+    (components || []).map(child => (
+      <ComponentCard key={child.id}
+        comp={child}
+        sectionId={sectionId}
+        isSelected={selectedNodeId === child.id}
+        isDragging={draggingComponent && draggingComponent.id === child.id}
+        onSelect={onSelect}
+        onDelete={onDelete}
+        onResize={onResize}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onOpenTablePicker={onOpenTablePicker}
+        onOpenFieldPicker={rawOnOpenFieldPicker}
+        onRemoveField={rawOnRemoveField}
+        onUpdateProp={rawOnUpdateProp}
+        onUpdateProps={rawOnUpdateProps}
+        activePage={activePage}
+        onPageMediaChange={onPageMediaChange}
+        tabsHandlers={tabsHandlers}
+        tableHandlers={tableHandlers}
+        formHandlers={formHandlers}
+        draggingComponent={draggingComponent}
+        selectedNodeId={selectedNodeId}
+        parentCols={cols}
+        parentRows={rows}
+        pageSchema={pageSchema}
+        inRowTemplate={isRowTemplate} />
+    ))
+  );
+
+  const stripBaseStyle = (cols, rows, minHeight) => ({
+    display: 'grid',
+    gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+    gridTemplateRows:    'repeat(' + rows + ', 1fr)',
+    gap: 0, position: 'relative',
+    minHeight, background: 'transparent',
+  });
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column',
+                   minWidth: 0, minHeight: 0, gap: 0,
+                   border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden' }}>
+      {/* Header strip */}
+      <div ref={headerRef}
+        data-section-id={headerSectionId}
+        onDragOver={headerHandlers.onDragOver}
+        onDragLeave={headerHandlers.onDragLeave}
+        onDrop={headerHandlers.onDrop}
+        onClick={(e) => { e.stopPropagation(); onSelect && onSelect(null); }}
+        style={{ ...stripBaseStyle(headerCols, 1, 36),
+                  background: 'color-mix(in srgb, var(--brand-text-secondary) 6%, transparent 94%)' }}>
+        {renderBackdrop(headerCols, 1, headerGhost)}
+        {renderGhost(headerGhost)}
+        {renderCells(headerStrip.components, headerSectionId, headerCols, 1, false)}
+        {(headerStrip.components || []).length === 0 && !headerGhost && (
+          <div style={{ position: 'absolute', inset: 0,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          fontSize: 10, color: 'var(--brand-text-secondary)',
+                          fontStyle: 'italic', pointerEvents: 'none' }}>
+            Drop column headers here
+          </div>
         )}
       </div>
-      {/* Sample rows for visual fidelity */}
-      {[0, 1].map(r => (
-        <div key={r} style={{ display: 'grid',
-                               gridTemplateColumns: 'repeat(' + Math.max(1, display.length) + ', 1fr)',
-                               borderBottom: r < 1 ? FAINT_BORDER : 'none' }}>
-          {display.map((_, i) => (
-            <div key={i} style={{ padding: '5px 6px', borderRight: i < display.length - 1 ? FAINT_BORDER : 'none' }}>
-              <div style={_placeholderLine('70%', 0.3)} />
-            </div>
-          ))}
-        </div>
-      ))}
+
+      {/* Divider between strips */}
+      <div style={{ flex: '0 0 auto', borderTop: '1.5px solid var(--brand-border)' }} />
+
+      {/* Row template strip */}
+      <div ref={rowRef}
+        data-section-id={rowSectionId}
+        onDragOver={rowHandlers.onDragOver}
+        onDragLeave={rowHandlers.onDragLeave}
+        onDrop={rowHandlers.onDrop}
+        onClick={(e) => { e.stopPropagation(); onSelect && onSelect(null); }}
+        style={stripBaseStyle(rtCols, rtRows, rtRowHeight * rtRows)}>
+        {renderBackdrop(rtCols, rtRows, rowGhost)}
+        {renderGhost(rowGhost)}
+        {renderCells(rowTemplate.components, rowSectionId, rtCols, rtRows, true)}
+        {(rowTemplate.components || []).length === 0 && !rowGhost && (
+          <div style={{ position: 'absolute', inset: 0,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          fontSize: 10, color: 'var(--brand-text-secondary)',
+                          fontStyle: 'italic', pointerEvents: 'none' }}>
+            Drop row cells here (repeats per record)
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -3061,37 +3431,195 @@ function MockKanban({ comp, onOpenFieldPicker, onRemoveField }) {
   );
 }
 
-function MockForm({ comp, onOpenFieldPicker, onRemoveField }) {
-  const bound = !!comp.source;
-  const fields = comp.fields || [];
-  const display = fields.length > 0 ? fields : ['Field A', 'Field B', 'Field C'];
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {bound ? (
-        fields.map((f, i) => (
-          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <FieldChip value={f}
-              onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
-              onRemove={() => onRemoveField('fields', i)} />
-            <div style={{ flex: 1, height: 22, border: SKETCH_BORDER, borderRadius: 3,
-                           background: 'var(--brand-bg)' }} />
-          </div>
-        ))
-      ) : (
-        display.map((f, i) => (
-          <div key={i}>
-            <div style={{ fontSize: 10, color: SKETCH_COLOR, marginBottom: 2 }}>{f}</div>
-            <div style={{ height: 22, border: SKETCH_BORDER, borderRadius: 3, background: 'var(--brand-bg)' }} />
-          </div>
-        ))
-      )}
-      {bound && (
-        <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ field" />
-      )}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-        <div style={{ padding: '4px 12px', border: SKETCH_BORDER, borderRadius: 3,
-                       fontSize: 11, color: 'var(--brand-primary)' }}>{comp.mode === 'edit' ? 'Save' : 'Create'}</div>
+// MockForm — inner-grid designer for the form's body. Layout dimensions
+// auto-derive from the form's outer placement (Tabs-style 1:1 mapping). Drop
+// any primitive into the grid: Inputs bound to fields, Headings as labels,
+// Buttons with form-context actions (formSubmit / formCancel), etc.
+//
+// Legacy forms (no `comp.layout`) fall through to the old chip-based UI.
+function MockForm({ comp, isSelected, formHandlers, draggingComponent, selectedNodeId,
+                    rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
+                    onOpenTablePicker, onSelect, onDelete, onResize,
+                    onDragStart, onDragEnd, activePage, onPageMediaChange,
+                    tabsHandlers, tableHandlers, pageSchema,
+                    onOpenFieldPicker, onRemoveField }) {
+
+  // ── Legacy fallback ──────────────────────────────────────────────────────
+  if (!comp.layout) {
+    const bound = !!comp.source;
+    const fields = comp.fields || [];
+    const display = fields.length > 0 ? fields : ['Field A', 'Field B', 'Field C'];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {bound ? (
+          fields.map((f, i) => (
+            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <FieldChip value={f}
+                onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
+                onRemove={() => onRemoveField('fields', i)} />
+              <div style={{ flex: 1, height: 22, border: SKETCH_BORDER, borderRadius: 3,
+                             background: 'var(--brand-bg)' }} />
+            </div>
+          ))
+        ) : (
+          display.map((f, i) => (
+            <div key={i}>
+              <div style={{ fontSize: 10, color: SKETCH_COLOR, marginBottom: 2 }}>{f}</div>
+              <div style={{ height: 22, border: SKETCH_BORDER, borderRadius: 3, background: 'var(--brand-bg)' }} />
+            </div>
+          ))
+        )}
+        {bound && (
+          <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ field" />
+        )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+          <div style={{ padding: '4px 12px', border: SKETCH_BORDER, borderRadius: 3,
+                         fontSize: 11, color: 'var(--brand-primary)' }}>{comp.mode === 'edit' ? 'Save' : 'Create'}</div>
+        </div>
       </div>
+    );
+  }
+
+  // ── New-shape grid designer ──────────────────────────────────────────────
+  const layout = comp.layout || emptyFormLayout();
+  const components = layout.components || [];
+
+  // Inner grid dimensions auto-derive from outer placement (Tabs-style 1:1).
+  const cgl = comp.gridLayout || DEFAULT_GRID_LAYOUT;
+  const innerCols = cgl.colSpan;
+  const innerRows = Math.max(1, cgl.rowSpan);
+  const innerSectionId = 'form-' + comp.id;
+
+  const gridRef = useRef(null);
+  const [ghost, setGhost] = useState(null);
+
+  useEffect(() => {
+    const onAnyDragEnd = () => setGhost(null);
+    window.addEventListener('dragend', onAnyDragEnd);
+    window.addEventListener('drop', onAnyDragEnd);
+    return () => {
+      window.removeEventListener('dragend', onAnyDragEnd);
+      window.removeEventListener('drop', onAnyDragEnd);
+    };
+  }, []);
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!gridRef.current) return;
+    const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, innerCols, innerRows);
+    let baseSize = _dndPaletteWidgetType
+      ? defaultGridLayoutForKind(_dndPaletteWidgetType)
+      : DEFAULT_GRID_LAYOUT;
+    let excludeId = null;
+    if (draggingComponent) {
+      excludeId = draggingComponent.id;
+      baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+    }
+    const placedLayout = clampGridLayout({
+      col: cell.col - _dndDragOffset.col,
+      row: cell.row - _dndDragOffset.row,
+      colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
+    }, innerCols, innerRows);
+    const collides = gridCollides(components, placedLayout, excludeId);
+    setGhost({ layout: placedLayout, valid: !collides });
+  };
+  const handleDragLeave = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setGhost(null);
+  };
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const local = ghost;
+    setGhost(null);
+    if (!local || !local.valid) return;
+    const payload = readDragPayload(e);
+    if (!payload) return;
+    formHandlers && formHandlers.placeInLayout(comp.id, payload, local.layout);
+  };
+
+  const placeholders = [];
+  const opacity = ghost ? 0.3 : 0.12;
+  for (let r = 1; r <= innerRows; r++) {
+    for (let c = 1; c <= innerCols; c++) {
+      placeholders.push(
+        <div key={r + '-' + c}
+          style={{
+            gridColumn: c, gridRow: r,
+            border: '1px dashed color-mix(in srgb, var(--brand-text-secondary) ' +
+                     Math.round(opacity * 100) + '%, transparent ' +
+                     Math.round((1 - opacity) * 100) + '%)',
+            background: 'transparent',
+            pointerEvents: 'none',
+          }} />
+      );
+    }
+  }
+
+  return (
+    <div ref={gridRef}
+      data-section-id={innerSectionId}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      onClick={(e) => { e.stopPropagation(); onSelect && onSelect(null); }}
+      style={{
+        height: '100%', minWidth: 0, minHeight: 0,
+        display: 'grid',
+        gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
+        gridTemplateRows:    'repeat(' + innerRows + ', 1fr)',
+        gap: 0, position: 'relative',
+        background: 'transparent',
+      }}>
+      {placeholders}
+      {ghost && (
+        <div style={{
+          gridColumn: ghost.layout.col + ' / span ' + ghost.layout.colSpan,
+          gridRow:    ghost.layout.row + ' / span ' + ghost.layout.rowSpan,
+          border: ghost.valid ? '2px solid var(--brand-primary)' : '2px solid #ef4444',
+          background: ghost.valid
+            ? 'color-mix(in srgb, var(--brand-primary) 18%, transparent 82%)'
+            : 'color-mix(in srgb, #ef4444 18%, transparent 82%)',
+          borderRadius: 6, pointerEvents: 'none', zIndex: 2,
+        }} />
+      )}
+      {components.map(child => (
+        <ComponentCard key={child.id}
+          comp={child}
+          sectionId={innerSectionId}
+          isSelected={selectedNodeId === child.id}
+          isDragging={draggingComponent && draggingComponent.id === child.id}
+          onSelect={onSelect}
+          onDelete={onDelete}
+          onResize={onResize}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          onOpenTablePicker={onOpenTablePicker}
+          onOpenFieldPicker={rawOnOpenFieldPicker}
+          onRemoveField={rawOnRemoveField}
+          onUpdateProp={rawOnUpdateProp}
+          onUpdateProps={rawOnUpdateProps}
+          activePage={activePage}
+          onPageMediaChange={onPageMediaChange}
+          tabsHandlers={tabsHandlers}
+          tableHandlers={tableHandlers}
+          formHandlers={formHandlers}
+          draggingComponent={draggingComponent}
+          selectedNodeId={selectedNodeId}
+          parentCols={innerCols}
+          parentRows={innerRows}
+          pageSchema={pageSchema}
+          inForm={true} />
+      ))}
+      {components.length === 0 && !ghost && (
+        <div style={{ position: 'absolute', inset: 0,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        fontSize: 11, color: 'var(--brand-text-secondary)',
+                        fontStyle: 'italic', pointerEvents: 'none' }}>
+          Drop fields and labels here
+        </div>
+      )}
     </div>
   );
 }
@@ -3318,7 +3846,9 @@ function MockRichTextEditor({ comp }) {
 // canvas besides what the rendered page will actually show.
 function MockInput({ comp }) {
   const mode = comp.mode || 'plain';
+  const isReadOnly = !!comp.readOnly;
   const placeholder = comp.placeholder || (
+    isReadOnly ? '— field value —' :
     mode === 'plain' ? 'text input…' :
     mode === 'dropdownSingle' ? 'choose one…' :
     'choose multiple…'
@@ -3328,6 +3858,28 @@ function MockInput({ comp }) {
     ? comp.background
     : 'var(--brand-bg)';
   const text = comp.textColor || 'var(--brand-text)';
+
+  // Read-only render: plain text, no input chrome. Read-only dropdowns
+  // become a label-only display (the resolved option label at runtime).
+  if (isReadOnly) {
+    const transparentBg = !comp.background || comp.background === 'transparent';
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center',
+                     minHeight: 0,
+                     padding: '5px 8px', borderRadius: 4,
+                     background: transparentBg ? 'transparent' : bg,
+                     color: text }}>
+        <span style={{ flex: 1, fontSize: 12,
+                        color: 'var(--brand-text-secondary)',
+                        fontStyle: 'italic',
+                        overflow: 'hidden', textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap' }}>
+          {placeholder}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div style={{ height: '100%', display: 'flex', alignItems: 'center',
                    minHeight: 0 }}>
@@ -3412,13 +3964,20 @@ function MockButton({ comp, onUpdateProp }) {
   const borderColor = isTransparentBg
     ? 'var(--brand-primary)'
     : 'transparent';
+  // Fill the cell entirely (width AND height) so the button visual aligns
+  // with the cell edge — the corner resize handle sits at the button's edge,
+  // not floating mid-button. Padding shrinks to fit short cells via the
+  // inner flex's overflow:hidden + minHeight:0.
   return (
-    <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }}>
+    <div style={{ height: '100%', width: '100%', display: 'flex',
+                   alignItems: 'stretch' }}>
       <div style={{
+        flex: 1, minWidth: 0, minHeight: 0,
         padding: '6px 16px', borderRadius: 4,
         border: '1.5px solid ' + borderColor,
         background: effectiveBg,
-        display: 'inline-flex', alignItems: 'center',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        overflow: 'hidden',
       }}>
         <input
           {..._editableProps}
@@ -3431,7 +3990,7 @@ function MockButton({ comp, onUpdateProp }) {
             fontSize: 12, fontWeight: 600,
             color: effectiveText,
             font: 'inherit', fontFamily: 'inherit',
-            minWidth: 60, textAlign: 'center',
+            minWidth: 0, width: '100%', textAlign: 'center',
           }} />
       </div>
     </div>
@@ -3471,7 +4030,15 @@ const _CARD_TRANSPARENT_KINDS = new Set(['image', 'divider', 'verticalLine']);
 // Hover shows a faint outline; selection shows the full primary outline + ×
 // + corner resize handle. The point is that primitive elements (button,
 // icon, checkbox, input, lines) look like the actual element — pixel-honest.
-const _NAKED_KINDS = new Set(['button', 'iconButton', 'checkbox', 'input', 'divider', 'verticalLine']);
+const _NAKED_KINDS = new Set([
+  'button', 'iconButton', 'checkbox', 'input', 'divider', 'verticalLine',
+  // Heading + Text are naked too: clicking the inline input / TipTap
+  // editor goes straight to editing. The kind badge + gear were eating
+  // the cell space when widgets were 1-row tall. Right-click both selects
+  // the widget AND opens its settings (so users can find the resize/×
+  // handles even though no chrome is visible by default).
+  'heading', 'text',
+]);
 function defaultKindBackground(kind) {
   return _CARD_TRANSPARENT_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
 }
@@ -3693,7 +4260,7 @@ function _HeadingSettingsButton({ comp, onUpdateProp, positionRight, openRef, hi
           <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Level</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-              {[1, 2, 3].map(L => (
+              {[1, 2, 3, 4, 5].map(L => (
                 <div key={L}
                   onClick={() => onUpdateProp('level', L)}
                   style={levelBtnStyle(level === L)}>
@@ -4377,6 +4944,17 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
                    style={modeBtnStyle(mode === 'dropdownMulti')}>Multi</div>
             </div>
 
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8,
+                              padding: '4px 0', cursor: 'pointer', fontSize: 12,
+                              color: 'var(--brand-text)' }}>
+              <input type="checkbox"
+                     checked={!!comp.readOnly}
+                     onChange={(e) => onUpdateProp('readOnly', e.target.checked)}
+                     onMouseDown={(ev) => ev.stopPropagation()}
+                     onClick={(ev) => ev.stopPropagation()} />
+              Read-only (display the bound field's value, don't allow editing)
+            </label>
+
             <_SettingsSectionLabel>Bind to (optional)</_SettingsSectionLabel>
             <_DataSourceRow
               source={source}
@@ -4477,11 +5055,14 @@ function _IconPickerGrid({ currentName, onPick }) {
 }
 
 // IconButton settings — Icon, Action, optional State binding (toggle visual).
-function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, inRowTemplate, inForm, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
-  const action = comp.action || { type: 'navigate', to: '' };
-  const actionType = action.type || 'navigate';
+  const defaultAction = inForm
+    ? { type: 'formSubmit' }
+    : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
+  const action = comp.action || defaultAction;
+  const actionType = action.type || defaultAction.type;
   const icon = comp.icon || 'star';
   const iconColor = comp.iconColor || '';
   const stateField = comp.stateField || '';
@@ -4489,11 +5070,39 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
   const stateOnColor = comp.stateOnColor || '';
   const bg = comp.background || '';
 
+  const actionOptions = inForm
+    ? [
+        ['formSubmit', 'Submit'],
+        ['formCancel', 'Cancel'],
+        ['custom', 'Custom'],
+      ]
+    : inRowTemplate
+      ? [
+          ['rowDetail', 'Detail'],
+          ['rowEdit', 'Edit'],
+          ['rowDelete', 'Delete'],
+          ['rowDuplicate', 'Duplicate'],
+          ['rowToggle', 'Toggle'],
+          ['custom', 'Custom'],
+        ]
+      : [
+          ['navigate', 'Navigate'],
+          ['create', 'Create'],
+          ['custom', 'Custom'],
+        ];
+
   const setActionType = (next) => {
     if (next === actionType) return;
-    if (next === 'navigate') onUpdateProp('action', { type: 'navigate', to: '' });
-    else if (next === 'create') onUpdateProp('action', { type: 'create', source: null });
-    else onUpdateProp('action', { type: 'custom', description: '' });
+    if (next === 'navigate')         onUpdateProp('action', { type: 'navigate', to: '' });
+    else if (next === 'create')      onUpdateProp('action', { type: 'create', source: null });
+    else if (next === 'rowDetail')   onUpdateProp('action', { type: 'rowDetail' });
+    else if (next === 'rowEdit')     onUpdateProp('action', { type: 'rowEdit' });
+    else if (next === 'rowDelete')   onUpdateProp('action', { type: 'rowDelete', confirm: true });
+    else if (next === 'rowDuplicate')onUpdateProp('action', { type: 'rowDuplicate' });
+    else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
+    else if (next === 'formSubmit')  onUpdateProp('action', { type: 'formSubmit' });
+    else if (next === 'formCancel')  onUpdateProp('action', { type: 'formCancel' });
+    else                             onUpdateProp('action', { type: 'custom', description: '' });
   };
   const updateActionField = (field, value) =>
     onUpdateProp('action', { ...action, [field]: value });
@@ -4533,13 +5142,11 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
               onClear={() => onUpdateProp('iconColor', null)} />
 
             <_SettingsSectionLabel>Action</_SettingsSectionLabel>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-              <div onClick={() => setActionType('navigate')}
-                   style={radioBtnStyle(actionType === 'navigate')}>Navigate</div>
-              <div onClick={() => setActionType('create')}
-                   style={radioBtnStyle(actionType === 'create')}>Create</div>
-              <div onClick={() => setActionType('custom')}
-                   style={radioBtnStyle(actionType === 'custom')}>Custom</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+              {actionOptions.map(([value, label]) => (
+                <div key={value} onClick={() => setActionType(value)}
+                     style={radioBtnStyle(actionType === value)}>{label}</div>
+              ))}
             </div>
             {actionType === 'navigate' && (
               <input
@@ -4589,7 +5196,9 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
               <textarea
                 value={action.description || ''}
                 onChange={(e) => updateActionField('description', e.target.value)}
-                placeholder="Describe what should happen when this icon is clicked"
+                placeholder={inRowTemplate
+                  ? 'e.g. Mark this row as featured and bump it to the top'
+                  : 'Describe what should happen when this icon is clicked'}
                 onMouseDown={(ev) => ev.stopPropagation()}
                 onClick={(ev) => ev.stopPropagation()}
                 rows={3}
@@ -4597,6 +5206,63 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
                           border: '1px solid var(--brand-border)', borderRadius: 4,
                           background: 'var(--brand-bg)', color: 'var(--brand-text)',
                           resize: 'vertical' }} />
+            )}
+            {actionType === 'rowDetail' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Navigates to this row's detail page (e.g. <code>customers/&#123;row.id&#125;</code>).
+              </span>
+            )}
+            {actionType === 'rowEdit' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Opens an inline edit form (modal or drawer) for this row.
+              </span>
+            )}
+            {actionType === 'rowDelete' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  DELETEs this row. Use confirm for destructive actions.
+                </span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6,
+                                  fontSize: 12, color: 'var(--brand-text)', cursor: 'pointer' }}>
+                  <input type="checkbox"
+                         checked={action.confirm !== false}
+                         onChange={(e) => updateActionField('confirm', e.target.checked)}
+                         onMouseDown={(ev) => ev.stopPropagation()}
+                         onClick={(ev) => ev.stopPropagation()} />
+                  Ask "Are you sure?" before deleting
+                </label>
+              </div>
+            )}
+            {actionType === 'rowDuplicate' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                POSTs a copy of this row.
+              </span>
+            )}
+            {actionType === 'rowToggle' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  Boolean field on this row to flip on click. Pairs with state binding below.
+                </span>
+                <input
+                  value={action.field || ''}
+                  onChange={(e) => updateActionField('field', e.target.value)}
+                  placeholder="e.g. starred, archived"
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                  style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                            border: '1px solid var(--brand-border)', borderRadius: 4,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+              </div>
+            )}
+            {actionType === 'formSubmit' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Submits this form. Success/error feedback shows in the form pane.
+              </span>
+            )}
+            {actionType === 'formCancel' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Discards form changes — closes a modal or navigates back.
+              </span>
             )}
 
             <_SettingsSectionLabel>State binding (optional)</_SettingsSectionLabel>
@@ -4939,19 +5605,54 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
 // shape varies by type. The visual style is governed by the chosen colors —
 // transparent bg reads as outlined, filled bg as primary. AI resolves border
 // and contrast at Build time.
-function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, openRef, hideGear }) {
+function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, inRowTemplate, inForm, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
-  const action = comp.action || { type: 'navigate', to: '' };
-  const actionType = action.type || 'navigate';
+  const defaultAction = inForm
+    ? { type: 'formSubmit' }
+    : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
+  const action = comp.action || defaultAction;
+  const actionType = action.type || defaultAction.type;
   const bg = comp.background || '';
   const textColor = comp.textColor || '';
 
+  // Action types available depend on context.
+  //   Page-level:   navigate/create/custom
+  //   Row-template: rowDetail/rowEdit/rowDelete/rowDuplicate/rowToggle/custom
+  //   Form layout:  formSubmit/formCancel/custom
+  const actionOptions = inForm
+    ? [
+        ['formSubmit', 'Submit'],
+        ['formCancel', 'Cancel'],
+        ['custom', 'Custom'],
+      ]
+    : inRowTemplate
+      ? [
+          ['rowDetail', 'Detail'],
+          ['rowEdit', 'Edit'],
+          ['rowDelete', 'Delete'],
+          ['rowDuplicate', 'Duplicate'],
+          ['rowToggle', 'Toggle'],
+          ['custom', 'Custom'],
+        ]
+      : [
+          ['navigate', 'Navigate'],
+          ['create', 'Create'],
+          ['custom', 'Custom'],
+        ];
+
   const setActionType = (next) => {
     if (next === actionType) return;
-    if (next === 'navigate') onUpdateProp('action', { type: 'navigate', to: '' });
-    else if (next === 'create') onUpdateProp('action', { type: 'create', source: null });
-    else onUpdateProp('action', { type: 'custom', description: '' });
+    if (next === 'navigate')         onUpdateProp('action', { type: 'navigate', to: '' });
+    else if (next === 'create')      onUpdateProp('action', { type: 'create', source: null });
+    else if (next === 'rowDetail')   onUpdateProp('action', { type: 'rowDetail' });
+    else if (next === 'rowEdit')     onUpdateProp('action', { type: 'rowEdit' });
+    else if (next === 'rowDelete')   onUpdateProp('action', { type: 'rowDelete', confirm: true });
+    else if (next === 'rowDuplicate')onUpdateProp('action', { type: 'rowDuplicate' });
+    else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
+    else if (next === 'formSubmit')  onUpdateProp('action', { type: 'formSubmit' });
+    else if (next === 'formCancel')  onUpdateProp('action', { type: 'formCancel' });
+    else                             onUpdateProp('action', { type: 'custom', description: '' });
   };
 
   const updateActionField = (field, value) => {
@@ -5003,10 +5704,11 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Action</_SettingsSectionLabel>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-              <div onClick={() => setActionType('navigate')} style={typeBtnStyle(actionType === 'navigate')}>Navigate</div>
-              <div onClick={() => setActionType('create')} style={typeBtnStyle(actionType === 'create')}>Create</div>
-              <div onClick={() => setActionType('custom')} style={typeBtnStyle(actionType === 'custom')}>Custom</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+              {actionOptions.map(([value, label]) => (
+                <div key={value} onClick={() => setActionType(value)}
+                     style={typeBtnStyle(actionType === value)}>{label}</div>
+              ))}
             </div>
 
             {actionType === 'navigate' && (
@@ -5075,7 +5777,9 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                 <textarea
                   value={action.description || ''}
                   onChange={(e) => updateActionField('description', e.target.value)}
-                  placeholder="Send a Slack notification to #ops when clicked"
+                  placeholder={inRowTemplate
+                    ? 'e.g. Mark this row as featured and bump it to the top'
+                    : 'Send a Slack notification to #ops when clicked'}
                   onMouseDown={(ev) => ev.stopPropagation()}
                   onClick={(ev) => ev.stopPropagation()}
                   rows={3}
@@ -5084,6 +5788,66 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                             background: 'var(--brand-bg)', color: 'var(--brand-text)',
                             resize: 'vertical' }} />
               </div>
+            )}
+
+            {actionType === 'rowDetail' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Navigates to this row's detail page (e.g. <code>customers/&#123;row.id&#125;</code>).
+              </span>
+            )}
+            {actionType === 'rowEdit' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Opens an inline edit form (modal or drawer) for this row.
+              </span>
+            )}
+            {actionType === 'rowDelete' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  DELETEs this row from the table. Optionally show a confirmation dialog first.
+                </span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6,
+                                  fontSize: 12, color: 'var(--brand-text)', cursor: 'pointer' }}>
+                  <input type="checkbox"
+                         checked={action.confirm !== false}
+                         onChange={(e) => updateActionField('confirm', e.target.checked)}
+                         onMouseDown={(ev) => ev.stopPropagation()}
+                         onClick={(ev) => ev.stopPropagation()} />
+                  Ask "Are you sure?" before deleting
+                </label>
+              </div>
+            )}
+            {actionType === 'rowDuplicate' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                POSTs a copy of this row. The new record gets a fresh id; AI may navigate to it on success.
+              </span>
+            )}
+            {actionType === 'rowToggle' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  Field to toggle on this row (boolean column on the parent table).
+                </span>
+                <input
+                  value={action.field || ''}
+                  onChange={(e) => updateActionField('field', e.target.value)}
+                  placeholder="e.g. starred, archived, is_published"
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                  style={{ padding: '6px 8px', fontSize: 12,
+                            border: '1px solid var(--brand-border)', borderRadius: 4,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+              </div>
+            )}
+            {actionType === 'formSubmit' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Submits this form. POST in create mode, PATCH in edit mode.
+                Success/error feedback shows in the form pane.
+              </span>
+            )}
+            {actionType === 'formCancel' && (
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                Discards changes — closes a modal/drawer or navigates back,
+                depending on context.
+              </span>
             )}
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
@@ -5440,8 +6204,9 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
                           onResize, onDragStart, onDragEnd,
                           onOpenTablePicker, onOpenFieldPicker, onRemoveField,
                           onUpdateProp, onUpdateProps, activePage, onPageMediaChange,
-                          tabsHandlers, draggingComponent, selectedNodeId,
-                          parentCols, parentRows, pageSchema }) {
+                          tabsHandlers, tableHandlers, formHandlers,
+                          draggingComponent, selectedNodeId,
+                          parentCols, parentRows, pageSchema, inRowTemplate, inForm }) {
   const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
   const isUnbound = isDataWidget && !comp.source;
   const layout = comp.gridLayout || DEFAULT_GRID_LAYOUT;
@@ -5466,6 +6231,11 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
     if (!settingsOpenRef.current) return;
     e.preventDefault();
     e.stopPropagation();
+    // Right-click also SELECTS the widget. Critical for naked primitives
+    // where clicking the inner editable content (Heading input, TipTap)
+    // stops propagation and never reaches the card's onClick. Without this,
+    // users couldn't access the resize handle / × delete on naked text widgets.
+    onSelect(comp.id);
     settingsOpenRef.current({ x: e.clientX, y: e.clientY });
   };
 
@@ -5635,6 +6405,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
           pageSchema={pageSchema}
+          inRowTemplate={inRowTemplate}
+          inForm={inForm}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
       {comp.kind === 'richTextEditor' && (
@@ -5667,6 +6439,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
+          inRowTemplate={inRowTemplate}
+          inForm={inForm}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
       {comp.kind === 'checkbox' && (
@@ -5803,6 +6577,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         rawOnUpdateProp={onUpdateProp}
         rawOnUpdateProps={onUpdateProps}
         tabsHandlers={tabsHandlers}
+        tableHandlers={tableHandlers}
+        formHandlers={formHandlers}
         draggingComponent={draggingComponent}
         selectedNodeId={selectedNodeId}
         onOpenTablePicker={onOpenTablePicker}
@@ -5824,7 +6600,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 function SectionGrid({ section, draggingComponent, selectedNodeId,
                         onSelect, onDelete, onResize, onDragStart, onDragEnd, onDrop,
                         onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp, onUpdateProps,
-                        activePage, onPageMediaChange, tabsHandlers, pageSchema }) {
+                        activePage, onPageMediaChange, tabsHandlers, tableHandlers, formHandlers, pageSchema }) {
   const sectionRef = useRef(null);
   const [ghost, setGhost] = useState(null);  // { layout, valid } | null
 
@@ -5961,6 +6737,8 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
           tabsHandlers={tabsHandlers}
+          tableHandlers={tableHandlers}
+          formHandlers={formHandlers}
           draggingComponent={draggingComponent}
           selectedNodeId={selectedNodeId}
           pageSchema={pageSchema} />
@@ -6061,6 +6839,33 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
     },
   }), [doc, onChange]);
 
+  // Table operations — drop targeting for both header strip and row template.
+  // Mirrors tabsHandlers but for the two sub-grids inside a Table widget.
+  const tableHandlers = React.useMemo(() => ({
+    placeInStrip: (tableId, container, payload, gridLayout) => {
+      if (payload.kind === 'palette') {
+        const c = buildEmptyComponent(payload.widgetType);
+        if (c) onChange(placeComponentInTableStrip(doc, tableId, container, c, gridLayout));
+      } else if (payload.kind === 'move-component') {
+        if (payload.componentId === tableId) return;
+        onChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+      }
+    },
+  }), [doc, onChange]);
+
+  // Form operations — drop targeting for the form layout grid.
+  const formHandlers = React.useMemo(() => ({
+    placeInLayout: (formId, payload, gridLayout) => {
+      if (payload.kind === 'palette') {
+        const c = buildEmptyComponent(payload.widgetType);
+        if (c) onChange(placeComponentInFormLayout(doc, formId, c, gridLayout));
+      } else if (payload.kind === 'move-component') {
+        if (payload.componentId === formId) return;
+        onChange(moveComponentToFormLayout(doc, payload.componentId, formId, gridLayout));
+      }
+    },
+  }), [doc, onChange]);
+
   const sections = doc.layout || [];
 
   return (
@@ -6087,6 +6892,8 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
           tabsHandlers={tabsHandlers}
+          tableHandlers={tableHandlers}
+          formHandlers={formHandlers}
           pageSchema={pageSchema} />
       ))}
       <div
@@ -7227,8 +8034,10 @@ function App() {
       --brand-font-heading: ${b.font_heading ? `"${b.font_heading}", ` : ''}system-ui, sans-serif;
       --brand-font-body: ${b.font_body ? `"${b.font_body}", ` : b.font_heading ? `"${b.font_heading}", ` : ''}system-ui, sans-serif;
     }`;
+    // Request 400 + 700 weights so the rendered iframe's bold actually
+    // renders bold. Single-weight fonts silently drop the unsupported weight.
     const fontImport = [b.font_heading, b.font_body].filter(Boolean).length
-      ? `@import url('https://fonts.googleapis.com/css2?${[...new Set([b.font_heading, b.font_body].filter(Boolean))].map(f => 'family=' + f.replace(/ /g, '+')).join('&')}&display=swap');`
+      ? `@import url('https://fonts.googleapis.com/css2?${[...new Set([b.font_heading, b.font_body].filter(Boolean))].map(f => 'family=' + f.replace(/ /g, '+') + ':wght@400;700').join('&')}&display=swap');`
       : '';
     const html = `<!DOCTYPE html>
 <html>
@@ -7240,11 +8049,17 @@ function App() {
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>
   <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}
   /* Tailwind CDN runtime injects its reset AFTER this style tag, so plain
-     ul rules lose to Tailwind list-style none. We win by bumping specificity
-     with html body prefixes (specificity 0,0,3 vs Tailwind 0,0,1) which
-     beats the injected reset regardless of source order. To opt out (e.g.
-     a nav list), add Tailwind list-none which ships with !important via the
-     CDN and still beats us. */
+     ul/ol/h1-h5 rules lose to Tailwind's font-size:inherit reset. We win by
+     bumping specificity with html body prefixes (specificity 0,0,3 vs
+     Tailwind 0,0,1) which beats the injected reset regardless of source
+     order. Inline styles still win, so the page title's inline-styled h1
+     (set explicitly by the AI) keeps its custom size; heading elements
+     INSIDE rich-text editors and other content areas get sensible defaults. */
+  html body h1 { font-size: 1.9em; font-weight: 700; line-height: 1.2; margin: 0.5em 0 0.3em; }
+  html body h2 { font-size: 1.5em; font-weight: 700; margin: 0.5em 0 0.3em; }
+  html body h3 { font-size: 1.2em; font-weight: 700; margin: 0.4em 0 0.25em; }
+  html body h4 { font-size: 1em;   font-weight: 700; margin: 0.4em 0 0.25em; }
+  html body h5 { font-size: 0.875em; font-weight: 700; margin: 0.4em 0 0.25em; }
   html body ul { list-style: disc; padding-left: 1.5em; margin: 0.25em 0 0.5em; }
   html body ol { list-style: decimal; padding-left: 1.5em; margin: 0.25em 0 0.5em; }
   html body li { margin: 0.1em 0; }
