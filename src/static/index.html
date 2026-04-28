@@ -917,7 +917,7 @@ function collectBoundFields(wireframeDoc) {
     }
     // Visual / non-data primitives — nothing to record. (iconButton can have
     // a state binding handled below.)
-    if (k === 'button' || k === 'heading' || k === 'text' || k === 'image'
+    if (k === 'button' || k === 'text' || k === 'blockText' || k === 'image'
         || k === 'divider' || k === 'verticalLine') return;
     if (k === 'iconButton') {
       // page-level iconButton has no data source today; row-template state
@@ -1506,6 +1506,12 @@ function readDragPayload(e) {
 // (gear icon) and the field-context picker (right-click on a field rectangle
 // or click on an empty binding well). Positioned via fixed coordinates derived
 // from the trigger element's bounding rect.
+// Module-level flag set by Popover's outside-click handler. Lets triggers
+// (gear button, image click, etc.) detect that the SAME user click just
+// closed an open popover, and skip the "open" branch so the popover doesn't
+// immediately reopen at a new position.
+let _popoverJustClosed = false;
+
 function Popover({ anchor, onClose, children, width: widthProp }) {
   const ref = useRef(null);
 
@@ -1517,6 +1523,10 @@ function Popover({ anchor, onClose, children, width: widthProp }) {
       // portal'd to body and would otherwise trigger this outer popover's
       // close handler.
       if (e.target && e.target.closest && e.target.closest('[data-popover="true"]')) return;
+      // Mark that the next click in this user-input task should not reopen.
+      // Cleared on the next macrotask, after click/contextmenu have fired.
+      _popoverJustClosed = true;
+      setTimeout(() => { _popoverJustClosed = false; }, 0);
       onClose();
     }
     function onKey(e) {
@@ -1754,8 +1764,8 @@ const PALETTE_GROUP_ORDER = ['display', 'primitives', 'containers', 'records', '
 
 const PALETTE_ITEMS = [
   // Display — no interaction, just chrome / content.
-  { widgetType: 'heading',        label: 'Heading',   glyph: 'H',     group: 'display' },
-  { widgetType: 'text',           label: 'Text',      glyph: '¶',     group: 'display' },
+  { widgetType: 'text',           label: 'Text',      glyph: 'T',     group: 'display' },
+  { widgetType: 'blockText',      label: 'BlockText', glyph: '¶',     group: 'display' },
   { widgetType: 'image',          label: 'Image',     glyph: '🖼',    group: 'display' },
   { widgetType: 'divider',        label: 'H-Line',    glyph: '─',     group: 'display' },
   { widgetType: 'verticalLine',   label: 'V-Line',    glyph: '│',     group: 'display' },
@@ -1845,8 +1855,11 @@ function PaletteStrip() {
 function buildEmptyComponent(widgetType) {
   const id = newId();
   switch (widgetType) {
-    case 'heading':      return { id, kind: 'heading', text: 'Heading', level: 1 };
-    case 'text':         return { id, kind: 'text', text: 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.' };
+    case 'text':        return { id, kind: 'text', text: 'Heading',
+      level: 1, fontFamily: 'heading', italic: false, underline: false,
+      align: 'center' };
+    case 'blockText':   return { id, kind: 'blockText',
+      text: 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.' };
     case 'image':        return { id, kind: 'image' };
     case 'divider':      return { id, kind: 'divider', thickness: 1 };
     case 'verticalLine': return { id, kind: 'verticalLine', thickness: 1 };
@@ -1890,7 +1903,7 @@ function buildEmptyComponent(widgetType) {
 // placeholder shapes. Bound data widgets fill in the real source/columns.
 
 const KIND_LABELS = {
-  heading: 'HEADING', text: 'TEXT', image: 'IMAGE', divider: 'H-LINE', verticalLine: 'V-LINE',
+  text: 'TEXT', blockText: 'BLOCK TEXT', image: 'IMAGE', divider: 'H-LINE', verticalLine: 'V-LINE',
   tabs: 'TABS', table: 'TABLE', cardGrid: 'CARD GRID', kanban: 'KANBAN', form: 'FORM',
   detail: 'DETAIL', kpi: 'KPI', chart: 'CHART', filterBar: 'FILTERS',
   richTextEditor: 'RICH TEXT', input: 'INPUT', iconButton: 'ICON BTN',
@@ -2079,28 +2092,64 @@ class TipTapErrorBoundary extends React.Component {
   }
 }
 
-// Heading widget — small, simple, no editor chrome. Inline input that fills
-// its grid cell and scales font-size by level. Optional comp.textColor and
-// comp.background overrides; otherwise the brand pack styles it at Build.
-// Levels 4-5 are label-sized so the widget covers both section titles and
-// form-field labels (no separate "Label" primitive needed).
-const HEADING_FONT_SIZE = { 1: 28, 2: 22, 3: 18, 4: 14, 5: 12 };
+// Text widget — single-line styled text. Covers titles (h1-h5), labels,
+// captions, and arbitrary normal-weight text. WYSIWYG: the canvas matches
+// what the rendered page will look like (brand fonts, alignment, sizing,
+// styling). Level 1-5 → heading-sized; 'normal' → fontSize-driven body text.
+const TEXT_LEVEL_FONT_SIZE = { 1: 28, 2: 22, 3: 18, 4: 14, 5: 12 };
 
-function MockHeading({ comp, onUpdateProp }) {
-  const fontSize = HEADING_FONT_SIZE[comp.level || 1];
+// Resolve all the visual properties of a Text widget into concrete CSS values.
+// Used by both MockText (canvas) and the live preview in the settings popover.
+function resolveTextStyle(comp) {
+  const level = comp.level || 1;
+  const isHeading = level !== 'normal';
+  const fontSize = isHeading
+    ? (TEXT_LEVEL_FONT_SIZE[level] || 22)
+    : (comp.fontSize || 14);
+  const defaultWeight = isHeading ? 'bold' : 'normal';
+  const weight = comp.weight || defaultWeight;
+  const fontFamily = comp.fontFamily === 'body'
+    ? 'var(--brand-font-body)'
+    : 'var(--brand-font-heading)';
+  return {
+    fontSize: fontSize + 'px',
+    fontWeight: weight === 'bold' ? 700 : 400,
+    fontFamily,
+    fontStyle: comp.italic ? 'italic' : 'normal',
+    textDecoration: comp.underline ? 'underline' : 'none',
+    color: comp.textColor || 'var(--brand-text)',
+    textAlign: comp.align || 'center',
+  };
+}
+
+function MockText({ comp, onUpdateProp }) {
+  const styled = resolveTextStyle(comp);
+  // Wrap in a flex container that centers the input vertically and applies
+  // alignment horizontally — same as the rendered page's expected layout.
   return (
-    <input
-      {..._editableProps}
-      value={comp.text || ''}
-      onChange={(e) => onUpdateProp('text', e.target.value)}
-      placeholder="Heading"
-      style={{
-        width: '100%', padding: 0, margin: 0,
-        background: 'transparent', border: 'none', outline: 'none',
-        fontSize, fontWeight: 700,
-        color: comp.textColor || 'var(--brand-text)',
-        font: 'inherit', fontFamily: 'inherit',
-      }} />
+    <div style={{
+      width: '100%', height: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: comp.align === 'left'   ? 'flex-start'
+                      : comp.align === 'right' ? 'flex-end'
+                      : 'center',
+      minWidth: 0, minHeight: 0,
+    }}>
+      <input
+        {..._editableProps}
+        value={comp.text || ''}
+        onChange={(e) => onUpdateProp('text', e.target.value)}
+        placeholder="Text"
+        style={{
+          ...styled,
+          width: '100%',
+          padding: 0, margin: 0,
+          background: 'transparent', border: 'none', outline: 'none',
+          // Override the input's default text-align so alignment matches.
+          textAlign: styled.textAlign,
+        }} />
+    </div>
   );
 }
 
@@ -2379,7 +2428,10 @@ function _TipTapColorPicker({ editor }) {
   );
 }
 
-function MockText({ comp, isSelected, onUpdateProp }) {
+// BlockText — multi-paragraph rich text via TipTap. Distinct from the
+// single-line Text widget. Used for prose blocks (descriptions, articles,
+// blog post bodies). Was called MockText before the rename.
+function MockBlockText({ comp, isSelected, onUpdateProp }) {
   // Parse the initial content once per widget identity. Subsequent edits flow
   // through the editor's internal state — we don't reload from comp.text on
   // every render or focus would be lost.
@@ -2436,10 +2488,12 @@ async function _uploadAndAttachMedia(file, pageId) {
   return item;
 }
 
-// ── ImagePicker ──────────────────────────────────────────────────────────────
-// Popover for choosing an image. Shows page-attached media first (highlighted),
-// then the rest of the media library, then an upload control + file drop zone.
-function ImagePicker({ anchor, activePage, onPick, onClear, onPageMediaChange, onClose }) {
+// ── ImagePickerBody ──────────────────────────────────────────────────────────
+// The picker UI for choosing an image, rendered inline (no popover wrapping).
+// Shows page-attached media first (highlighted), then the rest of the media
+// library, then an upload control + file drop zone. Lives inside the unified
+// Image settings popover.
+function ImagePickerBody({ activePage, currentSrc, onPick, onClear, onPageMediaChange }) {
   const [items, setItems] = useState(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -2519,90 +2573,88 @@ function ImagePicker({ anchor, activePage, onPick, onClear, onPageMediaChange, o
   };
 
   return (
-    <Popover anchor={anchor} onClose={onClose}>
-      <div onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
-           onDrop={onDrop}
-           style={{ width: '100%', maxHeight: 380, display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--brand-border)' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
-                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)' }}>
-            Choose image
-          </div>
-          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-            <button onClick={() => fileInputRef.current && fileInputRef.current.click()}
-                    disabled={uploading}
-                    style={{ flex: 1, padding: '5px 8px', fontSize: 11, borderRadius: 3,
-                             cursor: uploading ? 'wait' : 'pointer',
-                             border: '1px solid var(--brand-primary)',
-                             background: 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)',
-                             color: 'var(--brand-primary)' }}>
-              {uploading ? 'Uploading…' : 'Upload from computer'}
-            </button>
-            <input ref={fileInputRef} type="file" accept="image/*" multiple
-                   style={{ display: 'none' }}
-                   onChange={(e) => handleFiles(e.target.files)} />
-          </div>
-          <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 4, fontStyle: 'italic' }}>
-            …or drop image files anywhere in this panel.
-          </div>
-          {error && <div style={{ fontSize: 10, color: '#ef4444', marginTop: 4 }}>{error}</div>}
-        </div>
-        <div style={{ flex: 1, overflowY: 'auto', padding: '6px 10px' }}>
-          {loading && (
-            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 6 }}>
-              Loading…
-            </div>
-          )}
-          {!loading && attached.length === 0 && library.length === 0 && (
-            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 6 }}>
-              No images yet. Upload one above.
-            </div>
-          )}
-          {attached.length > 0 && (
-            <>
-              <div style={sectionLabel}>On this page</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {attached.map(it => <Tile key={it.id} item={it} attached={true} />)}
-              </div>
-            </>
-          )}
-          {library.length > 0 && (
-            <>
-              <div style={sectionLabel}>Media library</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {library.map(it => <Tile key={it.id} item={it} attached={false} />)}
-              </div>
-            </>
-          )}
-        </div>
-        {onClear && (
-          <div onClick={onClear}
-               style={{ padding: '8px 10px', fontSize: 11, color: '#ef4444',
-                        borderTop: '1px solid var(--brand-border)', cursor: 'pointer',
-                        textAlign: 'center', userSelect: 'none' }}>
-            Clear image
+    <div onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
+         onDrop={onDrop}
+         style={{ width: '100%', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+        <button onClick={(ev) => { ev.stopPropagation();
+                                   fileInputRef.current && fileInputRef.current.click(); }}
+                disabled={uploading}
+                style={{ flex: 1, padding: '5px 8px', fontSize: 11, borderRadius: 3,
+                         cursor: uploading ? 'wait' : 'pointer',
+                         border: '1px solid var(--brand-primary)',
+                         background: 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)',
+                         color: 'var(--brand-primary)' }}>
+          {uploading ? 'Uploading…' : 'Upload from computer'}
+        </button>
+        <input ref={fileInputRef} type="file" accept="image/*" multiple
+               style={{ display: 'none' }}
+               onChange={(e) => handleFiles(e.target.files)} />
+      </div>
+      <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginBottom: 6,
+                      fontStyle: 'italic' }}>
+        …or drop image files anywhere in this panel.
+      </div>
+      {error && <div style={{ fontSize: 10, color: '#ef4444', marginBottom: 6 }}>{error}</div>}
+      <div style={{ maxHeight: 240, overflowY: 'auto',
+                      border: '1px solid var(--brand-border)', borderRadius: 4,
+                      padding: '6px 8px' }}>
+        {loading && (
+          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 6 }}>
+            Loading…
           </div>
         )}
+        {!loading && attached.length === 0 && library.length === 0 && (
+          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 6 }}>
+            No images yet. Upload one above.
+          </div>
+        )}
+        {attached.length > 0 && (
+          <>
+            <div style={sectionLabel}>On this page</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {attached.map(it => <Tile key={it.id} item={it} attached={true} />)}
+            </div>
+          </>
+        )}
+        {library.length > 0 && (
+          <>
+            <div style={sectionLabel}>Media library</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {library.map(it => <Tile key={it.id} item={it} attached={false} />)}
+            </div>
+          </>
+        )}
       </div>
-    </Popover>
+      {onClear && (
+        <div onClick={(ev) => { ev.stopPropagation(); onClear(); }}
+             style={{ padding: '6px 10px', marginTop: 6, fontSize: 11, color: '#ef4444',
+                      border: '1px solid var(--brand-border)', borderRadius: 3,
+                      cursor: 'pointer', textAlign: 'center', userSelect: 'none' }}>
+          Clear image
+        </div>
+      )}
+    </div>
   );
 }
 
-function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChange }) {
-  const [pickerAnchor, setPickerAnchor] = useState(null);
+function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChange, openSettings }) {
   const [dropOver, setDropOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const wrapperRef = useRef(null);
   const hasImage = !!comp.src;
 
-  // Open the picker. Always called from an explicit affordance (the centered
-  // "Choose image" button when unbound, the corner icon when bound) — never
-  // from a click on the widget body, so widget-body clicks remain free to
-  // select the widget for move/resize.
-  const openPicker = (ev) => {
-    ev.stopPropagation();
-    const r = ev.currentTarget.getBoundingClientRect();
-    setPickerAnchor({ x: r.left, y: r.bottom + 4 });
+  // Open the unified settings popover (image picker + background fill in one
+  // panel). Triggered by:
+  //   - Click on the widget when it's already selected (Figma "second click")
+  //   - Double-click anywhere on the widget (covers click-click flows)
+  //   - Right-click anywhere on the widget (existing global handler)
+  const openImageSettings = (ev) => {
+    if (ev) ev.stopPropagation();
+    const targetEl = wrapperRef.current;
+    if (!targetEl || !openSettings) return;
+    const r = targetEl.getBoundingClientRect();
+    openSettings({ x: r.left, y: r.bottom + 4 });
   };
 
   const handleDirectDrop = async (e) => {
@@ -2629,8 +2681,27 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
     }
   };
 
+  // Click handler — on a SELECTED image, click opens the unified settings
+  // popover (which contains the picker AND background fill). On an unselected
+  // image, the click bubbles up to ComponentCard which handles selection.
+  const handleClick = (e) => {
+    if (isSelected) {
+      e.stopPropagation();
+      openImageSettings(e);
+    }
+    // else: let bubble — ComponentCard.handleClick selects.
+  };
+
+  // Double-click always opens the unified settings popover.
+  const handleDoubleClick = (e) => {
+    e.stopPropagation();
+    openImageSettings(e);
+  };
+
   return (
     <div ref={wrapperRef}
+         onClick={handleClick}
+         onDoubleClick={handleDoubleClick}
          onDragOver={(e) => {
            if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
              e.preventDefault();
@@ -2647,74 +2718,39 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
            }
          }}
          style={{
-           height: '100%', width: '100%', borderRadius: 4, overflow: 'hidden',
+           height: '100%', width: '100%', overflow: 'hidden',
            position: 'relative',
+           // Bound: no border, the image speaks for itself. Unbound: dashed
+           // border placeholder matching the rendered fallback. File-drop
+           // hover: bright primary outline.
            border: dropOver
              ? '2px solid var(--brand-primary)'
-             : (hasImage ? '1px solid var(--brand-border)' : FAINT_BORDER),
-           background: dropOver ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
-           minHeight: 60,
+             : hasImage ? 'none' : '1px dashed var(--brand-border)',
+           background: dropOver
+             ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)'
+             : 'transparent',
            display: 'flex', alignItems: 'center', justifyContent: 'center',
+           cursor: hasImage ? (isSelected ? 'pointer' : 'default') : 'pointer',
          }}>
       {hasImage ? (
-        <>
-          <img src={comp.src} alt={comp.alt || ''}
-               style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' }} />
-          {/* Corner change-image button — distinct affordance, doesn't conflict
-              with widget-body click-to-select. Same top-right pattern as the
-              gear on data widgets. */}
-          <button
-            onClick={openPicker}
-            onMouseDown={(ev) => ev.stopPropagation()}
-            title="Change image"
-            style={{
-              position: 'absolute', top: 4, right: 4,
-              width: 22, height: 22, borderRadius: '50%',
-              border: '1px solid var(--brand-border)',
-              background: 'color-mix(in srgb, var(--brand-bg) 85%, transparent 15%)',
-              color: 'var(--brand-text)', cursor: 'pointer',
-              fontSize: 11, lineHeight: '20px', textAlign: 'center', padding: 0,
-              backdropFilter: 'blur(4px)',
-            }}>
-            ⤴
-          </button>
-        </>
+        <img src={comp.src} alt={comp.alt || ''}
+             style={{ width: '100%', height: '100%', objectFit: 'contain',
+                       display: 'block', pointerEvents: 'none' }} />
       ) : (
-        <>
-          <svg width="100%" height="100%" viewBox="0 0 100 60" preserveAspectRatio="none"
-               style={{ position: 'absolute', inset: 0, opacity: 0.4 }}>
-            <line x1="0" y1="0" x2="100" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
-            <line x1="100" y1="0" x2="0" y2="60" stroke={SKETCH_COLOR} strokeDasharray="3,3" />
-          </svg>
-          <div style={{ position: 'relative', display: 'flex', flexDirection: 'column',
-                         alignItems: 'center', gap: 6, padding: 8 }}>
-            {/* Explicit "Choose image" target — click this for the picker.
-                Click anywhere else on the widget body still selects normally. */}
-            <button
-              onClick={openPicker}
-              onMouseDown={(ev) => ev.stopPropagation()}
-              style={{
-                padding: '5px 12px', fontSize: 11, fontWeight: 600,
-                borderRadius: 4, cursor: 'pointer',
-                border: '1px solid var(--brand-primary)',
-                background: 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)',
-                color: 'var(--brand-primary)',
-              }}>
-              {busy ? 'Uploading…' : 'Choose image'}
-            </button>
-            <div style={{ fontSize: 10, color: SKETCH_COLOR, fontStyle: 'italic' }}>
-              or drop an image file here
-            </div>
-          </div>
-        </>
-      )}
-      {pickerAnchor && (
-        <ImagePicker anchor={pickerAnchor}
-          activePage={activePage}
-          onPageMediaChange={onPageMediaChange}
-          onPick={(url) => { onUpdateProp('src', url); setPickerAnchor(null); }}
-          onClear={hasImage ? () => { onUpdateProp('src', ''); setPickerAnchor(null); } : null}
-          onClose={() => setPickerAnchor(null)} />
+        // Unbound: faint image icon centered as a "this is an image widget"
+        // hint. No "Choose image" button — clicking anywhere selects, and a
+        // second click opens the picker. Also matches what the rendered page
+        // shows for an empty-src image (an empty bordered placeholder box).
+        <div style={{ pointerEvents: 'none',
+                        display: 'flex', flexDirection: 'column',
+                        alignItems: 'center', justifyContent: 'center', gap: 4,
+                        opacity: 0.45 }}>
+          <Icon name="image" size={28} color="var(--brand-text-secondary)" />
+          {busy && (
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            fontStyle: 'italic' }}>Uploading…</span>
+          )}
+        </div>
       )}
     </div>
   );
@@ -3755,6 +3791,7 @@ const ICONS = {
   bell:          'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.73 21a2 2 0 0 1-3.46 0',
   bookmark:      'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z',
   filter:        'M22 3H2l8 9.46V19l4 2v-8.54L22 3z',
+  image:         'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z M8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M21 15l-5-5L5 21',
 };
 const ICON_NAMES = Object.keys(ICONS);
 
@@ -4002,7 +4039,7 @@ function MockUnknown({ comp }) {
 }
 
 const KIND_RENDERERS = {
-  heading: MockHeading, text: MockText, image: MockImage, divider: MockDivider,
+  text: MockText, blockText: MockBlockText, image: MockImage, divider: MockDivider,
   verticalLine: MockVerticalLine, tabs: MockTabs, table: MockTable, cardGrid: MockCardGrid,
   kanban: MockKanban, form: MockForm, detail: MockDetail, kpi: MockKpi, chart: MockChart,
   filterBar: MockFilterBar, richTextEditor: MockRichTextEditor,
@@ -4032,13 +4069,20 @@ const _CARD_TRANSPARENT_KINDS = new Set(['image', 'divider', 'verticalLine']);
 // icon, checkbox, input, lines) look like the actual element — pixel-honest.
 const _NAKED_KINDS = new Set([
   'button', 'iconButton', 'checkbox', 'input', 'divider', 'verticalLine',
-  // Heading + Text are naked too: clicking the inline input / TipTap
-  // editor goes straight to editing. The kind badge + gear were eating
-  // the cell space when widgets were 1-row tall. Right-click both selects
-  // the widget AND opens its settings (so users can find the resize/×
-  // handles even though no chrome is visible by default).
-  'heading', 'text',
+  // Text + BlockText: their inline editable content is the widget. Two-click
+  // model handles edit-vs-select disambiguation; chrome positioned outside
+  // the widget bounds so even a 1×1 cell has clickable handles.
+  'text', 'blockText',
+  // Image: pixel-honest preview (the actual image fills the cell, no border).
+  // MockImage handles its own click semantics — single-click on selected
+  // image opens the picker, double-click always opens it.
+  'image',
 ]);
+
+// Editable naked kinds — these get the two-click model. Single click selects;
+// double-click enters edit mode. The click shield captures clicks when not in
+// edit mode so the inner input / TipTap doesn't auto-focus on first click.
+const _EDITABLE_KINDS = new Set(['text', 'blockText', 'button', 'input']);
 function defaultKindBackground(kind) {
   return _CARD_TRANSPARENT_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
 }
@@ -4196,6 +4240,10 @@ function _SettingsGearButton({ title, positionRight, onOpen }) {
       onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
       onClick={(ev) => {
         ev.stopPropagation();
+        // If the document mousedown just closed an open popover (likely this
+        // gear's own), skip the open branch so we don't immediately reopen
+        // at a new position. User clicks gear once more to reopen.
+        if (_popoverJustClosed) return;
         const r = ev.currentTarget.getBoundingClientRect();
         onOpen({ x: r.right - 280, y: r.bottom + 4 });
       }}
@@ -4231,15 +4279,29 @@ function _SettingsSectionLabel({ children }) {
 // Heading widget settings — Level radio + Background fill + Text color.
 // Both color rows show the resolved brand default; user only overrides when
 // they specifically want a non-brand splash heading.
-function _HeadingSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+// Text widget settings — the comprehensive panel for the Text primitive.
+// Covers size mode (H1-H5 or Normal+px), font family (heading vs body),
+// weight, italic, underline, alignment, text color, background. Was
+// _HeadingSettingsButton before the rename.
+function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const level = comp.level || 1;
+  const isNormal = level === 'normal';
+  const fontSize = comp.fontSize || 14;
+  const fontFamily = comp.fontFamily || 'heading';
+  const isHeading = !isNormal;
+  // Default weight depends on level — heading levels are bold, normal is normal.
+  const defaultWeight = isHeading ? 'bold' : 'normal';
+  const weight = comp.weight || defaultWeight;
+  const italic = !!comp.italic;
+  const underline = !!comp.underline;
+  const align = comp.align || 'center';
   const bg = comp.background || '';
   const textColor = comp.textColor || '';
 
   const levelBtnStyle = (active) => ({
-    flex: 1, padding: '6px 0', fontSize: 12, fontWeight: 700,
+    flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 700,
     cursor: 'pointer', userSelect: 'none', textAlign: 'center',
     border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
     borderRadius: 4,
@@ -4247,43 +4309,146 @@ function _HeadingSettingsButton({ comp, onUpdateProp, positionRight, openRef, hi
     color: 'var(--brand-text)',
   });
 
+  const toggleStyle = (active) => ({
+    width: 32, height: 28, padding: 0, cursor: 'pointer',
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: active ? 'var(--brand-primary)' : 'var(--brand-text)',
+    fontSize: 13,
+  });
+
+  // Switching to/from Normal: when going to Normal, ensure fontSize is set.
+  // When going from Normal to a heading level, clear fontSize so the level
+  // size is used.
+  const setLevel = (next) => {
+    if (next === level) return;
+    if (next === 'normal' && !comp.fontSize) {
+      onUpdateProp('level', 'normal');
+      onUpdateProp('fontSize', 14);
+    } else if (next !== 'normal' && comp.fontSize) {
+      onUpdateProp('level', next);
+      onUpdateProp('fontSize', null);
+    } else {
+      onUpdateProp('level', next);
+    }
+  };
+
   return (
     <>
       {!hideGear && (
         <_SettingsGearButton
-          title="Heading settings"
+          title="Text settings"
           positionRight={positionRight}
           onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
-          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
-            <_SettingsSectionLabel>Level</_SettingsSectionLabel>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Style</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
               {[1, 2, 3, 4, 5].map(L => (
                 <div key={L}
-                  onClick={() => onUpdateProp('level', L)}
+                  onClick={() => setLevel(L)}
                   style={levelBtnStyle(level === L)}>
                   {'H' + L}
                 </div>
               ))}
+              <div onClick={() => setLevel('normal')}
+                   style={levelBtnStyle(isNormal)}>
+                Normal
+              </div>
             </div>
+
+            {isNormal && (
+              <>
+                <_SettingsSectionLabel>Font size</_SettingsSectionLabel>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <input type="number"
+                         min={8} max={96} step={1}
+                         value={fontSize}
+                         onChange={(e) => onUpdateProp('fontSize', parseInt(e.target.value, 10) || 14)}
+                         onMouseDown={(ev) => ev.stopPropagation()}
+                         onClick={(ev) => ev.stopPropagation()}
+                         style={{ width: 60, padding: '6px 8px', fontSize: 12,
+                                   border: '1px solid var(--brand-border)', borderRadius: 4,
+                                   background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+                  <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>px</span>
+                </div>
+              </>
+            )}
+
+            <_SettingsSectionLabel>Font</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <div onClick={() => onUpdateProp('fontFamily', 'heading')}
+                   style={{ ...levelBtnStyle(fontFamily === 'heading'),
+                             fontFamily: 'var(--brand-font-heading)' }}>
+                Heading
+              </div>
+              <div onClick={() => onUpdateProp('fontFamily', 'body')}
+                   style={{ ...levelBtnStyle(fontFamily === 'body'),
+                             fontFamily: 'var(--brand-font-body)' }}>
+                Body
+              </div>
+            </div>
+
+            <_SettingsSectionLabel>Weight + style</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+                onClick={(ev) => { ev.stopPropagation();
+                  onUpdateProp('weight', weight === 'bold' ? 'normal' : 'bold'); }}
+                title="Bold"
+                style={{ ...toggleStyle(weight === 'bold'), fontWeight: 700 }}>
+                B
+              </button>
+              <button
+                onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+                onClick={(ev) => { ev.stopPropagation(); onUpdateProp('italic', !italic); }}
+                title="Italic"
+                style={{ ...toggleStyle(italic), fontStyle: 'italic' }}>
+                I
+              </button>
+              <button
+                onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+                onClick={(ev) => { ev.stopPropagation(); onUpdateProp('underline', !underline); }}
+                title="Underline"
+                style={{ ...toggleStyle(underline), textDecoration: 'underline' }}>
+                U
+              </button>
+            </div>
+
+            <_SettingsSectionLabel>Alignment</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {[
+                ['left', 'Left'],
+                ['center', 'Center'],
+                ['right', 'Right'],
+              ].map(([v, l]) => (
+                <div key={v}
+                  onClick={() => onUpdateProp('align', v)}
+                  style={levelBtnStyle(align === v)}>
+                  {l}
+                </div>
+              ))}
+            </div>
+
+            <_SettingsSectionLabel>Text color</_SettingsSectionLabel>
+            <_ColorRow
+              label="Text color"
+              value={textColor}
+              defaultPreview={'var(--brand-text)'}
+              onPick={(c) => onUpdateProp('textColor', c)}
+              onClear={() => onUpdateProp('textColor', null)} />
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow
               label="Card background"
               value={bg}
-              defaultPreview={defaultKindBackground('heading')}
+              defaultPreview={defaultKindBackground('text')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
-
-            <_SettingsSectionLabel>Text color</_SettingsSectionLabel>
-            <_ColorRow
-              label="Heading text"
-              value={textColor}
-              defaultPreview={'var(--brand-text)'}
-              onPick={(c) => onUpdateProp('textColor', c)}
-              onClear={() => onUpdateProp('textColor', null)} />
           </div>
         </Popover>
       )}
@@ -5947,14 +6112,15 @@ function _LineSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
   );
 }
 
-// Image widget settings — Background fill. The image src/alt are managed
-// inline via the corner ⤴ button on the widget itself; this panel is purely
-// for the cell background (e.g. for setting a contrasting backdrop behind
-// transparent PNGs). Default is 'transparent' per the kind defaults.
-function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+// Image widget settings — unified panel containing the image picker AND
+// background fill. Picker is inlined (not a nested popover) so we avoid the
+// modal-stack mess of separate gear → "Choose image" → picker chains.
+function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear,
+                                  activePage, onPageMediaChange }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const bg = comp.background || '';
+  const hasImage = !!comp.src;
   return (
     <>
       {!hideGear && (
@@ -5964,8 +6130,16 @@ function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hide
           onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
-          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', boxSizing: 'border-box' }}>
+            <_SettingsSectionLabel>Image</_SettingsSectionLabel>
+            <ImagePickerBody
+              activePage={activePage}
+              currentSrc={comp.src}
+              onPick={(url) => onUpdateProp('src', url)}
+              onClear={hasImage ? () => onUpdateProp('src', '') : null}
+              onPageMediaChange={onPageMediaChange} />
+
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow
               label="Card background"
@@ -5982,7 +6156,10 @@ function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hide
 
 // Text widget settings — Background fill. (TipTap toolbar handles all the
 // rich-text formatting; this panel is for everything outside the editor.)
-function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+// BlockText settings — single Background fill row. (Rich-text formatting
+// happens via the inline TipTap toolbar; this panel is for things outside
+// the editor.) Was _TextSettingsButton before the rename.
+function _BlockTextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const bg = comp.background || '';
@@ -5990,7 +6167,7 @@ function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
     <>
       {!hideGear && (
         <_SettingsGearButton
-          title="Text widget settings"
+          title="BlockText widget settings"
           positionRight={positionRight}
           onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
@@ -6001,7 +6178,7 @@ function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
             <_ColorRow
               label="Card background"
               value={bg}
-              defaultPreview={defaultKindBackground('text')}
+              defaultPreview={defaultKindBackground('blockText')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
           </div>
@@ -6219,12 +6396,62 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
   // hover shows a faint outline, selection a solid one. Right-click is the
   // settings entry point.
   const isNaked = _NAKED_KINDS.has(comp.kind);
+  const isEditable = _EDITABLE_KINDS.has(comp.kind);
   const [isHovered, setIsHovered] = useState(false);
+
+  // Two-click (Figma-style) edit model for editable naked widgets:
+  //   - 1st click on widget → SELECT (chrome appears, content NOT editable yet)
+  //   - 2nd click (or double-click) → ENTER EDIT MODE (input/TipTap focusable)
+  //   - Click outside → deselect, exit edit mode
+  //   - Enter on selected → enter edit mode
+  //   - Escape on editing → exit edit mode (stay selected)
+  // Implemented via a click shield: a transparent overlay div on top of the
+  // editable content that captures clicks until the user is in edit mode.
+  // Without it, the inner input/TipTap auto-focuses on first click, which
+  // makes selection-vs-edit ambiguous.
+  const [isEditing, setIsEditing] = useState(false);
+
+  // Exit edit mode whenever the widget is deselected.
+  useEffect(() => {
+    if (!isSelected) setIsEditing(false);
+  }, [isSelected]);
+
+  // Keyboard: Enter to enter edit (when selected, not editing); Escape to
+  // exit edit (when editing). Wired only when the widget is the active one
+  // so multiple selected widgets across the canvas don't fight for keys.
+  useEffect(() => {
+    if (!isSelected || !isEditable) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && isEditing) {
+        setIsEditing(false);
+        e.stopPropagation();
+      } else if (e.key === 'Enter' && !isEditing) {
+        // Don't intercept Enter when typing in another input on the page.
+        const ae = document.activeElement;
+        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+        setIsEditing(true);
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isSelected, isEditable, isEditing]);
+
   // Settings popover ref — populated by whichever settings button mounts.
-  // Right-click on the card calls this to open the settings popover at
-  // cursor coords. Universal: works for naked kinds (where the gear is
-  // hidden) AND for card kinds (alongside the visible gear).
   const settingsOpenRef = useRef(null);
+
+  // Programmatic trigger for the widget's settings popover. Used by widgets
+  // (e.g. MockImage) that have meaningful in-content interactions and want to
+  // surface the unified settings panel directly rather than going through the
+  // floating gear chrome. Selects the widget first if it isn't already.
+  // Honors _popoverJustClosed so that clicking the widget while its popover
+  // is open closes it (via document mousedown) without immediately reopening.
+  const openSettings = (anchor) => {
+    if (!settingsOpenRef.current) return;
+    if (_popoverJustClosed) return;
+    if (!isSelected) onSelect(comp.id);
+    settingsOpenRef.current(anchor);
+  };
 
   const handleContextMenu = (e) => {
     // Every kind now mounts a settings popover that populates settingsOpenRef.
@@ -6232,11 +6459,28 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
     e.preventDefault();
     e.stopPropagation();
     // Right-click also SELECTS the widget. Critical for naked primitives
-    // where clicking the inner editable content (Heading input, TipTap)
-    // stops propagation and never reaches the card's onClick. Without this,
-    // users couldn't access the resize handle / × delete on naked text widgets.
+    // where clicking the inner editable content stops propagation and never
+    // reaches the card's onClick.
     onSelect(comp.id);
     settingsOpenRef.current({ x: e.clientX, y: e.clientY });
+  };
+
+  const handleClick = (e) => {
+    e.stopPropagation();
+    if (!isSelected) {
+      onSelect(comp.id);
+    }
+    // For non-editable widgets, single click is enough.
+    // For editable widgets, the click shield above intercepts the second
+    // click (which it converts into "enter edit mode") so we don't enter
+    // edit on this onClick handler — the shield's onClick handles that.
+  };
+
+  const handleDoubleClick = (e) => {
+    e.stopPropagation();
+    if (!isEditable) return;
+    if (!isSelected) onSelect(comp.id);
+    setIsEditing(true);
   };
 
   const handleCornerResizeMouseDown = (e) => {
@@ -6348,11 +6592,41 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         onDragStart(comp.id);
       }}
       onDragEnd={() => onDragEnd()}
-      onClick={(e) => { e.stopPropagation(); onSelect(comp.id); }}
+      onClick={handleClick}
+      onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
       onMouseEnter={isNaked ? () => setIsHovered(true) : undefined}
       onMouseLeave={isNaked ? () => setIsHovered(false) : undefined}
       style={baseStyle}>
+
+      {/* Click shield — overlays editable content when NOT in edit mode so
+          single-click selects the widget instead of focusing the input/TipTap.
+          Disappears once isEditing flips to true; clicks pass through to the
+          underlying editable element from then on. Only mounted for naked
+          editable kinds (text/blockText/button/input). */}
+      {isNaked && isEditable && !isEditing && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!isSelected) {
+              onSelect(comp.id);
+            } else {
+              // Already selected — second click enters edit mode.
+              setIsEditing(true);
+            }
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            if (!isSelected) onSelect(comp.id);
+            setIsEditing(true);
+          }}
+          onContextMenu={handleContextMenu}
+          style={{
+            position: 'absolute', inset: 0, zIndex: 2,
+            cursor: isSelected ? 'text' : 'pointer',
+            background: 'transparent',
+          }} />
+      )}
 
       {/* Kind label badge — top-left, hidden for naked kinds (their actual
           rendered element IS the visual identity, no label needed). */}
@@ -6382,8 +6656,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           positionRight={8}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
-      {comp.kind === 'heading' && (
-        <_HeadingSettingsButton comp={comp}
+      {comp.kind === 'blockText' && (
+        <_BlockTextSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
           openRef={settingsOpenRef} hideGear={isNaked} />
@@ -6392,6 +6666,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         <_ImageSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
+          activePage={activePage}
+          onPageMediaChange={onPageMediaChange}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
       {(comp.kind === 'divider' || comp.kind === 'verticalLine') && (
@@ -6549,15 +6825,25 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         </button>
       )}
 
-      {/* Corner resize handle — bottom-right. Drags both colSpan (X) and rowSpan (Y). */}
+      {/* Corner resize handle — bottom-right. Drags both colSpan (X) and
+          rowSpan (Y). For naked widgets it sits OUTSIDE the widget bounds
+          (offset bottom-right) so a 1×1 cell still has clickable chrome
+          without overlapping the content. For card widgets it sits inside
+          (the card's chrome already has padding/border space for it). */}
       {isSelected && (
         <div
           onMouseDown={handleCornerResizeMouseDown}
           title="Drag corner to resize widget (both width and height)"
-          style={{ position: 'absolute', right: 0, bottom: 0, width: 14, height: 14,
-                   cursor: 'nwse-resize', zIndex: 3,
-                   background: 'var(--brand-primary)',
-                   clipPath: 'polygon(100% 0, 100% 100%, 0 100%)' }} />
+          style={isNaked
+            ? { position: 'absolute', right: -7, bottom: -7,
+                width: 12, height: 12, cursor: 'nwse-resize', zIndex: 3,
+                background: 'var(--brand-bg)',
+                border: '1.5px solid var(--brand-primary)',
+                borderRadius: 2 }
+            : { position: 'absolute', right: 0, bottom: 0,
+                width: 14, height: 14, cursor: 'nwse-resize', zIndex: 3,
+                background: 'var(--brand-primary)',
+                clipPath: 'polygon(100% 0, 100% 100%, 0 100%)' }} />
       )}
 
       <Renderer
@@ -6568,6 +6854,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           onOpenFieldPicker(comp.id, slot, index, mode, anchor)}
         onRemoveField={(slot, index) => onRemoveField(comp.id, slot, index)}
         onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+        openSettings={openSettings}
         activePage={activePage}
         onPageMediaChange={onPageMediaChange}
         // Unscoped raw callbacks — needed by container renderers (MockTabs)

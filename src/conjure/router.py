@@ -148,10 +148,14 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - image src         ← comp.src (non-empty src REQUIRES a real <img>;
                                        replace any prior <img src=...> AND any
                                        placeholder <div> from a previous Build)
-      - heading text      ← comp.text
-      - heading level     ← comp.level (1, 2, or 3)
-      - heading text color ← comp.textColor (or brand default if unset)
-      - text content      ← comp.text  (rich-text TipTap doc; see TEXT WIDGETS)
+      - text content      ← comp.text (single-line styled text)
+      - text level        ← comp.level (1-5 for headings, 'normal' for plain text)
+      - text fontSize     ← comp.fontSize (px; only when level='normal')
+      - text fontFamily   ← comp.fontFamily ('heading' or 'body')
+      - text weight/italic/underline ← comp.weight, comp.italic, comp.underline
+      - text alignment    ← comp.align ('left' | 'center' | 'right')
+      - text color        ← comp.textColor (or brand default if unset)
+      - blockText content ← comp.text (rich-text TipTap doc; see TEXT WIDGETS)
       - line color        ← comp.lineColor (divider/verticalLine; brand default if unset)
       - line thickness    ← comp.thickness (divider/verticalLine; px integer)
       - button label      ← comp.label
@@ -255,30 +259,57 @@ BACKGROUND FILL — per component
   render correctly against whatever's behind the page.
 
 COMPONENT KINDS
-- heading       — single-line heading. Render h1/h2/h3/h4/h5 by comp.level (1-5),
-                  content from comp.text. Sizing/weight comes from the brand
-                  pack — pick appropriate brand font sizes for each level.
-                  Levels 4 and 5 are intentionally label-sized (bold + small);
-                  use them as field labels above inputs in form layouts or
-                  small section captions. Suggested sizes if the brand pack
-                  doesn't specify: h4 ≈ 14px bold, h5 ≈ 12px bold.
-                  Optional overrides:
-                    comp.background — CSS color for the heading's cell bg.
-                                       Defaults to brand surface (or transparent
-                                       per the kind defaults). When set, paint
-                                       the cell with this color.
-                    comp.textColor   — CSS color for the heading text itself.
-                                       When unset, use the brand text color.
-                                       When set, the wireframe wins over brand.
-                  This is the wireframe's "intent" for headings — keep it
-                  simple. Don't add subtitles, dividers, or extra structure
-                  the wireframe didn't ask for.
-- text          — formatted text content. comp.text is a TipTap doc JSON string
-                  in most cases (h1/h2/h3 headings, bold/italic/code, lists,
-                  links, color marks); plain string for legacy/simple content.
-                  See TEXT WIDGETS — RICH-TEXT CONTENT below for the rendering
-                  rules. Use this for paragraphs and longer formatted blocks;
-                  use the `heading` kind for top-of-section single-line titles.
+- text          — single-line styled text. Covers titles (h1-h5), labels,
+                  captions, and arbitrary normal-weight text. Renders as a
+                  semantic h1-h5 element (when level is 1-5) OR a styled
+                  span/p (when level='normal'). Content comes from comp.text.
+
+                  comp.level ∈ {{1, 2, 3, 4, 5, 'normal'}}:
+                    1-5 → render <h1>-<h5>, sized per the brand pack's
+                          heading scale. Levels 4-5 are label-sized.
+                          Default weight is bold.
+                    'normal' → render plain text, NOT a heading. Use
+                          comp.fontSize (px) for the size; default weight
+                          is normal.
+
+                  comp.fontSize: int | null. Only meaningful when
+                    level='normal'. AI uses this directly as px.
+
+                  comp.fontFamily ∈ {{'heading', 'body'}}: which brand font
+                    to apply. 'heading' = var(--brand-font-heading) (default),
+                    'body' = var(--brand-font-body). Form-field labels often
+                    look better in the body font.
+
+                  comp.weight ∈ {{'normal', 'bold'}} | null: explicit weight
+                    override. When null, use the level's default (bold for
+                    headings, normal for level='normal').
+
+                  comp.italic: bool — adds font-style: italic.
+                  comp.underline: bool — adds text-decoration: underline.
+
+                  comp.align ∈ {{'left', 'center', 'right'}}: text alignment
+                    inside the cell. Default 'center' (matches the typical
+                    rendered look for titles). Use 'left' for field labels.
+
+                  comp.textColor / comp.background: optional CSS color
+                    overrides; brand defaults when unset.
+
+                  WYSIWYG — match the design canvas: same brand font,
+                  same alignment, same size scale. The user sees what
+                  they get.
+
+                  Don't add subtitles, dividers, or extra structure the
+                  wireframe didn't ask for. This widget IS one styled line
+                  of text; if the user wanted multiple paragraphs, they'd
+                  have used `blockText`.
+
+- blockText     — multi-paragraph rich-text content (TipTap-rendered).
+                  comp.text is a TipTap doc JSON string in most cases (h1-h3
+                  headings, bold/italic/code, lists, links, color marks);
+                  plain string for legacy/simple content. See TEXT WIDGETS —
+                  RICH-TEXT CONTENT below for the rendering rules. Use this
+                  for prose blocks (descriptions, articles, blog post
+                  bodies); use the `text` kind for single-line styled text.
 - image         — render an <img> with src=comp.src and alt=comp.alt. Apply
                   style {{ width: '100%', height: '100%', objectFit: 'contain' }}
                   so the image SCALES (does not crop or stretch) to fit the
@@ -862,7 +893,7 @@ LAYOUT FIDELITY
   brand pack.
 
 TEXT WIDGETS — RICH-TEXT CONTENT
-The `text` component's `text` field may be one of:
+The `blockText` component's `text` field may be one of:
   (a) A TipTap doc JSON string (starts with '{"type":"doc"'). Parse it and
       render as STATIC formatted output via React.createElement calls. Mapping:
         - doc           → wrap children in React.Fragment
@@ -883,7 +914,7 @@ The `text` component's `text` field may be one of:
   (b) A plain string (no leading '{"type":"doc"'). Render as a single paragraph.
 This is purely about DISPLAYING formatted content. If the page itself needs an
 end-user editor for rich text (e.g. CMS post editor), that is a separate concern
-signaled by the explicit `rich_text_editor` build option, not by `text` widgets.
+signaled by the explicit `rich_text_editor` build option, not by `blockText` widgets.
 
 THE WIREFRAME (structured input):
 """.strip() + "\n"

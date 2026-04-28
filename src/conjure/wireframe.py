@@ -48,26 +48,45 @@ class SourceRef(BaseModel):
 
 # ───── Visual components ────────────────────────────────────────────────────
 
-class HeadingComponent(BaseModel):
-    """A heading at one of five sizes. Wireframe intent: render at level 1-5
-    with brand-default sizing/coloring unless `background` or `textColor` are
-    explicitly set, in which case those override the brand pack at Build time.
-    Levels 4 and 5 are intentionally label-sized (bold + small) so a single
-    Heading widget covers both section titles and form-field labels."""
-    model_config = ConfigDict(extra='forbid')
-    id: str
-    kind: Literal['heading'] = 'heading'
-    gridLayout: GridLayout = Field(default_factory=GridLayout)
-    background: Optional[str] = None  # CSS color, or None to use brand default
-    textColor: Optional[str] = None   # CSS color, or None to use brand default
-    text: str
-    level: Literal[1, 2, 3, 4, 5] = 2
-
-
 class TextComponent(BaseModel):
+    """Single-line styled text widget. Covers titles (h1-h5), labels, captions,
+    and arbitrary normal-weight text. Wireframe intent: render at the chosen
+    level OR at an explicit fontSize when level='normal'. Brand pack supplies
+    the actual fonts; comp.fontFamily picks between brand-heading and
+    brand-body. Optional overrides for weight, italic, underline, alignment,
+    color, and background.
+    """
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['text'] = 'text'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    text: str
+    # Size: 1-5 selects a heading level (h1-h5 with brand-pack font sizes);
+    # 'normal' opts out of heading semantics and uses fontSize instead.
+    level: Literal[1, 2, 3, 4, 5, 'normal'] = 2
+    # Px size, only meaningful when level='normal'. AI uses this directly.
+    fontSize: Optional[int] = None
+    # Which brand font to use. 'heading' = var(--brand-font-heading),
+    # 'body' = var(--brand-font-body).
+    fontFamily: Literal['heading', 'body'] = 'heading'
+    # Weight override. None = derive from level (heading levels = bold,
+    # 'normal' level = normal).
+    weight: Optional[Literal['normal', 'bold']] = None
+    italic: bool = False
+    underline: bool = False
+    align: Literal['left', 'center', 'right'] = 'center'
+    background: Optional[str] = None
+    textColor: Optional[str] = None
+
+
+class BlockTextComponent(BaseModel):
+    """Multi-paragraph rich-text content (TipTap). Used for prose blocks —
+    blog post bodies, descriptions, articles. comp.text is a TipTap doc JSON
+    string OR plain text. Distinct from TextComponent which is single-line
+    styled text (titles, labels, captions)."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['blockText'] = 'blockText'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     text: str
@@ -486,7 +505,7 @@ class ButtonComponent(BaseModel):
 
 Component = Annotated[
     Union[
-        HeadingComponent, TextComponent, ImageComponent, DividerComponent,
+        TextComponent, BlockTextComponent, ImageComponent, DividerComponent,
         VerticalLineComponent, TabsComponent,
         TableComponent, CardGridComponent, KanbanComponent,
         FormComponent, DetailComponent, KpiComponent, ChartComponent,
@@ -653,7 +672,7 @@ def validate_wireframe_doc(
 
         kind = comp.kind
 
-        if kind in ('heading', 'text', 'image', 'divider', 'verticalLine'):
+        if kind in ('text', 'blockText', 'image', 'divider', 'verticalLine'):
             return
 
         if kind == 'tabs':
