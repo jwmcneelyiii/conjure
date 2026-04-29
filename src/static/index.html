@@ -2266,8 +2266,17 @@ function buildEmptyComponent(widgetType) {
     case 'kanban':       return { id, kind: 'kanban', source: null, groupBy: '', titleField: '', bodyFields: [] };
     case 'detail':       return { id, kind: 'detail', source: null, mode: 'view',
       fields: [], layout: emptyDetailLayout() };
-    case 'kpi':           return { id, kind: 'kpi', source: null, metric: '', aggregation: 'sum' };
-    case 'chart':        return { id, kind: 'chart', source: null, chartType: 'bar', xAxis: '', yAxis: '', aggregation: 'sum' };
+    case 'kpi':          return { id, kind: 'kpi', source: null,
+      mode: 'simple', metric: '', aggregation: 'sum',
+      metric2: '', aggregation2: null,
+      prefix: null, suffix: null, decimals: null,
+      sparklineField: null, sparklineDateField: null, sparklineGrain: null };
+    case 'chart':        return { id, kind: 'chart', source: null,
+      chartType: 'bar', xAxis: '', yAxis: '', aggregation: 'sum',
+      seriesField: null, stackMode: 'none',
+      xAxisType: 'category', xAxisGrain: null,
+      sortBy: 'none', sortDir: 'desc', limit: null,
+      showLegend: true, showValues: false, showGrid: true };
     case 'filterBar':    return { id, kind: 'filterBar', source: null, fields: [] };
     case 'richTextEditor': return { id, kind: 'richTextEditor',
       source: null, field: '', placeholder: '',
@@ -3320,7 +3329,7 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
     // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
     // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
     // permits both.
-    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+    if (e.dataTransfer) e.dataTransfer.dropEffect = (e.altKey || _dndPaletteWidgetType) ? 'copy' : 'move';
     if (!innerGridRef.current) return;
     const cell = cellFromCursor(innerGridRef.current, e.clientX, e.clientY, innerCols, innerRows);
     // Palette drop → kind-specific default; widget move → keep current size.
@@ -3614,7 +3623,7 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
     onDragOver: (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+      if (e.dataTransfer) e.dataTransfer.dropEffect = (e.altKey || _dndPaletteWidgetType) ? 'copy' : 'move';
       if (!gridRef.current) return;
       const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, cols, rows);
       let baseSize = _dndPaletteWidgetType
@@ -3963,7 +3972,7 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
     // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
     // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
     // permits both.
-    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+    if (e.dataTransfer) e.dataTransfer.dropEffect = (e.altKey || _dndPaletteWidgetType) ? 'copy' : 'move';
     if (!gridRef.current) return;
     const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, innerCols, innerRows);
     let baseSize = _dndPaletteWidgetType
@@ -4082,50 +4091,210 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
   );
 }
 
+// MockKpi — preview that mirrors the live render. Shows formatted value
+// (with prefix/suffix/decimals applied to a placeholder number), the
+// computed-mode hint when not 'simple', a sparkline shape when configured,
+// and field chips for metric (and metric2 in ratio modes).
 function MockKpi({ comp, onOpenFieldPicker, onRemoveField }) {
   const bound = !!comp.source;
+  const mode = comp.mode || 'simple';
+  const usesSecondMetric = mode === 'ratio' || mode === 'percentOfTotal';
+  const usesSparkline = comp.sparklineField && comp.sparklineDateField;
+  // Placeholder number — shows what formatting will look like.
+  const sample = mode === 'percentChange' ? 12.5
+    : mode === 'percentOfTotal' ? 64.3
+    : mode === 'ratio' ? 0.83
+    : 1234;
+  const decimals = comp.decimals != null ? comp.decimals
+    : (mode === 'simple' ? 0 : (mode === 'percentOfTotal' || mode === 'percentChange' ? 1 : 2));
+  const formatted = (sample).toFixed(decimals);
+  const prefix = comp.prefix || '';
+  const autoSuffix = mode === 'percentOfTotal' || mode === 'percentChange' ? '%' : '';
+  const suffix = comp.suffix != null ? comp.suffix : autoSuffix;
+  // Sparkline polyline — fixed sample shape.
+  const sparkPts = '0,18 12,12 24,16 36,8 48,11 60,4 72,7';
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                   gap: 6, padding: '4px 0' }}>
-      <div style={{ fontSize: 28, fontWeight: 700, color: 'var(--brand-text)', lineHeight: 1 }}>
-        {comp.metric ? (comp.aggregation || 'sum').toUpperCase() + '(' + comp.metric + ')' : '###'}
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center',
+                   justifyContent: 'center', gap: 4, padding: '2px 0' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 2,
+                     fontSize: 28, fontWeight: 700, color: 'var(--brand-text)', lineHeight: 1 }}>
+        {prefix && <span style={{ fontSize: 18, opacity: 0.7 }}>{prefix}</span>}
+        <span>{bound && comp.metric ? formatted : '###'}</span>
+        {suffix && <span style={{ fontSize: 18, opacity: 0.7 }}>{suffix}</span>}
       </div>
+      {comp.label && (
+        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+          {comp.label}
+        </div>
+      )}
+      {usesSparkline && (
+        <svg width={72} height={20} viewBox="0 0 72 20" style={{ display: 'block', marginTop: 2 }}>
+          <polyline points={sparkPts} fill="none"
+            stroke="var(--brand-primary)" strokeWidth="1.5"
+            strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
       {bound && (
-        <FieldChip value={comp.metric} placeholder="set metric"
-          onPick={(a) => onOpenFieldPicker('metric', null, 'replace', a)}
-          onRemove={() => onRemoveField('metric', null)} fontSize={11} />
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4,
+                       fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+          <span style={{ opacity: 0.7 }}>{(comp.aggregation || 'sum').toUpperCase()}</span>
+          <FieldChip value={comp.metric} placeholder="metric"
+            onPick={(a) => onOpenFieldPicker('metric', null, 'replace', a)}
+            onRemove={() => onRemoveField('metric', null)} fontSize={10} />
+          {usesSecondMetric && (
+            <>
+              <span style={{ opacity: 0.7 }}>÷ {(comp.aggregation2 || 'count').toUpperCase()}</span>
+              <FieldChip value={comp.metric2 || ''} placeholder="metric2"
+                onPick={(a) => onOpenFieldPicker('metric2', null, 'replace', a)}
+                onRemove={() => onRemoveField('metric2', null)} fontSize={10} />
+            </>
+          )}
+        </div>
       )}
       {!bound && <div style={{ fontSize: 11, color: SKETCH_COLOR }}>KPI label</div>}
     </div>
   );
 }
 
+// MockChart — preview that adapts to the chosen chartType. Picks one of a
+// handful of simple SVG shapes; series breakdown is hinted by drawing a
+// second/third tinted set on top of the bars/lines. The actual data isn't
+// fetched in design mode — these are deliberate stylized visuals so the
+// user can confirm "yes, that's the shape I want."
 function MockChart({ comp, onOpenFieldPicker, onRemoveField }) {
-  const heights = [40, 65, 30, 80, 55, 70];
   const bound = !!comp.source;
+  const type = comp.chartType || 'bar';
+  const hasSeries = !!comp.seriesField;
+  const stack = comp.stackMode || 'none';
+  const primary = 'var(--brand-primary)';
+  const tint = (alpha) => 'color-mix(in srgb, var(--brand-primary) ' + alpha + '%, transparent ' + (100 - alpha) + '%)';
+
+  // Common preview body.
+  const preview = (() => {
+    if (type === 'bar' || type === 'horizontalBar') {
+      const heights = [40, 65, 30, 80, 55, 70];
+      const isHorizontal = type === 'horizontalBar';
+      // Series series: each bar is split into 2 sub-bars (grouped) or stacked.
+      return (
+        <div style={{ display: 'flex',
+                      flexDirection: isHorizontal ? 'column' : 'row',
+                      alignItems: isHorizontal ? 'stretch' : 'flex-end',
+                      gap: 4, height: 70, padding: '4px 4px',
+                      borderLeft: isHorizontal ? '1.5px solid ' + SKETCH_COLOR : 'none',
+                      borderBottom: isHorizontal ? 'none' : '1.5px solid ' + SKETCH_COLOR }}>
+          {heights.map((h, i) => {
+            const main = hasSeries && stack === 'stacked' ? h * 0.6 : h;
+            const extra = hasSeries ? h * (stack === 'stacked' ? 0.4 : 0.5) : 0;
+            const sizeMain = main + '%';
+            const sizeExtra = extra + '%';
+            if (isHorizontal) {
+              return (
+                <div key={i} style={{ display: 'flex', flexDirection: 'row',
+                                       alignItems: 'center', gap: hasSeries && stack !== 'stacked' ? 1 : 0 }}>
+                  <div style={{ width: sizeMain, height: 6, background: tint(60), borderRadius: '0 2px 2px 0' }} />
+                  {hasSeries && stack === 'stacked' && (
+                    <div style={{ width: sizeExtra, height: 6, background: tint(35) }} />
+                  )}
+                  {hasSeries && stack !== 'stacked' && (
+                    <div style={{ width: sizeExtra, height: 6, background: tint(35), borderRadius: '0 2px 2px 0', marginTop: 2 }} />
+                  )}
+                </div>
+              );
+            }
+            return (
+              <div key={i} style={{ flex: 1, display: 'flex',
+                                     flexDirection: stack === 'stacked' ? 'column-reverse' : 'row',
+                                     alignItems: 'flex-end', gap: 1, height: '100%' }}>
+                <div style={{ flex: 1, height: sizeMain, background: tint(60),
+                              borderTop: '1.5px solid ' + primary, borderRadius: '2px 2px 0 0' }} />
+                {hasSeries && (
+                  <div style={{ flex: 1, height: sizeExtra, background: tint(35),
+                                 borderTop: '1.5px solid ' + tint(70), borderRadius: '2px 2px 0 0' }} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+    if (type === 'line' || type === 'area') {
+      return (
+        <svg viewBox="0 0 100 60" preserveAspectRatio="none"
+             style={{ width: '100%', height: 70,
+                      borderBottom: '1.5px solid ' + SKETCH_COLOR }}>
+          {type === 'area' && (
+            <polygon points="2,52 18,34 36,40 54,18 72,28 88,12 98,22 98,58 2,58"
+                     fill={tint(35)} />
+          )}
+          <polyline points="2,52 18,34 36,40 54,18 72,28 88,12 98,22"
+                    fill="none" stroke={primary} strokeWidth="1.8"
+                    strokeLinecap="round" strokeLinejoin="round" />
+          {hasSeries && (
+            <polyline points="2,40 18,46 36,30 54,32 72,40 88,28 98,34"
+                      fill="none" stroke={tint(70)} strokeWidth="1.5"
+                      strokeDasharray="3,2"
+                      strokeLinecap="round" strokeLinejoin="round" />
+          )}
+        </svg>
+      );
+    }
+    if (type === 'pie' || type === 'donut') {
+      return (
+        <svg viewBox="0 0 100 70" style={{ width: '100%', height: 70 }}>
+          <g transform="translate(50, 35)">
+            <path d="M0,-26 A26,26 0 0,1 22.5,13 L0,0 Z" fill={primary} />
+            <path d="M22.5,13 A26,26 0 0,1 -22.5,13 L0,0 Z" fill={tint(60)} />
+            <path d="M-22.5,13 A26,26 0 0,1 0,-26 L0,0 Z" fill={tint(35)} />
+            {type === 'donut' && <circle r="11" fill="var(--brand-bg)" />}
+          </g>
+        </svg>
+      );
+    }
+    if (type === 'scatter') {
+      const pts = [[12, 48], [22, 30], [34, 38], [44, 18], [58, 42],
+                   [70, 22], [82, 30], [90, 12]];
+      return (
+        <svg viewBox="0 0 100 60" preserveAspectRatio="none"
+             style={{ width: '100%', height: 70,
+                      borderBottom: '1.5px solid ' + SKETCH_COLOR }}>
+          {pts.map((p, i) => (
+            <circle key={i} cx={p[0]} cy={p[1]} r="2.2" fill={primary} />
+          ))}
+        </svg>
+      );
+    }
+    return null;
+  })();
+
+  // Field-chips strip — also adapts. Scatter swaps "X / Y" with two
+  // "metric" labels (no aggregation). Series field shows when supported.
+  const supportsSeries = ['bar', 'line', 'area', 'horizontalBar'].includes(type);
+  const xLabel = type === 'pie' || type === 'donut' ? 'Slices' : 'X';
+  const yLabel = type === 'pie' || type === 'donut' ? 'Value' : 'Y';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       {bound && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>X:</span>
-          <FieldChip value={comp.xAxis} placeholder="set x-axis"
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{xLabel}:</span>
+          <FieldChip value={comp.xAxis} placeholder={'set ' + xLabel.toLowerCase()}
             onPick={(a) => onOpenFieldPicker('xAxis', null, 'replace', a)}
             onRemove={() => onRemoveField('xAxis', null)} />
-          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 8 }}>Y:</span>
-          <FieldChip value={comp.yAxis} placeholder="set y-axis"
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 8 }}>{yLabel}:</span>
+          <FieldChip value={comp.yAxis} placeholder={'set ' + yLabel.toLowerCase()}
             onPick={(a) => onOpenFieldPicker('yAxis', null, 'replace', a)}
             onRemove={() => onRemoveField('yAxis', null)} />
+          {supportsSeries && comp.seriesField && (
+            <>
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 8 }}>By:</span>
+              <FieldChip value={comp.seriesField} placeholder="series"
+                onPick={(a) => onOpenFieldPicker('seriesField', null, 'replace', a)}
+                onRemove={() => onRemoveField('seriesField', null)} />
+            </>
+          )}
         </div>
       )}
-      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 64,
-                     borderBottom: '1.5px solid ' + SKETCH_COLOR, padding: '0 4px' }}>
-        {heights.map((h, i) => (
-          <div key={i} style={{ flex: 1, height: h + '%',
-                                 background: 'color-mix(in srgb, var(--brand-primary) 50%, transparent 50%)',
-                                 borderTop: '1.5px solid var(--brand-primary)',
-                                 borderRadius: '2px 2px 0 0' }} />
-        ))}
-      </div>
+      {preview}
     </div>
   );
 }
@@ -5031,17 +5200,45 @@ function _KpiSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, 
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const source = comp.source || null;
+  const mode = comp.mode || 'simple';
   const aggregation = comp.aggregation || 'sum';
+  const aggregation2 = comp.aggregation2 || 'count';
   const label = comp.label || '';
   const bg = comp.background || '';
   const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
+  const usesSecondMetric = mode === 'ratio' || mode === 'percentOfTotal';
+  const usesSparkline = !!(comp.sparklineField || comp.sparklineDateField);
 
   const setSource = (next) => {
-    // Atomic: changing tables clears the metric field (likely doesn't exist
-    // on the new table).
-    if (!next) { onUpdateProps({ source: null, metric: '' }); return; }
-    onUpdateProps({ source: next, metric: '' });
+    if (!next) {
+      onUpdateProps({ source: null, metric: '', metric2: '',
+                       sparklineField: null, sparklineDateField: null });
+      return;
+    }
+    onUpdateProps({ source: next, metric: '', metric2: '',
+                     sparklineField: null, sparklineDateField: null });
   };
+
+  const setMode = (next) => {
+    if (next === mode) return;
+    const updates = { mode: next };
+    // Switching out of ratio/percentOfTotal clears the secondary metric so
+    // saved state stays clean.
+    if (next === 'simple' || next === 'percentChange') {
+      updates.metric2 = '';
+      updates.aggregation2 = null;
+    } else if (!comp.aggregation2) {
+      updates.aggregation2 = 'count';
+    }
+    onUpdateProps(updates);
+  };
+
+  const MODES = [
+    ['simple', 'Simple', 'AGG(metric)'],
+    ['ratio', 'Ratio', 'A / B (decimal)'],
+    ['percentOfTotal', '% of Total', 'A / B × 100%'],
+    ['percentChange', '% Change', 'period over period'],
+  ];
 
   return (
     <>
@@ -5050,22 +5247,135 @@ function _KpiSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, 
                               onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
             <_DataSourceRow source={source} options={sourceOptions}
               onSourceChange={setSource}
               emptyMessage="No readable tables for this page audience." />
 
-            <_SettingsSectionLabel>Aggregation</_SettingsSectionLabel>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {['sum', 'avg', 'count', 'min', 'max'].map(a => (
-                <div key={a} onClick={() => onUpdateProp('aggregation', a)}
-                     style={_radioRowBtnStyle(aggregation === a)}>
-                  {a.toUpperCase()}
+            <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+              {MODES.map(([v, l, hint]) => (
+                <div key={v} onClick={() => setMode(v)}
+                     style={{ ..._radioRowBtnStyle(mode === v),
+                              flexDirection: 'column', padding: 6, gap: 2 }}>
+                  <span style={{ fontWeight: 700 }}>{l}</span>
+                  <span style={{ fontSize: 9, fontWeight: 400, opacity: 0.7 }}>{hint}</span>
                 </div>
               ))}
             </div>
+
+            <_SettingsSectionLabel>
+              {usesSecondMetric ? 'Numerator aggregation' : 'Aggregation'}
+            </_SettingsSectionLabel>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {['sum', 'avg', 'count', 'min', 'max', 'distinctCount', 'median'].map(a => (
+                <div key={a} onClick={() => onUpdateProp('aggregation', a)}
+                     style={{ ..._radioRowBtnStyle(aggregation === a),
+                              flex: '1 1 auto', minWidth: 56 }}>
+                  {a === 'distinctCount' ? 'COUNT*' : a.toUpperCase()}
+                </div>
+              ))}
+            </div>
+
+            {usesSecondMetric && (
+              <>
+                <_SettingsSectionLabel>Denominator</_SettingsSectionLabel>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                display: 'block', marginBottom: 4 }}>
+                  Numerator is the primary metric (above). Pick a metric and aggregation
+                  for the denominator. Leave metric blank to use the same field as
+                  numerator (useful for COUNT(*) denominators).
+                </span>
+                <input
+                  value={comp.metric2 || ''}
+                  onChange={(e) => onUpdateProp('metric2', e.target.value)}
+                  placeholder="field name (or empty for same as numerator)"
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                  style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                            border: '1px solid var(--brand-border)', borderRadius: 4,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                            marginBottom: 6 }} />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {['sum', 'avg', 'count', 'min', 'max', 'distinctCount', 'median'].map(a => (
+                    <div key={a} onClick={() => onUpdateProp('aggregation2', a)}
+                         style={{ ..._radioRowBtnStyle(aggregation2 === a),
+                                  flex: '1 1 auto', minWidth: 56 }}>
+                      {a === 'distinctCount' ? 'COUNT*' : a.toUpperCase()}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            <_SettingsSectionLabel>Format</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+              <input value={comp.prefix || ''}
+                onChange={(e) => onUpdateProp('prefix', e.target.value || null)}
+                placeholder="Prefix (e.g. $)"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ flex: 1, padding: '6px 8px', fontSize: 12,
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+              <input value={comp.suffix || ''}
+                onChange={(e) => onUpdateProp('suffix', e.target.value || null)}
+                placeholder="Suffix (e.g. %)"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ flex: 1, padding: '6px 8px', fontSize: 12,
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+              <input type="number" min="0" max="6"
+                value={comp.decimals === null || comp.decimals === undefined ? '' : comp.decimals}
+                onChange={(e) => {
+                  const v = parseInt(e.target.value, 10);
+                  onUpdateProp('decimals', isNaN(v) ? null : Math.max(0, Math.min(6, v)));
+                }}
+                placeholder="Decimals"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ width: 70, padding: '6px 8px', fontSize: 12,
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+            </div>
+
+            <_SettingsSectionLabel>Sparkline trend (optional)</_SettingsSectionLabel>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            display: 'block', marginBottom: 4 }}>
+              Renders a tiny trend chart under the value. Both fields required.
+            </span>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+              <input value={comp.sparklineField || ''}
+                onChange={(e) => onUpdateProp('sparklineField', e.target.value || null)}
+                placeholder="metric field"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ flex: 1, padding: '6px 8px', fontSize: 12,
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+              <input value={comp.sparklineDateField || ''}
+                onChange={(e) => onUpdateProp('sparklineDateField', e.target.value || null)}
+                placeholder="date field"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ flex: 1, padding: '6px 8px', fontSize: 12,
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+            </div>
+            {usesSparkline && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {['day', 'week', 'month', 'quarter', 'year'].map(g => (
+                  <div key={g} onClick={() => onUpdateProp('sparklineGrain', g)}
+                       style={{ ..._radioRowBtnStyle((comp.sparklineGrain || 'month') === g),
+                                flex: '0 0 auto', padding: '4px 10px', fontSize: 10 }}>
+                    {g}
+                  </div>
+                ))}
+              </div>
+            )}
 
             <_SettingsSectionLabel>Label (optional)</_SettingsSectionLabel>
             <input
@@ -5090,44 +5400,97 @@ function _KpiSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, 
   );
 }
 
-// Chart settings — data source + chart type + aggregation + background. The
-// xAxis / yAxis fields stay inline as chips in MockChart.
+// Chart-type SVG thumbnails — used in both the type picker and (small
+// version) the chart kind badge. Each glyph is at 32×20 viewBox. The
+// `active` flag swaps stroke from a muted tone to brand-primary.
+function _ChartTypeThumb({ type, active }) {
+  const stroke = active ? 'var(--brand-primary)' : 'var(--brand-text-secondary)';
+  const fill = stroke;
+  return (
+    <svg width="32" height="20" viewBox="0 0 32 20" style={{ display: 'block' }}>
+      {type === 'bar' && <>
+        <rect x="3" y="10" width="5" height="8" fill={fill} />
+        <rect x="11" y="6" width="5" height="12" fill={fill} />
+        <rect x="19" y="3" width="5" height="15" fill={fill} />
+        <rect x="27" y="8" width="3" height="10" fill={fill} />
+      </>}
+      {type === 'line' && (
+        <polyline points="2,16 9,10 16,12 23,5 30,8"
+                  fill="none" stroke={stroke} strokeWidth="2"
+                  strokeLinecap="round" strokeLinejoin="round" />
+      )}
+      {type === 'area' && (
+        <>
+          <polyline points="2,16 9,10 16,12 23,5 30,8"
+                    fill="none" stroke={stroke} strokeWidth="2"
+                    strokeLinecap="round" strokeLinejoin="round" />
+          <polygon points="2,16 9,10 16,12 23,5 30,8 30,18 2,18"
+                   fill={fill} fillOpacity="0.35" />
+        </>
+      )}
+      {type === 'pie' && <>
+        <circle cx="16" cy="10" r="8" fill="none" stroke={stroke} strokeWidth="1.5" />
+        <path d="M16 10 L16 2 A8 8 0 0 1 22.93 14 z" fill={fill} />
+      </>}
+      {type === 'donut' && <>
+        <circle cx="16" cy="10" r="8" fill="none" stroke={stroke} strokeWidth="1.5" />
+        <path d="M16 10 L16 2 A8 8 0 0 1 22.93 14 z" fill={fill} />
+        <circle cx="16" cy="10" r="3.5" fill="var(--brand-bg)" />
+      </>}
+      {type === 'scatter' && <>
+        <circle cx="6" cy="14" r="2" fill={fill} />
+        <circle cx="11" cy="9" r="2" fill={fill} />
+        <circle cx="17" cy="13" r="2" fill={fill} />
+        <circle cx="22" cy="6" r="2" fill={fill} />
+        <circle cx="27" cy="10" r="2" fill={fill} />
+      </>}
+      {type === 'horizontalBar' && <>
+        <rect x="2" y="3" width="14" height="3" fill={fill} />
+        <rect x="2" y="9" width="22" height="3" fill={fill} />
+        <rect x="2" y="15" width="9" height="3" fill={fill} />
+      </>}
+    </svg>
+  );
+}
+
+// Chart settings — the visualization config surface. Sections (top to
+// bottom): Type / Data / Series / Sort / Display / Background. Each is a
+// _SettingsSectionLabel + its controls; sub-sections that don't apply to
+// the current chartType are simply omitted (e.g. seriesField shows for
+// bar/line/area/horizontalBar but not pie/donut/scatter).
 function _ChartSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const source = comp.source || null;
   const chartType = comp.chartType || 'bar';
   const aggregation = comp.aggregation || 'sum';
+  const stackMode = comp.stackMode || 'none';
+  const xAxisType = comp.xAxisType || 'category';
+  const xAxisGrain = comp.xAxisGrain || 'month';
+  const sortBy = comp.sortBy || 'none';
+  const sortDir = comp.sortDir || 'desc';
+  const limit = comp.limit;
   const bg = comp.background || '';
   const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
 
   const setSource = (next) => {
-    if (!next) { onUpdateProps({ source: null, xAxis: '', yAxis: '' }); return; }
-    onUpdateProps({ source: next, xAxis: '', yAxis: '' });
+    if (!next) {
+      onUpdateProps({ source: null, xAxis: '', yAxis: '', seriesField: null });
+      return;
+    }
+    onUpdateProps({ source: next, xAxis: '', yAxis: '', seriesField: null });
   };
 
-  // Tiny visual thumbnails so the user picks the chart type by shape.
-  const ChartTypeThumb = ({ type, active }) => {
-    const stroke = active ? 'var(--brand-primary)' : 'var(--brand-text-secondary)';
-    return (
-      <svg width="32" height="20" viewBox="0 0 32 20" style={{ display: 'block' }}>
-        {type === 'bar' && <>
-          <rect x="3" y="10" width="5" height="8" fill={stroke} />
-          <rect x="11" y="6" width="5" height="12" fill={stroke} />
-          <rect x="19" y="3" width="5" height="15" fill={stroke} />
-          <rect x="27" y="8" width="3" height="10" fill={stroke} />
-        </>}
-        {type === 'line' && (
-          <polyline points="2,16 9,10 16,12 23,5 30,8"
-                    fill="none" stroke={stroke} strokeWidth="2"
-                    strokeLinecap="round" strokeLinejoin="round" />
-        )}
-        {type === 'pie' && <>
-          <circle cx="16" cy="10" r="8" fill="none" stroke={stroke} strokeWidth="1.5" />
-          <path d="M16 10 L16 2 A8 8 0 0 1 22.93 14 z" fill={stroke} />
-        </>}
-      </svg>
-    );
+  // Which chart types support which features.
+  const supportsSeries = ['bar', 'line', 'area', 'horizontalBar'].includes(chartType);
+  const supportsStack = supportsSeries && comp.seriesField;
+  const supportsXAxisType = ['bar', 'line', 'area'].includes(chartType);
+  const supportsLimit = ['bar', 'horizontalBar', 'pie', 'donut'].includes(chartType);
+
+  const TYPES = ['bar', 'line', 'area', 'horizontalBar', 'pie', 'donut', 'scatter'];
+  const TYPE_LABELS = {
+    bar: 'Bar', line: 'Line', area: 'Area', horizontalBar: 'H-Bar',
+    pie: 'Pie', donut: 'Donut', scatter: 'Scatter',
   };
 
   return (
@@ -5137,42 +5500,157 @@ function _ChartSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
                               onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
-            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
-            <_DataSourceRow source={source} options={sourceOptions}
-              onSourceChange={setSource}
-              emptyMessage="No readable tables for this page audience." />
 
             <_SettingsSectionLabel>Chart type</_SettingsSectionLabel>
-            <div style={{ display: 'flex', gap: 6 }}>
-              {['bar', 'line', 'pie'].map(t => {
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+              {TYPES.map(t => {
                 const active = chartType === t;
                 return (
-                  <div key={t} onClick={() => onUpdateProp('chartType', t)}
-                    title={t.charAt(0).toUpperCase() + t.slice(1)}
-                    style={{ flex: 1, cursor: 'pointer', padding: 6, borderRadius: 4,
+                  <div key={t}
+                    onClick={() => {
+                      const updates = { chartType: t };
+                      // Switching to a chartType that doesn't support series
+                      // or stacking → clear those fields so saved state stays
+                      // consistent.
+                      if (!['bar', 'line', 'area', 'horizontalBar'].includes(t)) {
+                        updates.seriesField = null;
+                        updates.stackMode = 'none';
+                      }
+                      onUpdateProps(updates);
+                    }}
+                    title={TYPE_LABELS[t]}
+                    style={{ cursor: 'pointer', padding: 6, borderRadius: 4,
                               border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
                               background: active ? 'color-mix(in srgb, var(--brand-primary) 8%, transparent 92%)' : 'var(--brand-bg)',
                               display: 'flex', flexDirection: 'column',
-                              alignItems: 'center', gap: 4 }}>
-                    <ChartTypeThumb type={t} active={active} />
-                    <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
-                                    textTransform: 'capitalize' }}>{t}</span>
+                              alignItems: 'center', gap: 2 }}>
+                    <_ChartTypeThumb type={t} active={active} />
+                    <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)' }}>
+                      {TYPE_LABELS[t]}
+                    </span>
                   </div>
                 );
               })}
             </div>
 
-            <_SettingsSectionLabel>Aggregation</_SettingsSectionLabel>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {['sum', 'avg', 'count'].map(a => (
+            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+            <_DataSourceRow source={source} options={sourceOptions}
+              onSourceChange={setSource}
+              emptyMessage="No readable tables for this page audience." />
+
+            <_SettingsSectionLabel>
+              {chartType === 'scatter' ? 'Aggregation (off for scatter)' : 'Aggregation'}
+            </_SettingsSectionLabel>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {['sum', 'avg', 'count', 'min', 'max', 'distinctCount', 'median'].map(a => (
                 <div key={a} onClick={() => onUpdateProp('aggregation', a)}
-                     style={_radioRowBtnStyle(aggregation === a)}>
-                  {a.toUpperCase()}
+                     style={{ ..._radioRowBtnStyle(aggregation === a), flex: '1 1 auto', minWidth: 56,
+                              opacity: chartType === 'scatter' ? 0.5 : 1 }}>
+                  {a === 'distinctCount' ? 'COUNT*' : a.toUpperCase()}
                 </div>
               ))}
             </div>
+
+            {supportsXAxisType && (
+              <>
+                <_SettingsSectionLabel>X-axis type</_SettingsSectionLabel>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <div onClick={() => onUpdateProp('xAxisType', 'category')}
+                       style={_radioRowBtnStyle(xAxisType === 'category')}>Category</div>
+                  <div onClick={() => onUpdateProps({ xAxisType: 'date',
+                                                       xAxisGrain: comp.xAxisGrain || 'month' })}
+                       style={_radioRowBtnStyle(xAxisType === 'date')}>Date</div>
+                </div>
+                {xAxisType === 'date' && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                    {['day', 'week', 'month', 'quarter', 'year'].map(g => (
+                      <div key={g} onClick={() => onUpdateProp('xAxisGrain', g)}
+                           style={{ ..._radioRowBtnStyle(xAxisGrain === g),
+                                    flex: '0 0 auto', padding: '4px 10px', fontSize: 10 }}>
+                        {g}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {supportsSeries && (
+              <>
+                <_SettingsSectionLabel>Series breakdown (optional)</_SettingsSectionLabel>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                display: 'block', marginBottom: 4 }}>
+                  A second dimension that splits each x-axis bucket into multiple series.
+                </span>
+                <input
+                  value={comp.seriesField || ''}
+                  onChange={(e) => onUpdateProp('seriesField', e.target.value || null)}
+                  placeholder="field name (e.g. status, vessel_type)"
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                  style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                            border: '1px solid var(--brand-border)', borderRadius: 4,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+                {supportsStack && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    {[['none', 'Side-by-side'], ['grouped', 'Grouped'], ['stacked', 'Stacked']].map(([v, l]) => (
+                      <div key={v} onClick={() => onUpdateProp('stackMode', v)}
+                           style={_radioRowBtnStyle(stackMode === v)}>{l}</div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            <_SettingsSectionLabel>Sort + Top N</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <div onClick={() => onUpdateProp('sortBy', 'none')}
+                   style={_radioRowBtnStyle(sortBy === 'none')}>Default</div>
+              <div onClick={() => onUpdateProp('sortBy', 'xAxis')}
+                   style={_radioRowBtnStyle(sortBy === 'xAxis')}>By X</div>
+              <div onClick={() => onUpdateProp('sortBy', 'yAxis')}
+                   style={_radioRowBtnStyle(sortBy === 'yAxis')}>By Value</div>
+            </div>
+            {sortBy !== 'none' && (
+              <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' }}>
+                <div onClick={() => onUpdateProp('sortDir', 'asc')}
+                     style={_radioRowBtnStyle(sortDir === 'asc')}>Asc ↑</div>
+                <div onClick={() => onUpdateProp('sortDir', 'desc')}
+                     style={_radioRowBtnStyle(sortDir === 'desc')}>Desc ↓</div>
+                {supportsLimit && (
+                  <input
+                    type="number" min="1"
+                    value={limit || ''}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10);
+                      onUpdateProp('limit', isNaN(v) || v < 1 ? null : v);
+                    }}
+                    placeholder="Top N"
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => ev.stopPropagation()}
+                    style={{ width: 80, padding: '6px 8px', fontSize: 11,
+                              border: '1px solid var(--brand-border)', borderRadius: 4,
+                              background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+                )}
+              </div>
+            )}
+
+            <_SettingsSectionLabel>Display</_SettingsSectionLabel>
+            {[
+              ['showLegend', 'Show legend'],
+              ['showValues', 'Show value labels'],
+              ['showGrid', 'Show grid lines'],
+            ].map(([slot, label]) => (
+              <label key={slot} style={{ display: 'flex', alignItems: 'center', gap: 6,
+                                          fontSize: 11, color: 'var(--brand-text)',
+                                          marginBottom: 4, cursor: 'pointer' }}>
+                <input type="checkbox" checked={comp[slot] !== false}
+                  onChange={(e) => onUpdateProp(slot, e.target.checked)} />
+                {label}
+              </label>
+            ))}
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow label="Card background" value={bg}
@@ -7491,7 +7969,7 @@ function SectionGrid({ section, draggingComponent, selectedNodeId, selectedIds,
     // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
     // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
     // permits both.
-    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+    if (e.dataTransfer) e.dataTransfer.dropEffect = (e.altKey || _dndPaletteWidgetType) ? 'copy' : 'move';
     if (!sectionRef.current) return;
     const cell = cellFromCursor(sectionRef.current, e.clientX, e.clientY);
     // Palette drop → kind-specific default; widget move → keep current size.
@@ -7965,7 +8443,7 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
     // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
     // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
     // permits both.
-    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+    if (e.dataTransfer) e.dataTransfer.dropEffect = (e.altKey || _dndPaletteWidgetType) ? 'copy' : 'move';
     if (!gridRef.current) return;
     const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, cols, rows);
     let baseSize = _dndPaletteWidgetType
@@ -9573,6 +10051,8 @@ function App() {
   <script src="https://cdn.tailwindcss.com"><\/script>
   <script src="https://unpkg.com/react@18/umd/react.development.js"><\/script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>
+  <script src="https://unpkg.com/prop-types@15/prop-types.min.js"><\/script>
+  <script src="https://unpkg.com/recharts@2/umd/Recharts.js"><\/script>
   <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}
   /* Tailwind CDN runtime injects its reset AFTER this style tag, so plain
      ul/ol/h1-h5 rules lose to Tailwind's font-size:inherit reset. We win by

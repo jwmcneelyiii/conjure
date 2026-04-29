@@ -186,8 +186,22 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - detail layout     ← comp.layout.components (grid shape; if present,
                               takes precedence over comp.fields)
       - detail mode       ← comp.mode ('view' | 'edit' | 'create')
+      - KPI mode          ← comp.mode (simple | ratio | percentOfTotal |
+                              percentChange) — authoritative
       - KPI metric        ← comp.metric / comp.aggregation
+      - KPI denominator   ← comp.metric2 / comp.aggregation2 (used by
+                              ratio + percentOfTotal modes)
+      - KPI format        ← comp.prefix / comp.suffix / comp.decimals
+      - KPI sparkline     ← comp.sparklineField + comp.sparklineDateField +
+                              comp.sparklineGrain (omit if unset)
+      - chart type        ← comp.chartType (bar | line | area |
+                              horizontalBar | pie | donut | scatter)
       - chart axes        ← comp.xAxis / comp.yAxis / comp.aggregation
+      - chart series      ← comp.seriesField (multi-series breakdown)
+      - chart stacking    ← comp.stackMode (none | grouped | stacked)
+      - chart date axis   ← comp.xAxisType + comp.xAxisGrain
+      - chart sort        ← comp.sortBy + comp.sortDir + comp.limit
+      - chart display     ← comp.showLegend / showValues / showGrid
       - widget source     ← comp.source
       - background fill   ← comp.background (or kind default if unset)
       - grid placement    ← comp.gridLayout
@@ -747,10 +761,191 @@ COMPONENT KINDS
                   on submit; show field-level errors inline; on network
                   failure preserve values and show retry. The detail is
                   the user's WORK — protect it.
-- kpi           — large metric: AGG(comp.metric) using comp.aggregation
-                  ∈ {{sum, avg, count, min, max}}. Optional comp.label below.
-- chart         — comp.chartType ∈ {{bar, line, pie}}; comp.xAxis groups, comp.yAxis is the
-                  numeric value aggregated by comp.aggregation.
+- kpi           — large-number tile bound to comp.source.
+
+                  comp.mode controls computation:
+                    'simple'         → AGG(metric); the historic KPI.
+                    'ratio'          → AGG1(metric) / AGG2(metric2); reports
+                                       a decimal (e.g. 0.83). Use when the
+                                       user wants the literal ratio value.
+                    'percentOfTotal' → same math as ratio, but render as a
+                                       percent (× 100, append "%").
+                                       Use when the user wants e.g. fatality
+                                       rate, conversion rate, completion %.
+                    'percentChange'  → (current - previous) / previous,
+                                       rendered as a signed percent.
+                                       "Current" and "previous" are inferred
+                                       from the surrounding page context
+                                       (e.g. last 7 days vs the 7 days
+                                       prior); use a sensible default if
+                                       not specified.
+
+                  Aggregations: sum, avg, count, min, max, distinctCount,
+                  median.
+                  - For ratio/percentOfTotal: aggregation is the numerator's
+                    aggregation; aggregation2 is the denominator's. If
+                    metric2 is empty, denominator uses the same field as
+                    metric (so e.g. "fatalities / total people" with
+                    metric=people, agg=sum, metric2='', agg2=count won't
+                    work — author specifies metric2='people' if they want
+                    a different denominator field; common case "X out of
+                    all rows" is metric=fatalities, agg=sum, metric2='',
+                    agg2=count which counts rows).
+
+                  Format:
+                    comp.prefix    — e.g. "$" → renders as "$1,234"
+                    comp.suffix    — e.g. "%" → renders as "12%". For
+                                     percentOfTotal/percentChange a "%"
+                                     suffix is appended automatically;
+                                     don't double it.
+                    comp.decimals  — decimal places (None = sensible
+                                     default: 0 for simple, 1 for percent
+                                     modes, 2 for ratio).
+                    Numbers ≥ 10000 should also be thousands-separated
+                    ("1,234,567"). Don't truncate to "1.2M" unless the
+                    cell is very narrow.
+
+                  Sparkline (optional):
+                    sparklineField + sparklineDateField + sparklineGrain
+                    → render a small inline trend chart (~64×20 px) below
+                    the value. Same source/data fetch as the main metric;
+                    bin by sparklineGrain ('day' | 'week' | … | 'year').
+                    Show the sparkline subtle (brand-primary at ~70%
+                    opacity, 1.5px stroke). When fields are unset, omit it.
+
+                  comp.label is the small caption below the value.
+
+- chart         — visualization bound to comp.source.
+
+                  comp.chartType ∈ {{
+                    bar, line, area, horizontalBar,
+                    pie, donut, scatter
+                  }}.
+
+                  Standard shape (every type except scatter):
+                    comp.xAxis      — dimension field
+                    comp.yAxis      — metric field
+                    comp.aggregation∈ {{sum, avg, count, min, max,
+                                       distinctCount, median}}
+
+                  Scatter:
+                    comp.xAxis      — first metric (no aggregation)
+                    comp.yAxis      — second metric (no aggregation)
+                    Each row becomes a dot at (xAxis, yAxis).
+
+                  Pie / Donut:
+                    Slices are the distinct values of xAxis; size is
+                    AGG(yAxis). Donut is just pie with a hollow center.
+
+                  SERIES BREAKDOWN (multi-series):
+                    comp.seriesField (optional, supported by bar / line /
+                    area / horizontalBar) is a SECOND dimension that splits
+                    each xAxis bucket into multiple series. Color each
+                    series distinctly (brand-pack palette).
+
+                    comp.stackMode (only meaningful when seriesField is
+                    set + chartType ∈ {{bar, area, horizontalBar}}):
+                      'none'    — single-series fallback (treat as if
+                                  seriesField were null).
+                      'grouped' — series side-by-side per xAxis bucket
+                                  ("clustered bars").
+                      'stacked' — series stacked into a single bar per
+                                  bucket ("stacked bars/area").
+
+                  DATE DIMENSION:
+                    When comp.xAxisType = 'date', xAxis is a date/timestamp
+                    column. Bin values by comp.xAxisGrain
+                    ∈ {{day, week, month, quarter, year}} before plotting,
+                    so x-tick labels read like "2026-04" or "Wk 17 2026".
+                    Ensure missing buckets render as zero (don't drop gaps).
+                    When xAxisType = 'category', plot the field's distinct
+                    values as-is.
+
+                  SORT + TOP-N:
+                    comp.sortBy ∈ {{none, xAxis, yAxis}}, comp.sortDir
+                    ∈ {{asc, desc}}, comp.limit (int).
+                      sortBy='xAxis' — useful for date axes (chronological).
+                      sortBy='yAxis' + limit=N — "top N by metric"; render
+                      only the top N buckets, hide the long tail (or roll
+                      into an "Other" slice for pie/donut).
+                      sortBy='none' — backend's natural order.
+
+                  DISPLAY:
+                    comp.showLegend  (default true) — render legend when
+                      seriesField is set OR when chartType is pie/donut.
+                      Hide otherwise.
+                    comp.showValues  (default false) — print value labels
+                      on bars / above points / inside slices.
+                    comp.showGrid    (default true) — light grid lines on
+                      the plot area for bar/line/area/scatter.
+
+                  RENDERING — Recharts (v2) is loaded into the runtime
+                  iframe as a global `Recharts` object. Destructure the
+                  components you need at the top of the chart render
+                  block:
+
+                    const {{ BarChart, LineChart, AreaChart, PieChart,
+                             ScatterChart, ComposedChart,
+                             Bar, Line, Area, Pie, Scatter, Cell,
+                             XAxis, YAxis, CartesianGrid, Tooltip, Legend,
+                             ResponsiveContainer
+                          }} = window.Recharts;
+
+                  ALWAYS guard before using: if (!window.Recharts) render
+                  a brief "Chart library not loaded" placeholder rather
+                  than crashing the whole page. (Recharts loads from a CDN
+                  and may briefly be undefined on first paint of the
+                  iframe.)
+
+                  SIZING — `ResponsiveContainer` works inside Conjure's
+                  cell wrapper because the wrapper has a measured size
+                  (overflow:auto, min{{Width,Height}}: 0). Set
+                  `width="100%" height="100%"` on the container; do NOT
+                  set explicit pixel dimensions on the inner chart.
+                  However, the cell wrapper MUST have a non-zero computed
+                  height — the section grid's row tracks already enforce
+                  this. If you nest the chart inside extra wrappers, make
+                  sure each one has `min-height: 0` and `height: 100%` /
+                  `flex: 1` so Recharts' resize observer measures > 0.
+
+                  COLORS — pull from the brand pack via CSS vars when
+                  possible: var(--brand-primary) for the first/main
+                  series, then a 4-5 color palette derived from the
+                  brand's accent + neutrals. Define an array at the top:
+
+                    const SERIES_COLORS = [
+                      'var(--brand-primary)',
+                      'color-mix(in srgb, var(--brand-primary) 70%, white)',
+                      'color-mix(in srgb, var(--brand-primary) 40%, white)',
+                      'var(--brand-text-secondary)',
+                      'color-mix(in srgb, var(--brand-primary) 80%, black)',
+                    ];
+
+                  TOOLTIP — always include `<Tooltip />` so users get
+                  hover detail. Use Recharts' default Tooltip unless the
+                  brand pack calls for custom formatting.
+
+                  PIE / DONUT — when sortBy='yAxis' + limit is set, fold
+                  remaining slices into "Other" so the chart stays
+                  readable. Render `<Pie data={{topNPlusOther}} ... />`.
+
+                  SCATTER — use `<ScatterChart>` with `<Scatter
+                  data={{rows}} fill={{color}} />`. No aggregation; each
+                  row is one dot.
+
+                  STACKED / GROUPED BAR — for stackMode='stacked', set
+                  `stackId="a"` on EVERY <Bar /> inside the chart (same
+                  id stacks them). For 'grouped', omit stackId so bars
+                  render side-by-side.
+
+                  AREA — like LineChart but use <Area type="monotone" />
+                  instead of <Line />. For stacked area + multi-series,
+                  set stackId="a" on each <Area /> too.
+
+                  HORIZONTAL BAR — same as BarChart but with
+                  `layout="vertical"` plus xAxis as `type="number"` and
+                  yAxis as `type="category"` (Recharts swaps the
+                  rendering when layout is vertical).
 - filterBar     — horizontal row of filter inputs for comp.fields. Each filter narrows
                   sibling data widgets that share its source (use the bus 'filter' event).
 - richTextEditor — INLINE rich-text editor for the END USER of the rendered

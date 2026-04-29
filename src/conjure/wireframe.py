@@ -273,28 +273,94 @@ class DetailComponent(BaseModel):
 
 
 class KpiComponent(BaseModel):
+    """A large-number-and-label tile.
+
+    `mode` controls the computation:
+      - 'simple'         → AGG(metric)                    (the historic KPI)
+      - 'ratio'          → AGG1(metric) / AGG2(metric2)   (e.g. fatality rate)
+      - 'percentOfTotal' → AGG1(metric) / AGG2(metric2)   formatted as a %
+                          (semantically the same math as ratio; suffix '%'
+                          and ×100 are applied at render time)
+      - 'percentChange'  → (current - previous) / previous, where current
+                          and previous are derived from the time window —
+                          AI's free to interpret "last week vs week prior"
+                          based on context, or the explicit period field.
+
+    Optional sparkline (`sparklineField` + `sparklineDateField`) renders a
+    tiny trend chart under the number. Format options (`prefix`, `suffix`,
+    `decimals`) shape the displayed value.
+    """
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['kpi'] = 'kpi'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
+    mode: Literal['simple', 'ratio', 'percentOfTotal', 'percentChange'] = 'simple'
     metric: str = ''
-    aggregation: Literal['sum', 'avg', 'count', 'min', 'max'] = 'sum'
+    aggregation: Literal['sum', 'avg', 'count', 'min', 'max', 'distinctCount', 'median'] = 'sum'
+    metric2: str = ''   # used by ratio / percentOfTotal / percentChange
+    aggregation2: Optional[Literal['sum', 'avg', 'count', 'min', 'max', 'distinctCount', 'median']] = None
     label: Optional[str] = None
+    # Display formatting — applied at render time. prefix/suffix wrap the
+    # number ("$" → "$1,234"; "%" → "12%"); decimals controls precision
+    # (None = sensible default per mode).
+    prefix: Optional[str] = None
+    suffix: Optional[str] = None
+    decimals: Optional[int] = None
+    # Optional sparkline trend chart under the value. Both fields required
+    # when sparkline is active. sparklineGrain bins the date dimension.
+    sparklineField: Optional[str] = None
+    sparklineDateField: Optional[str] = None
+    sparklineGrain: Optional[Literal['day', 'week', 'month', 'quarter', 'year']] = None
 
 
 class ChartComponent(BaseModel):
+    """Chart visualization with multi-series support.
+
+    `chartType` is the visual form. Most types share the same xAxis (one
+    dimension) + yAxis (one metric) shape; scatter uses xAxis and yAxis as
+    two metrics (no aggregation). seriesField (optional) is a SECOND
+    dimension that breaks the metric into multiple series — colored bars/
+    lines per category. `stackMode` controls how multiple series compose
+    (only meaningful when seriesField is set AND chartType is bar / area /
+    horizontalBar).
+
+    Date dimensions: when xAxisType='date', the AI bins the xAxis values
+    by xAxisGrain (day/week/…/year) before plotting. Categorical xAxes
+    (default) plot the field's distinct values directly.
+
+    Sort + limit shape the result set: sortBy='yAxis' + limit=10 →
+    "top 10 by metric." sortBy='xAxis' is useful for date axes.
+    """
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['chart'] = 'chart'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
-    chartType: Literal['bar', 'line', 'pie'] = 'bar'
+    chartType: Literal[
+        'bar', 'line', 'pie', 'area', 'scatter', 'donut', 'horizontalBar',
+    ] = 'bar'
     source: Optional[SourceRef] = None
     xAxis: str = ''
     yAxis: str = ''
-    aggregation: Literal['sum', 'avg', 'count'] = 'sum'
+    aggregation: Literal['sum', 'avg', 'count', 'min', 'max', 'distinctCount', 'median'] = 'sum'
+    # Series breakdown. When set, the metric is split per distinct value of
+    # this field — multi-line/stack/group depending on chartType + stackMode.
+    seriesField: Optional[str] = None
+    stackMode: Literal['none', 'stacked', 'grouped'] = 'none'
+    # Date dimension support — bins xAxis values when type='date'.
+    xAxisType: Literal['category', 'date'] = 'category'
+    xAxisGrain: Optional[Literal['day', 'week', 'month', 'quarter', 'year']] = None
+    # Sort + Top-N. sortBy='none' = backend's natural order; 'xAxis' sorts
+    # by the dimension; 'yAxis' sorts by the metric (Top N).
+    sortBy: Literal['none', 'xAxis', 'yAxis'] = 'none'
+    sortDir: Literal['asc', 'desc'] = 'desc'
+    limit: Optional[int] = None
+    # Display flags.
+    showLegend: bool = True
+    showValues: bool = False  # value labels on bars/points
+    showGrid: bool = True
 
 
 class FilterBarComponent(BaseModel):
@@ -852,11 +918,19 @@ def validate_wireframe_doc(
         elif kind == 'kpi':
             if comp.metric:
                 validate_field(comp.metric, cat, f'{path}.metric', dotted_ok)
+            if comp.metric2:
+                validate_field(comp.metric2, cat, f'{path}.metric2', dotted_ok)
+            if comp.sparklineField:
+                validate_field(comp.sparklineField, cat, f'{path}.sparklineField', dotted_ok)
+            if comp.sparklineDateField:
+                validate_field(comp.sparklineDateField, cat, f'{path}.sparklineDateField', dotted_ok)
         elif kind == 'chart':
             if comp.xAxis:
                 validate_field(comp.xAxis, cat, f'{path}.xAxis', dotted_ok)
             if comp.yAxis:
                 validate_field(comp.yAxis, cat, f'{path}.yAxis', dotted_ok)
+            if comp.seriesField:
+                validate_field(comp.seriesField, cat, f'{path}.seriesField', dotted_ok)
         elif kind == 'filterBar':
             for i, fld in enumerate(comp.fields):
                 validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok)
