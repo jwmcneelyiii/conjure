@@ -937,7 +937,7 @@ function collectBoundFields(wireframeDoc) {
       addField(src, comp.titleField);
       (comp.bodyFields || []).forEach(f => addField(src, f));
     }
-    else if (k === 'form' || k === 'detail' || k === 'filterBar') {
+    else if (k === 'detail' || k === 'filterBar') {
       (comp.fields || []).forEach(f => addField(src, f));
     }
     else if (k === 'kpi') addField(src, comp.metric);
@@ -959,7 +959,7 @@ function collectBoundFields(wireframeDoc) {
 }
 
 // ── WireframeDoc helpers (operate on plain JSON; mirror the Pydantic types) ──
-const emptyWireframeDoc = () => ({ schemaVersion: 1, brand: null, layout: [] });
+const emptyWireframeDoc = () => ({ schemaVersion: 1, brand: null, layout: [], modals: [] });
 
 const newId = () => (typeof crypto !== 'undefined' && crypto.randomUUID)
   ? crypto.randomUUID()
@@ -990,6 +990,10 @@ function defaultGridLayoutForKind(kind) {
     case 'input':        return { col: 1, row: 1, colSpan: 2, rowSpan: 1 };
     case 'divider':      return { col: 1, row: 1, colSpan: 6, rowSpan: 1 };
     case 'verticalLine': return { col: 1, row: 1, colSpan: 1, rowSpan: 4 };
+    // Text drops as a label-shaped sliver. Users who want a heading bump
+    // the level via the gear; the sized cell stays the same unless they
+    // also resize.
+    case 'text':         return { col: 1, row: 1, colSpan: 3, rowSpan: 1 };
     default:             return DEFAULT_GRID_LAYOUT;
   }
 }
@@ -1064,8 +1068,8 @@ function findComponentContext(doc, componentId) {
           if (found) return found;
         }
       }
-      if (c.kind === 'form' && c.layout && Array.isArray(c.layout.components)) {
-        // Form layout's inner grid auto-derives from the form's gridLayout
+      if (c.kind === 'detail' && c.layout && Array.isArray(c.layout.components)) {
+        // Detail layout's inner grid auto-derives from the detail's gridLayout
         // (Tabs-style 1:1 mapping to outer placement).
         const cgl = c.gridLayout || DEFAULT_GRID_LAYOUT;
         const found = walk(c.layout.components, cgl.colSpan, cgl.rowSpan, section, sectionIdx);
@@ -1079,6 +1083,16 @@ function findComponentContext(doc, componentId) {
     const section = doc.layout[si];
     const found = walk(section.components, GRID_COLS, GRID_ROWS, section, si);
     if (found) return found;
+  }
+  // Modal-resident components — section/sectionIdx stay null. Callers that
+  // care about section context (e.g. removeComponent's empty-section cleanup)
+  // must check ctx.section before using it.
+  for (let mi = 0; mi < (doc.modals || []).length; mi++) {
+    const modal = doc.modals[mi];
+    const cols = modal.gridCols || 12;
+    const rows = modal.gridRows || 12;
+    const found = walk(modal.components, cols, rows, null, -1);
+    if (found) return { ...found, modal, modalIdx: mi };
   }
   return null;
 }
@@ -1131,6 +1145,22 @@ function gridCollides(componentsArray, layout, excludeId) {
     if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return true;
   }
   return false;
+}
+
+// Container widgets accept drops into their inner grid (Tabs into the active
+// tab; Form into its layout grid; Table into the header strip / row template).
+// When the section's drag ghost would overlap one of these, the section
+// SUPPRESSES its own (red) ghost — the container takes over the drop and
+// shows its own ghost in inner-grid coordinates instead. This prevents the
+// "red forbidden" flash that always appeared when dragging onto a container.
+const _CONTAINER_KINDS = new Set(['tabs', 'detail', 'table']);
+function _firstContainerOverlap(componentsArray, layout, excludeId) {
+  for (const c of (componentsArray || [])) {
+    if (c.id === excludeId) continue;
+    if (!_CONTAINER_KINDS.has(c.kind)) continue;
+    if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return c;
+  }
+  return null;
 }
 
 // Clamp a layout into bounded grid (col+colSpan ≤ cols+1, row+rowSpan ≤ rows+1).
@@ -1293,49 +1323,137 @@ function moveComponentToTableStrip(doc, componentId, targetTableId, container, g
   return next;
 }
 
-// ── Form layout helpers ─────────────────────────────────────────────────────
-// A FormComponent has a single inner-grid container `layout` (the designed
-// form body). Drop targets and recursive cells work the same as a table strip
-// or a tab's inner grid, just for one record instead of N.
+// ── Detail layout helpers ───────────────────────────────────────────────────
+// A DetailComponent (in any mode) optionally carries a `layout` — an inner
+// grid container of placed components (Inputs, Text labels, Submit buttons,
+// etc.). Drop targets and recursive cells work the same as a table strip or
+// a tab's inner grid, just for one record's worth of layout.
 
-function emptyFormLayout() { return { components: [] }; }
+function emptyDetailLayout() { return { components: [] }; }
 
 // Returns:
-//   { formComp, parentComponents, parentBounds }
-// or null if formId doesn't resolve. Inner grid bounds auto-derive from the
-// form's outer gridLayout.
-function findFormLayoutContext(doc, formId) {
-  const ctx = findComponentContext(doc, formId);
-  if (!ctx || ctx.comp.kind !== 'form') return null;
-  const f = ctx.comp;
-  if (!f.layout) f.layout = emptyFormLayout();
-  if (!Array.isArray(f.layout.components)) f.layout.components = [];
-  const cgl = f.gridLayout || DEFAULT_GRID_LAYOUT;
+//   { detailComp, parentComponents, parentBounds }
+// or null if detailId doesn't resolve. Inner grid bounds auto-derive from
+// the detail's outer gridLayout.
+function findDetailLayoutContext(doc, detailId) {
+  const ctx = findComponentContext(doc, detailId);
+  if (!ctx || ctx.comp.kind !== 'detail') return null;
+  const d = ctx.comp;
+  if (!d.layout) d.layout = emptyDetailLayout();
+  if (!Array.isArray(d.layout.components)) d.layout.components = [];
+  const cgl = d.gridLayout || DEFAULT_GRID_LAYOUT;
   return {
-    formComp: f,
-    parentComponents: f.layout.components,
+    detailComp: d,
+    parentComponents: d.layout.components,
     parentBounds: { cols: cgl.colSpan, rows: cgl.rowSpan },
   };
 }
 
-function placeComponentInFormLayout(doc, formId, comp, gridLayout) {
+function placeComponentInDetailLayout(doc, detailId, comp, gridLayout) {
   const next = JSON.parse(JSON.stringify(doc));
-  const ctx = findFormLayoutContext(next, formId);
+  const ctx = findDetailLayoutContext(next, detailId);
   if (!ctx) return doc;
   ctx.parentComponents.push({ ...comp, gridLayout });
   return next;
 }
 
-function moveComponentToFormLayout(doc, componentId, targetFormId, gridLayout) {
+function moveComponentToDetailLayout(doc, componentId, targetDetailId, gridLayout) {
   const next = JSON.parse(JSON.stringify(doc));
   const src = findComponentContext(next, componentId);
   if (!src) return doc;
-  if (componentId === targetFormId) return doc;
+  if (componentId === targetDetailId) return doc;
   const moving = src.comp;
   src.parentComponents.splice(src.compIdx, 1);
-  const tgt = findFormLayoutContext(next, targetFormId);
+  const tgt = findDetailLayoutContext(next, targetDetailId);
   if (!tgt) return doc;
   tgt.parentComponents.push({ ...moving, gridLayout });
+  return next;
+}
+
+// React context that surfaces page-scoped modals + create/open helpers to
+// deep settings UIs (Button / IconButton action pickers) without prop-
+// drilling through Renderer / SectionGrid / ComponentCard. DesignSurface
+// provides the values; consumers call useContext(ModalsContext).
+const ModalsContext = React.createContext({
+  modals: [],
+  onCreateModal: () => null,  // returns the new modal's id
+  onOpenModal: () => {},
+});
+
+// ── Modal helpers ───────────────────────────────────────────────────────────
+// Modals live on doc.modals (page-scoped). Addressed by id from openModal /
+// rowOpenModal action targets. Each modal carries an inner gridCols × gridRows
+// design grid; placement and movement work the same as a section grid.
+
+function emptyModal() {
+  return {
+    id: newId(),
+    kind: 'modal',
+    title: 'New modal',
+    showCloseX: true,
+    resizable: true,
+    draggable: false,
+    blockBackground: true,
+    gridCols: 12,
+    gridRows: 12,
+    components: [],
+  };
+}
+
+function addModal(doc) {
+  const next = JSON.parse(JSON.stringify(doc));
+  if (!Array.isArray(next.modals)) next.modals = [];
+  const m = emptyModal();
+  next.modals.push(m);
+  return { doc: next, modalId: m.id };
+}
+
+function removeModal(doc, modalId) {
+  const next = JSON.parse(JSON.stringify(doc));
+  if (!Array.isArray(next.modals)) return doc;
+  next.modals = next.modals.filter(m => m.id !== modalId);
+  return next;
+}
+
+function findModal(doc, modalId) {
+  if (!doc || !Array.isArray(doc.modals)) return null;
+  return doc.modals.find(m => m.id === modalId) || null;
+}
+
+function updateModalProp(doc, modalId, slot, value) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const m = (next.modals || []).find(m => m.id === modalId);
+  if (m) m[slot] = value;
+  return next;
+}
+
+function updateModalProps(doc, modalId, updates) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const m = (next.modals || []).find(m => m.id === modalId);
+  if (m) Object.assign(m, updates);
+  return next;
+}
+
+function placeComponentInModal(doc, modalId, comp, gridLayout) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const m = (next.modals || []).find(m => m.id === modalId);
+  if (!m) return doc;
+  if (!Array.isArray(m.components)) m.components = [];
+  m.components.push({ ...comp, gridLayout });
+  return next;
+}
+
+function moveComponentToModal(doc, componentId, modalId, gridLayout) {
+  if (componentId === modalId) return doc;
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx) return doc;
+  const moving = ctx.comp;
+  ctx.parentComponents.splice(ctx.compIdx, 1);
+  const m = (next.modals || []).find(m => m.id === modalId);
+  if (!m) return doc;
+  if (!Array.isArray(m.components)) m.components = [];
+  m.components.push({ ...moving, gridLayout });
   return next;
 }
 
@@ -1506,13 +1624,34 @@ function readDragPayload(e) {
 // (gear icon) and the field-context picker (right-click on a field rectangle
 // or click on an empty binding well). Positioned via fixed coordinates derived
 // from the trigger element's bounding rect.
-// Module-level flag set by Popover's outside-click handler. Lets triggers
-// (gear button, image click, etc.) detect that the SAME user click just
-// closed an open popover, and skip the "open" branch so the popover doesn't
-// immediately reopen at a new position.
-let _popoverJustClosed = false;
+// State set by Popover's outside-click handler so triggers (gear button,
+// image click, etc.) can detect that the SAME user click just closed an open
+// popover and skip the "open" branch — preventing the popover from
+// immediately reopening at a new position. Tied to the specific trigger
+// element that owned the popover, so clicking a DIFFERENT widget's gear
+// while an unrelated popover closes doesn't get incorrectly suppressed.
+let _popoverCloseAt = 0;
+let _popoverJustClosedTriggerEl = null;
+const _POPOVER_REOPEN_GUARD_MS = 300;
+function _popoverJustClosed(el) {
+  if (performance.now() - _popoverCloseAt > _POPOVER_REOPEN_GUARD_MS) return false;
+  if (!_popoverJustClosedTriggerEl || !el) return false;
+  // Same element (or one contains the other) → match.
+  if (el === _popoverJustClosedTriggerEl
+      || el.contains(_popoverJustClosedTriggerEl)
+      || _popoverJustClosedTriggerEl.contains(el)) {
+    return true;
+  }
+  // Otherwise: same widget card → match. Lets the image-widget's gear AND
+  // image-body both suppress reopen no matter which one opened the popover.
+  // Different widgets → different cards → no match (legit cross-widget click).
+  const elCard = el.closest && el.closest('[data-comp-id]');
+  const triggerCard = _popoverJustClosedTriggerEl.closest
+    && _popoverJustClosedTriggerEl.closest('[data-comp-id]');
+  return !!(elCard && triggerCard && elCard === triggerCard);
+}
 
-function Popover({ anchor, onClose, children, width: widthProp }) {
+function Popover({ anchor, onClose, children, width: widthProp, triggerEl }) {
   const ref = useRef(null);
 
   useEffect(() => {
@@ -1523,10 +1662,12 @@ function Popover({ anchor, onClose, children, width: widthProp }) {
       // portal'd to body and would otherwise trigger this outer popover's
       // close handler.
       if (e.target && e.target.closest && e.target.closest('[data-popover="true"]')) return;
-      // Mark that the next click in this user-input task should not reopen.
-      // Cleared on the next macrotask, after click/contextmenu have fired.
-      _popoverJustClosed = true;
-      setTimeout(() => { _popoverJustClosed = false; }, 0);
+      // Stamp the close so triggers (gear/image) can suppress the "open" arm
+      // of the same user click and not immediately reopen at a new position.
+      // The triggerEl scopes the suppression to the element that owns this
+      // popover, so an unrelated trigger click isn't accidentally swallowed.
+      _popoverCloseAt = performance.now();
+      _popoverJustClosedTriggerEl = triggerEl || null;
       onClose();
     }
     function onKey(e) {
@@ -1778,8 +1919,7 @@ const PALETTE_ITEMS = [
   { widgetType: 'tabs',           label: 'Tabs',      glyph: '▭▭▭',   group: 'containers' },
   // Records — bound to a SourceRef, show or edit rows.
   { widgetType: 'table',          label: 'Table',     glyph: '▦',     group: 'records' },
-  { widgetType: 'form',           label: 'Form',      glyph: '☰',     group: 'records' },
-  { widgetType: 'detail',         label: 'Detail',    glyph: '≡',     group: 'records' },
+  { widgetType: 'detail',         label: 'Detail',    glyph: '☰',     group: 'records' },
   { widgetType: 'cardGrid',       label: 'Cards',     glyph: '⬚⬚⬚',   group: 'records' },
   { widgetType: 'kanban',         label: 'Kanban',    glyph: '⫼',     group: 'records' },
   { widgetType: 'richTextEditor', label: 'Rich Text', glyph: '✎',     group: 'records' },
@@ -1789,7 +1929,7 @@ const PALETTE_ITEMS = [
   { widgetType: 'filterBar',      label: 'Filters',   glyph: '⚲',     group: 'insights' },
 ];
 
-function PaletteStrip() {
+function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
   const tileStyle = {
     display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
     minWidth: 56, height: 48, padding: '4px 6px',
@@ -1839,6 +1979,23 @@ function PaletteStrip() {
     tiles.forEach(t => sections.push(renderItem(t)));
   });
 
+  // Modal palette tile — click-to-open picker (not draggable; modals are
+  // page-scoped overlays, not dropped onto sections).
+  const modals = (wireframeDoc && wireframeDoc.modals) || [];
+  sections.push(<div key="sep-modals" style={groupSepStyle} />);
+  sections.push(
+    <_ModalPaletteTile
+      key="palette-modal"
+      tileStyle={tileStyle}
+      modals={modals}
+      onCreateModal={() => {
+        const { doc: next, modalId } = addModal(wireframeDoc || emptyWireframeDoc());
+        onWireframeChange(next);
+        onOpenModal(modalId);
+      }}
+      onPickModal={(id) => onOpenModal(id)} />
+  );
+
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6,
                    padding: '8px 12px', background: 'var(--brand-surface)',
@@ -1849,15 +2006,82 @@ function PaletteStrip() {
   );
 }
 
+// Modal palette tile — click opens a dropdown listing existing modals + a
+// "+ New" option. Selecting (or creating) a modal opens it as a design
+// overlay on the canvas. Not draggable: modals are page-scoped, not
+// section-placed.
+function _ModalPaletteTile({ tileStyle, modals, onCreateModal, onPickModal }) {
+  const [anchor, setAnchor] = useState(null);
+  const btnRef = useRef(null);
+  return (
+    <>
+      <div
+        ref={btnRef}
+        title="Modals — click to create or edit"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (anchor) { setAnchor(null); return; }
+          const r = e.currentTarget.getBoundingClientRect();
+          setAnchor({ x: r.left, y: r.bottom + 4 });
+        }}
+        style={{ ...tileStyle, cursor: 'pointer' }}>
+        <div style={{ fontSize: 14, lineHeight: 1, color: 'var(--brand-primary)' }}>▢</div>
+        <div style={{ fontSize: 10 }}>Modal</div>
+      </div>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}
+                 width={240} triggerEl={btnRef.current}>
+          <div style={{ padding: 8 }}>
+            <div onClick={() => { setAnchor(null); onCreateModal(); }}
+                 style={{ padding: '8px 10px', fontSize: 12, fontWeight: 600,
+                          cursor: 'pointer', borderRadius: 4,
+                          border: '1px solid var(--brand-primary)',
+                          color: 'var(--brand-primary)',
+                          background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)',
+                          textAlign: 'center', marginBottom: 8 }}>
+              + New modal
+            </div>
+            {modals.length === 0 ? (
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            fontStyle: 'italic', padding: '6px 4px' }}>
+                No modals yet. Click + New modal to create one.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                              letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                              padding: '4px 4px 2px' }}>
+                  Existing modals
+                </div>
+                {modals.map(m => (
+                  <div key={m.id}
+                    onClick={() => { setAnchor(null); onPickModal(m.id); }}
+                    style={{ padding: '6px 8px', fontSize: 12, cursor: 'pointer',
+                             borderRadius: 3,
+                             border: '1px solid var(--brand-border)',
+                             background: 'var(--brand-bg)',
+                             color: 'var(--brand-text)' }}>
+                    {m.title || '(untitled)'}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // Build a fresh, unbound Component of the given kind. Drop this onto the canvas
 // from a palette tile. Source/binding fields are intentionally null — wireframing
 // captures layout intent first, binding comes second (step B).
 function buildEmptyComponent(widgetType) {
   const id = newId();
   switch (widgetType) {
-    case 'text':        return { id, kind: 'text', text: 'Heading',
-      level: 1, fontFamily: 'heading', italic: false, underline: false,
-      align: 'center' };
+    case 'text':        return { id, kind: 'text', text: 'Text',
+      level: 'normal', fontFamily: 'body', italic: false, underline: false,
+      align: 'left' };
     case 'blockText':   return { id, kind: 'blockText',
       text: 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.' };
     case 'image':        return { id, kind: 'image' };
@@ -1876,9 +2100,8 @@ function buildEmptyComponent(widgetType) {
       rowTemplate: emptyTableRowTemplate() };
     case 'cardGrid':     return { id, kind: 'cardGrid', source: null, titleField: '', bodyFields: [] };
     case 'kanban':       return { id, kind: 'kanban', source: null, groupBy: '', titleField: '', bodyFields: [] };
-    case 'form':         return { id, kind: 'form', source: null, mode: 'create',
-      fields: [], layout: emptyFormLayout() };
-    case 'detail':       return { id, kind: 'detail', source: null, fields: [] };
+    case 'detail':       return { id, kind: 'detail', source: null, mode: 'view',
+      fields: [], layout: emptyDetailLayout() };
     case 'kpi':           return { id, kind: 'kpi', source: null, metric: '', aggregation: 'sum' };
     case 'chart':        return { id, kind: 'chart', source: null, chartType: 'bar', xAxis: '', yAxis: '', aggregation: 'sum' };
     case 'filterBar':    return { id, kind: 'filterBar', source: null, fields: [] };
@@ -2126,6 +2349,8 @@ function MockText({ comp, onUpdateProp }) {
   const styled = resolveTextStyle(comp);
   // Wrap in a flex container that centers the input vertically and applies
   // alignment horizontally — same as the rendered page's expected layout.
+  // Background and borderRadius are applied at the ComponentCard wrapper
+  // (cell-level), so the design canvas matches the rendered cell exactly.
   return (
     <div style={{
       width: '100%', height: '100%',
@@ -2435,6 +2660,8 @@ function MockBlockText({ comp, isSelected, onUpdateProp }) {
   // Parse the initial content once per widget identity. Subsequent edits flow
   // through the editor's internal state — we don't reload from comp.text on
   // every render or focus would be lost.
+  // Background and borderRadius are applied at the ComponentCard wrapper
+  // (cell-level), so the design canvas matches the rendered cell exactly.
   const initialDoc = React.useMemo(() => _parseTipTapContent(comp.text), [comp.id]);
   return (
     <TipTapErrorBoundary>
@@ -2654,7 +2881,7 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
     const targetEl = wrapperRef.current;
     if (!targetEl || !openSettings) return;
     const r = targetEl.getBoundingClientRect();
-    openSettings({ x: r.left, y: r.bottom + 4 });
+    openSettings({ x: r.left, y: r.bottom + 4, triggerEl: targetEl });
   };
 
   const handleDirectDrop = async (e) => {
@@ -2852,7 +3079,7 @@ function tabLabelStyle(active, resolved) {
 // the parent's grid cell; the inner grid auto-derives to colSpan × (rowSpan-1)
 // cells, mirrored 1:1 with the section grid's behavior. Children are rendered
 // via recursive ComponentCard so they get the same drag/resize/select machinery.
-function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, formHandlers,
+function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandlers,
                      draggingComponent, selectedNodeId,
                      rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
                      onOpenTablePicker, onSelect, onDelete, onResize,
@@ -3110,7 +3337,7 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, formHandlers,
             onPageMediaChange={onPageMediaChange}
             tabsHandlers={tabsHandlers}
             tableHandlers={tableHandlers}
-            formHandlers={formHandlers}
+            detailHandlers={detailHandlers}
             draggingComponent={draggingComponent}
             selectedNodeId={selectedNodeId}
             parentCols={innerCols}
@@ -3136,7 +3363,7 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, formHandlers,
 // Legacy tables (pre-row-template) without headerStrip/rowTemplate fall
 // through to a backward-compat rendering using comp.columns — kept until we
 // auto-migrate.
-function MockTable({ comp, isSelected, tableHandlers, formHandlers, draggingComponent, selectedNodeId,
+function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingComponent, selectedNodeId,
                      rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
                      onOpenTablePicker, onSelect, onDelete, onResize,
                      onDragStart, onDragEnd, activePage, onPageMediaChange,
@@ -3312,7 +3539,7 @@ function MockTable({ comp, isSelected, tableHandlers, formHandlers, draggingComp
         onPageMediaChange={onPageMediaChange}
         tabsHandlers={tabsHandlers}
         tableHandlers={tableHandlers}
-        formHandlers={formHandlers}
+        detailHandlers={detailHandlers}
         draggingComponent={draggingComponent}
         selectedNodeId={selectedNodeId}
         parentCols={cols}
@@ -3467,24 +3694,36 @@ function MockKanban({ comp, onOpenFieldPicker, onRemoveField }) {
   );
 }
 
-// MockForm — inner-grid designer for the form's body. Layout dimensions
-// auto-derive from the form's outer placement (Tabs-style 1:1 mapping). Drop
-// any primitive into the grid: Inputs bound to fields, Headings as labels,
-// Buttons with form-context actions (formSubmit / formCancel), etc.
+// MockDetail — flexible record-detail surface. Three modes:
+//   'view'   — read-only display (the historic Detail).
+//   'edit'   — editable, prefilled from the existing record.
+//   'create' — editable, blank record for a new row.
 //
-// Legacy forms (no `comp.layout`) fall through to the old chip-based UI.
-function MockForm({ comp, isSelected, formHandlers, draggingComponent, selectedNodeId,
+// When `comp.layout` is set, render the inner grid designer (the historic
+// Form's WYSIWYG layout). Inner grid dimensions auto-derive from the
+// detail's outer gridLayout (Tabs-style 1:1). Drop any primitive into the
+// grid: Inputs bound to fields, Text widgets as labels, Buttons with
+// detail-context actions (detailSubmit / detailCancel), etc.
+//
+// Without a layout, fall through to the simple field-listing rendering —
+// either editable rows (edit/create modes) or static read-only chips
+// (view mode).
+function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selectedNodeId,
                     rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
                     onOpenTablePicker, onSelect, onDelete, onResize,
                     onDragStart, onDragEnd, activePage, onPageMediaChange,
                     tabsHandlers, tableHandlers, pageSchema,
                     onOpenFieldPicker, onRemoveField }) {
 
-  // ── Legacy fallback ──────────────────────────────────────────────────────
+  // ── Simple-mode fallback (no inner layout grid) ──────────────────────────
+  // Lists fields in a vertical stack. View mode shows static chips; edit/
+  // create modes show input-style placeholders + a Submit button preview.
   if (!comp.layout) {
     const bound = !!comp.source;
     const fields = comp.fields || [];
     const display = fields.length > 0 ? fields : ['Field A', 'Field B', 'Field C'];
+    const mode = comp.mode || 'view';
+    const isEditable = mode === 'edit' || mode === 'create';
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         {bound ? (
@@ -3493,38 +3732,48 @@ function MockForm({ comp, isSelected, formHandlers, draggingComponent, selectedN
               <FieldChip value={f}
                 onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
                 onRemove={() => onRemoveField('fields', i)} />
-              <div style={{ flex: 1, height: 22, border: SKETCH_BORDER, borderRadius: 3,
-                             background: 'var(--brand-bg)' }} />
+              {isEditable ? (
+                <div style={{ flex: 1, height: 22, border: SKETCH_BORDER, borderRadius: 3,
+                               background: 'var(--brand-bg)' }} />
+              ) : (
+                <div style={{ flex: 1, ..._placeholderLine('100%', 0.3) }} />
+              )}
             </div>
           ))
         ) : (
           display.map((f, i) => (
             <div key={i}>
               <div style={{ fontSize: 10, color: SKETCH_COLOR, marginBottom: 2 }}>{f}</div>
-              <div style={{ height: 22, border: SKETCH_BORDER, borderRadius: 3, background: 'var(--brand-bg)' }} />
+              {isEditable ? (
+                <div style={{ height: 22, border: SKETCH_BORDER, borderRadius: 3, background: 'var(--brand-bg)' }} />
+              ) : (
+                <div style={_placeholderLine('100%', 0.3)} />
+              )}
             </div>
           ))
         )}
         {bound && (
           <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ field" />
         )}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-          <div style={{ padding: '4px 12px', border: SKETCH_BORDER, borderRadius: 3,
-                         fontSize: 11, color: 'var(--brand-primary)' }}>{comp.mode === 'edit' ? 'Save' : 'Create'}</div>
-        </div>
+        {isEditable && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+            <div style={{ padding: '4px 12px', border: SKETCH_BORDER, borderRadius: 3,
+                           fontSize: 11, color: 'var(--brand-primary)' }}>{mode === 'edit' ? 'Save' : 'Create'}</div>
+          </div>
+        )}
       </div>
     );
   }
 
   // ── New-shape grid designer ──────────────────────────────────────────────
-  const layout = comp.layout || emptyFormLayout();
+  const layout = comp.layout || emptyDetailLayout();
   const components = layout.components || [];
 
   // Inner grid dimensions auto-derive from outer placement (Tabs-style 1:1).
   const cgl = comp.gridLayout || DEFAULT_GRID_LAYOUT;
   const innerCols = cgl.colSpan;
   const innerRows = Math.max(1, cgl.rowSpan);
-  const innerSectionId = 'form-' + comp.id;
+  const innerSectionId = 'detail-' + comp.id;
 
   const gridRef = useRef(null);
   const [ghost, setGhost] = useState(null);
@@ -3572,7 +3821,7 @@ function MockForm({ comp, isSelected, formHandlers, draggingComponent, selectedN
     if (!local || !local.valid) return;
     const payload = readDragPayload(e);
     if (!payload) return;
-    formHandlers && formHandlers.placeInLayout(comp.id, payload, local.layout);
+    detailHandlers && detailHandlers.placeInLayout(comp.id, payload, local.layout);
   };
 
   const placeholders = [];
@@ -3640,13 +3889,13 @@ function MockForm({ comp, isSelected, formHandlers, draggingComponent, selectedN
           onPageMediaChange={onPageMediaChange}
           tabsHandlers={tabsHandlers}
           tableHandlers={tableHandlers}
-          formHandlers={formHandlers}
+          detailHandlers={detailHandlers}
           draggingComponent={draggingComponent}
           selectedNodeId={selectedNodeId}
           parentCols={innerCols}
           parentRows={innerRows}
           pageSchema={pageSchema}
-          inForm={true} />
+          inDetail={true} />
       ))}
       {components.length === 0 && !ghost && (
         <div style={{ position: 'absolute', inset: 0,
@@ -3655,36 +3904,6 @@ function MockForm({ comp, isSelected, formHandlers, draggingComponent, selectedN
                         fontStyle: 'italic', pointerEvents: 'none' }}>
           Drop fields and labels here
         </div>
-      )}
-    </div>
-  );
-}
-
-function MockDetail({ comp, onOpenFieldPicker, onRemoveField }) {
-  const bound = !!comp.source;
-  const fields = comp.fields || [];
-  const display = fields.length > 0 ? fields : ['Field A', 'Field B', 'Field C'];
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {bound ? (
-        fields.map((f, i) => (
-          <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <FieldChip value={f}
-              onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
-              onRemove={() => onRemoveField('fields', i)} />
-            <div style={{ flex: 1, ..._placeholderLine('100%', 0.3) }} />
-          </div>
-        ))
-      ) : (
-        display.map((f, i) => (
-          <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <div style={{ fontSize: 10, color: SKETCH_COLOR, width: '30%' }}>{f}</div>
-            <div style={{ flex: 1, ..._placeholderLine('100%', 0.3) }} />
-          </div>
-        ))
-      )}
-      {bound && (
-        <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ field" />
       )}
     </div>
   );
@@ -3792,6 +4011,7 @@ const ICONS = {
   bookmark:      'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z',
   filter:        'M22 3H2l8 9.46V19l4 2v-8.54L22 3z',
   image:         'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z M8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M21 15l-5-5L5 21',
+  help:          'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3 M12 17h.01',
 };
 const ICON_NAMES = Object.keys(ICONS);
 
@@ -3989,18 +4209,15 @@ function MockCheckbox({ comp }) {
 }
 
 function MockButton({ comp, onUpdateProp }) {
-  // Resolve effective colors. comp.background empty / 'transparent' →
-  // outlined look. comp.background filled → primary look. textColor mirrors.
+  // Default look matches the rendered button: FILLED brand-primary with
+  // brand-text-on-primary text. comp.background === 'transparent' produces
+  // the outlined variant. Any other color value → filled with that color.
   const bgRaw = comp.background;
-  const isTransparentBg = !bgRaw || bgRaw === 'transparent';
-  const effectiveBg = isTransparentBg
-    ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)'
-    : bgRaw;
+  const isOutlined = bgRaw === 'transparent';
+  const effectiveBg = isOutlined ? 'transparent' : (bgRaw || 'var(--brand-primary)');
   const effectiveText = comp.textColor
-    || (isTransparentBg ? 'var(--brand-primary)' : 'var(--brand-text-on-primary)');
-  const borderColor = isTransparentBg
-    ? 'var(--brand-primary)'
-    : 'transparent';
+    || (isOutlined ? 'var(--brand-primary)' : 'var(--brand-text-on-primary)');
+  const borderColor = isOutlined ? 'var(--brand-primary)' : 'transparent';
   // Fill the cell entirely (width AND height) so the button visual aligns
   // with the cell edge — the corner resize handle sits at the button's edge,
   // not floating mid-button. Padding shrinks to fit short cells via the
@@ -4010,7 +4227,7 @@ function MockButton({ comp, onUpdateProp }) {
                    alignItems: 'stretch' }}>
       <div style={{
         flex: 1, minWidth: 0, minHeight: 0,
-        padding: '6px 16px', borderRadius: 4,
+        padding: '6px 16px', borderRadius: 'var(--brand-radius, 6px)',
         border: '1.5px solid ' + borderColor,
         background: effectiveBg,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -4041,7 +4258,7 @@ function MockUnknown({ comp }) {
 const KIND_RENDERERS = {
   text: MockText, blockText: MockBlockText, image: MockImage, divider: MockDivider,
   verticalLine: MockVerticalLine, tabs: MockTabs, table: MockTable, cardGrid: MockCardGrid,
-  kanban: MockKanban, form: MockForm, detail: MockDetail, kpi: MockKpi, chart: MockChart,
+  kanban: MockKanban, detail: MockDetail, kpi: MockKpi, chart: MockChart,
   filterBar: MockFilterBar, richTextEditor: MockRichTextEditor,
   input: MockInput, iconButton: MockIconButton, checkbox: MockCheckbox,
   button: MockButton,
@@ -4052,7 +4269,7 @@ const KIND_RENDERERS = {
 // field; IconButton may bind via stateField. All three live here so the
 // "table.field" label can appear on the canvas badge when bound.
 const DATA_WIDGET_KINDS = new Set([
-  'table', 'cardGrid', 'kanban', 'form', 'detail', 'kpi', 'chart', 'filterBar',
+  'table', 'cardGrid', 'kanban', 'detail', 'kpi', 'chart', 'filterBar',
   'richTextEditor', 'input', 'iconButton', 'checkbox',
 ]);
 
@@ -4240,12 +4457,12 @@ function _SettingsGearButton({ title, positionRight, onOpen }) {
       onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
       onClick={(ev) => {
         ev.stopPropagation();
-        // If the document mousedown just closed an open popover (likely this
-        // gear's own), skip the open branch so we don't immediately reopen
-        // at a new position. User clicks gear once more to reopen.
-        if (_popoverJustClosed) return;
+        // If the document mousedown just closed THIS gear's own popover, skip
+        // the open branch so we don't immediately reopen at a new position.
+        // User clicks gear once more to reopen.
+        if (_popoverJustClosed(ev.currentTarget)) return;
         const r = ev.currentTarget.getBoundingClientRect();
-        onOpen({ x: r.right - 280, y: r.bottom + 4 });
+        onOpen({ x: r.right - 280, y: r.bottom + 4, triggerEl: ev.currentTarget });
       }}
       title={title || 'Widget settings'}
       style={{
@@ -4525,7 +4742,6 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const source = comp.source || null;
-  const rowAction = comp.rowAction || 'detail';
   const bg = comp.background || '';
   const tableOptions = _buildDataSourceOptions(pageSchema, 'read');
 
@@ -4539,15 +4755,6 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
     if (isSameTable) { onUpdateProp('source', next); return; }
     onUpdateProps({ source: next, columns: [] });
   };
-
-  const radioBtnStyle = (active) => ({
-    flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 600,
-    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
-    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
-    borderRadius: 4,
-    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
-    color: 'var(--brand-text)',
-  });
 
   return (
     <>
@@ -4567,20 +4774,10 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
               onSourceChange={setSource}
               emptyMessage="No tables available — the page's target audience doesn't have read permission on any attached table." />
 
-            <_SettingsSectionLabel>Row action</_SettingsSectionLabel>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
-              <div onClick={() => onUpdateProp('rowAction', 'detail')}
-                   style={radioBtnStyle(rowAction === 'detail')}>Detail</div>
-              <div onClick={() => onUpdateProp('rowAction', 'edit')}
-                   style={radioBtnStyle(rowAction === 'edit')}>Edit</div>
-              <div onClick={() => onUpdateProp('rowAction', 'none')}
-                   style={radioBtnStyle(rowAction === 'none')}>None</div>
-            </div>
-            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
-              {rowAction === 'detail' && 'Clicking a row navigates to its detail page.'}
-              {rowAction === 'edit' && 'Clicking a row opens an inline edit form for that record.'}
-              {rowAction === 'none' && 'Rows are static — no click handler.'}
-            </span>
+            <_RowActionPicker comp={comp}
+              onUpdateProp={onUpdateProp}
+              onUpdateProps={onUpdateProps}
+              noun="Row" />
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow
@@ -4816,16 +5013,20 @@ function _ChartSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   );
 }
 
-// Form settings — data source + mode + background. The fields stay inline as
-// chips in MockForm. Source filter depends on mode: create-mode needs create
-// permission, edit-mode needs update permission.
-function _FormSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+// Detail settings — mode + data source + background. The mode (view/edit/
+// create) governs editability and the source-permission filter:
+//   view   → table needs read; renders read-only.
+//   edit   → table needs update; renders editable, prefilled.
+//   create → table needs create; renders editable, blank.
+// The fields stay inline as chips in MockDetail; the layout grid (when used)
+// holds widgets directly.
+function _DetailSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const source = comp.source || null;
-  const mode = comp.mode || 'create';
+  const mode = comp.mode || 'view';
   const bg = comp.background || '';
-  const permKey = mode === 'create' ? 'create' : 'update';
+  const permKey = mode === 'view' ? 'read' : (mode === 'create' ? 'create' : 'update');
   const sourceOptions = _buildDataSourceOptions(pageSchema, permKey);
 
   const setSource = (next) => {
@@ -4835,32 +5036,38 @@ function _FormSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight,
 
   const setMode = (next) => {
     if (next === mode) return;
-    // Switching modes might invalidate the source (a create-allowed table
-    // isn't necessarily update-allowed). Clear source + fields atomically.
+    // Switching modes can invalidate the source (a read-allowed table isn't
+    // necessarily update- or create-allowed). Clear source + fields atomically.
     onUpdateProps({ mode: next, source: null, fields: [] });
   };
+
+  const modeBlurb = mode === 'view'
+    ? 'Read-only display of an existing record (uses :id from the page nav_path).'
+    : mode === 'edit'
+      ? 'Editable; pre-filled from an existing record. Tables must allow update.'
+      : 'Editable; blank for a new record. detailSubmit posts. Tables must allow create.';
 
   return (
     <>
       {!hideGear && (
-        <_SettingsGearButton title="Form settings" positionRight={positionRight}
+        <_SettingsGearButton title="Detail settings" positionRight={positionRight}
                               onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 6 }}>
-              <div onClick={() => setMode('create')}
-                   style={_radioRowBtnStyle(mode === 'create')}>Create</div>
+              <div onClick={() => setMode('view')}
+                   style={_radioRowBtnStyle(mode === 'view')}>View</div>
               <div onClick={() => setMode('edit')}
                    style={_radioRowBtnStyle(mode === 'edit')}>Edit</div>
+              <div onClick={() => setMode('create')}
+                   style={_radioRowBtnStyle(mode === 'create')}>Create</div>
             </div>
             <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                             display: 'block', marginTop: 4 }}>
-              {mode === 'create'
-                ? 'Form posts a new record. Tables must allow create for this audience.'
-                : 'Form edits an existing record (uses :id from the page nav_path). Tables must allow update.'}
+              {modeBlurb}
             </span>
 
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
@@ -4870,7 +5077,7 @@ function _FormSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight,
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow label="Card background" value={bg}
-              defaultPreview={defaultKindBackground('form')}
+              defaultPreview={defaultKindBackground('detail')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
           </div>
@@ -4880,40 +5087,46 @@ function _FormSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight,
   );
 }
 
-// Detail settings — data source + background. Fields stay inline.
-function _DetailSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
-  const [anchor, setAnchor] = useState(null);
-  if (openRef) openRef.current = (a) => setAnchor(a);
-  const source = comp.source || null;
-  const bg = comp.background || '';
-  const sourceOptions = _buildDataSourceOptions(pageSchema, 'read');
-
-  const setSource = (next) => {
-    if (!next) { onUpdateProps({ source: null, fields: [] }); return; }
-    onUpdateProps({ source: next, fields: [] });
-  };
-
+// Reusable row/card click-action picker. Used by Table, CardGrid, and
+// Kanban settings — the vocabulary is identical (detail / edit / openModal
+// / none) and openModal expects a modal id in rowActionTarget. Shared so
+// all three widgets feel the same in the gear popover.
+function _RowActionPicker({ comp, onUpdateProp, onUpdateProps, noun }) {
+  const rowAction = comp.rowAction || 'none';
+  const radioBtnStyle = (active) => ({
+    flex: '0 0 auto', padding: '6px 10px', fontSize: 11, fontWeight: 600,
+    cursor: 'pointer', userSelect: 'none', textAlign: 'center',
+    border: active ? '2px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+    borderRadius: 4,
+    background: active ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+    color: 'var(--brand-text)',
+  });
   return (
     <>
-      {!hideGear && (
-        <_SettingsGearButton title="Detail settings" positionRight={positionRight}
-                              onOpen={(a) => setAnchor(anchor ? null : a)} />
-      )}
-      {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
-          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
-            <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
-            <_DataSourceRow source={source} options={sourceOptions}
-              onSourceChange={setSource}
-              emptyMessage="No readable tables for this page audience." />
-
-            <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
-            <_ColorRow label="Card background" value={bg}
-              defaultPreview={defaultKindBackground('detail')}
-              onPick={(c) => onUpdateProp('background', c)}
-              onClear={() => onUpdateProp('background', 'transparent')} />
-          </div>
-        </Popover>
+      <_SettingsSectionLabel>{noun} action</_SettingsSectionLabel>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 4, flexWrap: 'wrap' }}>
+        <div onClick={() => onUpdateProps({ rowAction: 'detail', rowActionTarget: null })}
+             style={radioBtnStyle(rowAction === 'detail')}>Detail</div>
+        <div onClick={() => onUpdateProps({ rowAction: 'edit', rowActionTarget: null })}
+             style={radioBtnStyle(rowAction === 'edit')}>Edit</div>
+        <div onClick={() => onUpdateProps({ rowAction: 'openModal', rowActionTarget: comp.rowActionTarget || '' })}
+             style={radioBtnStyle(rowAction === 'openModal')}>Open Modal</div>
+        <div onClick={() => onUpdateProps({ rowAction: 'none', rowActionTarget: null })}
+             style={radioBtnStyle(rowAction === 'none')}>None</div>
+      </div>
+      <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+        {rowAction === 'detail'    && 'Clicking ' + noun.toLowerCase() + ' navigates to the record\'s detail page.'}
+        {rowAction === 'edit'      && 'Clicking ' + noun.toLowerCase() + ' opens an inline edit form for the record.'}
+        {rowAction === 'openModal' && 'Clicking ' + noun.toLowerCase() + ' opens the chosen modal, passing the record as context.'}
+        {rowAction === 'none'      && noun + 's are static — no click handler.'}
+      </span>
+      {rowAction === 'openModal' && (
+        <div style={{ marginTop: 6 }}>
+          <_ModalTargetPicker
+            value={comp.rowActionTarget || ''}
+            onChange={(id) => onUpdateProp('rowActionTarget', id)}
+            rowContext={true} />
+        </div>
       )}
     </>
   );
@@ -4948,6 +5161,11 @@ function _CardGridSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
             <_DataSourceRow source={source} options={sourceOptions}
               onSourceChange={setSource}
               emptyMessage="No readable tables for this page audience." />
+
+            <_RowActionPicker comp={comp}
+              onUpdateProp={onUpdateProp}
+              onUpdateProps={onUpdateProps}
+              noun="Card" />
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow label="Card background" value={bg}
@@ -4990,6 +5208,11 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
             <_DataSourceRow source={source} options={sourceOptions}
               onSourceChange={setSource}
               emptyMessage="No readable tables for this page audience." />
+
+            <_RowActionPicker comp={comp}
+              onUpdateProp={onUpdateProp}
+              onUpdateProps={onUpdateProps}
+              noun="Card" />
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow label="Card background" value={bg}
@@ -5219,12 +5442,82 @@ function _IconPickerGrid({ currentName, onPick }) {
   );
 }
 
+// Modal-target picker — used by openModal / rowOpenModal action UIs.
+// Reads the page's modals from ModalsContext; lets the user pick an existing
+// modal OR create a new one inline (which immediately becomes the target and
+// opens for design via the context's onOpenModal). When the targetId points
+// to a missing modal, surfaces a warning.
+function _ModalTargetPicker({ value, onChange, rowContext }) {
+  const ctx = React.useContext(ModalsContext);
+  const modals = ctx.modals || [];
+  const current = modals.find(m => m.id === value);
+  const missing = value && !current;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+        {rowContext
+          ? 'Opens this modal with the current row record passed as context.'
+          : 'Opens this modal as an overlay over the page.'}
+      </span>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <select
+          value={value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onClick={(ev) => ev.stopPropagation()}
+          style={{ flex: 1, padding: '6px 8px', fontSize: 12,
+                    border: '1px solid var(--brand-border)', borderRadius: 4,
+                    background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+          <option value="">— pick a modal —</option>
+          {modals.map(m => (
+            <option key={m.id} value={m.id}>{m.title || '(untitled)'}</option>
+          ))}
+        </select>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            const id = ctx.onCreateModal();
+            if (id) {
+              onChange(id);
+              ctx.onOpenModal(id);
+            }
+          }}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          title="Create a new modal and open it for design"
+          style={{ padding: '6px 10px', fontSize: 11, fontWeight: 600,
+                    cursor: 'pointer', borderRadius: 4,
+                    border: '1px solid var(--brand-primary)',
+                    color: 'var(--brand-primary)',
+                    background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
+          + New
+        </button>
+      </div>
+      {value && current && (
+        <button
+          onClick={(e) => { e.stopPropagation(); ctx.onOpenModal(value); }}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+                    borderRadius: 3,
+                    border: '1px solid var(--brand-border)',
+                    background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+          Edit "{current.title || '(untitled)'}"
+        </button>
+      )}
+      {missing && (
+        <span style={{ fontSize: 10, color: '#ef4444' }}>
+          Selected modal id no longer exists on this page.
+        </span>
+      )}
+    </div>
+  );
+}
+
 // IconButton settings — Icon, Action, optional State binding (toggle visual).
-function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, inRowTemplate, inForm, openRef, hideGear }) {
+function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, inRowTemplate, inDetail, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
-  const defaultAction = inForm
-    ? { type: 'formSubmit' }
+  const defaultAction = inDetail
+    ? { type: 'detailSubmit' }
     : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
   const action = comp.action || defaultAction;
   const actionType = action.type || defaultAction.type;
@@ -5235,10 +5528,11 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
   const stateOnColor = comp.stateOnColor || '';
   const bg = comp.background || '';
 
-  const actionOptions = inForm
+  const actionOptions = inDetail
     ? [
-        ['formSubmit', 'Submit'],
-        ['formCancel', 'Cancel'],
+        ['detailSubmit', 'Submit'],
+        ['detailCancel', 'Cancel'],
+        ['openModal', 'Open Modal'],
         ['custom', 'Custom'],
       ]
     : inRowTemplate
@@ -5248,11 +5542,13 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
           ['rowDelete', 'Delete'],
           ['rowDuplicate', 'Duplicate'],
           ['rowToggle', 'Toggle'],
+          ['rowOpenModal', 'Open Modal'],
           ['custom', 'Custom'],
         ]
       : [
           ['navigate', 'Navigate'],
           ['create', 'Create'],
+          ['openModal', 'Open Modal'],
           ['custom', 'Custom'],
         ];
 
@@ -5265,8 +5561,10 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
     else if (next === 'rowDelete')   onUpdateProp('action', { type: 'rowDelete', confirm: true });
     else if (next === 'rowDuplicate')onUpdateProp('action', { type: 'rowDuplicate' });
     else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
-    else if (next === 'formSubmit')  onUpdateProp('action', { type: 'formSubmit' });
-    else if (next === 'formCancel')  onUpdateProp('action', { type: 'formCancel' });
+    else if (next === 'detailSubmit')  onUpdateProp('action', { type: 'detailSubmit' });
+    else if (next === 'detailCancel')  onUpdateProp('action', { type: 'detailCancel' });
+    else if (next === 'openModal')   onUpdateProp('action', { type: 'openModal', targetId: '' });
+    else if (next === 'rowOpenModal')onUpdateProp('action', { type: 'rowOpenModal', targetId: '' });
     else                             onUpdateProp('action', { type: 'custom', description: '' });
   };
   const updateActionField = (field, value) =>
@@ -5419,15 +5717,21 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
                             background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
               </div>
             )}
-            {actionType === 'formSubmit' && (
+            {actionType === 'detailSubmit' && (
               <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
                 Submits this form. Success/error feedback shows in the form pane.
               </span>
             )}
-            {actionType === 'formCancel' && (
+            {actionType === 'detailCancel' && (
               <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
                 Discards form changes — closes a modal or navigates back.
               </span>
+            )}
+            {(actionType === 'openModal' || actionType === 'rowOpenModal') && (
+              <_ModalTargetPicker
+                value={action.targetId || ''}
+                onChange={(id) => updateActionField('targetId', id)}
+                rowContext={actionType === 'rowOpenModal'} />
             )}
 
             <_SettingsSectionLabel>State binding (optional)</_SettingsSectionLabel>
@@ -5770,11 +6074,11 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
 // shape varies by type. The visual style is governed by the chosen colors —
 // transparent bg reads as outlined, filled bg as primary. AI resolves border
 // and contrast at Build time.
-function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, inRowTemplate, inForm, openRef, hideGear }) {
+function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, inRowTemplate, inDetail, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
-  const defaultAction = inForm
-    ? { type: 'formSubmit' }
+  const defaultAction = inDetail
+    ? { type: 'detailSubmit' }
     : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
   const action = comp.action || defaultAction;
   const actionType = action.type || defaultAction.type;
@@ -5782,13 +6086,14 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
   const textColor = comp.textColor || '';
 
   // Action types available depend on context.
-  //   Page-level:   navigate/create/custom
-  //   Row-template: rowDetail/rowEdit/rowDelete/rowDuplicate/rowToggle/custom
-  //   Form layout:  formSubmit/formCancel/custom
-  const actionOptions = inForm
+  //   Page-level:    navigate/create/openModal/custom
+  //   Row-template:  rowDetail/rowEdit/rowDelete/rowDuplicate/rowToggle/rowOpenModal/custom
+  //   Detail layout: detailSubmit/detailCancel/openModal/custom
+  const actionOptions = inDetail
     ? [
-        ['formSubmit', 'Submit'],
-        ['formCancel', 'Cancel'],
+        ['detailSubmit', 'Submit'],
+        ['detailCancel', 'Cancel'],
+        ['openModal', 'Open Modal'],
         ['custom', 'Custom'],
       ]
     : inRowTemplate
@@ -5798,11 +6103,13 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
           ['rowDelete', 'Delete'],
           ['rowDuplicate', 'Duplicate'],
           ['rowToggle', 'Toggle'],
+          ['rowOpenModal', 'Open Modal'],
           ['custom', 'Custom'],
         ]
       : [
           ['navigate', 'Navigate'],
           ['create', 'Create'],
+          ['openModal', 'Open Modal'],
           ['custom', 'Custom'],
         ];
 
@@ -5815,8 +6122,10 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
     else if (next === 'rowDelete')   onUpdateProp('action', { type: 'rowDelete', confirm: true });
     else if (next === 'rowDuplicate')onUpdateProp('action', { type: 'rowDuplicate' });
     else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
-    else if (next === 'formSubmit')  onUpdateProp('action', { type: 'formSubmit' });
-    else if (next === 'formCancel')  onUpdateProp('action', { type: 'formCancel' });
+    else if (next === 'detailSubmit')  onUpdateProp('action', { type: 'detailSubmit' });
+    else if (next === 'detailCancel')  onUpdateProp('action', { type: 'detailCancel' });
+    else if (next === 'openModal')   onUpdateProp('action', { type: 'openModal', targetId: '' });
+    else if (next === 'rowOpenModal')onUpdateProp('action', { type: 'rowOpenModal', targetId: '' });
     else                             onUpdateProp('action', { type: 'custom', description: '' });
   };
 
@@ -6002,17 +6311,23 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                             background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
               </div>
             )}
-            {actionType === 'formSubmit' && (
+            {actionType === 'detailSubmit' && (
               <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
                 Submits this form. POST in create mode, PATCH in edit mode.
                 Success/error feedback shows in the form pane.
               </span>
             )}
-            {actionType === 'formCancel' && (
+            {actionType === 'detailCancel' && (
               <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
                 Discards changes — closes a modal/drawer or navigates back,
                 depending on context.
               </span>
+            )}
+            {(actionType === 'openModal' || actionType === 'rowOpenModal') && (
+              <_ModalTargetPicker
+                value={action.targetId || ''}
+                onChange={(id) => updateActionField('targetId', id)}
+                rowContext={actionType === 'rowOpenModal'} />
             )}
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
@@ -6130,7 +6445,8 @@ function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hide
           onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 triggerEl={anchor.triggerEl}>
           <div style={{ padding: 12, width: '100%', boxSizing: 'border-box' }}>
             <_SettingsSectionLabel>Image</_SettingsSectionLabel>
             <ImagePickerBody
@@ -6381,9 +6697,9 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
                           onResize, onDragStart, onDragEnd,
                           onOpenTablePicker, onOpenFieldPicker, onRemoveField,
                           onUpdateProp, onUpdateProps, activePage, onPageMediaChange,
-                          tabsHandlers, tableHandlers, formHandlers,
+                          tabsHandlers, tableHandlers, detailHandlers,
                           draggingComponent, selectedNodeId,
-                          parentCols, parentRows, pageSchema, inRowTemplate, inForm }) {
+                          parentCols, parentRows, pageSchema, inRowTemplate, inDetail }) {
   const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
   const isUnbound = isDataWidget && !comp.source;
   const layout = comp.gridLayout || DEFAULT_GRID_LAYOUT;
@@ -6444,11 +6760,11 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
   // (e.g. MockImage) that have meaningful in-content interactions and want to
   // surface the unified settings panel directly rather than going through the
   // floating gear chrome. Selects the widget first if it isn't already.
-  // Honors _popoverJustClosed so that clicking the widget while its popover
+  // Honors _popoverJustClosed() so that clicking the widget while its popover
   // is open closes it (via document mousedown) without immediately reopening.
   const openSettings = (anchor) => {
     if (!settingsOpenRef.current) return;
-    if (_popoverJustClosed) return;
+    if (anchor && _popoverJustClosed(anchor.triggerEl)) return;
     if (!isSelected) onSelect(comp.id);
     settingsOpenRef.current(anchor);
   };
@@ -6511,6 +6827,14 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
     document.addEventListener('mouseup', onUp);
   };
 
+  // Naked widgets only show comp.background when EXPLICITLY set (not the
+  // kind default), so a bare button/text widget on the canvas stays visually
+  // naked rather than getting a surface-colored card. Card-style widgets use
+  // effectiveCardBackground (which falls back to brand-surface).
+  const explicitBg = comp.background && comp.background !== 'transparent'
+    ? comp.background : null;
+  const brandRadius = 'var(--brand-radius, 6px)';
+
   const baseStyle = isNaked
     ? {
         gridColumn: layout.col + ' / span ' + layout.colSpan,
@@ -6522,9 +6846,9 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           : isHovered
             ? '1px solid color-mix(in srgb, var(--brand-primary) 50%, transparent 50%)'
             : '1px solid transparent',
-        borderRadius: 4,
+        borderRadius: explicitBg ? brandRadius : 4,
         padding: 0,
-        background: 'transparent',
+        background: explicitBg || 'transparent',
         color: 'var(--brand-text)',
         cursor: 'grab',
         position: 'relative',
@@ -6539,7 +6863,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         gridColumn: layout.col + ' / span ' + layout.colSpan,
         gridRow: layout.row + ' / span ' + layout.rowSpan,
         border: isSelected ? '2px solid var(--brand-primary)' : SKETCH_BORDER,
-        borderRadius: 6,
+        borderRadius: brandRadius,
         padding: '20px 12px 12px 12px',
         background: effectiveCardBackground(comp),
         color: 'var(--brand-text)',
@@ -6682,7 +7006,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           positionRight={8}
           pageSchema={pageSchema}
           inRowTemplate={inRowTemplate}
-          inForm={inForm}
+          inDetail={inDetail}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
       {comp.kind === 'richTextEditor' && (
@@ -6716,7 +7040,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           positionRight={8}
           pageSchema={pageSchema}
           inRowTemplate={inRowTemplate}
-          inForm={inForm}
+          inDetail={inDetail}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
       {comp.kind === 'checkbox' && (
@@ -6737,14 +7061,6 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
       )}
       {comp.kind === 'chart' && (
         <_ChartSettingsButton comp={comp}
-          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
-          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
-          positionRight={8}
-          pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
-      )}
-      {comp.kind === 'form' && (
-        <_FormSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
@@ -6865,7 +7181,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         rawOnUpdateProps={onUpdateProps}
         tabsHandlers={tabsHandlers}
         tableHandlers={tableHandlers}
-        formHandlers={formHandlers}
+        detailHandlers={detailHandlers}
         draggingComponent={draggingComponent}
         selectedNodeId={selectedNodeId}
         onOpenTablePicker={onOpenTablePicker}
@@ -6887,7 +7203,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 function SectionGrid({ section, draggingComponent, selectedNodeId,
                         onSelect, onDelete, onResize, onDragStart, onDragEnd, onDrop,
                         onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp, onUpdateProps,
-                        activePage, onPageMediaChange, tabsHandlers, tableHandlers, formHandlers, pageSchema }) {
+                        activePage, onPageMediaChange, tabsHandlers, tableHandlers, detailHandlers, pageSchema }) {
   const sectionRef = useRef(null);
   const [ghost, setGhost] = useState(null);  // { layout, valid } | null
 
@@ -6926,6 +7242,15 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
       row: cell.row - _dndDragOffset.row,
       colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
     });
+    // If the cursor is over a container widget (Tabs/Form/Table), let the
+    // container's inner-grid dragover own the placement preview. Suppressing
+    // the section's ghost here avoids the "red forbidden" flash that the
+    // section would otherwise show because the proposed cell collides with
+    // the container's outer footprint.
+    if (_firstContainerOverlap(section.components, layout, excludeId)) {
+      setGhost(null);
+      return;
+    }
     const collides = gridCollides(section.components, layout, excludeId);
     setGhost({ layout, valid: !collides });
   };
@@ -7025,7 +7350,7 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
           onPageMediaChange={onPageMediaChange}
           tabsHandlers={tabsHandlers}
           tableHandlers={tableHandlers}
-          formHandlers={formHandlers}
+          detailHandlers={detailHandlers}
           draggingComponent={draggingComponent}
           selectedNodeId={selectedNodeId}
           pageSchema={pageSchema} />
@@ -7141,14 +7466,14 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
   }), [doc, onChange]);
 
   // Form operations — drop targeting for the form layout grid.
-  const formHandlers = React.useMemo(() => ({
-    placeInLayout: (formId, payload, gridLayout) => {
+  const detailHandlers = React.useMemo(() => ({
+    placeInLayout: (detailId, payload, gridLayout) => {
       if (payload.kind === 'palette') {
         const c = buildEmptyComponent(payload.widgetType);
-        if (c) onChange(placeComponentInFormLayout(doc, formId, c, gridLayout));
+        if (c) onChange(placeComponentInDetailLayout(doc, detailId, c, gridLayout));
       } else if (payload.kind === 'move-component') {
-        if (payload.componentId === formId) return;
-        onChange(moveComponentToFormLayout(doc, payload.componentId, formId, gridLayout));
+        if (payload.componentId === detailId) return;
+        onChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
       }
     },
   }), [doc, onChange]);
@@ -7180,7 +7505,7 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
           onPageMediaChange={onPageMediaChange}
           tabsHandlers={tabsHandlers}
           tableHandlers={tableHandlers}
-          formHandlers={formHandlers}
+          detailHandlers={detailHandlers}
           pageSchema={pageSchema} />
       ))}
       <div
@@ -7202,6 +7527,409 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
   );
 }
 
+// ── ModalDesignOverlay ────────────────────────────────────────────────────────
+// In-canvas overlay that pops up when the user is editing a modal. The user
+// drags widgets from the palette into the modal's inner grid (gridCols ×
+// gridRows). Closes on the × button OR when wireframeDoc no longer contains
+// the modal. Mirrors SectionGrid's drop/move/resize semantics for inner
+// components. The actual modal lives in wireframeDoc.modals[]; this overlay
+// is purely a temporary editing surface.
+function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
+                                selectedNodeId, onSelect, onClose,
+                                onOpenTablePicker, onOpenFieldPicker, onRemoveField,
+                                activePage, onPageMediaChange, pageSchema }) {
+  const doc = wireframeDoc;
+  const cols = modal.gridCols || 12;
+  const rows = modal.gridRows || 12;
+  const gridRef = useRef(null);
+  const [ghost, setGhost] = useState(null);
+  const [draggingComponentId, setDraggingComponentId] = useState(null);
+
+  // Resolve the dragging component for ghost-sizing.
+  const draggingComponent = React.useMemo(() => {
+    if (!draggingComponentId) return null;
+    const ctx = findComponentContext(doc, draggingComponentId);
+    return ctx ? ctx.comp : null;
+  }, [draggingComponentId, doc]);
+
+  // Stuck-ghost cleanup — same pattern as SectionGrid.
+  useEffect(() => {
+    const onAnyDragEnd = () => setGhost(null);
+    window.addEventListener('dragend', onAnyDragEnd);
+    window.addEventListener('drop', onAnyDragEnd);
+    return () => {
+      window.removeEventListener('dragend', onAnyDragEnd);
+      window.removeEventListener('drop', onAnyDragEnd);
+    };
+  }, []);
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!gridRef.current) return;
+    const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, cols, rows);
+    let baseSize = _dndPaletteWidgetType
+      ? defaultGridLayoutForKind(_dndPaletteWidgetType)
+      : DEFAULT_GRID_LAYOUT;
+    let excludeId = null;
+    if (draggingComponent) {
+      excludeId = draggingComponent.id;
+      baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+    }
+    const layout = clampGridLayout({
+      col: cell.col - _dndDragOffset.col,
+      row: cell.row - _dndDragOffset.row,
+      colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
+    }, cols, rows);
+    if (_firstContainerOverlap(modal.components, layout, excludeId)) {
+      setGhost(null);
+      return;
+    }
+    const collides = gridCollides(modal.components, layout, excludeId);
+    setGhost({ layout, valid: !collides });
+  };
+  const handleDragLeave = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setGhost(null);
+  };
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const local = ghost;
+    setGhost(null);
+    if (!local || !local.valid) return;
+    const payload = readDragPayload(e);
+    if (!payload) return;
+    if (payload.kind === 'palette') {
+      const c = buildEmptyComponent(payload.widgetType);
+      if (c) onWireframeChange(placeComponentInModal(doc, modal.id, c, local.layout));
+    } else if (payload.kind === 'move-component') {
+      onWireframeChange(moveComponentToModal(doc, payload.componentId, modal.id, local.layout));
+    }
+  };
+
+  const handleDelete = (componentId) => {
+    onWireframeChange(removeComponent(doc, componentId));
+    onSelect(null);
+  };
+  const handleResize = (componentId, newLayout) => {
+    onWireframeChange(updateComponentLayout(doc, componentId, newLayout));
+  };
+  const handleUpdateProp = (componentId, slot, value) => {
+    onWireframeChange(setComponentField(doc, componentId, slot, value));
+  };
+  const handleUpdateProps = (componentId, updates) => {
+    onWireframeChange(setComponentFields(doc, componentId, updates));
+  };
+  // Tabs / table / detail handlers carry over — they operate on doc paths
+  // independent of modal context, so the same Canvas handlers work here.
+  const tabsHandlers = React.useMemo(() => ({
+    addTab: (componentId) => onWireframeChange(addTab(doc, componentId)),
+    removeTab: (componentId, tabIdx) => onWireframeChange(removeTab(doc, componentId, tabIdx)),
+    renameTab: (componentId, tabIdx, label) => onWireframeChange(renameTab(doc, componentId, tabIdx, label)),
+    placeInTab: (tabsCompId, tabIdx, payload, gridLayout) => {
+      if (payload.kind === 'palette') {
+        const c = buildEmptyComponent(payload.widgetType);
+        if (c) onWireframeChange(placeComponentInTab(doc, tabsCompId, tabIdx, c, gridLayout));
+      } else if (payload.kind === 'move-component') {
+        if (payload.componentId === tabsCompId) return;
+        onWireframeChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+      }
+    },
+  }), [doc, onWireframeChange]);
+  const tableHandlers = React.useMemo(() => ({
+    placeInStrip: (tableId, container, payload, gridLayout) => {
+      if (payload.kind === 'palette') {
+        const c = buildEmptyComponent(payload.widgetType);
+        if (c) onWireframeChange(placeComponentInTableStrip(doc, tableId, container, c, gridLayout));
+      } else if (payload.kind === 'move-component') {
+        if (payload.componentId === tableId) return;
+        onWireframeChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+      }
+    },
+  }), [doc, onWireframeChange]);
+  const detailHandlers = React.useMemo(() => ({
+    placeInLayout: (detailId, payload, gridLayout) => {
+      if (payload.kind === 'palette') {
+        const c = buildEmptyComponent(payload.widgetType);
+        if (c) onWireframeChange(placeComponentInDetailLayout(doc, detailId, c, gridLayout));
+      } else if (payload.kind === 'move-component') {
+        if (payload.componentId === detailId) return;
+        onWireframeChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+      }
+    },
+  }), [doc, onWireframeChange]);
+
+  // Backdrop grid + ghost.
+  const placeholders = [];
+  const opacity = ghost ? 0.3 : 0.12;
+  for (let r = 1; r <= rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+      placeholders.push(
+        <div key={r + '-' + c}
+          style={{
+            gridColumn: c, gridRow: r,
+            border: '1px dashed color-mix(in srgb, var(--brand-text-secondary) ' +
+                     Math.round(opacity * 100) + '%, transparent ' +
+                     Math.round((1 - opacity) * 100) + '%)',
+            background: 'transparent',
+            pointerEvents: 'none',
+          }} />
+      );
+    }
+  }
+
+  const innerSectionId = 'modal-' + modal.id;
+
+  // The overlay is rendered as a sibling of Canvas (NOT portal'd to body)
+  // so the palette strip above it stays accessible — without that, the
+  // backdrop covers the palette and the user can't drag tiles into the
+  // modal. Position absolute inside DesignSurface's inner wrapper bounds
+  // it to the canvas area only.
+  // The dragover handlers on the backdrop + panel preventDefault so the
+  // browser shows the "drop allowed" cursor consistently across the
+  // overlay; the actual drop only fires on the inner grid (it has its
+  // own onDrop handler).
+  const overlayDragOver = (e) => { e.preventDefault(); };
+
+  // Panel size — drives both the design-canvas appearance AND the runtime
+  // modal's initial size. Persisted on modal.previewWidth/Height; defaults
+  // chosen so the modal isn't either trapped in a phone-booth or sprawling.
+  const panelW = modal.previewWidth || 1000;
+  const panelH = modal.previewHeight || 640;
+  const overlayRef = useRef(null);
+  const handlePanelResize = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX, startY = e.clientY;
+    const startW = panelW, startH = panelH;
+    // Available area for the panel, computed from the overlay div bounds
+    // (the canvas-area wrapper, NOT the viewport — keeps the panel inside
+    // the editor's canvas region).
+    const overlayRect = overlayRef.current
+      ? overlayRef.current.getBoundingClientRect()
+      : { width: window.innerWidth, height: window.innerHeight };
+    const maxW = Math.max(320, overlayRect.width - 48);
+    const maxH = Math.max(240, overlayRect.height - 48);
+    const onMove = (mv) => {
+      const nextW = Math.max(360, Math.min(maxW, startW + (mv.clientX - startX)));
+      const nextH = Math.max(280, Math.min(maxH, startH + (mv.clientY - startY)));
+      onWireframeChange(updateModalProps(doc, modal.id, {
+        previewWidth: Math.round(nextW),
+        previewHeight: Math.round(nextH),
+      }));
+    };
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <div ref={overlayRef}
+         style={{ position: 'absolute', inset: 0, zIndex: 90,
+                   background: 'rgba(0,0,0,0.55)',
+                   display: 'flex', flexDirection: 'column',
+                   alignItems: 'center', justifyContent: 'center',
+                   padding: 24 }}
+         onDragOver={overlayDragOver}
+         onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div style={{ background: 'var(--brand-surface)',
+                     border: '1px solid var(--brand-border)',
+                     borderRadius: 'var(--brand-radius, 6px)',
+                     boxShadow: '0 24px 64px rgba(0,0,0,0.5)',
+                     display: 'flex', flexDirection: 'column',
+                     width: panelW + 'px',
+                     height: panelH + 'px',
+                     maxWidth: 'calc(100% - 48px)',
+                     maxHeight: 'calc(100% - 48px)',
+                     overflow: 'hidden',
+                     position: 'relative' }}
+           onDragOver={overlayDragOver}>
+        {/* Modal title bar — design-mode chrome (not the runtime modal chrome). */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8,
+                       padding: '8px 12px',
+                       borderBottom: '1px solid var(--brand-border)',
+                       background: 'var(--brand-bg)' }}>
+          <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)' }}>
+            Modal
+          </div>
+          <input
+            value={modal.title || ''}
+            onChange={(e) => onWireframeChange(updateModalProp(doc, modal.id, 'title', e.target.value))}
+            placeholder="Modal title"
+            style={{ flex: 1, fontSize: 13, fontWeight: 600,
+                     padding: '4px 6px', border: '1px solid var(--brand-border)',
+                     borderRadius: 4, background: 'var(--brand-surface)',
+                     color: 'var(--brand-text)' }} />
+          <_ModalSettingsButton modal={modal}
+            onUpdateProp={(slot, value) => onWireframeChange(updateModalProp(doc, modal.id, slot, value))}
+            onUpdateProps={(updates) => onWireframeChange(updateModalProps(doc, modal.id, updates))} />
+          <button
+            onClick={() => {
+              if (!confirm('Delete this modal? Buttons that target it will need to be re-pointed.')) return;
+              onWireframeChange(removeModal(doc, modal.id));
+              onClose();
+            }}
+            title="Delete modal"
+            style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+                     border: '1px solid var(--brand-border)', borderRadius: 4,
+                     background: 'var(--brand-bg)', color: '#ef4444' }}>
+            Delete
+          </button>
+          <button
+            onClick={onClose}
+            title="Close (return to page)"
+            style={{ width: 28, height: 28, borderRadius: '50%', padding: 0,
+                     border: '1px solid var(--brand-border)',
+                     background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                     cursor: 'pointer', fontSize: 14, lineHeight: 1 }}>
+            ×
+          </button>
+        </div>
+
+        {/* Inner design grid. Mirrors SectionGrid mechanics scoped to this
+            modal's components and gridCols × gridRows. */}
+        <div ref={gridRef}
+          data-section-id={innerSectionId}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          onClick={(e) => { e.stopPropagation(); onSelect && onSelect(null); }}
+          style={{ flex: 1, minWidth: 0, minHeight: 0,
+                   display: 'grid',
+                   gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+                   gridTemplateRows: 'repeat(' + rows + ', 1fr)',
+                   gap: 0, position: 'relative',
+                   background: 'var(--brand-bg)', padding: 8 }}>
+          {placeholders}
+          {ghost && (
+            <div style={{
+              gridColumn: ghost.layout.col + ' / span ' + ghost.layout.colSpan,
+              gridRow: ghost.layout.row + ' / span ' + ghost.layout.rowSpan,
+              border: ghost.valid ? '2px solid var(--brand-primary)' : '2px solid #ef4444',
+              background: ghost.valid
+                ? 'color-mix(in srgb, var(--brand-primary) 18%, transparent 82%)'
+                : 'color-mix(in srgb, #ef4444 18%, transparent 82%)',
+              borderRadius: 6, pointerEvents: 'none', zIndex: 2,
+            }} />
+          )}
+          {(modal.components || []).map(child => (
+            <ComponentCard key={child.id}
+              comp={child}
+              sectionId={innerSectionId}
+              isSelected={selectedNodeId === child.id}
+              isDragging={draggingComponentId === child.id}
+              onSelect={onSelect}
+              onDelete={handleDelete}
+              onResize={handleResize}
+              onDragStart={setDraggingComponentId}
+              onDragEnd={() => setDraggingComponentId(null)}
+              onOpenTablePicker={onOpenTablePicker}
+              onOpenFieldPicker={onOpenFieldPicker}
+              onRemoveField={onRemoveField}
+              onUpdateProp={handleUpdateProp}
+              onUpdateProps={handleUpdateProps}
+              activePage={activePage}
+              onPageMediaChange={onPageMediaChange}
+              tabsHandlers={tabsHandlers}
+              tableHandlers={tableHandlers}
+              detailHandlers={detailHandlers}
+              draggingComponent={draggingComponent}
+              selectedNodeId={selectedNodeId}
+              parentCols={cols}
+              parentRows={rows}
+              pageSchema={pageSchema} />
+          ))}
+          {(modal.components || []).length === 0 && !ghost && (
+            <div style={{ position: 'absolute', inset: 0,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          fontSize: 12, color: 'var(--brand-text-secondary)',
+                          fontStyle: 'italic', pointerEvents: 'none' }}>
+              Drop widgets from the palette to design this modal.
+            </div>
+          )}
+        </div>
+        {/* Bottom-right resize handle. Drags update modal.previewWidth /
+            previewHeight, which both this design panel and the rendered
+            modal use as their initial dimensions. */}
+        <div
+          onMouseDown={handlePanelResize}
+          title="Drag to resize the modal panel"
+          style={{ position: 'absolute', right: 0, bottom: 0,
+                   width: 16, height: 16, cursor: 'nwse-resize',
+                   background: 'linear-gradient(135deg, transparent 50%, var(--brand-primary) 50%)',
+                   zIndex: 5 }} />
+      </div>
+    </div>
+  );
+}
+
+// Modal-level settings — title (also editable in the title bar), gridCols,
+// gridRows, showCloseX, resizable, draggable, blockBackground.
+function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps }) {
+  const [anchor, setAnchor] = useState(null);
+  const btnRef = useRef(null);
+  const intInput = (slot, label, min, max) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+      <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', flex: 1 }}>{label}</span>
+      <input type="number" min={min} max={max}
+        value={modal[slot] || ''}
+        onChange={(e) => {
+          const v = parseInt(e.target.value, 10);
+          if (!isNaN(v)) onUpdateProp(slot, Math.max(min, Math.min(max, v)));
+        }}
+        style={{ width: 60, padding: '3px 6px', fontSize: 11,
+                 border: '1px solid var(--brand-border)', borderRadius: 3,
+                 background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+    </div>
+  );
+  const checkbox = (slot, label) => (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4,
+                     fontSize: 11, color: 'var(--brand-text)' }}>
+      <input type="checkbox" checked={!!modal[slot]}
+        onChange={(e) => onUpdateProp(slot, e.target.checked)} />
+      {label}
+    </label>
+  );
+  return (
+    <>
+      <button ref={btnRef}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (anchor) { setAnchor(null); return; }
+          const r = e.currentTarget.getBoundingClientRect();
+          setAnchor({ x: r.right - 280, y: r.bottom + 4 });
+        }}
+        title="Modal settings"
+        style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+                 border: '1px solid var(--brand-border)', borderRadius: 4,
+                 background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+        Settings
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={280}
+                 triggerEl={btnRef.current}>
+          <div style={{ padding: 12 }}>
+            <_SettingsSectionLabel>Inner grid</_SettingsSectionLabel>
+            {intInput('gridCols', 'Columns', 1, 24)}
+            {intInput('gridRows', 'Rows', 1, 24)}
+
+            <_SettingsSectionLabel>Chrome</_SettingsSectionLabel>
+            {checkbox('showCloseX', 'Show close × button')}
+            {checkbox('resizable', 'User can resize at runtime')}
+            {checkbox('draggable', 'User can drag at runtime')}
+            {checkbox('blockBackground', 'Block interaction with page behind')}
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // ── DesignSurface ─────────────────────────────────────────────────────────────
 // Render-area shell: real palette strip across the top, canvas filling the rest.
 // No left-hand schema panel — the canvas owns the full width. Data binding
@@ -7215,6 +7943,21 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
   //   {type: 'field', componentId, slot, index?, mode: 'replace'|'append', anchor: {x, y}}
   const [openPicker, setOpenPicker] = useState(null);
   const closePicker = () => setOpenPicker(null);
+
+  // editingModalId: when set, the canvas is overlaid with the modal-design
+  // surface for that modal. The modal still renders its widgets via the same
+  // section-grid mechanics (drop target, ghost, ComponentCard children) but
+  // floats above the page so the user knows they're editing a modal, not the
+  // main layout. Closing the overlay returns to page editing.
+  const [editingModalId, setEditingModalId] = useState(null);
+  const editingModal = editingModalId
+    ? findModal(wireframeDoc, editingModalId) : null;
+  // If the modal got deleted underneath us, drop the editing state.
+  useEffect(() => {
+    if (editingModalId && !findModal(wireframeDoc, editingModalId)) {
+      setEditingModalId(null);
+    }
+  }, [editingModalId, wireframeDoc]);
 
   const doc = wireframeDoc;
   const targetComp = openPicker
@@ -7278,23 +8021,63 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
     return v || '';
   };
 
+  // Modal helpers exposed to nested UIs via context (so Button/IconButton
+  // action pickers can show the modal list and create new modals inline).
+  const modalsCtxValue = React.useMemo(() => ({
+    modals: (wireframeDoc && wireframeDoc.modals) || [],
+    onCreateModal: () => {
+      const { doc: next, modalId } = addModal(wireframeDoc || emptyWireframeDoc());
+      onWireframeChange(next);
+      return modalId;
+    },
+    onOpenModal: (id) => setEditingModalId(id),
+  }), [wireframeDoc, onWireframeChange]);
+
   return (
+    <ModalsContext.Provider value={modalsCtxValue}>
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column',
                   background: 'var(--brand-bg)', overflow: 'hidden' }}>
-      <PaletteStrip />
-      <Canvas
+      <PaletteStrip
         wireframeDoc={wireframeDoc}
-        selectedNodeId={selectedNodeId}
-        onChange={onWireframeChange}
-        onSelect={onSelect}
-        onOpenTablePicker={handleOpenTablePicker}
-        onOpenFieldPicker={handleOpenFieldPicker}
-        onRemoveField={(componentId, slot, index) => {
-          onWireframeChange(removeFieldAt(doc, componentId, slot, index));
-        }}
-        activePage={activePage}
-        onPageMediaChange={onPageMediaChange}
-        pageSchema={pageSchema} />
+        onWireframeChange={onWireframeChange}
+        onOpenModal={setEditingModalId} />
+      {/* Inner canvas wrapper — Canvas + Modal overlay live HERE so the
+          modal's absolute-positioned overlay bounds itself to the canvas
+          area only, leaving the palette strip above accessible (drag-from-
+          palette into modal). */}
+      <div style={{ flex: 1, position: 'relative', overflow: 'hidden',
+                     display: 'flex', flexDirection: 'column' }}>
+        <Canvas
+          wireframeDoc={wireframeDoc}
+          selectedNodeId={selectedNodeId}
+          onChange={onWireframeChange}
+          onSelect={onSelect}
+          onOpenTablePicker={handleOpenTablePicker}
+          onOpenFieldPicker={handleOpenFieldPicker}
+          onRemoveField={(componentId, slot, index) => {
+            onWireframeChange(removeFieldAt(doc, componentId, slot, index));
+          }}
+          activePage={activePage}
+          onPageMediaChange={onPageMediaChange}
+          pageSchema={pageSchema} />
+        {editingModal && (
+          <ModalDesignOverlay
+            modal={editingModal}
+            wireframeDoc={wireframeDoc}
+            onWireframeChange={onWireframeChange}
+            selectedNodeId={selectedNodeId}
+            onSelect={onSelect}
+            onClose={() => setEditingModalId(null)}
+            onOpenTablePicker={handleOpenTablePicker}
+            onOpenFieldPicker={handleOpenFieldPicker}
+            onRemoveField={(componentId, slot, index) => {
+              onWireframeChange(removeFieldAt(doc, componentId, slot, index));
+            }}
+            activePage={activePage}
+            onPageMediaChange={onPageMediaChange}
+            pageSchema={pageSchema} />
+        )}
+      </div>
       {openPicker && openPicker.type === 'table' && (
         <TablePicker
           anchor={openPicker.anchor}
@@ -7315,6 +8098,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
           onClose={closePicker} />
       )}
     </div>
+    </ModalsContext.Provider>
   );
 }
 

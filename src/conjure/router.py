@@ -176,13 +176,16 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - checkbox style    ← comp.style ('box' | 'switch')
       - checkbox label    ← comp.label
       - table columns     ← comp.columns (legacy shape)
-      - table row action  ← comp.rowAction ('detail' | 'edit' | 'none')
+      - row click action  ← comp.rowAction (table/cardGrid/kanban):
+                              'detail' | 'edit' | 'openModal' | 'none'
+      - row modal target  ← comp.rowActionTarget (modal id when
+                              rowAction == 'openModal')
       - table header strip ← comp.headerStrip.components (row-template shape)
       - table row template ← comp.rowTemplate.components (row-template shape;
                               if present, takes precedence over comp.columns)
-      - form layout       ← comp.layout.components (grid shape; if present,
+      - detail layout     ← comp.layout.components (grid shape; if present,
                               takes precedence over comp.fields)
-      - form mode         ← comp.mode ('create' | 'edit')
+      - detail mode       ← comp.mode ('view' | 'edit' | 'create')
       - KPI metric        ← comp.metric / comp.aggregation
       - chart axes        ← comp.xAxis / comp.yAxis / comp.aggregation
       - widget source     ← comp.source
@@ -192,10 +195,22 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - tab membership    ← comp.tabs[].components (which widgets in which tab)
       - tab style         ← comp.tabStyle (traditional / pills / underline)
       - tab colors        ← comp.tabColors.* (per-key, or brand default if unset)
+      - modals            ← wireframeDoc.modals (page-scoped overlays, NOT
+                              on the section grid; see MODALS section below)
+      - modal title       ← modal.title (verbatim; do NOT invent titles)
+      - modal dimensions  ← modal.previewWidth / modal.previewHeight (use as
+                              the initial pixel size of the rendered modal)
+      - modal grid        ← modal.gridCols × modal.gridRows (inner placement)
+      - modal chrome      ← modal.showCloseX / resizable / draggable /
+                              blockBackground
+      - openModal target  ← action.targetId (must match a modal's id)
 
 Do NOT preserve a value, a widget, or a tab from existing code when
 the wireframe specifies otherwise. The wireframe is the source of
-truth for both STRUCTURE and content.
+truth for both STRUCTURE and content. Same applies to modals: the set
+of modals is EXACTLY wireframeDoc.modals — drop any modal from old
+code that no longer appears in the wireframe, add any new modal that
+the wireframe declares.
 
 GRAMMAR
 - The page is a list of Sections, top to bottom. The page must occupy exactly
@@ -250,13 +265,24 @@ BACKGROUND FILL — per component
   wrapper's `style.background`. The string is a CSS color value (hex, rgb,
   CSS variable like 'var(--brand-primary)', or the literal 'transparent').
 - If `comp.background` is missing or empty, use the kind default:
-    - 'transparent' for: image, divider, verticalLine
-    - 'var(--brand-surface)' for everything else
-  This matches the design canvas exactly, so what the user saw IS what they get.
+    - 'transparent' for: image, divider, verticalLine, button, iconButton,
+      checkbox, input, text, blockText (the "naked" widgets — the widget's
+      own rendering provides the visual, no card chrome around it)
+    - 'var(--brand-surface)' for everything else (kpi, chart, table, form,
+      detail, kanban, cardGrid, filterBar, richTextEditor, tabs)
+  This matches the design canvas exactly — what the user saw IS what they get.
+- ROUNDED CORNERS: the cell wrapper carries `borderRadius:
+  'var(--brand-radius, 6px)'` so any background fill — and any default card
+  surface — has the brand's tile radius. The brand pack may set
+  --brand-radius to 0 for square tiles; the fallback covers brands without it.
+  Sharp corners are wrong unless the brand explicitly defines them as zero.
 - For image components specifically: do NOT wrap the <img> in a container with
   any background fill beyond what `comp.background` resolves to. The whole
   point of the kind-default 'transparent' for images is so transparent PNGs
   render correctly against whatever's behind the page.
+- For the `button` kind, the cell wrapper stays transparent and the BUTTON
+  element itself carries the comp.background and brand radius (see the button
+  kind section). Don't paint the cell wrapper for buttons.
 
 COMPONENT KINDS
 - text          — single-line styled text. Covers titles (h1-h5), labels,
@@ -292,7 +318,9 @@ COMPONENT KINDS
                     rendered look for titles). Use 'left' for field labels.
 
                   comp.textColor / comp.background: optional CSS color
-                    overrides; brand defaults when unset.
+                    overrides; brand defaults when unset. When comp.background
+                    is set, the cell wrapper (not the text element itself)
+                    carries the fill — see BACKGROUND FILL below.
 
                   WYSIWYG — match the design canvas: same brand font,
                   same alignment, same size scale. The user sees what
@@ -596,40 +624,63 @@ COMPONENT KINDS
                   When comp.rowTemplate is absent, fall back to the old
                   column-list shape:
                       comp.columns: list[str]   # ordered field names
-                      comp.rowAction: 'detail' | 'edit' | 'none' (default 'detail')
                   Render a standard <table> with one <th> per column name and
-                  one <td> per column-value per row. The whole-row click
-                  follows comp.rowAction:
-
-                    'detail' → navigate to <schema.table>/<row.id>
-                    'edit'   → open inline edit modal
-                    'none'   → no row click
+                  one <td> per column-value per row.
 
                   When BOTH shapes are present (mid-migration), prefer the
                   rowTemplate shape and ignore comp.columns.
+
+                  ── WHOLE-ROW CLICK ACTION ─────────────────────────────────
+                  comp.rowAction governs what happens when the user clicks
+                  anywhere on a row (excluding cells that called
+                  e.stopPropagation()):
+                    'detail'    → navigate to <schema.table>/<row.id>
+                    'edit'      → open inline edit modal/drawer for the row
+                    'openModal' → open the modal whose id ==
+                                  comp.rowActionTarget, passing the current
+                                  row record as context (any inner Detail
+                                  in 'edit'/'view' mode binds to that row,
+                                  same semantics as a row-context
+                                  rowOpenModal action)
+                    'none'      → no whole-row click handler
+                  Default when rowAction is null/missing: 'detail'.
 - cardGrid      — grid of cards. Title from comp.titleField, body fields from comp.bodyFields,
                   optional thumbnail from comp.imageField. Same data API as table.
+                  Whole-card click follows comp.rowAction with the same
+                  vocabulary as table (detail / edit / openModal /
+                  rowActionTarget / none); default 'detail'.
 - kanban        — column board grouped by comp.groupBy field; each card shows comp.titleField
                   + comp.bodyFields. Columns are the distinct values of groupBy.
-- form          — record-creation / record-editing form on comp.source.
-                  comp.mode ∈ {{create, edit}}:
-                    * create — new record, all fields start empty
-                    * edit   — load the record identified by `:id` from the
-                               page nav_path (or row_key resolution); preload
-                               its values; PATCH back to /data/.../<id>
+                  Whole-card click follows comp.rowAction (same vocabulary
+                  as table — detail / edit / openModal / rowActionTarget /
+                  none); default 'detail'.
+- detail        — single-record surface bound to comp.source. Replaces the
+                  old separate `form` + `detail` widgets — Detail is the
+                  canonical name and `mode` controls editability.
+
+                  comp.mode ∈ {{view, edit, create}}:
+                    * view   — read-only display. Load the record identified
+                               by `:id` from the page nav_path (or row_key);
+                               render its values. No submit.
+                    * edit   — editable. Load the record by `:id`, prefill
+                               inputs; detailSubmit PATCHes back to
+                               /data/.../<id>.
+                    * create — editable, blank record. detailSubmit POSTs a
+                               new record to /data/<conn>/<schema>/<table>.
 
                   TWO LAYOUT SHAPES:
 
                   ── GRID LAYOUT (preferred) ───────────────────────────────
-                  When comp.layout is present, render the form using
+                  When comp.layout is present, render the detail using
                   comp.layout.components placed on a CSS Grid. Inner grid
-                  dimensions auto-derive from the form's outer placement:
+                  dimensions auto-derive from the detail's outer placement:
                       const innerCols = comp.gridLayout.colSpan;
                       const innerRows = Math.max(1, comp.gridLayout.rowSpan);
                   Each child component renders at its own gridLayout inside
-                  this grid. Render as:
+                  this grid. For edit/create modes wrap in a <form>; for
+                  view mode use a plain <div>:
 
-                      <form style={{{{ display: 'grid',
+                      <form (or div) style={{{{ display: 'grid',
                                     gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
                                     gridTemplateRows:    'repeat(' + innerRows + ', 1fr)',
                                     gap: 8, height: '100%' }}}}
@@ -637,61 +688,65 @@ COMPONENT KINDS
                         {{...comp.layout.components.map(c => (
                           <div style={{{{ gridColumn: c.gridLayout.col + ' / span ' + c.gridLayout.colSpan,
                                        gridRow:    c.gridLayout.row + ' / span ' + c.gridLayout.rowSpan }}}}>
-                            {{/* render component c per its kind, in form context */}}
+                            {{/* render component c per its kind, in detail context */}}
                           </div>
                         ))}}
                       </form>
 
                   CELL CONTEXT BINDING — when a child cell's source matches
-                  the form's source, resolve its field against the form's
-                  current record state (a single object held in component
-                  state). For Inputs / Checkboxes / RichTextEditors:
-                    value = formState[cell.field]
-                    onChange = updateFormField(cell.field, newValue)
-                  Heading widgets in the form layout are field labels or
-                  section titles (h4/h5 are typical for field labels).
-                  Dividers separate sections. Mismatched source = unusual,
-                  AI does its best.
+                  the detail's source, resolve its field against the
+                  detail's current record state (a single object held in
+                  component state).
+                    view mode:        render values as static text
+                    edit/create mode: Inputs/Checkboxes/RichTextEditors
+                                       editable, value = recordState[field],
+                                       onChange = updateRecordField(...)
+                  Text widgets in the detail layout are field labels or
+                  section titles (level 4/5 are typical for field labels).
+                  Dividers separate sections.
 
-                  SUBMIT / CANCEL BUTTONS — Buttons and IconButtons inside
-                  the form layout may have form-context action types:
-                    'formSubmit' → POST (create) / PATCH (edit) the form.
-                                   On success, show in-place success
-                                   feedback (a toast or a banner inside the
-                                   form pane) and either reset the form or
-                                   navigate per surrounding context. On
-                                   error, show the error message in a banner
-                                   at the top of the form. ALL feedback
-                                   stays within the form pane — do NOT
-                                   navigate away on error.
-                    'formCancel' → discard changes and exit. In a modal/
-                                   drawer, close it. On a dedicated form
-                                   page, navigate back. Don't reset values
-                                   without warning if the form is dirty.
-                  If the user's layout has NO formSubmit button, append a
-                  default Submit button at the bottom of the form
-                  (right-aligned, brand-primary background) so every form
-                  has a way to commit.
+                  SUBMIT / CANCEL BUTTONS (edit/create only) — Buttons and
+                  IconButtons inside a Detail's layout may have detail-
+                  context action types:
+                    'detailSubmit' → POST (create) / PATCH (edit). On
+                                     success, show in-place success
+                                     feedback (a toast or banner inside the
+                                     detail pane) and either reset the form
+                                     or close the surrounding modal/
+                                     navigate per context. On error, show
+                                     the message in a banner at the top of
+                                     the detail. ALL feedback stays within
+                                     the detail pane — do NOT navigate
+                                     away on error.
+                    'detailCancel' → discard changes and exit. In a modal,
+                                     close it. On a dedicated detail page,
+                                     navigate back. Don't reset values
+                                     without warning if dirty.
+                  If an edit/create-mode Detail's layout has NO detailSubmit
+                  button, append a default Submit button at the bottom
+                  (right-aligned, brand-primary background) so every
+                  editable detail has a way to commit.
+                  In view mode, IGNORE detailSubmit/detailCancel buttons if
+                  present in the layout (they make no sense without edits).
 
                   IN-PLACE SUCCESS / ERROR FEEDBACK — keep all submission
-                  feedback inside the form pane. Render at the top of the
-                  form (or just below the submit button) using the brand
+                  feedback inside the detail pane. Render at the top of the
+                  detail (or just below the submit button) using the brand
                   pack's success/error colors. Auto-dismiss success after a
                   few seconds; keep errors visible until the user retries.
 
-                  ── LEGACY FIELD LIST (older forms) ───────────────────────
-                  When comp.layout is absent, fall back to the old shape:
-                      comp.fields: list[str]  # column names to expose
-                  Render a vertical stack of labeled inputs (one per field,
-                  empty = all editable fields), with a Submit button at the
-                  bottom. Same submission semantics as above.
+                  ── SIMPLE FIELD LIST (no inner layout) ───────────────────
+                  When comp.layout is absent, render a vertical stack from
+                  comp.fields:
+                    view mode:        labeled value rows (label : value)
+                    edit/create mode: labeled inputs + a Submit button
+                                       (same semantics as detailSubmit).
+                  Empty comp.fields means "all visible fields".
 
-                  FORM SUBMISSION RULE — never lose user data. Validate on
-                  submit; show field-level errors inline; on network
-                  failure preserve the form values and show retry. The form
-                  is the user's WORK — protect it.
-- detail        — read-only display of one record; comp.fields = which to show (empty = all).
-                  When the page nav_path contains :id, fetch by that id.
+                  RECORD-PROTECTION RULE — never lose user data. Validate
+                  on submit; show field-level errors inline; on network
+                  failure preserve values and show retry. The detail is
+                  the user's WORK — protect it.
 - kpi           — large metric: AGG(comp.metric) using comp.aggregation
                   ∈ {{sum, avg, count, min, max}}. Optional comp.label below.
 - chart         — comp.chartType ∈ {{bar, line, pie}}; comp.xAxis groups, comp.yAxis is the
@@ -838,31 +893,116 @@ COMPONENT KINDS
                     'rowDelete'    — DELETE /data/.../<row.id>; respect comp.action.confirm
                     'rowDuplicate' — POST a copy of the current row
                     'rowToggle'    — PATCH /data/.../<row.id> with {[action.field]: !row[action.field]}
+                    'rowOpenModal' — open the modal with id=action.targetId,
+                                     passing the current row record as context
+                                     (any inner Detail in the modal binds to it).
                   Cell click handlers MUST call e.stopPropagation() so they
                   don't also fire the whole-row click.
 
-                  Form-context action types (only valid INSIDE a Form.layout;
-                  see the `form` kind for full handler details):
-                    'formSubmit' — submit the form (POST in create mode,
-                                    PATCH in edit mode). Show in-place
-                                    success/error feedback within the form.
-                    'formCancel' — discard changes and exit (close modal,
-                                    navigate back, etc.).
+                  Detail-context action types (only valid INSIDE a Detail's
+                  layout when comp.mode is 'edit' or 'create'; see the
+                  `detail` kind for full handler details):
+                    'detailSubmit' — submit the detail (POST in create mode,
+                                      PATCH in edit mode). Show in-place
+                                      success/error feedback within the
+                                      detail pane.
+                    'detailCancel' — discard changes and exit (close modal,
+                                      navigate back, etc.).
+
+                  Modal-trigger action type (valid in any context):
+                    'openModal'    — open the modal with id=action.targetId.
+                                     The modal must exist in
+                                     wireframeDoc.modals. See the MODALS
+                                     section for rendering and lifecycle.
 
                   VISUAL — the rendered look derives from comp.background and
                   comp.textColor:
-                    * comp.background is empty / 'transparent' → render an
-                      OUTLINED button: transparent fill, 1.5px border in
+                    * comp.background is empty (default) → render a FILLED
+                      brand-primary button: var(--brand-primary) background,
+                      no border, text color var(--brand-text-on-primary)
+                      (or comp.textColor if set).
+                    * comp.background === 'transparent' → render an OUTLINED
+                      button: transparent fill, 1.5px border in
                       var(--brand-primary), text color var(--brand-primary)
                       (or comp.textColor if set).
-                    * comp.background is a filled color (any non-transparent
-                      value, including 'var(--brand-primary)') → render a
-                      FILLED button: that color as the background, no border,
-                      text color var(--brand-text-on-primary) (or
+                    * comp.background is any other color value → render a
+                      FILLED button with that color as the background, no
+                      border, text color var(--brand-text-on-primary) (or
                       comp.textColor if set; pick a contrasting brand color
                       for legibility against comp.background).
-                  Padding ~6px 16px, borderRadius matches the brand pack.
-                  Text size scales modestly with the cell height.
+                  Padding ~6px 16px, borderRadius
+                  'var(--brand-radius, 6px)' (REQUIRED — match the brand
+                  pack's tile radius; sharp corners are wrong unless the
+                  brand explicitly defines --brand-radius as 0).
+
+                  The button must fill its cell width and height — set
+                  width: 100% and height: 100% on the <button> so the rounded
+                  corners reach the cell edges and the corner radius isn't
+                  hidden by surrounding padding.
+
+                  The label text MUST be vertically AND horizontally centered
+                  within the button regardless of the button's height. Use
+                  flexbox on the <button> itself:
+                    display: 'flex', alignItems: 'center',
+                    justifyContent: 'center', textAlign: 'center'.
+                  Do NOT rely on line-height or padding alone — for a 2-row
+                  button the text would sit at the bottom or top instead of
+                  the middle. Line-height should be normal (1.2 or so), with
+                  flexbox doing the centering.
+
+                  Do NOT wrap the button in an inner container that clips the
+                  top/bottom (overflow:hidden with insufficient height) — let
+                  the button itself be the full-cell element. Text size scales
+                  modestly with cell height.
+
+MODALS — wireframeDoc.modals
+- Modals are page-scoped overlays declared at the top of the wireframe doc
+  (separate from sections). Each modal carries:
+    {{ id, kind: 'modal', title, showCloseX, resizable, draggable,
+       blockBackground, gridCols, gridRows,
+       previewWidth, previewHeight, components: [...] }}
+- A modal does NOT appear on the page until something opens it. Opening
+  comes from a button or row action with type='openModal' or
+  'rowOpenModal' and matching action.targetId.
+
+- TITLE — comp.title is AUTHORITATIVE. Render it verbatim as the visible
+  text in the modal's title bar. Do NOT substitute a placeholder like
+  "New Modal" or invent a title from the modal's contents. If
+  comp.title is null or empty string, render NO title bar (just the
+  close X in the top-right if showCloseX is true).
+
+- INITIAL SIZE — when comp.previewWidth and/or comp.previewHeight are set
+  (positive integers, in pixels), open the modal at those exact pixel
+  dimensions. They reflect what the user designed in the editor. Center
+  the modal on the viewport. When unset, fall back to a sensible default
+  (e.g. min(900px, 90vw) × min(600px, 88vh)). When `resizable` is true,
+  the user may drag the bottom-right corner to resize at runtime; the
+  initial size is still previewWidth/Height.
+
+- Render the modal as a fixed-position overlay above the page:
+  * blockBackground=true → a semi-opaque scrim covers the page below and
+    captures clicks (closing the modal). blockBackground=false → no scrim;
+    the page behind stays interactive (a non-blocking palette).
+  * showCloseX=true → an × button in the top-right closes the modal.
+  * draggable=true → user can drag the title bar to reposition.
+  * resizable=true → user can drag the bottom-right corner to resize.
+
+- Inside the modal, render its `components` on a CSS Grid sized to
+  gridCols × gridRows, the same way you render section components — same
+  placement rules, same component kinds. A modal commonly contains a
+  single Detail (in 'edit' or 'create' mode) for a record dialog, but can
+  hold any combination of widgets.
+
+- Modal lifecycle:
+  * openModal     — open the modal. The inner Detail (if present) uses its
+                    own source binding directly; if its mode is 'edit', the
+                    record id comes from the modal's open-context (e.g. the
+                    button's surrounding page state).
+  * rowOpenModal  — open the modal from inside a row template, passing the
+                    current row record as context. An inner Detail in
+                    'edit' or 'view' mode binds to that row.
+  * detailSubmit / detailCancel inside the modal close the modal on
+    success (or on user cancel).
 
 BINDINGS
 - source: {{ connectionId, table }} — query/POST to /data/<connectionId>/<schema>/<table>.

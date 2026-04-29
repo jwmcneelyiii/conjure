@@ -191,7 +191,12 @@ class TableComponent(BaseModel):
     # below for full layout control. When both shapes are present, rowTemplate
     # takes precedence; columns is preserved as a fallback for legacy tables.
     columns: list[str] = []
-    rowAction: Optional[Literal['detail', 'edit', 'none']] = None
+    # Whole-row click action. 'detail' navigates to the row's detail page;
+    # 'edit' opens an inline edit form; 'openModal' opens the modal whose
+    # id is rowActionTarget (passing the row record as context, like
+    # rowOpenModal); 'none' makes rows static.
+    rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
+    rowActionTarget: Optional[str] = None  # modal id when rowAction == 'openModal'
     headerStrip: Optional[TableHeaderStrip] = None
     rowTemplate: Optional[TableRowTemplate] = None
 
@@ -206,6 +211,9 @@ class CardGridComponent(BaseModel):
     titleField: str = ''
     bodyFields: list[str] = []
     imageField: Optional[str] = None
+    # Whole-card click action — same vocabulary as TableComponent.rowAction.
+    rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
+    rowActionTarget: Optional[str] = None
 
 
 class KanbanComponent(BaseModel):
@@ -218,40 +226,50 @@ class KanbanComponent(BaseModel):
     groupBy: str = ''
     titleField: str = ''
     bodyFields: list[str] = []
+    # Whole-card click action — same vocabulary as TableComponent.rowAction.
+    rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
+    rowActionTarget: Optional[str] = None
 
 
-class FormLayout(BaseModel):
-    """Grid-based form layout. The inner grid auto-derives from the FormComponent's
+class DetailLayout(BaseModel):
+    """Grid-based detail layout. Inner grid auto-derives from the DetailComponent's
     gridLayout (innerCols = colSpan, innerRows = rowSpan) so what you design IS
     what gets rendered. Components placed via their gridLayout — Inputs bound to
-    fields on the form's source, Headings as section titles or field labels,
-    Buttons with form-context actions (formSubmit/formCancel/custom)."""
+    fields on the detail's source, Text widgets as section titles or field labels,
+    Buttons with detail-context actions (detailSubmit/detailCancel/custom)."""
     model_config = ConfigDict(extra='forbid')
     components: list['Component'] = []
 
 
-class FormComponent(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    id: str
-    kind: Literal['form'] = 'form'
-    gridLayout: GridLayout = Field(default_factory=GridLayout)
-    background: Optional[str] = None  # CSS color string, or None to use kind default
-    source: Optional[SourceRef] = None
-    mode: Literal['create', 'edit'] = 'create'
-    # Legacy: simple list of field names. New forms use `layout` for full
-    # grid-based design. When `layout` is present, AI uses it and ignores fields.
-    fields: list[str] = []
-    layout: Optional[FormLayout] = None
-
-
 class DetailComponent(BaseModel):
+    """A record-detail surface. Binds to ONE record (via source — the row id is
+    resolved at runtime from page context, route params, or a passed-in row in
+    the modal-open case). Lays out the record's fields.
+
+    `mode` controls editability:
+      - 'view'   → read-only display of the record (the historic Detail).
+      - 'edit'   → editable, prefilled from the existing record (the historic
+                   Form in edit mode).
+      - 'create' → editable, blank record for a new row (the historic Form in
+                   create mode). detailSubmit POSTs; detailCancel discards.
+
+    `layout` (when present) gives full grid-based design freedom — Inputs,
+    Text, Buttons placed on an inner grid. Without `layout`, the AI auto-
+    arranges the listed `fields` (or all visible fields when empty).
+
+    The kind name 'detail' is the canonical successor to the old 'form' +
+    'detail' split. Existing 'form' rows migrate to 'detail' with mode='edit'
+    or 'create' preserved.
+    """
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['detail'] = 'detail'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
-    fields: list[str] = []  # empty = all visible fields
+    mode: Literal['view', 'edit', 'create'] = 'view'
+    fields: list[str] = []  # empty = all visible fields (used when layout is None)
+    layout: Optional[DetailLayout] = None  # full grid-based design
 
 
 class KpiComponent(BaseModel):
@@ -456,27 +474,49 @@ class ButtonRowToggleAction(BaseModel):
     field: str  # the boolean field to toggle
 
 
-# ── Form-context actions ────────────────────────────────────────────────────
-# Used by Button / IconButton placed inside a FormLayout. The settings UI
-# surfaces these instead of the page-context actions when the cell is inside
-# a form layout.
+# ── Detail-context actions ──────────────────────────────────────────────────
+# Used by Button / IconButton placed inside a DetailLayout (Detail in 'edit'
+# or 'create' mode). The settings UI surfaces these instead of page-context
+# actions when the cell is inside a detail's layout grid.
 
-class ButtonFormSubmitAction(BaseModel):
-    """Submit the form: POST (create mode) or PATCH (edit mode) to
+class ButtonDetailSubmitAction(BaseModel):
+    """Submit the detail: POST (create mode) or PATCH (edit mode) to
     /data/<connectionId>/<schema>/<table> with current field values. On
-    success, the form shows an in-place confirmation; on failure, an
-    in-place error. AI may also call onSuccessNavigate if the parent page
-    expects a redirect after save."""
+    success, the detail shows an in-place confirmation; on failure, an
+    in-place error. When inside a modal, success closes the modal."""
     model_config = ConfigDict(extra='forbid')
-    type: Literal['formSubmit'] = 'formSubmit'
+    type: Literal['detailSubmit'] = 'detailSubmit'
 
 
-class ButtonFormCancelAction(BaseModel):
-    """Discard form changes. In a modal/drawer context, close it. On a
-    dedicated form page, navigate back. AI picks the right behavior based
-    on surrounding context."""
+class ButtonDetailCancelAction(BaseModel):
+    """Discard detail changes. In a modal context, close it. On a dedicated
+    detail page, navigate back. AI picks the right behavior based on
+    surrounding context."""
     model_config = ConfigDict(extra='forbid')
-    type: Literal['formCancel'] = 'formCancel'
+    type: Literal['detailCancel'] = 'detailCancel'
+
+
+# ── Modal-trigger actions ───────────────────────────────────────────────────
+# Open a modal declared at page level (WireframeDoc.modals). The modal
+# overlays the page; on close it returns to the page state below.
+
+class ButtonOpenModalAction(BaseModel):
+    """Open the modal with id=targetId. The modal must exist in
+    WireframeDoc.modals. Page-context — no row record is passed; the modal's
+    inner Detail (if any) uses its own source binding directly."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['openModal'] = 'openModal'
+    targetId: str
+
+
+class ButtonRowOpenModalAction(BaseModel):
+    """Open the modal with id=targetId, passing the current row record as the
+    "active row" context. Inside a Table.rowTemplate; an inner Detail in the
+    modal binds to the passed row (so an edit modal pre-fills with that row's
+    values)."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['rowOpenModal'] = 'rowOpenModal'
+    targetId: str
 
 
 ButtonAction = Annotated[
@@ -484,7 +524,8 @@ ButtonAction = Annotated[
         ButtonNavigateAction, ButtonCreateAction, ButtonCustomAction,
         ButtonRowDetailAction, ButtonRowEditAction, ButtonRowDeleteAction,
         ButtonRowDuplicateAction, ButtonRowToggleAction,
-        ButtonFormSubmitAction, ButtonFormCancelAction,
+        ButtonDetailSubmitAction, ButtonDetailCancelAction,
+        ButtonOpenModalAction, ButtonRowOpenModalAction,
     ],
     Field(discriminator='type'),
 ]
@@ -508,13 +549,47 @@ Component = Annotated[
         TextComponent, BlockTextComponent, ImageComponent, DividerComponent,
         VerticalLineComponent, TabsComponent,
         TableComponent, CardGridComponent, KanbanComponent,
-        FormComponent, DetailComponent, KpiComponent, ChartComponent,
+        DetailComponent, KpiComponent, ChartComponent,
         FilterBarComponent, RichTextEditorComponent,
         InputComponent, IconButtonComponent, CheckboxComponent,
         ButtonComponent,
     ],
     Field(discriminator='kind'),
 ]
+
+
+# ───── Modal ────────────────────────────────────────────────────────────────
+
+class ModalComponent(BaseModel):
+    """A page-level modal surface. Opened by buttons or row actions targeting
+    its id; overlays the page when active. Has its own inner grid for placing
+    widgets — typically a Detail (edit/create), but free to hold anything
+    (text + buttons for confirmations, charts for insights, etc.).
+
+    Lives in WireframeDoc.modals (page-scoped, not inside a section); has no
+    gridLayout because it doesn't claim grid cells on the page itself.
+
+    `gridCols` × `gridRows` defines the modal's inner placement grid. The
+    modal's rendered viewport is sized proportionally (the runtime picks
+    sensible pixel dimensions); resizable=True lets the user re-fit at runtime.
+    """
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['modal'] = 'modal'
+    title: Optional[str] = None
+    showCloseX: bool = True
+    resizable: bool = True
+    draggable: bool = False
+    blockBackground: bool = True  # darken/disable page behind when open
+    gridCols: int = 12
+    gridRows: int = 12
+    # Pixel dimensions used as the modal's preferred initial size — both in
+    # the design canvas (resize handle drags these) AND at runtime (the
+    # rendered modal opens at this size when set, then the user can resize
+    # further if `resizable` is true). null = use a sensible default.
+    previewWidth: Optional[int] = None
+    previewHeight: Optional[int] = None
+    components: list[Component] = []
 
 
 # ───── Section ──────────────────────────────────────────────────────────────
@@ -535,8 +610,9 @@ TabsComponent.model_rebuild()
 TableHeaderStrip.model_rebuild()
 TableRowTemplate.model_rebuild()
 TableComponent.model_rebuild()
-FormLayout.model_rebuild()
-FormComponent.model_rebuild()
+DetailLayout.model_rebuild()
+DetailComponent.model_rebuild()
+ModalComponent.model_rebuild()
 
 
 # ───── Document root ────────────────────────────────────────────────────────
@@ -546,6 +622,10 @@ class WireframeDoc(BaseModel):
     schemaVersion: Literal[1] = 1
     brand: Optional[str] = None  # branding.id, or None = tenant default
     layout: list[Section] = []
+    # Page-scoped modal surfaces. Addressed by id from button/row openModal
+    # actions. A page can declare zero or many modals; they don't appear on
+    # the layout grid until triggered.
+    modals: list[ModalComponent] = []
 
 
 def empty_wireframe_doc() -> dict:
@@ -561,7 +641,9 @@ READ_DOTTED_OK = {'table', 'cardGrid', 'kanban', 'detail', 'kpi', 'chart', 'filt
 
 # Writes never traverse relationships — you can't write through a join in
 # this grammar, so dotted refs are rejected here even though the type is str.
-WRITE_DOT_FORBIDDEN = {'form'}
+# 'detail' in 'edit'/'create' mode is a write surface; the validator handles
+# the per-mode dotted-ref policy inline (see validate_component for 'detail').
+WRITE_DOT_FORBIDDEN: set[str] = set()
 
 
 CatalogLookup = Callable[[str, str], Optional[dict]]
@@ -748,11 +830,15 @@ def validate_wireframe_doc(
                 validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
             for i, fld in enumerate(comp.bodyFields):
                 validate_field(fld, cat, f'{path}.bodyFields[{i}]', dotted_ok)
-        elif kind == 'form':
+        elif kind == 'detail':
+            # Detail in 'edit'/'create' mode writes back to fields, so dotted
+            # field references aren't allowed there. View mode reads only,
+            # so dotted joins are permitted.
+            allow_dotted = (comp.mode == 'view') and dotted_ok
             for i, fld in enumerate(comp.fields):
-                validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok=False)
-            # New-shape form: recurse into the layout grid. Inner grid bounds
-            # mirror the form's outer placement (Tabs-style auto-derive).
+                validate_field(fld, cat, f'{path}.fields[{i}]', allow_dotted)
+            # Layout grid: recurse into placed components. Inner grid bounds
+            # mirror the detail's outer placement (Tabs-style auto-derive).
             if comp.layout is not None:
                 cgl = comp.gridLayout or GridLayout()
                 inner_cols = cgl.colSpan
@@ -763,9 +849,6 @@ def validate_wireframe_doc(
                         f'{path}.layout.components[{j}]',
                         max_cols=inner_cols, max_rows=inner_rows,
                     )
-        elif kind == 'detail':
-            for i, fld in enumerate(comp.fields):
-                validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok)
         elif kind == 'kpi':
             if comp.metric:
                 validate_field(comp.metric, cat, f'{path}.metric', dotted_ok)
@@ -811,5 +894,78 @@ def validate_wireframe_doc(
 
     for i, sec in enumerate(wf.layout):
         validate_section(sec, f'layout[{i}]')
+
+    # Modals: validate inner components on the modal's own grid (gridCols ×
+    # gridRows). Modals don't claim cells on the page layout, so they bypass
+    # the section-grid bounds check.
+    modal_ids: set[str] = set()
+    for mi, modal in enumerate(wf.modals):
+        path = f'modals[{mi}]'
+        check_id(modal.id, f'{path}.id')
+        if modal.id in modal_ids:
+            result.add(f'{path}.id', f'duplicate modal id {modal.id!r}')
+        modal_ids.add(modal.id)
+        for ci, comp in enumerate(modal.components):
+            validate_component(
+                comp, f'{path}.components[{ci}]',
+                max_cols=modal.gridCols, max_rows=modal.gridRows,
+            )
+
+    # openModal / rowOpenModal targets must reference a real modal id.
+    def check_modal_targets(comp, path: str) -> None:
+        kind = getattr(comp, 'kind', None)
+        if kind == 'button' or kind == 'iconButton':
+            act = getattr(comp, 'action', None)
+            t = getattr(act, 'type', None) if act else None
+            if t in ('openModal', 'rowOpenModal'):
+                if act.targetId not in modal_ids:
+                    result.add(
+                        f'{path}.action.targetId',
+                        f'unknown modal id {act.targetId!r} '
+                        f'(known: {sorted(modal_ids) or "none"})',
+                    )
+        # Whole-row click action targeting a modal — for Table, CardGrid,
+        # and Kanban. rowActionTarget must resolve when rowAction='openModal'.
+        if kind in ('table', 'cardGrid', 'kanban'):
+            ra = getattr(comp, 'rowAction', None)
+            tgt = getattr(comp, 'rowActionTarget', None)
+            if ra == 'openModal':
+                if not tgt:
+                    result.add(
+                        f'{path}.rowActionTarget',
+                        "rowAction='openModal' requires rowActionTarget (modal id)",
+                    )
+                elif tgt not in modal_ids:
+                    result.add(
+                        f'{path}.rowActionTarget',
+                        f'unknown modal id {tgt!r} '
+                        f'(known: {sorted(modal_ids) or "none"})',
+                    )
+        # Recurse into containers.
+        if kind == 'tabs':
+            for ti, tab in enumerate(getattr(comp, 'tabs', []) or []):
+                for ci, child in enumerate(getattr(tab, 'components', []) or []):
+                    check_modal_targets(child, f'{path}.tabs[{ti}].components[{ci}]')
+        elif kind == 'detail':
+            layout = getattr(comp, 'layout', None)
+            if layout is not None:
+                for ci, child in enumerate(layout.components):
+                    check_modal_targets(child, f'{path}.layout.components[{ci}]')
+        elif kind == 'table':
+            hs = getattr(comp, 'headerStrip', None)
+            if hs is not None:
+                for ci, child in enumerate(hs.components):
+                    check_modal_targets(child, f'{path}.headerStrip.components[{ci}]')
+            rt = getattr(comp, 'rowTemplate', None)
+            if rt is not None:
+                for ci, child in enumerate(rt.components):
+                    check_modal_targets(child, f'{path}.rowTemplate.components[{ci}]')
+
+    for si, sec in enumerate(wf.layout):
+        for ci, comp in enumerate(sec.components):
+            check_modal_targets(comp, f'layout[{si}].components[{ci}]')
+    for mi, modal in enumerate(wf.modals):
+        for ci, comp in enumerate(modal.components):
+            check_modal_targets(comp, f'modals[{mi}].components[{ci}]')
 
     return result
