@@ -1012,6 +1012,13 @@ let _dndDragOffset = { col: 0, row: 0 };
 // generic DEFAULT_GRID_LAYOUT and primitives appear ghost-sized 4×4).
 let _dndPaletteWidgetType = null;
 
+// Module-level: list of widget ids being moved together as a group (set
+// when a multi-selected widget is dragged). dragover reads this to exclude
+// the entire group from collision checks (otherwise the ghost shows red
+// when the dragged widget would land on another selected widget). Cleared
+// on dragend / drop. Null = single-widget drag.
+let _dndMultiMoveIds = null;
+
 function emptySection() {
   return { id: newId(), kind: 'section', components: [] };
 }
@@ -1140,8 +1147,19 @@ function gridOverlaps(a, b) {
 // (ignoring excludeId)? Works for section-level components OR tab-level
 // components — caller passes whichever array.
 function gridCollides(componentsArray, layout, excludeId) {
+  // excludeId may be a single id, an array, or a Set — the "moving set"
+  // that the collision check should ignore. Single-widget drags pass one
+  // id; multi-widget drags pass the whole group so collisions among them
+  // don't false-positive.
+  const isExcluded = (id) => {
+    if (!excludeId) return false;
+    if (typeof excludeId === 'string') return id === excludeId;
+    if (Array.isArray(excludeId)) return excludeId.includes(id);
+    if (excludeId instanceof Set) return excludeId.has(id);
+    return false;
+  };
   for (const c of (componentsArray || [])) {
-    if (c.id === excludeId) continue;
+    if (isExcluded(c.id)) continue;
     if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return true;
   }
   return false;
@@ -1380,6 +1398,18 @@ const ModalsContext = React.createContext({
   onOpenModal: () => {},
 });
 
+// Selection model — surfaced via context so inner widgets (deeply nested
+// inside Tabs / Detail layouts / Modal grids) can read the full selection
+// and call multi-select helpers without prop-drilling. App owns the state;
+// DesignSurface provides the context with single-select + cmd-toggle +
+// marquee-replace setters.
+const SelectionContext = React.createContext({
+  selectedIds: new Set(),
+  onSelect: () => {},          // single-click on a widget (or null = clear)
+  onToggleSelect: () => {},    // cmd/ctrl-click on a widget
+  onSetSelection: () => {},    // marquee result (array of ids)
+});
+
 // ── Modal helpers ───────────────────────────────────────────────────────────
 // Modals live on doc.modals (page-scoped). Addressed by id from openModal /
 // rowOpenModal action targets. Each modal carries an inner gridCols × gridRows
@@ -1464,6 +1494,140 @@ function updateComponentLayout(doc, componentId, gridLayout) {
   if (!ctx) return doc;
   ctx.comp.gridLayout = gridLayout;
   return next;
+}
+
+// Deep-clone a component subtree, rewriting EVERY id (the component's own id
+// AND any nested ids it carries — Tabs.tabs[].id, inner components inside
+// Tabs/Detail.layout/Table headerStrip+rowTemplate). Used by Option-drag
+// duplicate so the clone doesn't collide with the original. The clone is a
+// brand-new tree; not safe to use for "copy-by-reference" needs.
+function cloneWithFreshIds(comp) {
+  const out = JSON.parse(JSON.stringify(comp));
+  const rewrite = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.id === 'string') node.id = newId();
+    // Recurse into known child-component containers.
+    if (Array.isArray(node.tabs)) node.tabs.forEach(rewrite);
+    if (Array.isArray(node.components)) node.components.forEach(rewrite);
+    if (node.layout && Array.isArray(node.layout.components)) {
+      node.layout.components.forEach(rewrite);
+    }
+    if (node.headerStrip && Array.isArray(node.headerStrip.components)) {
+      node.headerStrip.components.forEach(rewrite);
+    }
+    if (node.rowTemplate && Array.isArray(node.rowTemplate.components)) {
+      node.rowTemplate.components.forEach(rewrite);
+    }
+  };
+  rewrite(out);
+  return out;
+}
+
+// Place a fresh clone of an existing component at the target location. Source
+// is unchanged; the clone gets new ids throughout (cloneWithFreshIds). Used
+// by Option-drag duplicate; placement targets follow the same family as
+// move helpers (section / tab / detail layout / modal / table strip).
+function duplicateComponentToSection(doc, componentId, sectionId, gridLayout) {
+  const src = findComponentContext(doc, componentId);
+  if (!src) return doc;
+  const clone = cloneWithFreshIds(src.comp);
+  return placeComponentAt(doc, sectionId, clone, gridLayout);
+}
+function duplicateComponentToTab(doc, componentId, tabsCompId, tabIdx, gridLayout) {
+  const src = findComponentContext(doc, componentId);
+  if (!src) return doc;
+  const clone = cloneWithFreshIds(src.comp);
+  return placeComponentInTab(doc, tabsCompId, tabIdx, clone, gridLayout);
+}
+function duplicateComponentToDetailLayout(doc, componentId, detailId, gridLayout) {
+  const src = findComponentContext(doc, componentId);
+  if (!src) return doc;
+  const clone = cloneWithFreshIds(src.comp);
+  return placeComponentInDetailLayout(doc, detailId, clone, gridLayout);
+}
+function duplicateComponentToModal(doc, componentId, modalId, gridLayout) {
+  const src = findComponentContext(doc, componentId);
+  if (!src) return doc;
+  const clone = cloneWithFreshIds(src.comp);
+  return placeComponentInModal(doc, modalId, clone, gridLayout);
+}
+function duplicateComponentToTableStrip(doc, componentId, tableId, container, gridLayout) {
+  const src = findComponentContext(doc, componentId);
+  if (!src) return doc;
+  const clone = cloneWithFreshIds(src.comp);
+  return placeComponentInTableStrip(doc, tableId, container, clone, gridLayout);
+}
+
+// Remove many components atomically. Folds removeComponent over the list so
+// section-empty cascade etc. are honored consistently. Used by the keyboard
+// delete handler when multiple widgets are selected.
+function removeManyComponents(doc, ids) {
+  return (ids || []).reduce((acc, id) => removeComponent(acc, id), doc);
+}
+
+// Multi-move: shift every component in `ids` by (dCol, dRow) cells, in
+// place. Each widget stays in its own current container (section / tab /
+// detail layout / modal); the helper just rewrites gridLayout. Caller is
+// responsible for clamping the delta beforehand (so no widget escapes its
+// container's bounds). Widgets not found are skipped silently.
+function moveManyComponentsByDelta(doc, ids, dCol, dRow) {
+  if (!ids || ids.length === 0 || (dCol === 0 && dRow === 0)) return doc;
+  const next = JSON.parse(JSON.stringify(doc));
+  for (const id of ids) {
+    const ctx = findComponentContext(next, id);
+    if (!ctx) continue;
+    const gl = ctx.comp.gridLayout || DEFAULT_GRID_LAYOUT;
+    ctx.comp.gridLayout = { ...gl, col: gl.col + dCol, row: gl.row + dRow };
+  }
+  return next;
+}
+
+// Compute the maximum (dCol, dRow) delta that keeps EVERY widget in `ids`
+// within (cols × rows) bounds. Used by the multi-move drop handler so a
+// group drag clamps the delta rather than letting individual widgets snap
+// off-grid independently. Returns the clamped {dCol, dRow}.
+function clampMultiMoveDelta(doc, ids, dCol, dRow, cols, rows) {
+  if (!ids || ids.length === 0) return { dCol: 0, dRow: 0 };
+  let minCol = Infinity, maxColEnd = -Infinity;
+  let minRow = Infinity, maxRowEnd = -Infinity;
+  for (const id of ids) {
+    const ctx = findComponentContext(doc, id);
+    if (!ctx) continue;
+    const gl = ctx.comp.gridLayout || DEFAULT_GRID_LAYOUT;
+    minCol = Math.min(minCol, gl.col);
+    maxColEnd = Math.max(maxColEnd, gl.col + gl.colSpan - 1);
+    minRow = Math.min(minRow, gl.row);
+    maxRowEnd = Math.max(maxRowEnd, gl.row + gl.rowSpan - 1);
+  }
+  if (!isFinite(minCol)) return { dCol: 0, dRow: 0 };
+  const minDCol = 1 - minCol;
+  const maxDCol = cols - maxColEnd;
+  const minDRow = 1 - minRow;
+  const maxDRow = rows - maxRowEnd;
+  return {
+    dCol: Math.max(minDCol, Math.min(maxDCol, dCol)),
+    dRow: Math.max(minDRow, Math.min(maxDRow, dRow)),
+  };
+}
+
+// Multi-duplicate: clone every component in `ids` and place each clone at
+// (its current position + delta), keeping each clone in its source widget's
+// container. Used by Option-drag on a multi-selection. Returns the list of
+// new clone ids so the caller can update the selection to point at them.
+function duplicateManyComponentsByDelta(doc, ids, dCol, dRow) {
+  if (!ids || ids.length === 0) return { doc, newIds: [] };
+  let next = JSON.parse(JSON.stringify(doc));
+  const newIds = [];
+  for (const id of ids) {
+    const ctx = findComponentContext(next, id);
+    if (!ctx) continue;
+    const clone = cloneWithFreshIds(ctx.comp);
+    const gl = clone.gridLayout || DEFAULT_GRID_LAYOUT;
+    clone.gridLayout = { ...gl, col: gl.col + dCol, row: gl.row + dRow };
+    ctx.parentComponents.push(clone);
+    newIds.push(clone.id);
+  }
+  return { doc: next, newIds };
 }
 
 // Remove a component. Cascade-clean an empty top-level section unless it's the only one.
@@ -3153,6 +3317,10 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
   const handleDragOver = (e) => {
     e.preventDefault();
     e.stopPropagation();
+    // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
+    // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
+    // permits both.
+    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
     if (!innerGridRef.current) return;
     const cell = cellFromCursor(innerGridRef.current, e.clientX, e.clientY, innerCols, innerRows);
     // Palette drop → kind-specific default; widget move → keep current size.
@@ -3184,7 +3352,7 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
     if (!local || !local.valid) return;
     const payload = readDragPayload(e);
     if (!payload) return;
-    tabsHandlers && tabsHandlers.placeInTab(comp.id, safeActiveIdx, payload, local.layout);
+    tabsHandlers && tabsHandlers.placeInTab(comp.id, safeActiveIdx, payload, local.layout, e.altKey);
   };
 
   // Faint grid backdrop, scaled to inner dimensions.
@@ -3446,6 +3614,7 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
     onDragOver: (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
       if (!gridRef.current) return;
       const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, cols, rows);
       let baseSize = _dndPaletteWidgetType
@@ -3476,7 +3645,7 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
       if (!local || !local.valid) return;
       const payload = readDragPayload(e);
       if (!payload) return;
-      tableHandlers && tableHandlers.placeInStrip(comp.id, which, payload, local.layout);
+      tableHandlers && tableHandlers.placeInStrip(comp.id, which, payload, local.layout, e.altKey);
     },
   });
 
@@ -3791,6 +3960,10 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
   const handleDragOver = (e) => {
     e.preventDefault();
     e.stopPropagation();
+    // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
+    // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
+    // permits both.
+    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
     if (!gridRef.current) return;
     const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, innerCols, innerRows);
     let baseSize = _dndPaletteWidgetType
@@ -3821,7 +3994,7 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
     if (!local || !local.valid) return;
     const payload = readDragPayload(e);
     if (!payload) return;
-    detailHandlers && detailHandlers.placeInLayout(comp.id, payload, local.layout);
+    detailHandlers && detailHandlers.placeInLayout(comp.id, payload, local.layout, e.altKey);
   };
 
   const placeholders = [];
@@ -6700,6 +6873,14 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
                           tabsHandlers, tableHandlers, detailHandlers,
                           draggingComponent, selectedNodeId,
                           parentCols, parentRows, pageSchema, inRowTemplate, inDetail }) {
+  // Selection context — used for cmd-click toggling and to hide the per-
+  // widget chrome (×, gear, resize) when more than one widget is selected
+  // (a "forest of buttons" looks cluttered; only the singly-selected widget
+  // gets full chrome).
+  const selectionCtx = React.useContext(SelectionContext);
+  const selectedSize = selectionCtx.selectedIds ? selectionCtx.selectedIds.size : 0;
+  const isPrimarySelection = isSelected && selectedSize <= 1;
+
   const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
   const isUnbound = isDataWidget && !comp.source;
   const layout = comp.gridLayout || DEFAULT_GRID_LAYOUT;
@@ -6753,6 +6934,11 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
     return () => window.removeEventListener('keydown', onKey);
   }, [isSelected, isEditable, isEditing]);
 
+  // Keyboard delete is handled at the App level — see App's keydown
+  // useEffect. Putting it here per-card would race when multiple widgets
+  // are selected (each card's handler fires off a separate removeComponent
+  // call against a stale doc; only one removal lands).
+
   // Settings popover ref — populated by whichever settings button mounts.
   const settingsOpenRef = useRef(null);
 
@@ -6783,6 +6969,13 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 
   const handleClick = (e) => {
     e.stopPropagation();
+    // Cmd-click (Mac) / Ctrl-click (Windows): toggle this widget in/out of
+    // the selection (multi-select). Plain click: single-select (replaces the
+    // whole selection with just this widget).
+    if (e.metaKey || e.ctrlKey) {
+      if (selectionCtx.onToggleSelect) selectionCtx.onToggleSelect(comp.id);
+      return;
+    }
     if (!isSelected) {
       onSelect(comp.id);
     }
@@ -6906,16 +7099,30 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         } else {
           _dndDragOffset = { col: 0, row: 0 };
         }
-        e.dataTransfer.effectAllowed = 'move';
+        // 'copyMove' lets the drop site downgrade to 'copy' when Option/Alt
+        // is held, switching the cursor to the duplicate indicator without
+        // re-arming the drag.
+        e.dataTransfer.effectAllowed = 'copyMove';
+        // Multi-move: when the dragged widget is part of a multi-selection,
+        // include the full id list in the payload. The drop handler will
+        // compute a delta from this widget's drop position and apply it to
+        // all listed ids (clamped to grid bounds, collisions excluded).
+        const sel = (selectionCtx && selectionCtx.selectedIds) || new Set();
+        const isMulti = sel.size > 1 && sel.has(comp.id);
+        const multiIds = isMulti ? Array.from(sel) : null;
+        // Stash for dragover collision-exclusion (dataTransfer.getData isn't
+        // accessible during dragover for security reasons).
+        _dndMultiMoveIds = multiIds;
         e.dataTransfer.setData('application/json', JSON.stringify({
           kind: 'move-component',
           componentId: comp.id,
           sourceSectionId: sectionId,
           gridLayout: layout,
+          multiMoveIds: multiIds,
         }));
         onDragStart(comp.id);
       }}
-      onDragEnd={() => onDragEnd()}
+      onDragEnd={() => { _dndMultiMoveIds = null; onDragEnd(); }}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
@@ -7103,7 +7310,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
       {/* Legacy paint-bucket fill swatch is gone — every kind has its own
           settings popover that handles background fill (and friends). */}
 
-      {isSelected && (
+      {isPrimarySelection && (
         <button
           onClick={(e) => { e.stopPropagation(); onDelete(comp.id); }}
           title="Delete this component"
@@ -7120,7 +7327,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           card chrome), so when selected they get a small gear positioned
           OUTSIDE the widget rect, next to the × delete. Right-click also
           opens the settings; this is the click-discoverable equivalent. */}
-      {isNaked && isSelected && (
+      {isNaked && isPrimarySelection && (
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -7146,7 +7353,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
           (offset bottom-right) so a 1×1 cell still has clickable chrome
           without overlapping the content. For card widgets it sits inside
           (the card's chrome already has padding/border space for it). */}
-      {isSelected && (
+      {isPrimarySelection && (
         <div
           onMouseDown={handleCornerResizeMouseDown}
           title="Drag corner to resize widget (both width and height)"
@@ -7200,12 +7407,69 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 // state. Placed components live in the same grid via gridLayout. Drop on a
 // cell places (palette) or moves (existing) at that cell. Overlaps are
 // rejected — ghost goes red, drop is suppressed.
-function SectionGrid({ section, draggingComponent, selectedNodeId,
-                        onSelect, onDelete, onResize, onDragStart, onDragEnd, onDrop,
+function SectionGrid({ section, draggingComponent, selectedNodeId, selectedIds,
+                        onSelect, onToggleSelect, onSetSelection,
+                        onDelete, onResize, onDragStart, onDragEnd, onDrop,
                         onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp, onUpdateProps,
                         activePage, onPageMediaChange, tabsHandlers, tableHandlers, detailHandlers, pageSchema }) {
   const sectionRef = useRef(null);
   const [ghost, setGhost] = useState(null);  // { layout, valid } | null
+  const [marquee, setMarquee] = useState(null);  // { startX, startY, endX, endY } in section-relative px
+
+  // Marquee selection. Mousedown on the grid backdrop (NOT a child widget)
+  // starts a rubber-band rectangle. Drag → updates the rect. Release → finds
+  // every component whose gridLayout overlaps the rect's cell footprint and
+  // replaces the selection with those ids. A bare click (no drag past 4px)
+  // clears the selection — preserving the previous "click empty area to
+  // deselect" behavior.
+  const onGridMouseDown = (e) => {
+    if (e.button !== 0) return;
+    if (e.target !== e.currentTarget) return;
+    e.stopPropagation();
+    const rect = sectionRef.current.getBoundingClientRect();
+    const startX = e.clientX - rect.left;
+    const startY = e.clientY - rect.top;
+    let endX = startX, endY = startY, dragged = false;
+    const onMove = (mv) => {
+      endX = mv.clientX - rect.left;
+      endY = mv.clientY - rect.top;
+      if (!dragged && (Math.abs(endX - startX) > 4 || Math.abs(endY - startY) > 4)) {
+        dragged = true;
+      }
+      if (dragged) setMarquee({ startX, startY, endX, endY });
+    };
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      setMarquee(null);
+      if (!dragged) { onSelect && onSelect(null); return; }
+      const minX = Math.min(startX, endX), maxX = Math.max(startX, endX);
+      const minY = Math.min(startY, endY), maxY = Math.max(startY, endY);
+      const cellW = rect.width / GRID_COLS;
+      const cellH = rect.height / GRID_ROWS;
+      const mCol = Math.max(1, Math.floor(minX / cellW) + 1);
+      const mRow = Math.max(1, Math.floor(minY / cellH) + 1);
+      const mColEnd = Math.min(GRID_COLS, Math.ceil(maxX / cellW));
+      const mRowEnd = Math.min(GRID_ROWS, Math.ceil(maxY / cellH));
+      const marqueeBox = {
+        col: mCol, row: mRow,
+        colSpan: Math.max(1, mColEnd - mCol + 1),
+        rowSpan: Math.max(1, mRowEnd - mRow + 1),
+      };
+      const hits = (section.components || [])
+        .filter(c => gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, marqueeBox))
+        .map(c => c.id);
+      onSetSelection && onSetSelection(hits);
+      // Swallow the click event that immediately follows mouseup. Without
+      // this, Canvas's outer onClick (which clears selection on backdrop
+      // clicks) would fire AFTER our setSelection and immediately wipe the
+      // marquee result. Capture-phase, once-only.
+      const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      document.addEventListener('click', swallow, { once: true, capture: true });
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
 
   // Clear stuck ghost when any drag ends — covers the case where the cursor
   // passes over a Tabs widget (red collision ghost on the section), then drops
@@ -7224,15 +7488,24 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
   const handleDragOver = (e) => {
     e.preventDefault();
     e.stopPropagation();
+    // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
+    // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
+    // permits both.
+    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
     if (!sectionRef.current) return;
     const cell = cellFromCursor(sectionRef.current, e.clientX, e.clientY);
     // Palette drop → kind-specific default; widget move → keep current size.
     let baseSize = _dndPaletteWidgetType
       ? defaultGridLayoutForKind(_dndPaletteWidgetType)
       : DEFAULT_GRID_LAYOUT;
-    let excludeId = null;
+    // Exclude the dragged widget from collision; for multi-moves, exclude
+    // the entire moving group so the ghost doesn't false-positive when the
+    // dragged widget would land on another selected widget.
+    let excludeIds = null;
     if (draggingComponent) {
-      excludeId = draggingComponent.id;
+      excludeIds = (_dndMultiMoveIds && _dndMultiMoveIds.length > 1)
+        ? _dndMultiMoveIds
+        : draggingComponent.id;
       baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
     }
     // Apply the grab offset so a widget held by its middle still lands at the
@@ -7247,12 +7520,57 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
     // the section's ghost here avoids the "red forbidden" flash that the
     // section would otherwise show because the proposed cell collides with
     // the container's outer footprint.
-    if (_firstContainerOverlap(section.components, layout, excludeId)) {
+    if (_firstContainerOverlap(section.components, layout, excludeIds)) {
       setGhost(null);
       return;
     }
-    const collides = gridCollides(section.components, layout, excludeId);
-    setGhost({ layout, valid: !collides });
+    const collides = gridCollides(section.components, layout, excludeIds);
+    // Multi-move: also project ghosts for the OTHER selected widgets so the
+    // user sees the whole group ghosting toward the drop position, not just
+    // the one being dragged. Delta is taken from the dragged widget's old
+    // top-left to the proposed new top-left, then clamped so the group's
+    // bounding box stays in-grid.
+    let extraLayouts = [];
+    if (_dndMultiMoveIds && _dndMultiMoveIds.length > 1
+        && draggingComponent
+        && _dndMultiMoveIds.every(id => section.components.some(c => c.id === id))) {
+      const oldGl = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+      let dCol = layout.col - oldGl.col;
+      let dRow = layout.row - oldGl.row;
+      // Group bounding box in cells.
+      let minCol = Infinity, maxColEnd = -Infinity;
+      let minRow = Infinity, maxRowEnd = -Infinity;
+      for (const id of _dndMultiMoveIds) {
+        const c = section.components.find(c => c.id === id);
+        if (!c) continue;
+        const gl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+        minCol = Math.min(minCol, gl.col);
+        maxColEnd = Math.max(maxColEnd, gl.col + gl.colSpan - 1);
+        minRow = Math.min(minRow, gl.row);
+        maxRowEnd = Math.max(maxRowEnd, gl.row + gl.rowSpan - 1);
+      }
+      if (isFinite(minCol)) {
+        dCol = Math.max(1 - minCol, Math.min(GRID_COLS - maxColEnd, dCol));
+        dRow = Math.max(1 - minRow, Math.min(GRID_ROWS - maxRowEnd, dRow));
+      }
+      // Re-base the dragged widget's ghost on the clamped delta so its
+      // visual matches what the drop will actually do.
+      layout.col = oldGl.col + dCol;
+      layout.row = oldGl.row + dRow;
+      // Build ghosts for the other selected widgets at their predicted
+      // positions. The dragged widget is rendered separately as `layout`.
+      for (const id of _dndMultiMoveIds) {
+        if (id === draggingComponent.id) continue;
+        const c = section.components.find(c => c.id === id);
+        if (!c) continue;
+        const gl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+        extraLayouts.push({
+          col: gl.col + dCol, row: gl.row + dRow,
+          colSpan: gl.colSpan, rowSpan: gl.rowSpan,
+        });
+      }
+    }
+    setGhost({ layout, valid: !collides, extraLayouts });
   };
 
   const handleDragLeave = (e) => {
@@ -7268,7 +7586,10 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
     if (!local || !local.valid) return;
     const payload = readDragPayload(e);
     if (!payload) return;
-    onDrop(section.id, payload, local.layout);
+    // Option/Alt held during drop → duplicate the source instead of moving it.
+    // (Only meaningful for move-component drags; palette drops always create
+    // a new component regardless.)
+    onDrop(section.id, payload, local.layout, e.altKey);
   };
 
   // Faint grid backdrop — 72 cells with dashed borders. Brightens when ghost present.
@@ -7297,10 +7618,10 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
     <div
       ref={sectionRef}
       data-section-id={section.id}
+      onMouseDown={onGridMouseDown}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDropEvent}
-      onClick={(e) => { e.stopPropagation(); onSelect(null); }}
       style={{
         display: 'grid',
         gridTemplateColumns: 'repeat(' + GRID_COLS + ', 1fr)',
@@ -7319,6 +7640,18 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
         flex: '1 0 ' + (GRID_ROWS * GRID_ROW_HEIGHT_PX) + 'px',
       }}>
       {placeholders}
+      {ghost && (ghost.extraLayouts || []).map((el, i) => (
+        <div key={'extra-' + i} style={{
+          gridColumn: el.col + ' / span ' + el.colSpan,
+          gridRow: el.row + ' / span ' + el.rowSpan,
+          border: ghost.valid ? '2px solid var(--brand-primary)' : '2px solid #ef4444',
+          background: ghost.valid
+            ? 'color-mix(in srgb, var(--brand-primary) 14%, transparent 86%)'
+            : 'color-mix(in srgb, #ef4444 14%, transparent 86%)',
+          borderRadius: 6, pointerEvents: 'none', zIndex: 2,
+          opacity: 0.85,
+        }} />
+      ))}
       {ghost && (
         <div style={{
           gridColumn: ghost.layout.col + ' / span ' + ghost.layout.colSpan,
@@ -7330,13 +7663,27 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
           borderRadius: 6, pointerEvents: 'none', zIndex: 2,
         }} />
       )}
+      {marquee && (
+        <div style={{
+          position: 'absolute',
+          left: Math.min(marquee.startX, marquee.endX),
+          top: Math.min(marquee.startY, marquee.endY),
+          width: Math.abs(marquee.endX - marquee.startX),
+          height: Math.abs(marquee.endY - marquee.startY),
+          border: '1px dashed var(--brand-primary)',
+          background: 'color-mix(in srgb, var(--brand-primary) 8%, transparent 92%)',
+          pointerEvents: 'none', zIndex: 4,
+        }} />
+      )}
       {(section.components || []).map(comp => (
         <ComponentCard key={comp.id}
           comp={comp}
           sectionId={section.id}
-          isSelected={selectedNodeId === comp.id}
+          isSelected={(selectedIds && selectedIds.has(comp.id)) || selectedNodeId === comp.id}
           isDragging={draggingComponent && draggingComponent.id === comp.id}
           onSelect={onSelect}
+          onToggleSelect={onToggleSelect}
+          onSetSelection={onSetSelection}
           onDelete={onDelete}
           onResize={onResize}
           onDragStart={onDragStart}
@@ -7353,6 +7700,7 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
           detailHandlers={detailHandlers}
           draggingComponent={draggingComponent}
           selectedNodeId={selectedNodeId}
+          selectedIds={selectedIds}
           pageSchema={pageSchema} />
       ))}
     </div>
@@ -7363,7 +7711,8 @@ function SectionGrid({ section, draggingComponent, selectedNodeId,
 // Stacks SectionGrids vertically. Materializes a first empty section so the
 // user always sees a real grid to drop onto. A "+ section" zone at the bottom
 // appends a new section.
-function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
+function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
+                    onToggleSelect, onSetSelection,
                     onOpenTablePicker, onOpenFieldPicker, onRemoveField,
                     activePage, onPageMediaChange, pageSchema }) {
   const doc = wireframeDoc || emptyWireframeDoc();
@@ -7385,13 +7734,45 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
     return ctx ? ctx.comp : null;
   }, [draggingComponentId, doc]);
 
-  const handleSectionDrop = (sectionId, payload, gridLayout) => {
+  const handleSectionDrop = (sectionId, payload, gridLayout, duplicate) => {
     if (payload.kind === 'palette') {
       const comp = buildEmptyComponent(payload.widgetType);
       if (!comp) return;
       onChange(placeComponentAt(doc, sectionId, comp, gridLayout));
     } else if (payload.kind === 'move-component') {
-      onChange(moveComponentTo(doc, payload.componentId, sectionId, gridLayout));
+      // Multi-move (or duplicate) — when the dragged widget is part of a
+      // multi-selection AND every selected widget shares the source section,
+      // apply the drop delta to all of them. Cross-section group moves are
+      // not supported; in that case fall back to moving just the dragged
+      // widget. The dragged widget's old gridLayout sits in payload.gridLayout.
+      if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+        const allInSourceSection = sectionId === payload.sourceSectionId
+          && payload.multiMoveIds.every(id => {
+            const ctx = findComponentContext(doc, id);
+            return ctx && ctx.section && ctx.section.id === sectionId;
+          });
+        if (allInSourceSection) {
+          const dCol = gridLayout.col - payload.gridLayout.col;
+          const dRow = gridLayout.row - payload.gridLayout.row;
+          const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds,
+            dCol, dRow, GRID_COLS, GRID_ROWS);
+          if (duplicate) {
+            const { doc: next, newIds } = duplicateManyComponentsByDelta(
+              doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+            onChange(next);
+            if (onSetSelection) onSetSelection(newIds);
+          } else {
+            onChange(moveManyComponentsByDelta(
+              doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+          }
+          return;
+        }
+      }
+      if (duplicate) {
+        onChange(duplicateComponentToSection(doc, payload.componentId, sectionId, gridLayout));
+      } else {
+        onChange(moveComponentTo(doc, payload.componentId, sectionId, gridLayout));
+      }
     }
   };
 
@@ -7440,13 +7821,17 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
     removeTab: (componentId, tabIdx) => onChange(removeTab(doc, componentId, tabIdx)),
     renameTab: (componentId, tabIdx, label) => onChange(renameTab(doc, componentId, tabIdx, label)),
     // Routes a drop onto a tab's inner grid: palette → new component, move → move into tab.
-    placeInTab: (tabsCompId, tabIdx, payload, gridLayout) => {
+    placeInTab: (tabsCompId, tabIdx, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
         const c = buildEmptyComponent(payload.widgetType);
         if (c) onChange(placeComponentInTab(doc, tabsCompId, tabIdx, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tabsCompId) return; // can't move tabs into itself
-        onChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+        if (duplicate) {
+          onChange(duplicateComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+        } else {
+          onChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+        }
       }
     },
   }), [doc, onChange]);
@@ -7454,26 +7839,34 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
   // Table operations — drop targeting for both header strip and row template.
   // Mirrors tabsHandlers but for the two sub-grids inside a Table widget.
   const tableHandlers = React.useMemo(() => ({
-    placeInStrip: (tableId, container, payload, gridLayout) => {
+    placeInStrip: (tableId, container, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
         const c = buildEmptyComponent(payload.widgetType);
         if (c) onChange(placeComponentInTableStrip(doc, tableId, container, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tableId) return;
-        onChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+        if (duplicate) {
+          onChange(duplicateComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+        } else {
+          onChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+        }
       }
     },
   }), [doc, onChange]);
 
   // Form operations — drop targeting for the form layout grid.
   const detailHandlers = React.useMemo(() => ({
-    placeInLayout: (detailId, payload, gridLayout) => {
+    placeInLayout: (detailId, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
         const c = buildEmptyComponent(payload.widgetType);
         if (c) onChange(placeComponentInDetailLayout(doc, detailId, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === detailId) return;
-        onChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+        if (duplicate) {
+          onChange(duplicateComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+        } else {
+          onChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+        }
       }
     },
   }), [doc, onChange]);
@@ -7490,7 +7883,10 @@ function Canvas({ wireframeDoc, selectedNodeId, onChange, onSelect,
           section={section}
           draggingComponent={draggingComponent}
           selectedNodeId={selectedNodeId}
+          selectedIds={selectedIds}
           onSelect={onSelect}
+          onToggleSelect={onToggleSelect}
+          onSetSelection={onSetSelection}
           onDelete={handleDelete}
           onResize={handleResize}
           onDragStart={setDraggingComponentId}
@@ -7566,6 +7962,10 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
   const handleDragOver = (e) => {
     e.preventDefault();
     e.stopPropagation();
+    // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
+    // moves on drop. Otherwise 'move'. Source's effectAllowed='copyMove'
+    // permits both.
+    if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
     if (!gridRef.current) return;
     const cell = cellFromCursor(gridRef.current, e.clientX, e.clientY, cols, rows);
     let baseSize = _dndPaletteWidgetType
@@ -7604,7 +8004,11 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
       const c = buildEmptyComponent(payload.widgetType);
       if (c) onWireframeChange(placeComponentInModal(doc, modal.id, c, local.layout));
     } else if (payload.kind === 'move-component') {
-      onWireframeChange(moveComponentToModal(doc, payload.componentId, modal.id, local.layout));
+      if (e.altKey) {
+        onWireframeChange(duplicateComponentToModal(doc, payload.componentId, modal.id, local.layout));
+      } else {
+        onWireframeChange(moveComponentToModal(doc, payload.componentId, modal.id, local.layout));
+      }
     }
   };
 
@@ -7627,35 +8031,47 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
     addTab: (componentId) => onWireframeChange(addTab(doc, componentId)),
     removeTab: (componentId, tabIdx) => onWireframeChange(removeTab(doc, componentId, tabIdx)),
     renameTab: (componentId, tabIdx, label) => onWireframeChange(renameTab(doc, componentId, tabIdx, label)),
-    placeInTab: (tabsCompId, tabIdx, payload, gridLayout) => {
+    placeInTab: (tabsCompId, tabIdx, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
         const c = buildEmptyComponent(payload.widgetType);
         if (c) onWireframeChange(placeComponentInTab(doc, tabsCompId, tabIdx, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tabsCompId) return;
-        onWireframeChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+        if (duplicate) {
+          onWireframeChange(duplicateComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+        } else {
+          onWireframeChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+        }
       }
     },
   }), [doc, onWireframeChange]);
   const tableHandlers = React.useMemo(() => ({
-    placeInStrip: (tableId, container, payload, gridLayout) => {
+    placeInStrip: (tableId, container, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
         const c = buildEmptyComponent(payload.widgetType);
         if (c) onWireframeChange(placeComponentInTableStrip(doc, tableId, container, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tableId) return;
-        onWireframeChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+        if (duplicate) {
+          onWireframeChange(duplicateComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+        } else {
+          onWireframeChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+        }
       }
     },
   }), [doc, onWireframeChange]);
   const detailHandlers = React.useMemo(() => ({
-    placeInLayout: (detailId, payload, gridLayout) => {
+    placeInLayout: (detailId, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
         const c = buildEmptyComponent(payload.widgetType);
         if (c) onWireframeChange(placeComponentInDetailLayout(doc, detailId, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === detailId) return;
-        onWireframeChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+        if (duplicate) {
+          onWireframeChange(duplicateComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+        } else {
+          onWireframeChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+        }
       }
     },
   }), [doc, onWireframeChange]);
@@ -7936,8 +8352,9 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps }) {
 // (table-context via gear icon, field-context via right-click) is performed on
 // the placed widgets themselves; the connection list lives in the WelcomeScreen
 // and Settings drawer, not the canvas. Properties drawer mounts in step 6.
-function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSelect, pageSchema,
-                          activePage, onPageMediaChange }) {
+function DesignSurface({ wireframeDoc, onWireframeChange,
+                          selectedNodeId, selectedIds, onSelect, onToggleSelect, onSetSelection,
+                          pageSchema, activePage, onPageMediaChange }) {
   // openPicker shape:
   //   {type: 'table', componentId, anchor: {x, y}}
   //   {type: 'field', componentId, slot, index?, mode: 'replace'|'append', anchor: {x, y}}
@@ -8033,7 +8450,13 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
     onOpenModal: (id) => setEditingModalId(id),
   }), [wireframeDoc, onWireframeChange]);
 
+  const selectionCtxValue = React.useMemo(() => ({
+    selectedIds: selectedIds || new Set(),
+    onSelect, onToggleSelect, onSetSelection,
+  }), [selectedIds, onSelect, onToggleSelect, onSetSelection]);
+
   return (
+    <SelectionContext.Provider value={selectionCtxValue}>
     <ModalsContext.Provider value={modalsCtxValue}>
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column',
                   background: 'var(--brand-bg)', overflow: 'hidden' }}>
@@ -8050,8 +8473,11 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
         <Canvas
           wireframeDoc={wireframeDoc}
           selectedNodeId={selectedNodeId}
+          selectedIds={selectedIds}
           onChange={onWireframeChange}
           onSelect={onSelect}
+          onToggleSelect={onToggleSelect}
+          onSetSelection={onSetSelection}
           onOpenTablePicker={handleOpenTablePicker}
           onOpenFieldPicker={handleOpenFieldPicker}
           onRemoveField={(componentId, slot, index) => {
@@ -8066,7 +8492,10 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
             wireframeDoc={wireframeDoc}
             onWireframeChange={onWireframeChange}
             selectedNodeId={selectedNodeId}
+            selectedIds={selectedIds}
             onSelect={onSelect}
+            onToggleSelect={onToggleSelect}
+            onSetSelection={onSetSelection}
             onClose={() => setEditingModalId(null)}
             onOpenTablePicker={handleOpenTablePicker}
             onOpenFieldPicker={handleOpenFieldPicker}
@@ -8099,6 +8528,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange, selectedNodeId, onSele
       )}
     </div>
     </ModalsContext.Provider>
+    </SelectionContext.Provider>
   );
 }
 
@@ -8168,7 +8598,32 @@ function App() {
   const [pageSchema, setPageSchema]               = useState(null);   // {connections: [...]}
   const [pageSchemaLoading, setPageSchemaLoading] = useState(false);
   const [wireframeDoc, setWireframeDoc]           = useState(null);   // working draft, mirrors pages.wireframe_doc
-  const [selectedNodeId, setSelectedNodeId]       = useState(null);
+  // Selection model — selectedIds is the authoritative full selection (Set).
+  // selectedNodeId is a derived "active widget" used by the properties drawer
+  // and existing isSelected checks; it's the only id when exactly one widget
+  // is selected, or null when zero or many are selected. Three setters:
+  //   selectSingle(id|null)  — single-click on a widget (or click empty area)
+  //   toggleSelection(id)    — cmd/ctrl-click on a widget
+  //   setSelection(idsArray) — marquee result; replaces the whole set
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const selectedNodeId = selectedIds.size === 1
+    ? selectedIds.values().next().value : null;
+  const selectSingle = React.useCallback((id) => {
+    setSelectedIds(id ? new Set([id]) : new Set());
+  }, []);
+  const toggleSelection = React.useCallback((id) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }, []);
+  const setSelection = React.useCallback((idsArray) => {
+    setSelectedIds(new Set(idsArray || []));
+  }, []);
+  // Backwards-compat shim: existing code calls setSelectedNodeId(id|null)
+  // expecting single-select / clear. Route to selectSingle.
+  const setSelectedNodeId = selectSingle;
   const wireframeSaveTimer = useRef(null);
   const wireframeLoadedFor = useRef(null);  // page id whose wireframe is currently loaded; suppresses save-on-load
   // Snapshot of the wireframe at the time of the last successful Build for this
@@ -9894,6 +10349,34 @@ RULES FOR THIS REBUILD:
   // Apply a wireframe edit + queue a debounced save. Drafts can be incomplete;
   // server-side validation only fires at Build time, so any in-progress shape
   // is fine to persist. ~500ms debounce keeps writes calm during rapid drags.
+  // Global keyboard: Delete / Backspace removes ALL selected widgets at
+  // once (multi-delete on a marquee/cmd-click selection). Skipped when the
+  // user is typing in an input / textarea / contentEditable so backspace
+  // still deletes characters in text widgets, the modal title bar, settings
+  // fields, etc. Lives at App level (not per-ComponentCard) so a single
+  // mutation removes the whole set; the per-card variant would race.
+  useEffect(() => {
+    if (!selectedIds || selectedIds.size === 0) return;
+    if (!wireframeDoc) return;
+    const onKey = (e) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+      e.preventDefault();
+      const ids = Array.from(selectedIds);
+      const next = removeManyComponents(wireframeDoc, ids);
+      // Route through the standard change handler so save debouncing +
+      // setWireframeDoc happen in one shot.
+      if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+      setSelectedIds(new Set());
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedIds, wireframeDoc]);
+  // Stable ref so the keyboard handler can call the latest handleWireframeChange
+  // without re-binding the listener on every Canvas re-render.
+  const handleWireframeChangeRef = useRef(null);
+
   const handleWireframeChange = useCallback((nextDoc) => {
     setWireframeDoc(nextDoc);
     if (wireframeSaveTimer.current) clearTimeout(wireframeSaveTimer.current);
@@ -9913,6 +10396,7 @@ RULES FOR THIS REBUILD:
       }).catch(e => console.error('Failed to save wireframe', e));
     }, 500);
   }, [activePage && activePage.id]);
+  useEffect(() => { handleWireframeChangeRef.current = handleWireframeChange; }, [handleWireframeChange]);
 
   // Build nav display from user's nav_tree, collecting orphans
   function collectUsedIds(nodes, ids) {
@@ -10321,7 +10805,10 @@ RULES FOR THIS REBUILD:
                     wireframeDoc={wireframeDoc}
                     onWireframeChange={handleWireframeChange}
                     selectedNodeId={selectedNodeId}
-                    onSelect={setSelectedNodeId}
+                    selectedIds={selectedIds}
+                    onSelect={selectSingle}
+                    onToggleSelect={toggleSelection}
+                    onSetSelection={setSelection}
                     pageSchema={pageSchema}
                     activePage={activePage}
                     onPageMediaChange={(updated) => setActive(prev => prev ? { ...prev, available_media: updated } : prev)}
