@@ -427,6 +427,21 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
     persistCatalog(c);
   }
 
+  function updateJoinLabel(idx, label) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    if (!c.joins || !c.joins[idx]) return;
+    c.joins[idx].label = label;
+    setCatalog(c);
+    catalogRef.current = c;
+  }
+
+  function updateJoinEnabled(idx, enabled) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    if (!c.joins || !c.joins[idx]) return;
+    c.joins[idx].enabled = enabled;
+    persistCatalog(c);
+  }
+
   if (!catalog) return null;
 
   const sel = selectedNode;
@@ -462,6 +477,24 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
         {catalog.schemas.length === 0 && (
           <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--brand-text-secondary)' }}>No catalog data. Click the refresh icon above.</div>
         )}
+        {(() => {
+          const joinCount = (catalog.joins || []).length;
+          if (joinCount === 0) return null;
+          const isSelJoins = sel?.type === 'joins';
+          return (
+            <div onClick={() => setSelectedNode({ type: 'joins' })}
+              style={{ padding: '4px 12px', fontSize: 12, fontWeight: 600,
+                       color: 'var(--brand-text-secondary)', cursor: 'pointer',
+                       display: 'flex', alignItems: 'center', gap: 4,
+                       background: isSelJoins ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent',
+                       borderRadius: 4, margin: '0 4px 6px' }}>
+              <span style={{ fontSize: 10 }}>↔</span>
+              <span>Relationships</span>
+              <span style={{ marginLeft: 'auto', fontSize: 10,
+                              color: 'var(--brand-text-secondary)' }}>{joinCount}</span>
+            </div>
+          );
+        })()}
         {catalog.schemas.map((schema, si) => {
           const schemaKey = schema.name;
           const schemaOpen = expanded[schemaKey] !== false; // default open
@@ -677,6 +710,61 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                   </tbody>
                 </table>
               </div>
+            </div>
+          </div>
+        ) : sel?.type === 'joins' ? (
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>Relationships</div>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+              One-hop joins between tables in this connection. The label is the dotted-ref prefix used in design (e.g. <code>customer.name</code>). Edits round-trip through introspect — re-introspecting won't lose your renames or disabled flags.
+            </div>
+            <div style={{ background: 'var(--brand-bg)', borderRadius: 8, overflow: 'hidden' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                    <th style={{ textAlign: 'left',  padding: '8px 10px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>From</th>
+                    <th style={{ textAlign: 'left',  padding: '8px 10px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>→ To</th>
+                    <th style={{ textAlign: 'left',  padding: '8px 10px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Label</th>
+                    <th style={{ textAlign: 'left',  padding: '8px 10px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Source</th>
+                    <th style={{ textAlign: 'center', padding: '8px 10px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Enabled</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(catalog.joins || []).map((j, ji) => (
+                    <tr key={ji} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                      <td style={{ padding: '8px 10px', color: 'var(--brand-text)', fontFamily: 'monospace', fontSize: 11 }}>
+                        {j.left_schema}.{j.left_table}.{j.left_column}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: 'var(--brand-text)', fontFamily: 'monospace', fontSize: 11 }}>
+                        {j.right_schema}.{j.right_table}.{j.right_column}
+                      </td>
+                      <td style={{ padding: '6px 10px' }}>
+                        <input type="text" value={j.label || ''}
+                          onChange={e => updateJoinLabel(ji, e.target.value.trim())}
+                          onBlur={flushSave}
+                          style={{ width: 140, fontSize: 12, padding: '4px 6px',
+                                   borderRadius: 4, border: '1px solid var(--brand-surface)',
+                                   background: 'var(--brand-surface)', color: 'var(--brand-text)' }} />
+                      </td>
+                      <td style={{ padding: '8px 10px' }}>
+                        <span style={{ fontSize: 10, padding: '2px 6px', borderRadius: 3,
+                                       background: j.discovery === 'fk' ? '#064e3b' : '#3f1d1d',
+                                       color: j.discovery === 'fk' ? '#10b981' : '#f87171' }}>
+                          {j.discovery === 'fk' ? 'foreign key' : 'pattern match'}
+                        </span>
+                      </td>
+                      <td style={{ padding: '8px 10px', textAlign: 'center' }}>
+                        <input type="checkbox" checked={j.enabled !== false}
+                          onChange={e => updateJoinEnabled(ji, e.target.checked)}
+                          className={checkCls} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ marginTop: 12, fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.5 }}>
+              <strong style={{ color: 'var(--brand-text)' }}>Pattern matches</strong> are inferred from <code>&lt;x&gt;_id</code> / <code>id_&lt;x&gt;</code> column names against same-named tables. Disable any that don't reflect a real relationship — they'll stay in the catalog but won't appear in field pickers, prompts, or queries.
             </div>
           </div>
         ) : (

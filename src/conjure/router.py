@@ -2835,12 +2835,49 @@ async def page_design_schema(page_id: str, user_id: str):
             if out_tables:
                 out_schemas.append({"name": schema["name"], "tables": out_tables})
 
+        # Surface enabled joins for the design canvas's FieldPicker. The
+        # frontend filters by source.table to show one-hop joined fields under
+        # the bound widget. Right side must be readable under the same
+        # creator∩target intersection as the parent table.
+        out_joins = []
+        # Index visible tables in this catalog for permission lookups.
+        all_tables_in_catalog: dict[tuple[str, str], dict] = {}
+        for s in catalog.get("schemas", []):
+            for t in s.get("tables", []):
+                all_tables_in_catalog[(s["name"], t["name"])] = t
+        for j in catalog.get("joins", []) or []:
+            if not j.get("enabled", True):
+                continue
+            left_t  = all_tables_in_catalog.get((j["left_schema"],  j["left_table"]))
+            right_t = all_tables_in_catalog.get((j["right_schema"], j["right_table"]))
+            if not left_t or not right_t:
+                continue
+            # Both sides must be readable under the active intersection.
+            left_can  = _role_can(left_t.get("permissions",  {}), creator_role_names)
+            right_can = _role_can(right_t.get("permissions", {}), creator_role_names)
+            if not (left_can["read"] and right_can["read"]):
+                continue
+            if target_role_names is not None:
+                left_t_can  = _role_can(left_t.get("permissions",  {}), target_role_names)
+                right_t_can = _role_can(right_t.get("permissions", {}), target_role_names)
+                if not (left_t_can["read"] and right_t_can["read"]):
+                    continue
+            out_joins.append({
+                "label":         j["label"],
+                "left_table":    f"{j['left_schema']}.{j['left_table']}",
+                "left_column":   j["left_column"],
+                "right_table":   f"{j['right_schema']}.{j['right_table']}",
+                "right_column":  j["right_column"],
+                "discovery":     j.get("discovery", "fk"),
+            })
+
         if out_schemas:
             out_connections.append({
                 "id": str(conn["id"]),
                 "name": conn["name"],
                 "conn_type": conn["conn_type"],
                 "schemas": out_schemas,
+                "joins": out_joins,
             })
 
     return {"connections": out_connections}

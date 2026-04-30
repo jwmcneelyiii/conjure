@@ -1963,16 +1963,18 @@ function TablePicker({ anchor, pageSchema, currentSource, onPick, onUnbind, onCl
 }
 
 // ── FieldPicker ──────────────────────────────────────────────────────────────
-// Field list scoped to the widget's bound source. Direct fields shown; joined
-// fields will appear in step D once the relationships layer (step C) lands.
+// Field list scoped to the widget's bound source. Shows direct fields on the
+// parent table plus one-hop joined fields from related tables (configured in
+// admin · Data Connections · Relationships).
 function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear, onClose, hint }) {
   const [q, setQ] = useState('');
   const lc = q.trim().toLowerCase();
   const matches = (s) => !lc || (s || '').toLowerCase().includes(lc);
 
+  let conn = null;
   let table = null;
   if (source && pageSchema && pageSchema.connections) {
-    const conn = pageSchema.connections.find(c => c.id === source.connectionId);
+    conn = pageSchema.connections.find(c => c.id === source.connectionId);
     if (conn) {
       for (const sch of (conn.schemas || [])) {
         const t = (sch.tables || []).find(t => t.qualified === source.table);
@@ -1982,6 +1984,30 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
   }
 
   const fields = table ? (table.fields || []).filter(f => matches(f.name) || matches(f.description)) : [];
+
+  // Build joined-fields blocks: each enabled join from this table, with the
+  // right-side table's visible fields. Only render joins whose right table
+  // resolved to something the user can see.
+  const joinBlocks = [];
+  if (conn && table) {
+    const joins = (conn.joins || []).filter(j => j.left_table === table.qualified);
+    for (const j of joins) {
+      let rightTable = null;
+      for (const sch of (conn.schemas || [])) {
+        const t = (sch.tables || []).find(t => t.qualified === j.right_table);
+        if (t) { rightTable = t; break; }
+      }
+      if (!rightTable) continue;
+      const rightFields = (rightTable.fields || []).filter(f =>
+        matches(j.label + '.' + f.name) || matches(f.description) || matches(f.name)
+      );
+      if (rightFields.length === 0) continue;
+      joinBlocks.push({ join: j, rightTable, rightFields });
+    }
+  }
+
+  const directHidden = lc && fields.length === 0;
+  const joinedHidden = lc && joinBlocks.length === 0;
 
   return (
     <Popover anchor={anchor} onClose={onClose}>
@@ -2032,11 +2058,55 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
             </div>
           );
         })}
-        {source && table && (
+        {joinBlocks.length > 0 && (
+          <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px dashed var(--brand-border)' }}>
+            <div style={{ padding: '4px 14px', fontSize: 10, fontWeight: 600,
+                           textTransform: 'uppercase', letterSpacing: 0.4,
+                           color: 'var(--brand-text-secondary)' }}>
+              Joined (one hop)
+            </div>
+            {joinBlocks.map(({ join, rightTable, rightFields }) => (
+              <div key={join.label}>
+                <div style={{ padding: '3px 14px 1px', fontSize: 10,
+                               color: 'var(--brand-text-secondary)' }}>
+                  <span style={{ color: 'var(--brand-primary)' }}>{join.label}</span>
+                  <span> → {join.right_table}</span>
+                </div>
+                {rightFields.map(f => {
+                  const dotted = `${join.label}.${f.name}`;
+                  const isCurrent = currentField === dotted;
+                  return (
+                    <div key={dotted}
+                      onClick={() => onPick({ field: dotted, fromTable: rightTable.qualified, dataType: f.data_type })}
+                      style={{ padding: '5px 14px 5px 28px', fontSize: 12, cursor: 'pointer',
+                               color: isCurrent ? 'var(--brand-primary)' : 'var(--brand-text)',
+                               background: isCurrent ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+                               display: 'flex', alignItems: 'center', gap: 6 }}
+                      onMouseEnter={e => { if (!isCurrent) e.currentTarget.style.background = 'var(--brand-bg)'; }}
+                      onMouseLeave={e => { if (!isCurrent) e.currentTarget.style.background = 'transparent'; }}>
+                      <span style={{ flex: 1 }}>
+                        <span style={{ color: 'var(--brand-text-secondary)' }}>{join.label}.</span>{f.name}
+                      </span>
+                      <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{f.data_type}</span>
+                      {isCurrent && <span style={{ fontSize: 10 }}>✓</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+        {source && table && joinBlocks.length === 0 && !lc && (
           <div style={{ padding: '8px 12px', borderTop: '1px dashed var(--brand-border)',
                          marginTop: 6, fontSize: 10, color: 'var(--brand-text-secondary)',
                          fontStyle: 'italic' }}>
-            Joined fields appear here once relationships are configured (admin · Data Connections, coming next).
+            No relationships configured for this table. Add joins in admin · Data Connections.
+          </div>
+        )}
+        {lc && directHidden && joinedHidden && (
+          <div style={{ padding: '8px 12px', fontSize: 11, color: 'var(--brand-text-secondary)',
+                         fontStyle: 'italic' }}>
+            No fields match.
           </div>
         )}
       </div>
@@ -5044,8 +5114,9 @@ function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
 
 // Helper: build the data-source dropdown options for a data widget. permKey
 // selects which permission must be true on the table ('read', 'create',
-// 'update', 'delete'). Returns an array of {id, name, tables} groups for
-// optgroup rendering.
+// 'update', 'delete'). Returns an array of {id, name, tables, joins} groups
+// for optgroup rendering. `joins` carries the connection's relationship
+// metadata so field dropdowns can also offer one-hop dotted refs.
 function _buildDataSourceOptions(pageSchema, permKey) {
   const conns = (pageSchema && pageSchema.connections) || [];
   const groups = [];
@@ -5058,7 +5129,14 @@ function _buildDataSourceOptions(pageSchema, permKey) {
         }
       }
     }
-    if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
+    if (tables.length > 0) {
+      groups.push({
+        id: conn.id,
+        name: conn.name,
+        tables,
+        joins: conn.joins || [],
+      });
+    }
   }
   return groups;
 }
@@ -5167,27 +5245,60 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
 }
 
 // Reusable: select<table.field> dropdown filtered by data type. opts is an
-// array of {qualified, fields:[{name,data_type,...}]} groups. typeRegex
-// filters fields by their data_type; null = show all.
-function _FieldDropdown({ source, options, currentField, typeRegex, onPick, emptyMsg }) {
-  const fields = (() => {
-    if (!source) return [];
+// array of {id, qualified, fields, joins} groups. typeRegex filters fields
+// by their data_type; null = show all. Direct fields appear first; one-hop
+// joined fields (via the connection's relationship catalog) follow under a
+// "Joined (one hop)" optgroup with `label.field` values. Pass directOnly to
+// suppress joined fields — required for write-target bindings (Input.field,
+// Checkbox.field) since writes can't traverse joins.
+function _FieldDropdown({ source, options, currentField, typeRegex, onPick, emptyMsg, directOnly }) {
+  // Resolve the active connection group + parent table from the source ref.
+  const ctx = (() => {
+    if (!source) return null;
     for (const g of options) {
       if (g.id !== source.connectionId) continue;
       for (const t of g.tables) {
         if (t.qualified !== source.table) continue;
-        return (t.fields || []).filter(f => !typeRegex || typeRegex.test(f.data_type || ''));
+        return { group: g, table: t };
       }
     }
-    return [];
+    return null;
   })();
+
+  const directFields = ctx
+    ? (ctx.table.fields || []).filter(f => !typeRegex || typeRegex.test(f.data_type || ''))
+    : [];
+
+  // For each enabled join with left_table === source.table, list the right
+  // table's fields (filtered by type) prefixed with the join label. The
+  // server resolves the LEFT JOIN at query time when these dotted values
+  // ride along in ?fields=... .
+  const joinedBlocks = (() => {
+    if (!ctx || directOnly) return [];
+    const blocks = [];
+    const joins = (ctx.group.joins || []).filter(j => j.left_table === source.table);
+    for (const j of joins) {
+      let rightTable = null;
+      for (const t of ctx.group.tables) {
+        if (t.qualified === j.right_table) { rightTable = t; break; }
+      }
+      if (!rightTable) continue;
+      const rightFields = (rightTable.fields || []).filter(
+        f => !typeRegex || typeRegex.test(f.data_type || '')
+      );
+      if (rightFields.length === 0) continue;
+      blocks.push({ join: j, rightFields });
+    }
+    return blocks;
+  })();
+
   if (!source) {
     return (
       <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                       fontStyle: 'italic' }}>Pick a source first.</div>
     );
   }
-  if (fields.length === 0) {
+  if (directFields.length === 0 && joinedBlocks.length === 0) {
     return (
       <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
                       fontStyle: 'italic', padding: '8px 10px',
@@ -5206,10 +5317,22 @@ function _FieldDropdown({ source, options, currentField, typeRegex, onPick, empt
                 border: '1px solid var(--brand-border)', borderRadius: 4,
                 background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
       <option value="">— pick a field —</option>
-      {fields.map(f => (
+      {directFields.map(f => (
         <option key={f.name} value={f.name}>
           {f.name} ({f.data_type})
         </option>
+      ))}
+      {joinedBlocks.map(({ join, rightFields }) => (
+        <optgroup key={join.label} label={`Joined: ${join.label} → ${join.right_table}`}>
+          {rightFields.map(f => {
+            const dotted = `${join.label}.${f.name}`;
+            return (
+              <option key={dotted} value={dotted}>
+                {dotted} ({f.data_type})
+              </option>
+            );
+          })}
+        </optgroup>
       ))}
     </select>
   );
@@ -6098,6 +6221,7 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
                   currentField={field}
                   typeRegex={null}
                   onPick={(v) => onUpdateProp('field', v)}
+                  directOnly={!comp.readOnly}
                   emptyMsg="No fields on this table." />
               </div>
             )}
@@ -6589,6 +6713,7 @@ function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
                   currentField={field}
                   typeRegex={BOOLEAN_TYPES}
                   onPick={(v) => onUpdateProp('field', v)}
+                  directOnly={true}
                   emptyMsg="No boolean fields visible on this table." />
               </div>
             )}

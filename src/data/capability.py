@@ -124,6 +124,23 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         if selected_tables and str(conn["id"]) in selected_tables:
             allowed_tables = selected_tables[str(conn["id"])]
 
+        # Index joins by (left_schema, left_table) so we can attach a
+        # "Joined fields" block to each table's section below.
+        joins_by_left: dict[tuple[str, str], list[dict]] = {}
+        for j in catalog.get("joins", []) or []:
+            if not j.get("enabled", True):
+                continue
+            joins_by_left.setdefault(
+                (j["left_schema"], j["left_table"]), []
+            ).append(j)
+
+        # Index right-side tables by (schema, table) for permission/visibility
+        # lookups when emitting joined-field metadata.
+        tables_by_qualified: dict[tuple[str, str], dict] = {}
+        for s in catalog.get("schemas", []):
+            for t in s.get("tables", []):
+                tables_by_qualified[(s["name"], t["name"])] = t
+
         for schema in catalog.get("schemas", []):
             for table in schema.get("tables", []):
                 # Skip tables not in the selected list for this connection
@@ -199,6 +216,45 @@ async def build_capability_context(user_id: str, target_type: str = "self",
                     field_lines.append(f"      {f['name']} ({f['data_type']}){desc}{ann}")
                 if field_lines:
                     conn_section.append("    Visible fields:\n" + "\n".join(field_lines))
+
+                # ── Joined fields (one hop) ──────────────────────────────
+                # Surface relations the AI can request via ?fields= without
+                # writing client-side joins. Right table must also be readable
+                # under the effective permission set (creator ∩ target).
+                applicable_joins = joins_by_left.get((schema["name"], table["name"]), [])
+                joined_blocks: list[str] = []
+                for j in applicable_joins:
+                    right = tables_by_qualified.get((j["right_schema"], j["right_table"]))
+                    if not right:
+                        continue
+                    right_perms = right.get("permissions", {})
+                    if not _role_can(right_perms, creator_role_names)["read"]:
+                        continue
+                    if target_role_names and not _role_can(right_perms, target_role_names)["read"]:
+                        continue
+                    right_visible = []
+                    for rf in right.get("fields", []):
+                        if not _field_visible_for(rf, creator_role_names):
+                            continue
+                        if target_role_names and not _field_visible_for(rf, target_role_names):
+                            continue
+                        right_visible.append(rf)
+                    if not right_visible:
+                        continue
+                    line = (f"      {j['label']}.* → {j['right_schema']}.{j['right_table']} "
+                            f"(via {j['left_column']} → {j['right_column']})")
+                    field_blob = ", ".join(f"{rf['name']}" for rf in right_visible)
+                    joined_blocks.append(line + f"\n        Visible: {field_blob}")
+                if joined_blocks:
+                    conn_section.append(
+                        "    Joined fields (one hop, server resolves automatically):\n"
+                        + "\n".join(joined_blocks)
+                        + "\n      Usage: include dotted refs in ?fields= — e.g. "
+                          f"GET {base}?fields=" + ",".join(
+                            [f["name"] for f in visible[:2] if f.get("source") != "annotation"]
+                            + [f"{applicable_joins[0]['label']}.<field>"]
+                          )
+                    )
 
                 ann_fields = [f for f in visible if f.get("source") == "annotation"]
                 if ann_fields:

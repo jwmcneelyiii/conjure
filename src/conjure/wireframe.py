@@ -726,16 +726,23 @@ WRITE_DOT_FORBIDDEN: set[str] = set()
 
 
 CatalogLookup = Callable[[str, str], Optional[dict]]
-"""Callable signature: (connection_id, 'schema.table') -> {'fields': set[str]} or None.
+"""Callable signature: (connection_id, 'schema.table') -> dict | None.
 
-Returns None if the connection or table is not accessible to the current user
-(or doesn't exist). Returns a dict with at least a 'fields' key (set of bare
-field names visible to the user) if access is granted.
+Returns None when the table isn't accessible to the user. On success the dict
+holds at least:
 
-The validator only checks the FIRST segment of dotted refs against this set;
-deeper segments pass through and are resolved by the model at generation time.
-Strict join validation is a future enhancement that requires capability.py to
-expose foreign-key metadata, which it currently does not.
+  fields: set[str]
+      Bare field names on the parent table the user can read.
+
+  joins: dict[str, dict]   (optional)
+      Maps relation label -> { 'right_table': 'schema.table',
+                               'fields': set[str] }
+      The label is the dotted-ref prefix (e.g. 'customer' for `customer.name`)
+      and 'fields' is the set of names on the right-side table visible to the
+      user. Missing/empty means no joins are configured for this table.
+
+Validator caps relationship traversal at ONE hop: `customer.name` ✓,
+`customer.organization.name` ✗.
 """
 
 
@@ -766,8 +773,9 @@ def validate_wireframe_doc(
     - Every SourceRef.connectionId must be in allowed_connection_ids.
     - Every SourceRef.table must be visible in the catalog for that connection.
     - Bare (non-dotted) field references must exist on the parent table.
-    - Dotted field references pass through to the model unverified beyond the
-      first segment (FK resolution requires catalog FK metadata; not yet exposed).
+    - Dotted field references must traverse exactly one hop via a configured
+      join: the head is a relation label, the tail is a real field on the
+      right-side table.
     - Form.fields and Button.action.create reject dotted refs entirely.
     - Component.gridLayout.col/row are 1-indexed; col+colSpan ≤ 13, row+rowSpan ≤ 7.
     - All node ids across the tree are unique.
@@ -817,11 +825,25 @@ def validate_wireframe_doc(
             if not dotted_ok:
                 result.add(path, f"Dotted field reference {field!r} not allowed here (writes can't traverse relationships)")
                 return
-            head = field.split('.', 1)[0]
-            if cat is not None and head not in cat['fields']:
-                # Could be a relation name; capability.py doesn't yet distinguish.
-                # Tighten this once FK metadata is surfaced.
-                pass
+            # One-hop cap: more than one dot is invalid.
+            if field.count('.') > 1:
+                result.add(path, f"Dotted field reference {field!r} traverses more than one hop "
+                                  f"(only single-hop joins like 'customer.name' are supported)")
+                return
+            if cat is None:
+                return  # source already flagged elsewhere
+            head, tail = field.split('.', 1)
+            joins = cat.get('joins') or {}
+            join = joins.get(head)
+            if not join:
+                avail = sorted(joins.keys())
+                hint = f" (known relations: {', '.join(avail)})" if avail else \
+                       " (no relationships configured for this table)"
+                result.add(path, f"Unknown relation {head!r} in {field!r}{hint}")
+                return
+            right_fields = join.get('fields') or set()
+            if tail not in right_fields:
+                result.add(path, f"Field {tail!r} not found on joined table {join.get('right_table', '?')!r}")
         else:
             if cat is not None and field not in cat['fields']:
                 result.add(path, f"Field {field!r} not found on {cat.get('table_name', 'table')}")
@@ -953,10 +975,12 @@ def validate_wireframe_doc(
             if comp.field:
                 validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
         elif kind == 'input':
-            # The bound write target. Dotted refs forbidden — writes don't
-            # traverse joins.
+            # readOnly Input is a display surface (parallels Detail mode='view'),
+            # so dotted refs are allowed. An editable Input is a write target,
+            # so dotted refs are rejected — writes can't traverse joins.
             if comp.field:
-                validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
+                validate_field(comp.field, cat, f'{path}.field',
+                               dotted_ok=(dotted_ok and comp.readOnly))
             # Dropdown options — separately-sourced reference data.
             if comp.optionsSource is not None:
                 opts_cat = validate_source(comp.optionsSource, f'{path}.optionsSource')
