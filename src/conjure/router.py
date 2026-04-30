@@ -194,6 +194,10 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - KPI format        ← comp.prefix / comp.suffix / comp.decimals
       - KPI sparkline     ← comp.sparklineField + comp.sparklineDateField +
                               comp.sparklineGrain (omit if unset)
+      - widget title      ← comp.title (table / cardGrid / kanban / detail
+                              / filterBar / richTextEditor / chart):
+                              verbatim when set; AI picks a short heading
+                              from context when null/empty
       - chart type        ← comp.chartType (bar | line | area |
                               horizontalBar | pie | donut | scatter)
       - chart axes        ← comp.xAxis / comp.yAxis / comp.aggregation
@@ -299,6 +303,26 @@ BACKGROUND FILL — per component
   kind section). Don't paint the cell wrapper for buttons.
 
 COMPONENT KINDS
+
+TITLES — comp.title (table / cardGrid / kanban / detail / filterBar /
+richTextEditor / chart)
+- These widgets all carry an optional `title` field. The semantics are
+  identical across kinds:
+    * When comp.title is a non-empty string → render it VERBATIM as a
+      heading above the widget body (semantic <h3> or <h4>; small bottom
+      margin so it reads as the widget's heading, not floating text).
+      Do NOT modify or "improve" the user's wording.
+    * When comp.title is null or empty string → pick a sensible title from
+      context (the source table, fields shown, mode, the user's prose
+      prompt). Keep it short — 3-6 words, sentence case. Examples: "Open
+      Bugs", "Customer Pipeline", "Edit Customer", "Filters", "Article
+      Body", "Revenue by Month".
+    * Titles render once at the top of the widget; do NOT repeat the
+      title inside header rows, card headers, etc.
+- KPI uses `comp.label` (small caption BELOW the value), not `comp.title`.
+- Modal uses `comp.title` for the modal title bar (not a section heading).
+  Same verbatim-when-set rule applies.
+
 - text          — single-line styled text. Covers titles (h1-h5), labels,
                   captions, and arbitrary normal-weight text. Renders as a
                   semantic h1-h5 element (when level is 1-5) OR a styled
@@ -815,7 +839,10 @@ COMPONENT KINDS
 
                   comp.label is the small caption below the value.
 
-- chart         — visualization bound to comp.source.
+- chart         — visualization bound to comp.source. Title (comp.title)
+                  follows the universal TITLES rule above. Chart-specific
+                  title examples: "Revenue by Month", "Tasks by Assignee",
+                  "Fatalities by Vessel Type".
 
                   comp.chartType ∈ {{
                     bar, line, area, horizontalBar,
@@ -1200,8 +1227,40 @@ MODALS — wireframeDoc.modals
     success (or on user cancel).
 
 BINDINGS
-- source: {{ connectionId, table }} — query/POST to /data/<connectionId>/<schema>/<table>.
-  Match this to the listed data sources above.
+- source: {{ connectionId, table }} where `table` is the QUALIFIED name
+  in dotted form, e.g. "public.shipwrecks". The data API takes schema and
+  table as SEPARATE URL path segments — you MUST split source.table on
+  the first dot before fetching:
+
+      const [schemaName, tableName] = comp.source.table.split('.');
+      const url = `/data/${{comp.source.connectionId}}/${{schemaName}}/${{tableName}}`;
+
+  Do NOT pass source.table directly into the URL — `/data/<conn>/public.shipwrecks`
+  is 2 path segments, doesn't match the API route, and the server's
+  catch-all serves an HTML page that breaks JSON.parse with
+  "Unexpected token '<', '<!DOCTYPE'...". The data API URL is always
+  3 segments: conn / schema / table.
+
+  Endpoints:
+    GET    /data/<conn>/<schema>/<table>           — list rows, supports
+                                                     ?limit=&offset=&order_by=
+                                                     &order_dir=&where=
+    GET    /data/<conn>/<schema>/<table>/<row_id>  — single row
+    POST   /data/<conn>/<schema>/<table>           — create
+    PUT    /data/<conn>/<schema>/<table>/<row_id>  — update
+    DELETE /data/<conn>/<schema>/<table>/<row_id>  — delete
+
+  ALWAYS guard fetches: check res.ok before calling res.json(); on
+  non-OK, render a clear error message in the widget instead of throwing
+  a JSON parse error. Example:
+
+      const r = await fetch(url);
+      if (!r.ok) {{
+        setError(`Failed to load (${{r.status}})`);
+        return;
+      }}
+      const data = await r.json();
+
 - Field references can be:
   - bare        (e.g. "total"): a column on source.table.
   - dotted      (e.g. "customer.name", "status.color"): a relationship traversal. Look at

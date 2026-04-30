@@ -186,6 +186,10 @@ class TableComponent(BaseModel):
     kind: Literal['table'] = 'table'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
+    # Optional user-supplied heading rendered above the table. When None or
+    # empty, the AI picks one at Build time from context (source table,
+    # column set, prose prompt). When set, the AI uses this string verbatim.
+    title: Optional[str] = None
     source: Optional[SourceRef] = None
     # Legacy: ordered field names. New tables use headerStrip + rowTemplate
     # below for full layout control. When both shapes are present, rowTemplate
@@ -207,6 +211,7 @@ class CardGridComponent(BaseModel):
     kind: Literal['cardGrid'] = 'cardGrid'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
+    title: Optional[str] = None  # heading above the grid; AI fills if None/empty
     source: Optional[SourceRef] = None
     titleField: str = ''
     bodyFields: list[str] = []
@@ -222,6 +227,7 @@ class KanbanComponent(BaseModel):
     kind: Literal['kanban'] = 'kanban'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
+    title: Optional[str] = None  # heading above the board; AI fills if None/empty
     source: Optional[SourceRef] = None
     groupBy: str = ''
     titleField: str = ''
@@ -266,6 +272,7 @@ class DetailComponent(BaseModel):
     kind: Literal['detail'] = 'detail'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
+    title: Optional[str] = None  # heading above the detail; AI fills if None/empty
     source: Optional[SourceRef] = None
     mode: Literal['view', 'edit', 'create'] = 'view'
     fields: list[str] = []  # empty = all visible fields (used when layout is None)
@@ -338,6 +345,10 @@ class ChartComponent(BaseModel):
     kind: Literal['chart'] = 'chart'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
+    # Optional user-supplied title rendered above the chart. When None or
+    # empty, the AI picks a title from context at Build time. When set, the
+    # AI uses this string verbatim.
+    title: Optional[str] = None
     chartType: Literal[
         'bar', 'line', 'pie', 'area', 'scatter', 'donut', 'horizontalBar',
     ] = 'bar'
@@ -369,6 +380,7 @@ class FilterBarComponent(BaseModel):
     kind: Literal['filterBar'] = 'filterBar'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
+    title: Optional[str] = None  # short label like "Filters"; AI fills if None/empty
     source: Optional[SourceRef] = None
     fields: list[str] = []
 
@@ -470,6 +482,7 @@ class RichTextEditorComponent(BaseModel):
     kind: Literal['richTextEditor'] = 'richTextEditor'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None
+    title: Optional[str] = None  # heading above the editor; AI fills if None/empty
     source: Optional[SourceRef] = None  # table containing the editable field
     field: str = ''                     # column name to read/write
     placeholder: Optional[str] = None   # shown when content is empty

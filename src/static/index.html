@@ -1710,11 +1710,16 @@ function setComponentSource(doc, componentId, source) {
 
 // Set a single named field slot ('titleField', 'metric', 'xAxis', 'imageField',
 // 'groupBy', 'yAxis'). Pass empty string to clear.
-function setComponentField(doc, componentId, slot, fieldName) {
+function setComponentField(doc, componentId, slot, value) {
   const next = JSON.parse(JSON.stringify(doc));
   const ctx = findComponentContext(next, componentId);
   if (!ctx || !ctx.comp) return doc;
-  ctx.comp[slot] = fieldName || '';
+  // Coerce ONLY null/undefined to '' (back-compat for field-ref callers
+  // that pass null to mean "no field"). Preserve booleans, numbers, and
+  // objects as-is so checkbox false / numeric 0 / empty string round-trip
+  // correctly. The naive `value || ''` flattened all falsy values into ''
+  // and broke chart display checkboxes (showLegend etc.).
+  ctx.comp[slot] = (value === null || value === undefined) ? '' : value;
   return next;
 }
 
@@ -2258,13 +2263,15 @@ function buildEmptyComponent(widgetType) {
         { id: newId(), label: 'Tab 1', components: [] },
         { id: newId(), label: 'Tab 2', components: [] },
       ] };
-    case 'table':        return { id, kind: 'table', source: null,
+    case 'table':        return { id, kind: 'table', source: null, title: null,
       columns: [], rowAction: 'none',
       headerStrip: emptyTableHeaderStrip(),
       rowTemplate: emptyTableRowTemplate() };
-    case 'cardGrid':     return { id, kind: 'cardGrid', source: null, titleField: '', bodyFields: [] };
-    case 'kanban':       return { id, kind: 'kanban', source: null, groupBy: '', titleField: '', bodyFields: [] };
-    case 'detail':       return { id, kind: 'detail', source: null, mode: 'view',
+    case 'cardGrid':     return { id, kind: 'cardGrid', source: null, title: null,
+      titleField: '', bodyFields: [] };
+    case 'kanban':       return { id, kind: 'kanban', source: null, title: null,
+      groupBy: '', titleField: '', bodyFields: [] };
+    case 'detail':       return { id, kind: 'detail', source: null, title: null, mode: 'view',
       fields: [], layout: emptyDetailLayout() };
     case 'kpi':          return { id, kind: 'kpi', source: null,
       mode: 'simple', metric: '', aggregation: 'sum',
@@ -2272,14 +2279,15 @@ function buildEmptyComponent(widgetType) {
       prefix: null, suffix: null, decimals: null,
       sparklineField: null, sparklineDateField: null, sparklineGrain: null };
     case 'chart':        return { id, kind: 'chart', source: null,
+      title: null,
       chartType: 'bar', xAxis: '', yAxis: '', aggregation: 'sum',
       seriesField: null, stackMode: 'none',
       xAxisType: 'category', xAxisGrain: null,
       sortBy: 'none', sortDir: 'desc', limit: null,
       showLegend: true, showValues: false, showGrid: true };
-    case 'filterBar':    return { id, kind: 'filterBar', source: null, fields: [] };
+    case 'filterBar':    return { id, kind: 'filterBar', source: null, title: null, fields: [] };
     case 'richTextEditor': return { id, kind: 'richTextEditor',
-      source: null, field: '', placeholder: '',
+      source: null, title: null, field: '', placeholder: '',
       toolbar: ['bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link'] };
     case 'input': return { id, kind: 'input', mode: 'plain',
       source: null, field: '', placeholder: '', readOnly: false,
@@ -3737,8 +3745,11 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column',
-                   minWidth: 0, minHeight: 0, gap: 0,
-                   border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden' }}>
+                   minWidth: 0, minHeight: 0, gap: 6 }}>
+      <_MockTitleHeading title={comp.title} />
+      <div style={{ display: 'flex', flexDirection: 'column',
+                     minWidth: 0, minHeight: 0, gap: 0,
+                     border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden' }}>
       {/* Header strip */}
       <div ref={headerRef}
         data-section-id={headerSectionId}
@@ -3784,6 +3795,7 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
           </div>
         )}
       </div>
+      </div>
     </div>
   );
 }
@@ -3792,6 +3804,7 @@ function MockCardGrid({ comp, onOpenFieldPicker, onRemoveField }) {
   const bound = !!comp.source;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <_MockTitleHeading title={comp.title} />
       {bound && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
           <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>title:</span>
@@ -3833,6 +3846,7 @@ function MockKanban({ comp, onOpenFieldPicker, onRemoveField }) {
   const cols = ['To Do', 'Doing', 'Done'];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <_MockTitleHeading title={comp.title} />
       {bound && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
           <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>group by:</span>
@@ -3904,6 +3918,7 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
     const isEditable = mode === 'edit' || mode === 'create';
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <_MockTitleHeading title={comp.title} />
         {bound ? (
           fields.map((f, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -4025,20 +4040,23 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
   }
 
   return (
-    <div ref={gridRef}
-      data-section-id={innerSectionId}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      onClick={(e) => { e.stopPropagation(); onSelect && onSelect(null); }}
-      style={{
-        height: '100%', minWidth: 0, minHeight: 0,
-        display: 'grid',
-        gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
-        gridTemplateRows:    'repeat(' + innerRows + ', 1fr)',
-        gap: 0, position: 'relative',
-        background: 'transparent',
-      }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%',
+                   minWidth: 0, minHeight: 0, gap: comp.title ? 4 : 0 }}>
+      <_MockTitleHeading title={comp.title} />
+      <div ref={gridRef}
+        data-section-id={innerSectionId}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        onClick={(e) => { e.stopPropagation(); onSelect && onSelect(null); }}
+        style={{
+          flex: 1, minWidth: 0, minHeight: 0,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
+          gridTemplateRows:    'repeat(' + innerRows + ', 1fr)',
+          gap: 0, position: 'relative',
+          background: 'transparent',
+        }}>
       {placeholders}
       {ghost && (
         <div style={{
@@ -4087,6 +4105,7 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
           Drop fields and labels here
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -4274,6 +4293,7 @@ function MockChart({ comp, onOpenFieldPicker, onRemoveField }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <_MockTitleHeading title={comp.title} />
       {bound && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
           <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{xLabel}:</span>
@@ -4304,7 +4324,9 @@ function MockFilterBar({ comp, onOpenFieldPicker, onRemoveField }) {
   const fields = comp.fields || [];
   const display = fields.length > 0 ? fields : ['Status', 'Date', 'Owner'];
   return (
-    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <_MockTitleHeading title={comp.title} />
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
       {bound
         ? fields.map((f, i) => (
             <FieldChip key={i} value={f}
@@ -4318,6 +4340,7 @@ function MockFilterBar({ comp, onOpenFieldPicker, onRemoveField }) {
       {bound && (
         <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ filter" />
       )}
+      </div>
     </div>
   );
 }
@@ -4398,8 +4421,11 @@ function MockRichTextEditor({ comp }) {
   const toolbar = comp.toolbar || [];
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
-                   border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden',
-                   minHeight: 0 }}>
+                   minHeight: 0, gap: comp.title ? 4 : 0 }}>
+      <_MockTitleHeading title={comp.title} />
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column',
+                     border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden',
+                     minHeight: 0 }}>
       {/* Toolbar strip — sketchy buttons for each enabled feature. */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, padding: '4px 6px',
                      borderBottom: FAINT_BORDER,
@@ -4435,6 +4461,7 @@ function MockRichTextEditor({ comp }) {
             unbound — open settings to choose a table and field
           </div>
         )}
+      </div>
       </div>
     </div>
   );
@@ -5109,6 +5136,10 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_TitleSettingsBlock value={comp.title}
+              onUpdateProp={onUpdateProp}
+              placeholder="e.g. Open Bugs" />
+
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
             <_DataSourceRow
               source={source}
@@ -5400,6 +5431,45 @@ function _KpiSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, 
   );
 }
 
+// Reusable "Title (optional)" input for widget settings popovers.
+// Callers pass the current value and an onUpdateProp(slot, value) handler;
+// empty string is normalized to null so the AI's "fill if missing" rule
+// works (rather than receiving '').
+function _TitleSettingsBlock({ value, onUpdateProp, placeholder }) {
+  return (
+    <>
+      <_SettingsSectionLabel>Title (optional)</_SettingsSectionLabel>
+      <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                      display: 'block', marginBottom: 4 }}>
+        Empty = the AI picks a title at Build time. Set a value to use it
+        verbatim.
+      </span>
+      <input
+        value={value || ''}
+        onChange={(e) => onUpdateProp('title', e.target.value || null)}
+        placeholder={placeholder || 'e.g. Customer Pipeline'}
+        onMouseDown={(ev) => ev.stopPropagation()}
+        onClick={(ev) => ev.stopPropagation()}
+        style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                  border: '1px solid var(--brand-border)', borderRadius: 4,
+                  background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+    </>
+  );
+}
+
+// Reusable "title heading" for Mock previews — shows the user-set title
+// above the widget body. Returns null when no title set, so callers can
+// drop it in unconditionally.
+function _MockTitleHeading({ title }) {
+  if (!title) return null;
+  return (
+    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)',
+                   lineHeight: 1.2, marginBottom: 4 }}>
+      {title}
+    </div>
+  );
+}
+
 // Chart-type SVG thumbnails — used in both the type picker and (small
 // version) the chart kind badge. Each glyph is at 32×20 viewBox. The
 // `active` flag swaps stroke from a muted tone to brand-primary.
@@ -5502,6 +5572,10 @@ function _ChartSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+
+            <_TitleSettingsBlock value={comp.title}
+              onUpdateProp={onUpdateProp}
+              placeholder="e.g. Revenue by month" />
 
             <_SettingsSectionLabel>Chart type</_SettingsSectionLabel>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
@@ -5707,6 +5781,10 @@ function _DetailSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_TitleSettingsBlock value={comp.title}
+              onUpdateProp={onUpdateProp}
+              placeholder="e.g. Customer Details" />
+
             <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 6 }}>
               <div onClick={() => setMode('view')}
@@ -5808,6 +5886,10 @@ function _CardGridSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_TitleSettingsBlock value={comp.title}
+              onUpdateProp={onUpdateProp}
+              placeholder="e.g. Featured Products" />
+
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
             <_DataSourceRow source={source} options={sourceOptions}
               onSourceChange={setSource}
@@ -5855,6 +5937,10 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_TitleSettingsBlock value={comp.title}
+              onUpdateProp={onUpdateProp}
+              placeholder="e.g. Featured Products" />
+
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
             <_DataSourceRow source={source} options={sourceOptions}
               onSourceChange={setSource}
@@ -5899,6 +5985,10 @@ function _FilterBarSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_TitleSettingsBlock value={comp.title}
+              onUpdateProp={onUpdateProp}
+              placeholder="e.g. Filters" />
+
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
             <_DataSourceRow source={source} options={sourceOptions}
               onSourceChange={setSource}
@@ -6616,6 +6706,10 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_TitleSettingsBlock value={comp.title}
+              onUpdateProp={onUpdateProp}
+              placeholder="e.g. Article Body" />
+
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
             {tableOptions.length === 0 ? (
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
