@@ -474,6 +474,28 @@ async def introspect(connection_id: str):
                 t["permissions"] = full_crud
                 t["row_key"] = "id"
 
+    # Preserve user edits on joins (label rename, enabled toggle). Match by
+    # (left_schema, left_table, left_column, right_schema, right_table,
+    # right_column) — the immutable shape of the relationship. Re-introspect
+    # could re-derive a different default label or re-discover via FK after
+    # a pattern match was added; we always trust the user's stored edits.
+    old_joins = old_catalog.get("joins", []) if isinstance(old_catalog, dict) else []
+    old_join_index = {
+        (j["left_schema"], j["left_table"], j["left_column"],
+         j["right_schema"], j["right_table"], j["right_column"]): j
+        for j in old_joins
+    }
+    for j in new_catalog.get("joins", []):
+        key = (j["left_schema"], j["left_table"], j["left_column"],
+               j["right_schema"], j["right_table"], j["right_column"])
+        old_j = old_join_index.get(key)
+        if old_j:
+            # User edits win over re-discovered defaults.
+            if "label" in old_j:
+                j["label"] = old_j["label"]
+            if "enabled" in old_j:
+                j["enabled"] = old_j["enabled"]
+
     updated = await q.update_catalog(pool, connection_id, json.dumps(new_catalog))
     return dict(updated)
 

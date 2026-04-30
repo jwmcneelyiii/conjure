@@ -47,6 +47,69 @@ def _get_table_meta(catalog: dict, schema: str, table: str) -> dict:
     return {}
 
 
+def _joins_for_table(catalog: dict, schema: str, table: str) -> dict[str, dict]:
+    """Return enabled joins on (schema, table), keyed by relation label.
+
+    Joins live at catalog['joins']; each is bound to a left (schema, table)
+    plus a column on that table. The label is the dotted-ref prefix the
+    frontend uses (e.g. `customer.name` looks up label='customer')."""
+    out: dict[str, dict] = {}
+    for j in catalog.get("joins", []) or []:
+        if j.get("left_schema") != schema or j.get("left_table") != table:
+            continue
+        if not j.get("enabled", True):
+            continue
+        label = j.get("label")
+        if label and label not in out:
+            out[label] = j
+    return out
+
+
+def _resolve_dotted_fields(catalog: dict, schema: str, table: str,
+                           requested: list[str], role_names: list[str],
+                           visible_direct: list[str]) -> tuple[list[str], dict[str, dict]]:
+    """Filter `requested` to fields the user is allowed to read.
+
+    Bare names must appear in `visible_direct` (caller already computed
+    parent-table visibility). Dotted names must (a) resolve to an enabled
+    join on this table by label, (b) tail must be a real field on the right
+    table, and (c) the user must have read permission on the right table
+    plus visibility on the tail field. Returns (allowed_fields, joins_by_label)."""
+    joins = _joins_for_table(catalog, schema, table)
+    direct_set = set(visible_direct)
+
+    allowed: list[str] = []
+    used_joins: dict[str, dict] = {}
+
+    for f in requested:
+        if "." not in f:
+            if f in direct_set:
+                allowed.append(f)
+            continue
+
+        # Reject deeper-than-one-hop traversals — see project_design_mode_bindings.
+        if f.count(".") > 1:
+            continue
+
+        label, _, tail = f.partition(".")
+        join = joins.get(label)
+        if not join:
+            continue
+        right_schema = join["right_schema"]
+        right_table  = join["right_table"]
+
+        if not check_table_permission(catalog, right_schema, right_table, role_names, "read"):
+            continue
+        right_visible = get_visible_fields(catalog, right_schema, right_table, role_names) or []
+        if tail not in set(right_visible):
+            continue
+
+        allowed.append(f)
+        used_joins[label] = join
+
+    return allowed, used_joins
+
+
 def _split_fields(table_meta: dict) -> tuple[list[str], list[str]]:
     """Split field names into (source_fields, annotation_fields)."""
     source = []
@@ -61,7 +124,7 @@ def _split_fields(table_meta: dict) -> tuple[list[str], list[str]]:
 
 async def _resolve_request(connection_id: str, schema: str, table: str,
                            user_id: str, operation: str):
-    """Common setup: load roles, catalog, check permission, return handler + config + visible fields + table meta."""
+    """Common setup: load roles, catalog, check permission, return handler + config + visible fields + table meta + catalog + role names + conn type."""
     if not user_id:
         raise HTTPException(status_code=401, detail="Missing x-user-id header")
 
@@ -96,7 +159,7 @@ async def _resolve_request(connection_id: str, schema: str, table: str,
 
     table_meta = _get_table_meta(catalog, schema, table)
 
-    return handler, config, visible, table_meta
+    return handler, config, visible, table_meta, catalog, role_names, conn_type
 
 
 async def _merge_annotations(rows: list[dict], connection_id: str, schema: str,
@@ -133,15 +196,40 @@ async def read_rows(
     offset: int = Query(0, ge=0),
     order_by: Optional[str] = Query(None),
     order_dir: Optional[str] = Query("asc"),
+    fields: Optional[str] = Query(None),
 ):
-    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
+    handler, config, visible, table_meta, catalog, role_names, conn_type = \
+        await _resolve_request(connection_id, schema, table, x_user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
     shared = x_group_annotations == 'true'
 
     visible_source = [f for f in visible if f not in annotation_fields]
-    rows = await handler.read_rows(connection_id, config, schema, table, visible_source, limit, offset, order_by, order_dir)
+
+    # If the client supplied an explicit ?fields=... list, restrict the
+    # SELECT to those fields and resolve any one-hop dotted refs against the
+    # catalog's joins. Otherwise return all visible direct fields.
+    selected_dotted: list[str] = []
+    if fields:
+        requested = [f.strip() for f in fields.split(",") if f.strip()]
+        allowed, joins_by_label = _resolve_dotted_fields(
+            catalog, schema, table, requested, role_names, visible_source
+        )
+        # Annotation fields are read elsewhere; keep them out of the SQL pass.
+        sql_fields = [f for f in allowed if "." in f or f in visible_source]
+        selected_dotted = [f for f in allowed if "." in f]
+        kw = {"joins_by_label": joins_by_label} if conn_type == "postgres" else {}
+        rows = await handler.read_rows(connection_id, config, schema, table,
+                                       sql_fields, limit, offset, order_by, order_dir, **kw)
+    else:
+        rows = await handler.read_rows(connection_id, config, schema, table,
+                                       visible_source, limit, offset, order_by, order_dir)
 
     visible_annotations = [f for f in annotation_fields if f in visible]
+    # If an explicit field list was given and didn't include any annotations,
+    # skip the annotation merge (saves a query when the AI only wants direct/joined fields).
+    if fields:
+        requested_set = set(f.strip() for f in fields.split(",") if f.strip())
+        visible_annotations = [a for a in visible_annotations if a in requested_set]
     rows = await _merge_annotations(rows, connection_id, schema, table, table_meta, visible_annotations,
                                     user_id=x_user_id, shared=shared)
 
@@ -154,17 +242,33 @@ async def read_row(
     connection_id: str, schema: str, table: str, row_id: str,
     x_user_id: str = Header(..., alias="x-user-id"),
     x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
+    fields: Optional[str] = Query(None),
 ):
-    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
+    handler, config, visible, table_meta, catalog, role_names, conn_type = \
+        await _resolve_request(connection_id, schema, table, x_user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
     shared = x_group_annotations == 'true'
 
     visible_source = [f for f in visible if f not in annotation_fields]
-    row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
+
+    if fields:
+        requested = [f.strip() for f in fields.split(",") if f.strip()]
+        allowed, joins_by_label = _resolve_dotted_fields(
+            catalog, schema, table, requested, role_names, visible_source
+        )
+        sql_fields = [f for f in allowed if "." in f or f in visible_source]
+        kw = {"joins_by_label": joins_by_label} if conn_type == "postgres" else {}
+        row = await handler.read_row(connection_id, config, schema, table,
+                                     sql_fields, row_id, **kw)
+    else:
+        row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
     if not row:
         raise HTTPException(status_code=404, detail="Row not found")
 
     visible_annotations = [f for f in annotation_fields if f in visible]
+    if fields:
+        requested_set = set(f.strip() for f in fields.split(",") if f.strip())
+        visible_annotations = [a for a in visible_annotations if a in requested_set]
     row_key = table_meta.get("row_key")
     if row_key and visible_annotations:
         ann = await get_annotation(connection_id, schema, table, str(row.get(row_key, row_id)),
@@ -182,7 +286,8 @@ async def create_row(
     request: Request,
     x_user_id: str = Header(..., alias="x-user-id"),
 ):
-    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "create")
+    handler, config, visible, table_meta, _catalog, _roles, _ctype = \
+        await _resolve_request(connection_id, schema, table, x_user_id, "create")
     source_fields, annotation_fields = _split_fields(table_meta)
     body = _sanitize_strings(await request.json())
 

@@ -132,7 +132,21 @@ async def introspect_script(config: dict) -> dict:
 
 
 async def introspect_postgres(config: dict) -> dict:
-    """Connect to a Postgres database and return the full schema hierarchy as a dict."""
+    """Connect to a Postgres database and return the full schema hierarchy as a dict.
+
+    The returned catalog also includes a top-level `joins` list — one-hop
+    relationships discovered between tables. Each join binds a column on a
+    LEFT table to a column on a RIGHT table, with a `label` used as the
+    relation name in dotted field references (e.g. `customer.name` looks up
+    the join with label='customer' on the parent table).
+
+    Discovery sources (in priority order):
+      1. Real Postgres foreign-key constraints (information_schema).
+      2. Name-pattern matches: `<x>_id` or `id_<x>` columns paired with a
+         table named `<x>` (or `<x>s`) that has an `id` column.
+
+    Pattern matches are skipped if a real FK already covers the same column.
+    """
     use_tenant_pool = config.get("_system", False)
     if use_tenant_pool:
         from src.db import get_conjure_pool
@@ -166,6 +180,24 @@ async def introspect_postgres(config: dict) -> dict:
                   AND c.table_schema = $1
                 ORDER BY c.table_schema, c.table_name, c.ordinal_position
             """, schema_filter)
+            fk_rows = await conn.fetch("""
+                SELECT
+                    tc.table_schema  AS left_schema,
+                    tc.table_name    AS left_table,
+                    kcu.column_name  AS left_column,
+                    ccu.table_schema AS right_schema,
+                    ccu.table_name   AS right_table,
+                    ccu.column_name  AS right_column
+                FROM information_schema.table_constraints tc
+                JOIN information_schema.key_column_usage kcu
+                    ON kcu.constraint_name = tc.constraint_name
+                   AND kcu.table_schema = tc.table_schema
+                JOIN information_schema.constraint_column_usage ccu
+                    ON ccu.constraint_name = tc.constraint_name
+                   AND ccu.table_schema = tc.table_schema
+                WHERE tc.constraint_type = 'FOREIGN KEY'
+                  AND tc.table_schema = $1
+            """, schema_filter)
         else:
             rows = await conn.fetch("""
                 SELECT
@@ -181,6 +213,24 @@ async def introspect_postgres(config: dict) -> dict:
                 WHERE t.table_type = 'BASE TABLE'
                   AND c.table_schema NOT IN ('pg_catalog', 'information_schema')
                 ORDER BY c.table_schema, c.table_name, c.ordinal_position
+            """)
+            fk_rows = await conn.fetch("""
+                SELECT
+                    tc.table_schema  AS left_schema,
+                    tc.table_name    AS left_table,
+                    kcu.column_name  AS left_column,
+                    ccu.table_schema AS right_schema,
+                    ccu.table_name   AS right_table,
+                    ccu.column_name  AS right_column
+                FROM information_schema.table_constraints tc
+                JOIN information_schema.key_column_usage kcu
+                    ON kcu.constraint_name = tc.constraint_name
+                   AND kcu.table_schema = tc.table_schema
+                JOIN information_schema.constraint_column_usage ccu
+                    ON ccu.constraint_name = tc.constraint_name
+                   AND ccu.table_schema = tc.table_schema
+                WHERE tc.constraint_type = 'FOREIGN KEY'
+                  AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
             """)
 
         schemas = {}
@@ -218,6 +268,8 @@ async def introspect_postgres(config: dict) -> dict:
                         t["row_key"] = candidate
                         break
 
+        joins = _discover_joins(schemas, fk_rows)
+
         # Convert to list structure
         catalog = {
             "schemas": [
@@ -226,7 +278,8 @@ async def introspect_postgres(config: dict) -> dict:
                     "tables": list(s["tables"].values()),
                 }
                 for s in schemas.values()
-            ]
+            ],
+            "joins": joins,
         }
 
         return catalog
@@ -236,6 +289,151 @@ async def introspect_postgres(config: dict) -> dict:
             await pool.release(conn)
         else:
             await conn.close()
+
+
+def _singularize(name: str) -> str:
+    """Tiny English plural -> singular heuristic. Sufficient for column-name
+    pattern matches: `customers` -> `customer`, `categories` -> `category`,
+    `addresses` -> `address`. We only need this to *propose* a label; the
+    user can rename in the admin UI."""
+    if name.endswith("ies") and len(name) > 3:
+        return name[:-3] + "y"
+    if name.endswith("ses") or name.endswith("xes") or name.endswith("zes") \
+       or name.endswith("ches") or name.endswith("shes"):
+        return name[:-2]
+    if name.endswith("s") and not name.endswith("ss"):
+        return name[:-1]
+    return name
+
+
+def _build_label(right_table: str, left_column: str, used_labels: set[str]) -> str:
+    """Pick a relation label that's unique on the LEFT table.
+
+    Prefers the singular of the right table name. If the column itself encodes
+    the relation (e.g. `created_by_user_id` → `created_by`, `manager_id` on
+    users → `manager`), preserve the column-derived prefix so two different
+    FKs to the same table don't collide.
+    """
+    base = _singularize(right_table)
+    # Column-derived candidate: strip the `_id` suffix or `id_` prefix.
+    col_base = None
+    if left_column.endswith("_id"):
+        col_base = left_column[:-3]
+    elif left_column.startswith("id_"):
+        col_base = left_column[3:]
+
+    # If the column's prefix differs from the table-derived label, use the
+    # column prefix — it's more specific (e.g. created_by_user_id → created_by).
+    if col_base and col_base != base and col_base not in used_labels:
+        return col_base
+    if base not in used_labels:
+        return base
+    # Fall back to column-derived even if it duplicates a base; numeric-suffix
+    # if everything's taken.
+    if col_base and col_base not in used_labels:
+        return col_base
+    candidate = base
+    n = 2
+    while candidate in used_labels:
+        candidate = f"{base}{n}"
+        n += 1
+    return candidate
+
+
+def _discover_joins(schemas: dict, fk_rows: list) -> list[dict]:
+    """Build the catalog `joins` list from real FK constraints + name patterns.
+
+    Each entry: {left_schema, left_table, left_column, right_schema,
+    right_table, right_column, label, discovery, enabled}. `discovery` is
+    'fk' or 'pattern'. `enabled` defaults True; the user can disable a noisy
+    pattern-match in admin without losing it.
+    """
+    joins: list[dict] = []
+    # (left_schema, left_table, left_column) → True for FK-covered columns,
+    # so we don't double-add a pattern join over a real FK.
+    fk_covered: set[tuple[str, str, str]] = set()
+    # Per-left-table, set of labels already assigned, to keep dotted refs unique.
+    labels_per_table: dict[tuple[str, str], set[str]] = {}
+
+    for fk in fk_rows:
+        key = (fk["left_schema"], fk["left_table"], fk["left_column"])
+        fk_covered.add(key)
+        used = labels_per_table.setdefault((fk["left_schema"], fk["left_table"]), set())
+        label = _build_label(fk["right_table"], fk["left_column"], used)
+        used.add(label)
+        joins.append({
+            "left_schema":  fk["left_schema"],
+            "left_table":   fk["left_table"],
+            "left_column":  fk["left_column"],
+            "right_schema": fk["right_schema"],
+            "right_table":  fk["right_table"],
+            "right_column": fk["right_column"],
+            "label":        label,
+            "discovery":    "fk",
+            "enabled":      True,
+        })
+
+    # Build a fast lookup: (schema, table_name) and (table_name,) for cross-schema
+    # pattern matching. Pattern matches prefer same-schema; cross-schema is allowed
+    # when there's exactly one match.
+    table_index: dict[str, list[tuple[str, dict]]] = {}
+    for s_name, s in schemas.items():
+        for t_name, t in s["tables"].items():
+            table_index.setdefault(t_name, []).append((s_name, t))
+
+    for s_name, s in schemas.items():
+        for t_name, t in s["tables"].items():
+            field_names = [f["name"] for f in t["fields"]]
+            for col in field_names:
+                # Skip if a real FK already covers this column.
+                if (s_name, t_name, col) in fk_covered:
+                    continue
+
+                base = None
+                if col.endswith("_id") and col != "_id":
+                    base = col[:-3]
+                elif col.startswith("id_") and col != "id_":
+                    base = col[3:]
+                else:
+                    continue
+                if not base or base == t_name:
+                    # Self-referential `id_id` or odd shapes — skip.
+                    continue
+
+                # Try `base` first, then plural (`base + 's'`). Prefer same-schema.
+                candidates: list[tuple[str, dict]] = []
+                for cand_name in (base, base + "s"):
+                    for sch, tbl in table_index.get(cand_name, []):
+                        candidates.append((sch, tbl))
+
+                if not candidates:
+                    continue
+
+                # Prefer same-schema matches; if multiple, take the first.
+                same_schema = [c for c in candidates if c[0] == s_name]
+                pick = same_schema[0] if same_schema else candidates[0]
+                target_schema, target_table = pick
+
+                target_field_names = [f["name"] for f in target_table["fields"]]
+                if "id" not in target_field_names:
+                    continue
+
+                used = labels_per_table.setdefault((s_name, t_name), set())
+                label = _build_label(target_table["name"], col, used)
+                used.add(label)
+                joins.append({
+                    "left_schema":  s_name,
+                    "left_table":   t_name,
+                    "left_column":  col,
+                    "right_schema": target_schema,
+                    "right_table":  target_table["name"],
+                    "right_column": "id",
+                    "label":        label,
+                    "discovery":    "pattern",
+                    "enabled":      True,
+                })
+
+    return joins
 
 
 INTROSPECTORS = {

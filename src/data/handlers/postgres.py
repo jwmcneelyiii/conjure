@@ -24,25 +24,90 @@ async def get_pool(connection_id: str, config: dict) -> asyncpg.Pool:
     return _pools[connection_id]
 
 
+def _build_select(schema: str, table: str, visible_fields: list[str],
+                  joins_by_label: dict | None,
+                  order_by: str | None) -> tuple[str, str, str]:
+    """Compose a SELECT list and JOIN clause for dotted field reads.
+
+    `visible_fields` may contain bare names (`total`) and one-hop dotted refs
+    (`customer.name`). `joins_by_label` maps label → join dict from the
+    catalog. Bare names select from the parent table; dotted names join the
+    referenced right-side table once per label and select with an aliased
+    output column so the result dict comes back with the dotted key intact.
+
+    Returns (select_clause, join_clause, order_clause).
+    """
+    select_parts = []
+    join_clauses = []
+    aliased_labels: dict[str, str] = {}  # label → SQL alias
+
+    parent = f'"{schema}"."{table}"'
+
+    for f in visible_fields:
+        if "." not in f:
+            select_parts.append(f'{parent}."{f}" AS "{f}"')
+            continue
+
+        label, _, tail = f.partition(".")
+        if not joins_by_label or label not in joins_by_label:
+            # Unknown label — skip silently. Caller (data router) is responsible
+            # for surfacing this to the API client; reaching here means the
+            # validation step missed it. Skipping prevents SQL errors.
+            continue
+
+        if label not in aliased_labels:
+            j = joins_by_label[label]
+            alias = f'_jl_{label}'
+            aliased_labels[label] = alias
+            join_clauses.append(
+                f'LEFT JOIN "{j["right_schema"]}"."{j["right_table"]}" AS "{alias}" '
+                f'ON {parent}."{j["left_column"]}" = "{alias}"."{j["right_column"]}"'
+            )
+        alias = aliased_labels[label]
+        select_parts.append(f'"{alias}"."{tail}" AS "{f}"')
+
+    select_clause = ", ".join(select_parts) if select_parts else f'{parent}.*'
+    join_clause = " " + " ".join(join_clauses) if join_clauses else ""
+
+    order_clause = ""
+    if order_by and order_by in visible_fields:
+        if "." in order_by:
+            label, _, tail = order_by.partition(".")
+            alias = aliased_labels.get(label)
+            if alias:
+                order_clause = f' ORDER BY "{alias}"."{tail}"'
+        else:
+            order_clause = f' ORDER BY {parent}."{order_by}"'
+
+    return select_clause, join_clause, order_clause
+
+
 async def read_rows(connection_id: str, config: dict, schema: str, table: str,
                     visible_fields: list[str], limit: int, offset: int,
-                    order_by: str = None, order_dir: str = "asc") -> list[dict]:
+                    order_by: str = None, order_dir: str = "asc",
+                    joins_by_label: dict | None = None) -> list[dict]:
     pool = await get_pool(connection_id, config)
-    columns = ", ".join(f'"{c}"' for c in visible_fields)
-    sql = f'SELECT {columns} FROM "{schema}"."{table}"'
-    if order_by and order_by in visible_fields:
+    select_clause, join_clause, order_clause = _build_select(
+        schema, table, visible_fields, joins_by_label, order_by
+    )
+    sql = f'SELECT {select_clause} FROM "{schema}"."{table}"{join_clause}'
+    if order_clause:
         direction = "DESC" if order_dir and order_dir.lower() == "desc" else "ASC"
-        sql += f' ORDER BY "{order_by}" {direction}'
+        sql += f"{order_clause} {direction}"
     sql += f" LIMIT {limit} OFFSET {offset}"
     rows = await pool.fetch(sql)
     return [dict(r) for r in rows]
 
 
 async def read_row(connection_id: str, config: dict, schema: str, table: str,
-                   visible_fields: list[str], row_id: str) -> dict | None:
+                   visible_fields: list[str], row_id: str,
+                   joins_by_label: dict | None = None) -> dict | None:
     pool = await get_pool(connection_id, config)
-    columns = ", ".join(f'"{c}"' for c in visible_fields)
-    sql = f'SELECT {columns} FROM "{schema}"."{table}" WHERE id = $1'
+    select_clause, join_clause, _ = _build_select(
+        schema, table, visible_fields, joins_by_label, None
+    )
+    sql = (f'SELECT {select_clause} FROM "{schema}"."{table}"{join_clause} '
+           f'WHERE "{schema}"."{table}".id = $1')
     row = await pool.fetchrow(sql, row_id)
     return dict(row) if row else None
 
