@@ -1119,6 +1119,62 @@ function findComponentContext(doc, componentId) {
   return null;
 }
 
+// Walk down from each top-level section component, looking for the nearest
+// container kind (tabs/detail/table) whose subtree contains the given child
+// id. Returns that container's id, or null if the child lives directly in
+// the section. Used by the section's drag handler to exclude the dragged
+// item's parent-container from the "container overlap" suppression so the
+// item can be dragged OUT of its container onto sibling section space.
+function findAncestorContainerId(doc, childId) {
+  if (!doc || !Array.isArray(doc.layout) || !childId) return null;
+  // Returns true if this subtree contains childId.
+  function subtreeContains(c) {
+    if (!c) return false;
+    if (c.id === childId) return true;
+    if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+      for (const t of c.tabs) {
+        for (const child of (t.components || [])) {
+          if (subtreeContains(child)) return true;
+        }
+      }
+    }
+    if (c.kind === 'table') {
+      for (const child of ((c.headerStrip && c.headerStrip.components) || [])) {
+        if (subtreeContains(child)) return true;
+      }
+      for (const child of ((c.rowTemplate && c.rowTemplate.components) || [])) {
+        if (subtreeContains(child)) return true;
+      }
+    }
+    if (c.kind === 'detail' && c.layout && Array.isArray(c.layout.components)) {
+      for (const child of c.layout.components) {
+        if (subtreeContains(child)) return true;
+      }
+    }
+    return false;
+  }
+  // Search every section's top-level components. The first container whose
+  // subtree contains childId is the ancestor. (We don't return nested
+  // ancestors — only the outermost one, because that's the one sitting
+  // directly in section.components and causing the overlap suppression.)
+  for (const section of doc.layout) {
+    for (const c of (section.components || [])) {
+      if (c.id === childId) return null;  // direct section child, no container
+      if (!_CONTAINER_KINDS.has(c.kind)) continue;
+      if (subtreeContains(c)) return c.id;
+    }
+  }
+  // Same walk inside modals.
+  for (const modal of (doc.modals || [])) {
+    for (const c of (modal.components || [])) {
+      if (c.id === childId) return null;
+      if (!_CONTAINER_KINDS.has(c.kind)) continue;
+      if (subtreeContains(c)) return c.id;
+    }
+  }
+  return null;
+}
+
 // Locate a section by id.
 function findSectionContext(doc, sectionId) {
   if (!doc || !Array.isArray(doc.layout)) return null;
@@ -1192,6 +1248,11 @@ function _firstContainerOverlap(componentsArray, layout, excludeId) {
   // gridCollides. Without this, multi-widget moves that include a container
   // widget would treat the dragged container as "another container that
   // should take over the drop", suppressing the section ghost forever.
+  // Critically: when dragging a CHILD of a container OUT of that container,
+  // the child's ancestor container must also be excluded — otherwise the
+  // section refuses the drop because the proposed cell visually overlaps
+  // the very container the user is escaping. (This was the "Hotel California"
+  // bug: items inside a tab couldn't be dragged back to the parent canvas.)
   const isExcluded = (id) => {
     if (!excludeId) return false;
     if (typeof excludeId === 'string') return id === excludeId;
@@ -3430,9 +3491,14 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
     let baseSize = _dndPaletteWidgetType
       ? defaultGridLayoutForKind(_dndPaletteWidgetType)
       : DEFAULT_GRID_LAYOUT;
+    // For multi-move, exclude the entire selected group from the collision
+    // check so the dragged item doesn't false-positive against its
+    // co-selected peers (which will all shift together by the same delta).
     let excludeId = null;
     if (draggingComponent) {
-      excludeId = draggingComponent.id;
+      excludeId = (_dndMultiMoveIds && _dndMultiMoveIds.length > 1)
+        ? _dndMultiMoveIds
+        : draggingComponent.id;
       baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
     }
     const layout = clampGridLayout({
@@ -3737,7 +3803,11 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
         : DEFAULT_GRID_LAYOUT;
       let excludeId = null;
       if (draggingComponent) {
-        excludeId = draggingComponent.id;
+        // Multi-move: exclude the whole selected group from collision so the
+        // dragged item doesn't false-positive against its co-selected peers.
+        excludeId = (_dndMultiMoveIds && _dndMultiMoveIds.length > 1)
+          ? _dndMultiMoveIds
+          : draggingComponent.id;
         baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
       }
       const layout = clampGridLayout({
@@ -4106,7 +4176,11 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
       : DEFAULT_GRID_LAYOUT;
     let excludeId = null;
     if (draggingComponent) {
-      excludeId = draggingComponent.id;
+      // Multi-move: exclude the whole selected group from collision so the
+      // dragged item doesn't false-positive against its co-selected peers.
+      excludeId = (_dndMultiMoveIds && _dndMultiMoveIds.length > 1)
+        ? _dndMultiMoveIds
+        : draggingComponent.id;
       baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
     }
     const placedLayout = clampGridLayout({
@@ -7755,7 +7829,7 @@ function _FillSwatchButton({ comp, onUpdateProp, positionRight }) {
 // Owns: selection click, delete ×, gear icon, draggable for move, corner resize
 // handle (drags both colSpan and rowSpan via mouse). Drop targeting is the
 // Section's job — components don't intercept dragOver themselves.
-function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDelete,
+function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging, onSelect, onDelete,
                           onResize, onDragStart, onDragEnd,
                           onOpenTablePicker, onOpenFieldPicker, onRemoveField,
                           onUpdateProp, onUpdateProps, activePage, onPageMediaChange,
@@ -7768,6 +7842,14 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
   // gets full chrome).
   const selectionCtx = React.useContext(SelectionContext);
   const selectedSize = selectionCtx.selectedIds ? selectionCtx.selectedIds.size : 0;
+  // Always derive from the context's selection set — some call sites pass an
+  // `isSelected` prop computed from `selectedNodeId === comp.id`, which is
+  // null whenever there are 2+ selections, leaving every multi-selected
+  // child rendering as "not selected." Reading the set directly fixes that
+  // for ALL nesting levels (tabs, table row template, detail layout, modal)
+  // without having to plumb selectedIds through every container.
+  const ctxSelected = selectionCtx.selectedIds && selectionCtx.selectedIds.has(comp.id);
+  const isSelected = ctxSelected || !!isSelectedProp;
   const isPrimarySelection = isSelected && selectedSize <= 1;
 
   const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
@@ -7858,10 +7940,10 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 
   const handleClick = (e) => {
     e.stopPropagation();
-    // Cmd-click (Mac) / Ctrl-click (Windows): toggle this widget in/out of
-    // the selection (multi-select). Plain click: single-select (replaces the
-    // whole selection with just this widget).
-    if (e.metaKey || e.ctrlKey) {
+    // Cmd-click (Mac) / Ctrl-click (Windows) / Shift-click: toggle this
+    // widget in/out of the selection (multi-select). Plain click:
+    // single-select (replaces the whole selection with just this widget).
+    if (e.metaKey || e.ctrlKey || e.shiftKey) {
       if (selectionCtx.onToggleSelect) selectionCtx.onToggleSelect(comp.id);
       return;
     }
@@ -8029,6 +8111,14 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         <div
           onClick={(e) => {
             e.stopPropagation();
+            // Cmd/Ctrl-click or Shift-click toggles multi-selection — same
+            // as the regular ComponentCard handleClick path. Without this
+            // branch the shield would always single-select, silently breaking
+            // multi-select on editable widgets (text/blockText/button/input).
+            if (e.metaKey || e.ctrlKey || e.shiftKey) {
+              if (selectionCtx.onToggleSelect) selectionCtx.onToggleSelect(comp.id);
+              return;
+            }
             if (!isSelected) {
               onSelect(comp.id);
             } else {
@@ -8299,7 +8389,8 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 // state. Placed components live in the same grid via gridLayout. Drop on a
 // cell places (palette) or moves (existing) at that cell. Overlaps are
 // rejected — ghost goes red, drop is suppressed.
-function SectionGrid({ section, draggingComponent, selectedNodeId, selectedIds,
+function SectionGrid({ section, draggingComponent, draggingAncestorContainerId,
+                        selectedNodeId, selectedIds,
                         onSelect, onToggleSelect, onSetSelection,
                         onDelete, onResize, onDragStart, onDragEnd, onDrop,
                         onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp, onUpdateProps,
@@ -8412,7 +8503,18 @@ function SectionGrid({ section, draggingComponent, selectedNodeId, selectedIds,
     // the section's ghost here avoids the "red forbidden" flash that the
     // section would otherwise show because the proposed cell collides with
     // the container's outer footprint.
-    if (_firstContainerOverlap(section.components, layout, excludeIds)) {
+    //
+    // Special case: when the dragged item is a CHILD of a container in this
+    // section, also exclude that ancestor container — otherwise the section
+    // refuses any drop visually overlapping the very container the user is
+    // trying to escape (the "Hotel California" bug).
+    let containerExcludeIds = excludeIds;
+    if (draggingAncestorContainerId) {
+      containerExcludeIds = Array.isArray(excludeIds)
+        ? [...excludeIds, draggingAncestorContainerId]
+        : (excludeIds ? [excludeIds, draggingAncestorContainerId] : draggingAncestorContainerId);
+    }
+    if (_firstContainerOverlap(section.components, layout, containerExcludeIds)) {
       setGhost(null);
       return;
     }
@@ -8626,6 +8728,15 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
     return ctx ? ctx.comp : null;
   }, [draggingComponentId, doc]);
 
+  // If the dragged component lives inside a container (tabs/detail/table),
+  // identify that container so SectionGrid can exclude it from the
+  // container-overlap suppression — letting the user drag children OUT of
+  // their container onto sibling section space.
+  const draggingAncestorContainerId = React.useMemo(() => {
+    if (!draggingComponentId) return null;
+    return findAncestorContainerId(doc, draggingComponentId);
+  }, [draggingComponentId, doc]);
+
   const handleSectionDrop = (sectionId, payload, gridLayout, duplicate) => {
     if (payload.kind === 'palette') {
       const comp = buildEmptyComponent(payload.widgetType);
@@ -8719,6 +8830,35 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (c) onChange(placeComponentInTab(doc, tabsCompId, tabIdx, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tabsCompId) return; // can't move tabs into itself
+        // Multi-move: apply the drop delta to every selected widget that
+        // lives in THIS same tab. Cross-container group moves are not
+        // supported; we just fall back to single-move when the group spans
+        // different containers. Mirrors SectionGrid's multi-move branch.
+        if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+          const tgt = findTabContext(doc, tabsCompId, tabIdx);
+          if (tgt) {
+            const allInThisTab = payload.multiMoveIds.every(id => {
+              const ctx = findComponentContext(doc, id);
+              return ctx && ctx.parentComponents === tgt.parentComponents;
+            });
+            if (allInThisTab) {
+              const innerCols = tgt.parentBounds.cols;
+              const innerRows = tgt.parentBounds.rows;
+              const dCol = gridLayout.col - payload.gridLayout.col;
+              const dRow = gridLayout.row - payload.gridLayout.row;
+              const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds, dCol, dRow, innerCols, innerRows);
+              if (duplicate) {
+                const { doc: next, newIds } = duplicateManyComponentsByDelta(
+                  doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+                onChange(next);
+                onSetSelection && onSetSelection(newIds);
+              } else {
+                onChange(moveManyComponentsByDelta(doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+              }
+              return;
+            }
+          }
+        }
         if (duplicate) {
           onChange(duplicateComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
         } else {
@@ -8726,7 +8866,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         }
       }
     },
-  }), [doc, onChange]);
+  }), [doc, onChange, onSetSelection]);
 
   // Table operations — drop targeting for both header strip and row template.
   // Mirrors tabsHandlers but for the two sub-grids inside a Table widget.
@@ -8737,6 +8877,31 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (c) onChange(placeComponentInTableStrip(doc, tableId, container, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tableId) return;
+        // Multi-move within the same table strip — see placeInTab for the rationale.
+        if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+          const tgt = findTableStripContext(doc, tableId, container);
+          if (tgt) {
+            const allInStrip = payload.multiMoveIds.every(id => {
+              const ctx = findComponentContext(doc, id);
+              return ctx && ctx.parentComponents === tgt.parentComponents;
+            });
+            if (allInStrip) {
+              const dCol = gridLayout.col - payload.gridLayout.col;
+              const dRow = gridLayout.row - payload.gridLayout.row;
+              const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds,
+                dCol, dRow, tgt.parentBounds.cols, tgt.parentBounds.rows);
+              if (duplicate) {
+                const { doc: next, newIds } = duplicateManyComponentsByDelta(
+                  doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+                onChange(next);
+                onSetSelection && onSetSelection(newIds);
+              } else {
+                onChange(moveManyComponentsByDelta(doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+              }
+              return;
+            }
+          }
+        }
         if (duplicate) {
           onChange(duplicateComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
         } else {
@@ -8744,7 +8909,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         }
       }
     },
-  }), [doc, onChange]);
+  }), [doc, onChange, onSetSelection]);
 
   // Form operations — drop targeting for the form layout grid.
   const detailHandlers = React.useMemo(() => ({
@@ -8754,6 +8919,31 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (c) onChange(placeComponentInDetailLayout(doc, detailId, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === detailId) return;
+        // Multi-move within the same detail layout — see placeInTab for the rationale.
+        if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+          const tgt = findDetailLayoutContext(doc, detailId);
+          if (tgt) {
+            const allInLayout = payload.multiMoveIds.every(id => {
+              const ctx = findComponentContext(doc, id);
+              return ctx && ctx.parentComponents === tgt.parentComponents;
+            });
+            if (allInLayout) {
+              const dCol = gridLayout.col - payload.gridLayout.col;
+              const dRow = gridLayout.row - payload.gridLayout.row;
+              const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds,
+                dCol, dRow, tgt.parentBounds.cols, tgt.parentBounds.rows);
+              if (duplicate) {
+                const { doc: next, newIds } = duplicateManyComponentsByDelta(
+                  doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+                onChange(next);
+                onSetSelection && onSetSelection(newIds);
+              } else {
+                onChange(moveManyComponentsByDelta(doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+              }
+              return;
+            }
+          }
+        }
         if (duplicate) {
           onChange(duplicateComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
         } else {
@@ -8761,7 +8951,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         }
       }
     },
-  }), [doc, onChange]);
+  }), [doc, onChange, onSetSelection]);
 
   const sections = doc.layout || [];
 
@@ -8774,6 +8964,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         <SectionGrid key={section.id}
           section={section}
           draggingComponent={draggingComponent}
+          draggingAncestorContainerId={draggingAncestorContainerId}
           selectedNodeId={selectedNodeId}
           selectedIds={selectedIds}
           onSelect={onSelect}
@@ -8823,7 +9014,8 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
 // components. The actual modal lives in wireframeDoc.modals[]; this overlay
 // is purely a temporary editing surface.
 function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
-                                selectedNodeId, onSelect, onClose,
+                                selectedNodeId, selectedIds, onSelect, onToggleSelect, onSetSelection,
+                                onClose,
                                 onOpenTablePicker, onOpenFieldPicker, onRemoveField,
                                 activePage, onPageMediaChange, pageSchema }) {
   const doc = wireframeDoc;
@@ -8865,7 +9057,11 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
       : DEFAULT_GRID_LAYOUT;
     let excludeId = null;
     if (draggingComponent) {
-      excludeId = draggingComponent.id;
+      // Multi-move: exclude the whole selected group from collision so the
+      // dragged item doesn't false-positive against its co-selected peers.
+      excludeId = (_dndMultiMoveIds && _dndMultiMoveIds.length > 1)
+        ? _dndMultiMoveIds
+        : draggingComponent.id;
       baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
     }
     const layout = clampGridLayout({
@@ -8873,7 +9069,19 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
       row: cell.row - _dndDragOffset.row,
       colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
     }, cols, rows);
-    if (_firstContainerOverlap(modal.components, layout, excludeId)) {
+    // Same Hotel California fix as SectionGrid: exclude the dragged item's
+    // ancestor container from the overlap suppression so children can be
+    // dragged OUT of containers within the modal.
+    let containerExcludeId = excludeId;
+    if (draggingComponent) {
+      const ancestorId = findAncestorContainerId(doc, draggingComponent.id);
+      if (ancestorId) {
+        containerExcludeId = excludeId
+          ? [excludeId, ancestorId]
+          : ancestorId;
+      }
+    }
+    if (_firstContainerOverlap(modal.components, layout, containerExcludeId)) {
       setGhost(null);
       return;
     }
@@ -8896,6 +9104,29 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
       const c = buildEmptyComponent(payload.widgetType);
       if (c) onWireframeChange(placeComponentInModal(doc, modal.id, c, local.layout));
     } else if (payload.kind === 'move-component') {
+      // Multi-move within the modal — same pattern as SectionGrid: every
+      // selected widget must already live as a top-level child of THIS
+      // modal. Otherwise fall back to a single-component move/duplicate.
+      if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+        const allInModal = payload.multiMoveIds.every(id => {
+          const ctx = findComponentContext(doc, id);
+          return ctx && ctx.modal === modal && ctx.parentComponents === modal.components;
+        });
+        if (allInModal) {
+          const dCol = local.layout.col - payload.gridLayout.col;
+          const dRow = local.layout.row - payload.gridLayout.row;
+          const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds, dCol, dRow, cols, rows);
+          if (e.altKey) {
+            const { doc: next, newIds } = duplicateManyComponentsByDelta(
+              doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+            onWireframeChange(next);
+            onSetSelection && onSetSelection(newIds);
+          } else {
+            onWireframeChange(moveManyComponentsByDelta(doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+          }
+          return;
+        }
+      }
       if (e.altKey) {
         onWireframeChange(duplicateComponentToModal(doc, payload.componentId, modal.id, local.layout));
       } else {
@@ -8919,6 +9150,9 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
   };
   // Tabs / table / detail handlers carry over — they operate on doc paths
   // independent of modal context, so the same Canvas handlers work here.
+  // Multi-move support mirrors the Canvas-level handlers: when payload
+  // carries multiMoveIds and they all live in the same target sub-grid,
+  // shift each by the drop delta in place.
   const tabsHandlers = React.useMemo(() => ({
     addTab: (componentId) => onWireframeChange(addTab(doc, componentId)),
     removeTab: (componentId, tabIdx) => onWireframeChange(removeTab(doc, componentId, tabIdx)),
@@ -8929,6 +9163,30 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         if (c) onWireframeChange(placeComponentInTab(doc, tabsCompId, tabIdx, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tabsCompId) return;
+        if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+          const tgt = findTabContext(doc, tabsCompId, tabIdx);
+          if (tgt) {
+            const allInThisTab = payload.multiMoveIds.every(id => {
+              const ctx = findComponentContext(doc, id);
+              return ctx && ctx.parentComponents === tgt.parentComponents;
+            });
+            if (allInThisTab) {
+              const dCol = gridLayout.col - payload.gridLayout.col;
+              const dRow = gridLayout.row - payload.gridLayout.row;
+              const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds,
+                dCol, dRow, tgt.parentBounds.cols, tgt.parentBounds.rows);
+              if (duplicate) {
+                const { doc: next, newIds } = duplicateManyComponentsByDelta(
+                  doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+                onWireframeChange(next);
+                onSetSelection && onSetSelection(newIds);
+              } else {
+                onWireframeChange(moveManyComponentsByDelta(doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+              }
+              return;
+            }
+          }
+        }
         if (duplicate) {
           onWireframeChange(duplicateComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
         } else {
@@ -8936,7 +9194,7 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         }
       }
     },
-  }), [doc, onWireframeChange]);
+  }), [doc, onWireframeChange, onSetSelection]);
   const tableHandlers = React.useMemo(() => ({
     placeInStrip: (tableId, container, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
@@ -8944,6 +9202,30 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         if (c) onWireframeChange(placeComponentInTableStrip(doc, tableId, container, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === tableId) return;
+        if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+          const tgt = findTableStripContext(doc, tableId, container);
+          if (tgt) {
+            const allInStrip = payload.multiMoveIds.every(id => {
+              const ctx = findComponentContext(doc, id);
+              return ctx && ctx.parentComponents === tgt.parentComponents;
+            });
+            if (allInStrip) {
+              const dCol = gridLayout.col - payload.gridLayout.col;
+              const dRow = gridLayout.row - payload.gridLayout.row;
+              const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds,
+                dCol, dRow, tgt.parentBounds.cols, tgt.parentBounds.rows);
+              if (duplicate) {
+                const { doc: next, newIds } = duplicateManyComponentsByDelta(
+                  doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+                onWireframeChange(next);
+                onSetSelection && onSetSelection(newIds);
+              } else {
+                onWireframeChange(moveManyComponentsByDelta(doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+              }
+              return;
+            }
+          }
+        }
         if (duplicate) {
           onWireframeChange(duplicateComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
         } else {
@@ -8951,7 +9233,7 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         }
       }
     },
-  }), [doc, onWireframeChange]);
+  }), [doc, onWireframeChange, onSetSelection]);
   const detailHandlers = React.useMemo(() => ({
     placeInLayout: (detailId, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
@@ -8959,6 +9241,30 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         if (c) onWireframeChange(placeComponentInDetailLayout(doc, detailId, c, gridLayout));
       } else if (payload.kind === 'move-component') {
         if (payload.componentId === detailId) return;
+        if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
+          const tgt = findDetailLayoutContext(doc, detailId);
+          if (tgt) {
+            const allInLayout = payload.multiMoveIds.every(id => {
+              const ctx = findComponentContext(doc, id);
+              return ctx && ctx.parentComponents === tgt.parentComponents;
+            });
+            if (allInLayout) {
+              const dCol = gridLayout.col - payload.gridLayout.col;
+              const dRow = gridLayout.row - payload.gridLayout.row;
+              const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds,
+                dCol, dRow, tgt.parentBounds.cols, tgt.parentBounds.rows);
+              if (duplicate) {
+                const { doc: next, newIds } = duplicateManyComponentsByDelta(
+                  doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
+                onWireframeChange(next);
+                onSetSelection && onSetSelection(newIds);
+              } else {
+                onWireframeChange(moveManyComponentsByDelta(doc, payload.multiMoveIds, clamped.dCol, clamped.dRow));
+              }
+              return;
+            }
+          }
+        }
         if (duplicate) {
           onWireframeChange(duplicateComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
         } else {
@@ -8966,7 +9272,7 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         }
       }
     },
-  }), [doc, onWireframeChange]);
+  }), [doc, onWireframeChange, onSetSelection]);
 
   // Backdrop grid + ghost.
   const placeholders = [];
