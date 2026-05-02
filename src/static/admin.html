@@ -3224,20 +3224,33 @@ function SuperAdminPanel() {
     }
   }
 
+  const [installMsg, setInstallMsg] = useState(null);
   async function handleInstallModule(modName) {
     if (!selectedDb && !selectedTenant) return;
     const dbName = tab === 'databases' ? selectedDb?.name : selectedTenant?.database;
     if (!dbName) return;
+    setInstallMsg(null);
     setModuleInstalling(modName);
-    const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ module: modName }),
-    });
+    let res;
+    try {
+      res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ module: modName }),
+      });
+    } catch (e) {
+      setModuleInstalling(null);
+      setInstallMsg({ ok: false, text: `${modName}: ${e.message}` });
+      return;
+    }
     setModuleInstalling(null);
     if (res.ok) {
       const modRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`);
       if (modRes.ok) setModules(await modRes.json());
+      setInstallMsg({ ok: true, text: `${modName}: migrations applied.` });
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setInstallMsg({ ok: false, text: `${modName} failed: ${err.detail || res.statusText}` });
     }
   }
 
@@ -3324,6 +3337,16 @@ function SuperAdminPanel() {
             ))}
           </tbody>
         </table>
+      )}
+      {installMsg && (
+        <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6, userSelect: 'text',
+                      background: installMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
+                      color: installMsg.ok ? '#22c55e' : '#ef4444',
+                      border: `1px solid ${installMsg.ok ? '#22c55e' : '#ef4444'}`,
+                      whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 240, overflowY: 'auto', fontFamily: 'monospace' }}>
+          {installMsg.text}
+          <span onClick={() => setInstallMsg(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'✕'}</span>
+        </div>
       )}
     </div>
   );

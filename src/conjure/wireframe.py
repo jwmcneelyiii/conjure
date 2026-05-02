@@ -80,16 +80,34 @@ class TextComponent(BaseModel):
 
 
 class BlockTextComponent(BaseModel):
-    """Multi-paragraph rich-text content (TipTap). Used for prose blocks —
-    blog post bodies, descriptions, articles. comp.text is a TipTap doc JSON
-    string OR plain text. Distinct from TextComponent which is single-line
-    styled text (titles, labels, captions)."""
+    """Multi-paragraph rich-text content. Distinct from TextComponent which is
+    single-line styled text (titles, labels, captions). Two modes:
+
+    AUTHORED (default) — comp.text holds an HTML string authored in the
+        design canvas via the Quill editor. Used for static prose: "About
+        Us" copy, intro paragraphs, marketing pitches. The runtime renders
+        the HTML directly via dangerouslySetInnerHTML.
+
+    BOUND — comp.source + comp.field set. The runtime fetches the indicated
+        row's field at runtime and renders ITS HTML value. Used for
+        rendering blog post bodies, product descriptions, FAQ answers — any
+        case where the content lives in the database. comp.text is unused
+        in this mode.
+
+    Backwards compat: legacy wireframes hold TipTap doc JSON in comp.text.
+    The design canvas detects this on load and converts to HTML for Quill;
+    the runtime renderer keeps a parallel JSON-aware fallback so existing
+    pages render correctly until they're re-saved."""
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['blockText'] = 'blockText'
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
-    text: str
+    text: str = ''                    # authored HTML (or legacy TipTap JSON)
+    # Bound-mode binding (optional). When source+field are both set, the
+    # runtime ignores comp.text and reads the field instead.
+    source: Optional[SourceRef] = None
+    field: str = ''
 
 
 class ImageComponent(BaseModel):
@@ -460,23 +478,26 @@ class CheckboxComponent(BaseModel):
     style: Literal['box', 'switch'] = 'box'
 
 
-# Allowed toolbar feature keys on a RichTextEditorComponent. Subset of TipTap
-# capabilities the primer + Build pipeline know how to wire up.
+# Allowed toolbar feature keys on a RichTextEditorComponent. These map to
+# the Quill toolbar config inside `window.Conjure.RichTextEditor` (see the
+# _RTE_TOOLBAR_MAP definition in the iframe shell).
 RTE_TOOLBAR_FEATURES = Literal[
-    'bold', 'italic', 'headings', 'bulletList', 'orderedList',
-    'blockquote', 'inlineCode', 'codeBlock', 'link', 'textColor',
-    'clearFormatting',
+    'bold', 'italic', 'underline', 'strike',
+    'headings', 'bulletList', 'orderedList',
+    'blockquote', 'inlineCode', 'codeBlock',
+    'link', 'image',
+    'textColor', 'backgroundColor', 'clearFormatting',
 ]
 
 
 class RichTextEditorComponent(BaseModel):
-    """Inline rich-text editor that writes back to a single text/jsonb field.
+    """Inline rich-text editor that writes back to a single text field.
     Inverse of the read-only `text` widget — this one is editable by the END
     USER of the rendered page (CMS post body, product description, etc.).
-    The Build pipeline implements it via the existing `rich_text_editor`
-    pattern (TipTap loaded at runtime). Bindings target a specific row's
-    field; the row id comes from detail-page context (path :id) when present
-    or the wireframe's row_key resolution otherwise."""
+    Implemented at runtime as `window.Conjure.RichTextEditor` (a Quill-backed
+    controlled React component baked into the iframe shell); the AI just drops
+    it into the page with value/onChange wiring instead of regenerating an
+    editor implementation per build."""
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['richTextEditor'] = 'richTextEditor'
@@ -716,7 +737,7 @@ def empty_wireframe_doc() -> dict:
 
 # A field reference inside one of these components may use dotted notation
 # to traverse relationships at read time. The model resolves the join.
-READ_DOTTED_OK = {'table', 'cardGrid', 'kanban', 'detail', 'kpi', 'chart', 'filterBar'}
+READ_DOTTED_OK = {'table', 'cardGrid', 'kanban', 'detail', 'kpi', 'chart', 'filterBar', 'blockText'}
 
 # Writes never traverse relationships — you can't write through a join in
 # this grammar, so dotted refs are rejected here even though the type is str.
@@ -974,6 +995,11 @@ def validate_wireframe_doc(
             # traverse joins).
             if comp.field:
                 validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
+        elif kind == 'blockText':
+            # Bound mode: validate the optional source/field. Authored mode
+            # has neither set and skips validation.
+            if comp.source and comp.field:
+                validate_field(comp.field, cat, f'{path}.field', dotted_ok)
         elif kind == 'input':
             # readOnly Input is a display surface (parallels Detail mode='view'),
             # so dotted refs are allowed. An editable Input is a write target,

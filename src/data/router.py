@@ -1,5 +1,4 @@
 import json
-import re
 from fastapi import APIRouter, HTTPException, Header, Query, Request
 from typing import Optional
 from src.data.permissions import (
@@ -13,19 +12,6 @@ from src.data.handlers import aws as aws_handler
 from src.data.handlers import script as script_handler
 
 router = APIRouter(prefix="/data", tags=["data"])
-
-_TAG_RE = re.compile(r"<[^>]+>")
-
-
-def _sanitize_strings(data: dict) -> dict:
-    """Strip HTML tags from all string values to prevent stored XSS."""
-    sanitized = {}
-    for k, v in data.items():
-        if isinstance(v, str):
-            sanitized[k] = _TAG_RE.sub("", v)
-        else:
-            sanitized[k] = v
-    return sanitized
 
 # Handler dispatch by connection type
 HANDLERS = {
@@ -289,7 +275,7 @@ async def create_row(
     handler, config, visible, table_meta, _catalog, _roles, _ctype = \
         await _resolve_request(connection_id, schema, table, x_user_id, "create")
     source_fields, annotation_fields = _split_fields(table_meta)
-    body = _sanitize_strings(await request.json())
+    body = await request.json()
 
     # Split body into source and annotation data
     source_data = {k: v for k, v in body.items() if k not in annotation_fields}
@@ -335,14 +321,14 @@ async def update_row(
     x_user_id: str = Header(..., alias="x-user-id"),
     x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
 ):
-    body = _sanitize_strings(await request.json())
+    body = await request.json()
 
     # Determine if this request touches source fields, annotation fields, or both
     # Annotations only require "read" permission — they're the user's own notes
     # Source field updates require "update" permission
 
     # First resolve with "read" — minimum needed for annotations
-    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "read")
+    handler, config, visible, table_meta, _, _, _ = await _resolve_request(connection_id, schema, table, x_user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
 
     source_data = {k: v for k, v in body.items() if k not in annotation_fields and k in source_fields}
@@ -385,7 +371,7 @@ async def update_row(
     row = None
     if source_data:
         try:
-            handler2, config2, visible2, _ = await _resolve_request(connection_id, schema, table, x_user_id, "update")
+            handler2, config2, visible2, _, _, _, _ = await _resolve_request(connection_id, schema, table, x_user_id, "update")
             visible_source = [f for f in visible2 if f not in annotation_fields]
             try:
                 row = await handler2.update_row(connection_id, config2, schema, table, visible_source, row_id, source_data)
@@ -433,7 +419,7 @@ async def delete_row(
     connection_id: str, schema: str, table: str, row_id: str,
     x_user_id: str = Header(..., alias="x-user-id"),
 ):
-    handler, config, visible, table_meta = await _resolve_request(connection_id, schema, table, x_user_id, "delete")
+    handler, config, visible, table_meta, _, _, _ = await _resolve_request(connection_id, schema, table, x_user_id, "delete")
     result = await handler.delete_row(connection_id, config, schema, table, row_id)
     if not result:
         raise HTTPException(status_code=404, detail="Row not found")

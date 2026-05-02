@@ -16,6 +16,8 @@
   <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link  rel="stylesheet" href="https://cdn.jsdelivr.net/npm/quill@2/dist/quill.snow.css"/>
+  <script src="https://cdn.jsdelivr.net/npm/quill@2/dist/quill.js"></script>
   <style>
     :root {
       --brand-primary: #2563eb;
@@ -943,6 +945,10 @@ function collectBoundFields(wireframeDoc) {
     else if (k === 'kpi') addField(src, comp.metric);
     else if (k === 'chart') { addField(src, comp.xAxis); addField(src, comp.yAxis); }
     else if (k === 'richTextEditor') addField(src, comp.field);
+    else if (k === 'blockText') {
+      // Bound mode only — authored mode has no source/field.
+      if (comp.source && comp.field) addField(src, comp.field);
+    }
     else if (k === 'input') {
       addField(src, comp.field);
       // Dropdown options reference a separate table.
@@ -1018,6 +1024,15 @@ let _dndPaletteWidgetType = null;
 // when the dragged widget would land on another selected widget). Cleared
 // on dragend / drop. Null = single-widget drag.
 let _dndMultiMoveIds = null;
+
+// Module-level: id of the component currently being moved (null for palette
+// drags). Set synchronously in dragstart so inner-grid dragover handlers can
+// detect "I'm being dragged into myself" without waiting for the React state
+// in `draggingComponent` to flush. When the cursor is inside a container's
+// own inner grid during a small move, this lets the inner grid step aside
+// and let the section grid (which correctly excludes the widget from its
+// collision check) handle the drop instead of silently no-op'ing the cycle.
+let _dndMovingComponentId = null;
 
 function emptySection() {
   return { id: newId(), kind: 'section', components: [] };
@@ -1173,8 +1188,19 @@ function gridCollides(componentsArray, layout, excludeId) {
 // "red forbidden" flash that always appeared when dragging onto a container.
 const _CONTAINER_KINDS = new Set(['tabs', 'detail', 'table']);
 function _firstContainerOverlap(componentsArray, layout, excludeId) {
+  // excludeId may be a single id, an array, or a Set — same convention as
+  // gridCollides. Without this, multi-widget moves that include a container
+  // widget would treat the dragged container as "another container that
+  // should take over the drop", suppressing the section ghost forever.
+  const isExcluded = (id) => {
+    if (!excludeId) return false;
+    if (typeof excludeId === 'string') return id === excludeId;
+    if (Array.isArray(excludeId)) return excludeId.includes(id);
+    if (excludeId instanceof Set) return excludeId.has(id);
+    return false;
+  };
   for (const c of (componentsArray || [])) {
-    if (c.id === excludeId) continue;
+    if (isExcluded(c.id)) continue;
     if (!_CONTAINER_KINDS.has(c.kind)) continue;
     if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return c;
   }
@@ -2454,108 +2480,115 @@ const _editableProps = {
   onDragStart: (e) => { e.preventDefault(); e.stopPropagation(); },
 };
 
-// ── TipTap loader (for the rich-text MockText editor) ────────────────────────
-// Module-scoped singleton: all calls share one Promise so we don't re-import,
-// and the cache is keyed once across the whole canvas. Same hardening pattern
-// used in the iframe-side rich_text_editor build option.
-let _tiptapCache = null;
-let _tiptapPromise = null;
-let _tiptapStylesInjected = false;
+// ── BlockText rich-text helpers (Quill-backed) ───────────────────────────────
+// blockText stores HTML strings in comp.text. Older wireframes still hold
+// TipTap doc JSON from before the migration — we detect and convert that on
+// load so legacy content opens cleanly in Quill. The runtime renderer keeps a
+// parallel legacy fallback (see TEXT WIDGETS in the AI prompt).
 
-// Babel-standalone's default presets transform `import()` calls into `require()`.
-// Hide the dynamic-import call inside a Function-constructor string so Babel
-// doesn't see it at parse time. The Function body runs in the global scope
-// where `import()` is the native browser dynamic-import.
-const _esmImport = new Function('u', 'return import(u)');
-
-function _loadTipTap() {
-  if (_tiptapPromise) return _tiptapPromise;
-  _tiptapPromise = Promise.all([
-    _esmImport('https://esm.sh/@tiptap/core@2.4.0'),
-    _esmImport('https://esm.sh/@tiptap/starter-kit@2.4.0'),
-    _esmImport('https://esm.sh/@tiptap/extension-text-style@2.4.0'),
-    _esmImport('https://esm.sh/@tiptap/extension-color@2.4.0'),
-  ]).then(([coreM, skM, tsM, colorM]) => {
-    const Editor = coreM.Editor || (coreM.default && coreM.default.Editor) || coreM.default;
-    const StarterKit = skM.default || skM.StarterKit || skM;
-    const TextStyle = tsM.default || tsM.TextStyle || tsM;
-    const Color = colorM.default || colorM.Color || colorM;
-    _tiptapCache = {
-      Editor,
-      extensions: [
-        StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-        TextStyle,
-        Color,
-      ],
-    };
-    return _tiptapCache;
-  }).catch(err => {
-    console.error('Failed to load TipTap modules', err);
-    _tiptapPromise = null;  // allow a retry on next mount
-    throw err;
-  });
-  return _tiptapPromise;
+function _isTipTapDocJson(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  const t = raw.trim();
+  return t.startsWith('{"type":"doc"') || t.startsWith('{ "type": "doc"');
 }
-// Pre-warm so the editor is usually ready by the time a Text widget is dropped.
-_loadTipTap();
 
-function _ensureTipTapStyles() {
-  if (_tiptapStylesInjected) return;
-  if (document.getElementById('conjure-tiptap-styles')) {
-    _tiptapStylesInjected = true;
+// Convert a TipTap doc JSON node tree to an HTML string. Mirrors the
+// historical runtime parser in scope: paragraphs, headings (1-3), bullet/
+// ordered lists, blockquote, hardBreak, codeBlock, inline marks (bold,
+// italic, code, link, textStyle color). Used for one-time legacy content
+// load in the design canvas — fresh edits write HTML directly via Quill.
+function _tiptapJsonToHtml(node) {
+  if (!node) return '';
+  const esc = (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const renderChildren = (n) => (n.content || []).map(_tiptapJsonToHtml).join('');
+  const wrapMarks = (text, marks) => {
+    let html = esc(text);
+    for (const m of (marks || [])) {
+      if (m.type === 'bold')   html = '<strong>' + html + '</strong>';
+      else if (m.type === 'italic') html = '<em>' + html + '</em>';
+      else if (m.type === 'code')   html = '<code>' + html + '</code>';
+      else if (m.type === 'link')   html = '<a href="' + esc((m.attrs && m.attrs.href) || '#') + '">' + html + '</a>';
+      else if (m.type === 'textStyle' && m.attrs && m.attrs.color)
+        html = '<span style="color:' + esc(m.attrs.color) + '">' + html + '</span>';
+    }
+    return html;
+  };
+  switch (node.type) {
+    case 'doc':         return renderChildren(node);
+    case 'paragraph':   return '<p>' + renderChildren(node) + '</p>';
+    case 'heading': {
+      const level = (node.attrs && node.attrs.level) || 1;
+      const tag = 'h' + Math.min(3, Math.max(1, level));
+      return '<' + tag + '>' + renderChildren(node) + '</' + tag + '>';
+    }
+    case 'bulletList':  return '<ul>' + renderChildren(node) + '</ul>';
+    case 'orderedList': return '<ol>' + renderChildren(node) + '</ol>';
+    case 'listItem':    return '<li>' + renderChildren(node) + '</li>';
+    case 'blockquote':  return '<blockquote>' + renderChildren(node) + '</blockquote>';
+    case 'hardBreak':   return '<br/>';
+    case 'codeBlock':   return '<pre><code>' + renderChildren(node) + '</code></pre>';
+    case 'text':        return wrapMarks(node.text, node.marks);
+    default:            return renderChildren(node);
+  }
+}
+
+// Public helper: take whatever's in comp.text and produce an HTML string
+// suitable for handing to Quill or rendering directly.
+function _blockTextToHtml(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'object') return _tiptapJsonToHtml(raw);
+  const trimmed = String(raw).trim();
+  if (_isTipTapDocJson(trimmed)) {
+    try { return _tiptapJsonToHtml(JSON.parse(trimmed)); } catch { /* fall through */ }
+  }
+  // Already HTML or plain text. Quill accepts either via dangerouslyPasteHTML.
+  return trimmed;
+}
+
+// Inject Quill canvas styles once. Tailwind's reset (loaded later) eats
+// heading sizes, list bullets, and italic styling, so we re-establish them
+// with !important — same idea as the iframe shell's typography rules.
+let _quillCanvasStylesInjected = false;
+function _ensureQuillCanvasStyles() {
+  if (_quillCanvasStylesInjected) return;
+  if (document.getElementById('conjure-quill-canvas-styles')) {
+    _quillCanvasStylesInjected = true;
     return;
   }
   const style = document.createElement('style');
-  style.id = 'conjure-tiptap-styles';
+  style.id = 'conjure-quill-canvas-styles';
   style.textContent = [
-    '.conjure-tiptap .ProseMirror { outline: none; min-height: 60px; padding: 6px 0; cursor: text; color: var(--brand-text); font-size: 13px; line-height: 1.5; }',
-    /* !important on heading sizes/weights — without it, brand-pack font-size
-       at the iframe/section level was winning the cascade and headings
-       rendered at body size. ProseMirror itself doesn't ship CSS so we own
-       all the heading appearance here. */
-    '.conjure-tiptap .ProseMirror h1 { font-size: 1.8em !important; font-weight: 700 !important; margin: 0.5em 0 0.3em; line-height: 1.2; }',
-    '.conjure-tiptap .ProseMirror h2 { font-size: 1.4em !important; font-weight: 700 !important; margin: 0.5em 0 0.3em; }',
-    '.conjure-tiptap .ProseMirror h3 { font-size: 1.15em !important; font-weight: 700 !important; margin: 0.4em 0 0.25em; }',
-    '.conjure-tiptap .ProseMirror p { margin: 0 0 0.5em; }',
-    '.conjure-tiptap .ProseMirror p:last-child { margin-bottom: 0; }',
-    '.conjure-tiptap .ProseMirror strong, .conjure-tiptap .ProseMirror b { font-weight: 700; }',
-    '.conjure-tiptap .ProseMirror em, .conjure-tiptap .ProseMirror i { font-style: italic; }',
-    '.conjure-tiptap .ProseMirror code { font-family: ui-monospace, monospace; background: color-mix(in srgb, var(--brand-text-secondary) 18%, transparent 82%); padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }',
-    '.conjure-tiptap .ProseMirror ul { list-style: disc; padding-left: 22px; margin: 0 0 0.5em; }',
-    '.conjure-tiptap .ProseMirror ol { list-style: decimal; padding-left: 22px; margin: 0 0 0.5em; }',
-    '.conjure-tiptap .ProseMirror li p { margin: 0; }',
-    '.conjure-tiptap .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--brand-text-secondary); float: left; pointer-events: none; height: 0; font-style: italic; }',
+    '.conjure-blocktext .ql-toolbar { border: none !important; padding: 2px 0 4px; border-bottom: 1px dashed var(--brand-border) !important; background: transparent !important; }',
+    '.conjure-blocktext .ql-toolbar button { color: var(--brand-text) !important; }',
+    '.conjure-blocktext .ql-container { border: none !important; font-family: inherit; font-size: 13px; }',
+    '.conjure-blocktext .ql-editor { padding: 6px 0; min-height: 40px; color: var(--brand-text); line-height: 1.5; }',
+    '.conjure-blocktext .ql-editor.ql-blank::before { color: var(--brand-text-secondary); font-style: italic; left: 0; right: 0; }',
+    '.conjure-blocktext .ql-editor h1 { font-size: 1.8em !important; font-weight: 700 !important; margin: 0.5em 0 0.3em; line-height: 1.2; }',
+    '.conjure-blocktext .ql-editor h2 { font-size: 1.4em !important; font-weight: 700 !important; margin: 0.5em 0 0.3em; }',
+    '.conjure-blocktext .ql-editor h3 { font-size: 1.15em !important; font-weight: 700 !important; margin: 0.4em 0 0.25em; }',
+    '.conjure-blocktext .ql-editor p { margin: 0 0 0.5em; }',
+    '.conjure-blocktext .ql-editor p:last-child { margin-bottom: 0; }',
+    '.conjure-blocktext .ql-editor strong { font-weight: 700; }',
+    '.conjure-blocktext .ql-editor em { font-style: italic; }',
+    '.conjure-blocktext .ql-editor ul { list-style: disc; padding-left: 22px; margin: 0 0 0.5em; }',
+    '.conjure-blocktext .ql-editor ol { list-style: decimal; padding-left: 22px; margin: 0 0 0.5em; }',
+    '.conjure-blocktext .ql-editor li > p { margin: 0; }',
+    '.conjure-blocktext .ql-editor blockquote { padding-left: 12px; border-left: 3px solid var(--brand-text-secondary); color: var(--brand-text-secondary); margin: 0.5em 0; font-style: italic; }',
+    '.conjure-blocktext .ql-editor code { font-family: ui-monospace, monospace; background: color-mix(in srgb, var(--brand-text-secondary) 18%, transparent 82%); padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }',
+    '.conjure-blocktext .ql-editor pre { background: color-mix(in srgb, var(--brand-text-secondary) 12%, transparent 88%); padding: 8px 10px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 0.9em; overflow-x: auto; }',
+    '.conjure-blocktext .ql-editor a { color: var(--brand-primary); text-decoration: underline; }',
   ].join('\n');
   document.head.appendChild(style);
-  _tiptapStylesInjected = true;
+  _quillCanvasStylesInjected = true;
 }
 
-// Convert legacy-or-fresh comp.text into a TipTap doc node. Handles:
-//   - already-parsed doc object → return as-is
-//   - JSON string starting with {"type":"doc" → parse
-//   - any other string → wrap as single paragraph
-//   - null/empty → empty doc
-function _parseTipTapContent(raw) {
-  if (!raw) return { type: 'doc', content: [{ type: 'paragraph' }] };
-  if (typeof raw === 'object') return raw;
-  const trimmed = String(raw).trim();
-  if (trimmed.startsWith('{"type":"doc"') || trimmed.startsWith('{ "type": "doc"')) {
-    try { return JSON.parse(trimmed); } catch {}
-  }
-  return {
-    type: 'doc',
-    content: [{
-      type: 'paragraph',
-      content: trimmed ? [{ type: 'text', text: trimmed }] : [],
-    }],
-  };
-}
-
-// Error boundary so a TipTap crash doesn't blank the whole canvas.
-class TipTapErrorBoundary extends React.Component {
+// Error boundary so a Quill crash doesn't blank the whole canvas.
+class BlockTextErrorBoundary extends React.Component {
   constructor(props) { super(props); this.state = { hasError: false }; }
   static getDerivedStateFromError() { return { hasError: true }; }
-  componentDidCatch(err, info) { console.error('TipTap error in design canvas:', err, info); }
+  componentDidCatch(err, info) { console.error('BlockText editor crashed:', err, info); }
   render() {
     if (this.state.hasError) {
       return React.createElement('div', {
@@ -2629,105 +2662,105 @@ function MockText({ comp, onUpdateProp }) {
   );
 }
 
-// Inner editor: manages the TipTap instance + toolbar. Wrapped in an error
-// boundary by MockText. Renders nothing real until cache is loaded; on load,
-// the container div mounts and the editor attaches.
-function _TipTapEditorImpl({ initialDoc, isSelected, onChangeJson }) {
-  const [cacheReady, setCacheReady] = useState(_tiptapCache !== null);
+// Inline blockText editor — wraps a Quill instance in the design canvas.
+// Quill is loaded by the page-level <script> at the top of index.html.
+// Toolbar appears only when the widget is selected. The toolbar lives in
+// the same conjure-blocktext container so its show/hide reflows neatly.
+function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
   const containerRef = useRef(null);
-  const editorRef = useRef(null);
-  const [, setTick] = useState(0);  // re-render toolbar on selection/state changes
+  const toolbarRef = useRef(null);
+  const quillRef = useRef(null);
+  const lastEmittedRef = useRef(initialHtml || '');
 
-  // The editor instance's onUpdate handler is captured ONCE at creation. Without
-  // a ref bridge, every keystroke would call a stale onChangeJson closing over
-  // the initial wireframeDoc — silently overwriting any later edits like resize.
-  // Refresh the ref on every render so the editor always reaches the latest one.
-  const onChangeJsonRef = useRef(onChangeJson);
-  useEffect(() => { onChangeJsonRef.current = onChangeJson; });
+  // Fresh handler bridge so the Quill text-change listener always reaches
+  // the LATEST onChangeHtml — without it the closure would capture the
+  // initial wireframeDoc and silently drop any concurrent edits (resize,
+  // move) made on top of typing.
+  const onChangeRef = useRef(onChangeHtml);
+  useEffect(() => { onChangeRef.current = onChangeHtml; });
 
+  // Mount Quill once. Toolbar element exists in the DOM regardless of
+  // selection, but we visually hide it when isSelected is false (Quill
+  // bound it at construction time).
   useEffect(() => {
-    if (cacheReady) return;
-    let cancelled = false;
-    _loadTipTap().then(() => { if (!cancelled) setCacheReady(true); }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [cacheReady]);
-
-  useEffect(() => {
-    if (!cacheReady || !containerRef.current) return;
-    _ensureTipTapStyles();
-    const { Editor, extensions } = _tiptapCache;
-    const editor = new Editor({
-      element: containerRef.current,
-      extensions,
-      content: initialDoc,
-      editorProps: {
-        attributes: { class: 'ProseMirror', 'data-placeholder': 'Type your text here…' },
+    if (!containerRef.current || quillRef.current) return;
+    if (!window.Quill) {
+      containerRef.current.textContent = '(rich text editor failed to load)';
+      return;
+    }
+    _ensureQuillCanvasStyles();
+    const q = new window.Quill(containerRef.current, {
+      theme: 'snow',
+      placeholder: 'Type your text here…',
+      modules: {
+        toolbar: toolbarRef.current,
       },
-      onUpdate: ({ editor }) => {
-        // Always call the latest onChangeJson via the ref — never the stale
-        // closure captured when this editor was constructed.
-        if (onChangeJsonRef.current) onChangeJsonRef.current(editor.getJSON());
-        setTick(t => t + 1);
-      },
-      onSelectionUpdate: () => setTick(t => t + 1),
     });
-    editorRef.current = editor;
-    return () => { try { editor.destroy(); } catch {} editorRef.current = null; };
-  }, [cacheReady]);
-
-  if (!cacheReady) {
-    return React.createElement('div', {
-      style: { fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 6 }
-    }, 'Loading editor…');
-  }
-
-  const e = editorRef.current;
-
-  // Toolbar button — onMouseDown preventDefault keeps focus in the editor.
-  const btn = (label, action, isActive, title) => (
-    <button onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-            onClick={(ev) => { ev.stopPropagation(); action(); }}
-            title={title}
-            style={{
-              padding: '2px 7px', fontSize: 11, lineHeight: 1.3,
-              borderRadius: 3, cursor: 'pointer',
-              border: '1px solid var(--brand-border)',
-              background: isActive ? 'color-mix(in srgb, var(--brand-primary) 22%, transparent 78%)' : 'var(--brand-bg)',
-              color: isActive ? 'var(--brand-primary)' : 'var(--brand-text)',
-            }}>{label}</button>
-  );
+    if (initialHtml) {
+      q.clipboard.dangerouslyPasteHTML(initialHtml, 'silent');
+      lastEmittedRef.current = q.root.innerHTML;
+    }
+    q.on('text-change', (_d, _o, source) => {
+      if (source !== 'user') return;
+      let html = q.root.innerHTML;
+      if (html === '<p><br></p>') html = '';  // normalize empty
+      lastEmittedRef.current = html;
+      if (onChangeRef.current) onChangeRef.current(html);
+    });
+    quillRef.current = q;
+    return () => { quillRef.current = null; };
+  }, []);
 
   return (
-    <div className="conjure-tiptap"
+    <div className="conjure-blocktext"
          onMouseDown={(ev) => ev.stopPropagation()}
          draggable={false}
          style={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {isSelected && e && (
-        <div style={{ flexShrink: 0, display: 'flex', flexWrap: 'wrap', gap: 3, padding: '4px 0',
-                       borderBottom: '1px dashed var(--brand-border)', marginBottom: 4 }}>
-          {btn('H1', () => e.chain().focus().toggleHeading({ level: 1 }).run(), e.isActive('heading', { level: 1 }), 'Heading 1')}
-          {btn('H2', () => e.chain().focus().toggleHeading({ level: 2 }).run(), e.isActive('heading', { level: 2 }), 'Heading 2')}
-          {btn('H3', () => e.chain().focus().toggleHeading({ level: 3 }).run(), e.isActive('heading', { level: 3 }), 'Heading 3')}
-          {btn(<b>B</b>, () => e.chain().focus().toggleBold().run(), e.isActive('bold'), 'Bold')}
-          {btn(<i>I</i>, () => e.chain().focus().toggleItalic().run(), e.isActive('italic'), 'Italic')}
-          {btn('• List', () => e.chain().focus().toggleBulletList().run(), e.isActive('bulletList'), 'Bullet list')}
-          {btn('1. List', () => e.chain().focus().toggleOrderedList().run(), e.isActive('orderedList'), 'Numbered list')}
-          <_TipTapColorPicker editor={e} />
-        </div>
-      )}
-      {/* Editor area scrolls when content overflows the card; min-height:0 lets
-          this flex child shrink below its content's intrinsic height. */}
+      {/* Toolbar — visible only when the widget is selected. We declare it as
+          a static <div> so Quill can attach at construction time; the
+          surrounding wrapper toggles display via inline style. */}
+      <div ref={toolbarRef}
+           style={{ display: isSelected ? 'flex' : 'none',
+                    flexWrap: 'wrap', gap: 2, flexShrink: 0 }}>
+        <span className="ql-formats">
+          <select className="ql-header" defaultValue="">
+            <option value="1"></option>
+            <option value="2"></option>
+            <option value="3"></option>
+            <option value=""></option>
+          </select>
+        </span>
+        <span className="ql-formats">
+          <button className="ql-bold" />
+          <button className="ql-italic" />
+          <button className="ql-underline" />
+        </span>
+        <span className="ql-formats">
+          <button className="ql-list" value="bullet" />
+          <button className="ql-list" value="ordered" />
+        </span>
+        <span className="ql-formats">
+          <button className="ql-blockquote" />
+          <button className="ql-code-block" />
+        </span>
+        <span className="ql-formats">
+          <button className="ql-link" />
+          <select className="ql-color" />
+        </span>
+        <span className="ql-formats">
+          <button className="ql-clean" />
+        </span>
+      </div>
       <div ref={containerRef} style={{ flex: 1, minHeight: 0, overflow: 'auto' }} />
     </div>
   );
 }
 
 // ── Shared color picker ──────────────────────────────────────────────────────
-// Used by the TipTap text-color toolbar and by every widget's background-fill
-// chooser. Brand swatches read from CSS variables so they update automatically
-// when the active branding changes. The trailing "clear" action is configurable
-// per caller — TipTap uses it to unset the color mark; widget backgrounds use
-// it to set an explicit transparent fill ("None").
+// Used by every widget's background-fill chooser. Brand swatches read from
+// CSS variables so they update automatically when the active branding
+// changes. The trailing "clear" action is configurable per caller — widget
+// backgrounds use it to set an explicit transparent fill ("None").
 const _COLOR_BRAND = [
   { name: 'Brand primary',   cssVar: '--brand-primary' },
   { name: 'Brand secondary', cssVar: '--brand-secondary' },
@@ -2856,72 +2889,45 @@ function ColorSwatchPicker({ currentColor, onPick, onClear, onCommit, clearLabel
   );
 }
 
-function _TipTapColorPicker({ editor }) {
-  const [anchor, setAnchor] = useState(null);
-  const current = (editor && editor.getAttributes('textStyle').color) || '';
-  return (
-    <>
-      <button
-        onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-        onClick={(ev) => {
-          ev.stopPropagation();
-          if (anchor) { setAnchor(null); return; }
-          const r = ev.currentTarget.getBoundingClientRect();
-          setAnchor({ x: r.left, y: r.bottom + 4 });
-        }}
-        title={current ? ('Text color: ' + current) : 'Text color'}
-        style={{
-          padding: '2px 6px', fontSize: 11, lineHeight: 1.3,
-          borderRadius: 3, cursor: 'pointer',
-          border: '1px solid var(--brand-border)',
-          background: 'var(--brand-bg)', color: 'var(--brand-text)',
-          display: 'inline-flex', alignItems: 'center', gap: 5,
-        }}>
-        <span style={{
-          width: 12, height: 12, borderRadius: 2,
-          background: current || 'transparent',
-          border: current ? 'none' : '1px dashed var(--brand-text-secondary)',
-        }} />
-        Color
-      </button>
-      {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
-          <div style={{ padding: '8px 10px' }}>
-            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
-                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
-                           marginBottom: 6 }}>Text color</div>
-            <ColorSwatchPicker
-              currentColor={current}
-              onPick={(c) => editor.chain().focus().setColor(c).run()}
-              onClear={current ? () => editor.chain().focus().unsetColor().run() : null}
-              onCommit={() => setAnchor(null)}
-              clearLabel="Clear"
-              allowTransparent={false} />
-          </div>
-        </Popover>
-      )}
-    </>
-  );
-}
-
-// BlockText — multi-paragraph rich text via TipTap. Distinct from the
+// BlockText — multi-paragraph rich text via Quill. Distinct from the
 // single-line Text widget. Used for prose blocks (descriptions, articles,
-// blog post bodies). Was called MockText before the rename.
+// blog post bodies). Bound mode (comp.source + comp.field set) reads from a
+// row's HTML field at runtime; in the design canvas we show the literal
+// content for authoring or a binding placeholder when bound.
 function MockBlockText({ comp, isSelected, onUpdateProp }) {
-  // Parse the initial content once per widget identity. Subsequent edits flow
-  // through the editor's internal state — we don't reload from comp.text on
-  // every render or focus would be lost.
-  // Background and borderRadius are applied at the ComponentCard wrapper
-  // (cell-level), so the design canvas matches the rendered cell exactly.
-  const initialDoc = React.useMemo(() => _parseTipTapContent(comp.text), [comp.id]);
+  // Bound mode: comp.source + comp.field set → render a placeholder showing
+  // the binding instead of an editor. The runtime page does the actual fetch
+  // and dangerouslySetInnerHTML render; the canvas just signals the shape.
+  const isBound = !!comp.source && !!comp.field;
+  if (isBound) {
+    return (
+      <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
+                     padding: 8, gap: 6, minHeight: 0 }}>
+        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+          {comp.source.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
+          <span style={{ marginLeft: 6, fontStyle: 'italic' }}>(rendered HTML)</span>
+        </div>
+        <div style={{ ..._placeholderLine('80%', 0.6), height: 8 }} />
+        <div style={_placeholderLine('92%', 0.3)} />
+        <div style={_placeholderLine('70%', 0.3)} />
+      </div>
+    );
+  }
+
+  // Authored (literal) mode: open Quill on the comp.text content for inline
+  // editing. comp.text may be HTML (new), TipTap JSON (legacy — converted on
+  // load), or plain text. Subsequent edits write HTML back to comp.text.
+  // Parse the initial content once per widget identity so focus survives
+  // wireframe-level re-renders.
+  const initialHtml = React.useMemo(() => _blockTextToHtml(comp.text), [comp.id]);
   return (
-    <TipTapErrorBoundary>
-      <_TipTapEditorImpl
+    <BlockTextErrorBoundary>
+      <_BlockTextQuillEditor
         key={comp.id}
-        initialDoc={initialDoc}
+        initialHtml={initialHtml}
         isSelected={isSelected}
-        onChangeJson={(json) => onUpdateProp('text', JSON.stringify(json))} />
-    </TipTapErrorBoundary>
+        onChangeHtml={(html) => onUpdateProp('text', html)} />
+    </BlockTextErrorBoundary>
   );
 }
 
@@ -3401,7 +3407,17 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
   };
 
   // ── Inner-grid drop handlers ───────────────────────────────────────────────
+  // When the user drags THIS Tabs widget itself and the cursor is still inside
+  // its own inner grid (a small move starting from empty grid space), we must
+  // NOT intercept — placing into self is a cycle and `moveComponentToTab`
+  // silently no-ops, so the move appears to fail. Skip preventDefault and
+  // stopPropagation so the section grid (which correctly excludes this widget
+  // from its collision check) handles the move.
   const handleDragOver = (e) => {
+    if (_dndMovingComponentId === comp.id) {
+      setGhost(null);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
@@ -3432,6 +3448,10 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
     setGhost(null);
   };
   const handleDropEvent = (e) => {
+    if (_dndMovingComponentId === comp.id) {
+      setGhost(null);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     const local = ghost;
@@ -3697,8 +3717,16 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
   }, []);
 
   // Build per-strip drag handlers. `which` is 'header' | 'rowTemplate'.
+  // When the user drags THIS Table widget itself and the cursor is still inside
+  // one of its own strips (a small move), the strip must NOT intercept —
+  // placing into self is a cycle and `moveComponentToTableStrip` silently no-
+  // ops. Skip preventDefault and stopPropagation so the section grid handles.
   const makeStripHandlers = (which, gridRef, cols, rows, components, ghost, setGhost) => ({
     onDragOver: (e) => {
+      if (_dndMovingComponentId === comp.id) {
+        setGhost(null);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       if (e.dataTransfer) e.dataTransfer.dropEffect = (e.altKey || _dndPaletteWidgetType) ? 'copy' : 'move';
@@ -3725,6 +3753,10 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
       setGhost(null);
     },
     onDrop: (e) => {
+      if (_dndMovingComponentId === comp.id) {
+        setGhost(null);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const local = ghost;
@@ -4051,7 +4083,16 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
     };
   }, []);
 
+  // When the user drags THIS Detail widget itself and the cursor is still
+  // inside its own inner grid (a small move), we must NOT intercept —
+  // placing into self is a cycle and `moveComponentToDetailLayout` silently
+  // no-ops, so the move appears to fail. Skip preventDefault and
+  // stopPropagation so the section grid handles the move.
   const handleDragOver = (e) => {
+    if (_dndMovingComponentId === comp.id) {
+      setGhost(null);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     // Cursor: 'copy' when Option/Alt is held → user duplicates instead of
@@ -4081,6 +4122,10 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
     setGhost(null);
   };
   const handleDrop = (e) => {
+    if (_dndMovingComponentId === comp.id) {
+      setGhost(null);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     const local = ghost;
@@ -4469,21 +4514,29 @@ function Icon({ name, size = 16, color = 'currentColor', fill = false, strokeWid
 }
 
 // Visual symbols for each toolbar feature in the canvas mock preview.
+// These keys must match _RTE_TOOLBAR_MAP in the iframe runtime shell.
 const _RTE_FEATURE_GLYPHS = {
-  bold: 'B', italic: 'I', headings: 'H',
-  bulletList: '•', orderedList: '1.', blockquote: '❝',
-  inlineCode: '<>', codeBlock: '{ }', link: '🔗',
-  textColor: 'A',  clearFormatting: '⌫',
+  bold: 'B', italic: 'I', underline: 'U', strike: 'S̶',
+  headings: 'H', bulletList: '•', orderedList: '1.',
+  blockquote: '❝', inlineCode: '<>', codeBlock: '{ }',
+  link: '🔗', image: '🖼',
+  textColor: 'A', backgroundColor: 'A̲', clearFormatting: '⌫',
 };
 const _RTE_FEATURE_LABELS = {
-  bold: 'Bold', italic: 'Italic', headings: 'Headings (H1/H2/H3)',
+  bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough',
+  headings: 'Headings (H1/H2/H3)',
   bulletList: 'Bulleted list', orderedList: 'Numbered list',
   blockquote: 'Blockquote', inlineCode: 'Inline code', codeBlock: 'Code block',
-  link: 'Link', textColor: 'Text color', clearFormatting: 'Clear formatting',
+  link: 'Link', image: 'Image',
+  textColor: 'Text color', backgroundColor: 'Highlight color',
+  clearFormatting: 'Clear formatting',
 };
 const _RTE_FEATURE_ORDER = [
-  'bold', 'italic', 'headings', 'bulletList', 'orderedList',
-  'blockquote', 'inlineCode', 'codeBlock', 'link', 'textColor', 'clearFormatting',
+  'bold', 'italic', 'underline', 'strike',
+  'headings', 'bulletList', 'orderedList',
+  'blockquote', 'inlineCode', 'codeBlock',
+  'link', 'image',
+  'textColor', 'backgroundColor', 'clearFormatting',
 ];
 
 function MockRichTextEditor({ comp }) {
@@ -4709,7 +4762,7 @@ const KIND_RENDERERS = {
 // "table.field" label can appear on the canvas badge when bound.
 const DATA_WIDGET_KINDS = new Set([
   'table', 'cardGrid', 'kanban', 'detail', 'kpi', 'chart', 'filterBar',
-  'richTextEditor', 'input', 'iconButton', 'checkbox',
+  'richTextEditor', 'blockText', 'input', 'iconButton', 'checkbox',
 ]);
 
 // Per-kind default background fill for the canvas card AND the rendered cell.
@@ -4737,7 +4790,7 @@ const _NAKED_KINDS = new Set([
 
 // Editable naked kinds — these get the two-click model. Single click selects;
 // double-click enters edit mode. The click shield captures clicks when not in
-// edit mode so the inner input / TipTap doesn't auto-focus on first click.
+// edit mode so the inner input / Quill editor doesn't auto-focus on first click.
 const _EDITABLE_KINDS = new Set(['text', 'blockText', 'button', 'input']);
 function defaultKindBackground(kind) {
   return _CARD_TRANSPARENT_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
@@ -6757,7 +6810,7 @@ function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
 // Data source uses a dropdown grouped by connection (mirrors the Button Create
 // chooser pattern). Field is filtered to text-shaped fields on the chosen
 // table where the page's target audience has UPDATE permission. Toolbar is a
-// checkbox list of supported TipTap features.
+// checkbox list of supported Quill features.
 function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
@@ -7340,15 +7393,71 @@ function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hide
   );
 }
 
-// Text widget settings — Background fill. (TipTap toolbar handles all the
-// rich-text formatting; this panel is for everything outside the editor.)
-// BlockText settings — single Background fill row. (Rich-text formatting
-// happens via the inline TipTap toolbar; this panel is for things outside
-// the editor.) Was _TextSettingsButton before the rename.
-function _BlockTextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+// BlockText settings — Mode toggle (Authored / Bound), data binding when
+// Bound, and Background fill. Authored mode keeps editing inline via the
+// Quill toolbar; Bound mode drives the runtime to fetch a row's HTML field
+// instead. Switching modes does NOT discard the other mode's values.
+function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const bg = comp.background || '';
+  const source = comp.source || null;
+  const fieldName = comp.field || '';
+  const isBound = !!source && !!fieldName;
+  const [mode, setMode] = useState(isBound ? 'bound' : 'authored');
+  // Sync local mode if the comp updates externally (e.g. AI rebuild).
+  useEffect(() => { setMode(isBound ? 'bound' : 'authored'); }, [isBound]);
+
+  const tableOptions = (() => {
+    const conns = (pageSchema && pageSchema.connections) || [];
+    const groups = [];
+    for (const conn of conns) {
+      const tables = [];
+      for (const sch of (conn.schemas || [])) {
+        for (const t of (sch.tables || [])) {
+          // Read permission only — display widget.
+          if (t.permissions && t.permissions.read) {
+            tables.push({ qualified: t.qualified, fields: t.fields || [] });
+          }
+        }
+      }
+      if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
+    }
+    return groups;
+  })();
+
+  const TEXT_TYPES = /^(text|character varying|varchar|character|char)/i;
+  const fieldOptions = (() => {
+    if (!source) return [];
+    for (const g of tableOptions) {
+      if (g.id !== source.connectionId) continue;
+      for (const t of g.tables) {
+        if (t.qualified !== source.table) continue;
+        return t.fields.filter(f => TEXT_TYPES.test(f.data_type || ''));
+      }
+    }
+    return [];
+  })();
+
+  const setSource = (v) => {
+    if (!v) { onUpdateProps({ source: null, field: '' }); return; }
+    const sep = v.indexOf('|');
+    onUpdateProps({
+      source: { connectionId: v.slice(0, sep), table: v.slice(sep + 1) },
+      field: '',
+    });
+  };
+
+  const switchMode = (next) => {
+    setMode(next);
+    // Switching to authored: clear binding so the runtime resolves to
+    // the literal text path. Switching to bound: leave comp.text in place
+    // (preserved for if the user switches back).
+    if (next === 'authored' && isBound) {
+      onUpdateProps({ source: null, field: '' });
+    }
+  };
+
   return (
     <>
       {!hideGear && (
@@ -7358,8 +7467,91 @@ function _BlockTextSettingsButton({ comp, onUpdateProp, positionRight, openRef, 
           onOpen={(a) => setAnchor(anchor ? null : a)} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
-          <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Source</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {[
+                { key: 'authored', label: 'Authored here' },
+                { key: 'bound',    label: 'From a data field' },
+              ].map(opt => {
+                const on = mode === opt.key;
+                return (
+                  <div key={opt.key}
+                    onClick={() => switchMode(opt.key)}
+                    style={{ flex: 1, padding: '6px 10px', fontSize: 12, cursor: 'pointer',
+                              userSelect: 'none', borderRadius: 4, textAlign: 'center',
+                              border: on ? '1.5px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+                              background: on ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+                              color: on ? 'var(--brand-primary)' : 'var(--brand-text)',
+                              fontWeight: on ? 600 : 400 }}>
+                    {opt.label}
+                  </div>
+                );
+              })}
+            </div>
+
+            {mode === 'bound' && (
+              <>
+                <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+                {tableOptions.length === 0 ? (
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic', padding: '8px 10px',
+                                  border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                    No tables available — the target audience can't read any
+                    attached table.
+                  </div>
+                ) : (
+                  <select
+                    value={source ? (source.connectionId + '|' + source.table) : ''}
+                    onChange={(e) => setSource(e.target.value)}
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => ev.stopPropagation()}
+                    style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                              border: '1px solid var(--brand-border)', borderRadius: 4,
+                              background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                    <option value="">— pick a table —</option>
+                    {tableOptions.map(g => (
+                      <optgroup key={g.id} label={g.name}>
+                        {g.tables.map(t => (
+                          <option key={g.id + '|' + t.qualified}
+                                  value={g.id + '|' + t.qualified}>{t.qualified}</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                )}
+
+                <_SettingsSectionLabel>Field</_SettingsSectionLabel>
+                {!source ? (
+                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic' }}>Pick a table first.</div>
+                ) : fieldOptions.length === 0 ? (
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic', padding: '8px 10px',
+                                  border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                    No text fields visible on this table.
+                  </div>
+                ) : (
+                  <select
+                    value={fieldName}
+                    onChange={(e) => onUpdateProp('field', e.target.value)}
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => ev.stopPropagation()}
+                    style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                              border: '1px solid var(--brand-border)', borderRadius: 4,
+                              background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                    <option value="">— pick a field —</option>
+                    {fieldOptions.map(f => (
+                      <option key={f.name} value={f.name}>
+                        {f.name} <span style={{ color: 'var(--brand-text-secondary)' }}>({f.data_type})</span>
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            )}
+
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow
               label="Card background"
@@ -7595,14 +7787,14 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
 
   // Two-click (Figma-style) edit model for editable naked widgets:
   //   - 1st click on widget → SELECT (chrome appears, content NOT editable yet)
-  //   - 2nd click (or double-click) → ENTER EDIT MODE (input/TipTap focusable)
+  //   - 2nd click (or double-click) → ENTER EDIT MODE (input/Quill focusable)
   //   - Click outside → deselect, exit edit mode
   //   - Enter on selected → enter edit mode
   //   - Escape on editing → exit edit mode (stay selected)
   // Implemented via a click shield: a transparent overlay div on top of the
   // editable content that captures clicks until the user is in edit mode.
-  // Without it, the inner input/TipTap auto-focuses on first click, which
-  // makes selection-vs-edit ambiguous.
+  // Without it, the inner input/Quill editor auto-focuses on first click,
+  // which makes selection-vs-edit ambiguous.
   const [isEditing, setIsEditing] = useState(false);
 
   // Exit edit mode whenever the widget is deselected.
@@ -7810,6 +8002,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         // Stash for dragover collision-exclusion (dataTransfer.getData isn't
         // accessible during dragover for security reasons).
         _dndMultiMoveIds = multiIds;
+        _dndMovingComponentId = comp.id;
         e.dataTransfer.setData('application/json', JSON.stringify({
           kind: 'move-component',
           componentId: comp.id,
@@ -7819,7 +8012,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
         }));
         onDragStart(comp.id);
       }}
-      onDragEnd={() => { _dndMultiMoveIds = null; onDragEnd(); }}
+      onDragEnd={() => { _dndMultiMoveIds = null; _dndMovingComponentId = null; onDragEnd(); }}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
@@ -7828,7 +8021,7 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
       style={baseStyle}>
 
       {/* Click shield — overlays editable content when NOT in edit mode so
-          single-click selects the widget instead of focusing the input/TipTap.
+          single-click selects the widget instead of focusing the input/Quill.
           Disappears once isEditing flips to true; clicks pass through to the
           underlying editable element from then on. Only mounted for naked
           editable kinds (text/blockText/button/input). */}
@@ -7887,7 +8080,9 @@ function ComponentCard({ comp, sectionId, isSelected, isDragging, onSelect, onDe
       {comp.kind === 'blockText' && (
         <_BlockTextSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
+          pageSchema={pageSchema}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
       {comp.kind === 'image' && (
@@ -10272,6 +10467,8 @@ function App() {
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>
   <script src="https://unpkg.com/prop-types@15/prop-types.min.js"><\/script>
   <script src="https://unpkg.com/recharts@2/umd/Recharts.js"><\/script>
+  <link  rel="stylesheet" href="https://cdn.jsdelivr.net/npm/quill@2/dist/quill.snow.css"/>
+  <script src="https://cdn.jsdelivr.net/npm/quill@2/dist/quill.js"><\/script>
   <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}
   /* Tailwind CDN runtime injects its reset AFTER this style tag, so plain
      ul/ol/h1-h5 rules lose to Tailwind's font-size:inherit reset. We win by
@@ -10537,6 +10734,143 @@ function App() {
             subscribe: function(event, fn) { return _subscribe(event, fn, widgetId); }
           };
         }
+      };
+
+      // ── Conjure.RichTextEditor ────────────────────────────────────────────
+      // Quill-backed rich text editor as a controlled React component. The AI
+      // never re-emits its internals — it just drops <Conjure.RichTextEditor>
+      // into a page with a value/onChange pair, the same way it'd use an
+      // <input>. This is the deliberate antidote to the prior approach of
+      // having the AI regenerate a TipTap implementation per build, which
+      // proved too brittle to ship.
+      //
+      // Props:
+      //   value        — current HTML string (controlled). Pass '' for empty.
+      //   onChange     — (htmlString) => void. Fires only on user-initiated
+      //                  changes; external value updates do NOT echo back.
+      //   toolbar      — array of feature keys. See _RTE_TOOLBAR_MAP below.
+      //                  Omit for a sensible default. Pass [] for no toolbar.
+      //   placeholder  — shown when the editor is empty.
+      //   readOnly     — boolean; disables editing (default false).
+      //   minHeight    — CSS height for the content area (default 200).
+      //
+      // The component owns its Quill instance for the entire mount lifetime.
+      // Switching the bound row is a value-prop change, not a remount — the
+      // editor calls quill.setContents(...) with 'silent' source so onChange
+      // doesn't loop.
+      var _RTE_TOOLBAR_MAP = {
+        bold:           'bold',
+        italic:         'italic',
+        underline:      'underline',
+        strike:         'strike',
+        headings:       [{ header: [1, 2, 3, false] }],
+        bulletList:     { list: 'bullet' },
+        orderedList:    { list: 'ordered' },
+        blockquote:     'blockquote',
+        inlineCode:     'code',
+        codeBlock:      'code-block',
+        link:           'link',
+        image:          'image',
+        textColor:      { color: [] },
+        backgroundColor:{ background: [] },
+        clearFormatting:'clean',
+      };
+      function _buildQuillToolbar(features) {
+        if (!features) features = ['bold', 'italic', 'headings',
+                                    'bulletList', 'orderedList', 'link'];
+        if (!features.length) return false;
+        var groups = [];
+        var inline = [], blocks = [], lists = [], misc = [];
+        features.forEach(function(key) {
+          var spec = _RTE_TOOLBAR_MAP[key];
+          if (spec === undefined) return;
+          if (key === 'bold' || key === 'italic' || key === 'underline' || key === 'strike') inline.push(spec);
+          else if (key === 'headings' || key === 'blockquote' || key === 'codeBlock') blocks.push(spec);
+          else if (key === 'bulletList' || key === 'orderedList') lists.push(spec);
+          else misc.push(spec);
+        });
+        if (inline.length) groups.push(inline);
+        if (blocks.length) {
+          // headings is an array spec — flatten it into the block group.
+          var blockGroup = [];
+          blocks.forEach(function(s) { Array.isArray(s) ? blockGroup.push.apply(blockGroup, s) : blockGroup.push(s); });
+          groups.push(blockGroup);
+        }
+        if (lists.length) groups.push(lists);
+        if (misc.length) groups.push(misc);
+        return groups;
+      }
+
+      window.Conjure.RichTextEditor = function ConjureRichTextEditor(props) {
+        var value = props.value || '';
+        var onChange = props.onChange;
+        var toolbar = props.toolbar;
+        var placeholder = props.placeholder || '';
+        var readOnly = !!props.readOnly;
+        var minHeight = props.minHeight || 200;
+
+        var hostRef = React.useRef(null);
+        var quillRef = React.useRef(null);
+        var lastEmittedRef = React.useRef(value);
+        var onChangeRef = React.useRef(onChange);
+        onChangeRef.current = onChange;
+
+        // Mount Quill once. Capture the initial value and toolbar — toolbar
+        // changes are NOT reactive (Quill doesn't support runtime toolbar
+        // swap; reload the page widget if the user reconfigures it).
+        React.useEffect(function() {
+          if (!hostRef.current || quillRef.current) return;
+          if (!window.Quill) {
+            hostRef.current.textContent = '(rich text editor failed to load)';
+            return;
+          }
+          var q = new window.Quill(hostRef.current, {
+            theme: 'snow',
+            placeholder: placeholder,
+            readOnly: readOnly,
+            modules: { toolbar: _buildQuillToolbar(toolbar) }
+          });
+          if (value) {
+            // dangerouslyPasteHTML is safe here — value is already trusted
+            // app data, not third-party content.
+            q.clipboard.dangerouslyPasteHTML(value, 'silent');
+            lastEmittedRef.current = q.root.innerHTML;
+          }
+          q.on('text-change', function(_delta, _old, source) {
+            if (source !== 'user') return;
+            var html = q.root.innerHTML;
+            // Quill emits <p><br></p> for empty — normalize to '' so empty
+            // round-trips cleanly through the data layer.
+            if (html === '<p><br></p>') html = '';
+            lastEmittedRef.current = html;
+            if (onChangeRef.current) onChangeRef.current(html);
+          });
+          quillRef.current = q;
+          return function() { quillRef.current = null; };
+        }, []);
+
+        // External value changes (parent fetched a different row, parent
+        // reset the form, etc.) — push into Quill silently so we don't
+        // echo onChange back.
+        React.useEffect(function() {
+          var q = quillRef.current;
+          if (!q) return;
+          if (value === lastEmittedRef.current) return;
+          q.clipboard.dangerouslyPasteHTML(value || '', 'silent');
+          lastEmittedRef.current = q.root.innerHTML;
+        }, [value]);
+
+        // Read-only toggle.
+        React.useEffect(function() {
+          var q = quillRef.current;
+          if (!q) return;
+          q.enable(!readOnly);
+        }, [readOnly]);
+
+        return React.createElement('div', {
+          ref: hostRef,
+          style: { minHeight: minHeight + 'px', background: '#fff' }
+        });
       };
     })();
   <\/script>

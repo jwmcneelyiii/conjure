@@ -88,6 +88,10 @@ current page. Each entry:
 Use this for introspection (e.g. a nav bar widget drawing buttons from the
 list of embedded widgets).
 
+window.Conjure.RichTextEditor — controlled React component (Quill-backed)
+for inline rich-text editing. Use it instead of writing your own editor —
+see the richTextEditor widget kind below for the full prop list and example.
+
 --- Resolving person references ---
 
 If a connection named "Team Directory" appears in the available data sources
@@ -155,7 +159,10 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - text weight/italic/underline ← comp.weight, comp.italic, comp.underline
       - text alignment    ← comp.align ('left' | 'center' | 'right')
       - text color        ← comp.textColor (or brand default if unset)
-      - blockText content ← comp.text (rich-text TipTap doc; see TEXT WIDGETS)
+      - blockText content ← comp.text (HTML; see TEXT WIDGETS) when authored,
+                              or comp.source + comp.field when bound
+      - blockText source  ← comp.source (bound mode only — read row's HTML field)
+      - blockText field   ← comp.field  (bound mode only — text-shaped column)
       - line color        ← comp.lineColor (divider/verticalLine; brand default if unset)
       - line thickness    ← comp.thickness (divider/verticalLine; px integer)
       - button label      ← comp.label
@@ -369,13 +376,20 @@ richTextEditor / chart)
                   of text; if the user wanted multiple paragraphs, they'd
                   have used `blockText`.
 
-- blockText     — multi-paragraph rich-text content (TipTap-rendered).
-                  comp.text is a TipTap doc JSON string in most cases (h1-h3
-                  headings, bold/italic/code, lists, links, color marks);
-                  plain string for legacy/simple content. See TEXT WIDGETS —
-                  RICH-TEXT CONTENT below for the rendering rules. Use this
-                  for prose blocks (descriptions, articles, blog post
-                  bodies); use the `text` kind for single-line styled text.
+- blockText     — multi-paragraph rich-text content. Two modes:
+                  AUTHORED (default): comp.text is an HTML string the user
+                  composed in the design canvas; render it via
+                  dangerouslySetInnerHTML. Used for static prose ("About Us",
+                  intros, marketing copy).
+                  BOUND: comp.source + comp.field both set; fetch the row's
+                  HTML field at runtime and render that instead. Used for
+                  database-stored content (blog post bodies, product
+                  descriptions, FAQ answers, anything written via
+                  richTextEditor and displayed elsewhere).
+                  Full rendering rules — including the legacy TipTap-JSON
+                  fallback for older wireframes — are in TEXT WIDGETS —
+                  RICH-TEXT CONTENT below. Use the `text` kind for
+                  single-line styled text.
 - image         — render an <img> with src=comp.src and alt=comp.alt. Apply
                   style {{ width: '100%', height: '100%', objectFit: 'contain' }}
                   so the image SCALES (does not crop or stretch) to fit the
@@ -981,35 +995,54 @@ richTextEditor / chart)
 
                    Bindings:
                      comp.source — table containing the editable field.
-                     comp.field  — the column to read/write (typically text/jsonb).
+                     comp.field  — the text column to read/write (HTML stored
+                                   verbatim).
 
-                   Row resolution: edit the row implied by detail-page context.
-                   When the page nav_path contains :id, fetch that row by id and
-                   bind to that record. Otherwise (rare) use the table's row_key
-                   convention to identify the current record. POST changes back
-                   to /data/<connectionId>/<schema>/<table>/<id>.
+                   IMPLEMENTATION — DO NOT WRITE A RICH TEXT EDITOR FROM
+                   SCRATCH. The runtime ships a fixed, Quill-backed editor as
+                   `window.Conjure.RichTextEditor`. You instantiate it as a
+                   controlled React component, exactly like an <input>:
 
-                   Toolbar: comp.toolbar is a list of feature keys. Render ONLY
-                   those toolbar buttons (not the full set). Recognized keys:
-                     bold, italic, headings, bulletList, orderedList,
-                     blockquote, inlineCode, codeBlock, link, textColor,
-                     clearFormatting.
-                   For 'headings' show buttons for H1, H2, H3 grouped together.
+                     <Conjure.RichTextEditor
+                       value={form.body_html || ''}
+                       onChange={(html) => setForm({ ...form, body_html: html })}
+                       toolbar={['bold','italic','headings','bulletList','orderedList','link']}
+                       placeholder="Write your post…" />
 
-                   Implementation: use the SAME runtime pattern as the
-                   `rich_text_editor` build option (TipTap loaded via dynamic
-                   import, module-level singleton cache, ProseMirror styles
-                   injected once). Configure StarterKit with the matching
-                   extensions for the toolbar features that need them.
+                   Props:
+                     value        — current HTML string (controlled). Pass ''
+                                    when empty.
+                     onChange     — (html) => void. Fires only on USER edits;
+                                    external value changes do not echo back.
+                     toolbar      — array of feature keys (see below). Omit
+                                    for the default; pass [] for no toolbar.
+                     placeholder  — empty-state hint.
+                     readOnly     — boolean, optional.
+                     minHeight    — content area height in px (default 200).
 
-                   Empty state: when the field's value is null/empty, show
-                   comp.placeholder (or a sensible default like "Start typing…").
+                   Toolbar feature keys (use only those in comp.toolbar):
+                     bold, italic, underline, strike,
+                     headings (H1/H2/H3 dropdown),
+                     bulletList, orderedList,
+                     blockquote, inlineCode, codeBlock,
+                     link, image,
+                     textColor, backgroundColor, clearFormatting.
 
-                   Save behavior: debounce-save on edit (e.g. 600ms after the
-                   user stops typing), or save-on-blur. Persist comp.text as
-                   the TipTap doc JSON string (stringified ProseMirror doc).
-                   When the column is jsonb, store the parsed object directly;
-                   when it's text, store the JSON-stringified doc.
+                   Data flow — same pattern as any other editable field:
+                   the parent component fetches the row, holds it in state,
+                   passes the field down as `value`, persists changes via
+                   /data/<connectionId>/<schema>/<table>/<id> on save (button,
+                   blur, or debounced — match the rest of the page). Quill
+                   stores standard HTML, so on save you POST the string verbatim
+                   and on the public-facing render you can drop it into a div
+                   via dangerouslySetInnerHTML (or sanitize first if the editor
+                   accepts untrusted content).
+
+                   Row coordination on master/detail pages: when the user picks
+                   a different row from a sibling card grid / table, update the
+                   parent's form state with the new row's field value. The
+                   editor follows automatically — the controlled value prop is
+                   the single source of truth.
 - input         — generic INPUT primitive. comp.mode determines the shape:
                     'plain' — render an <input type="text"> bound to
                               source/field if present, otherwise an unbound
@@ -1286,29 +1319,51 @@ LAYOUT FIDELITY
 - Section background, padding, and styling are yours to choose tastefully per the
   brand pack.
 
-TEXT WIDGETS — RICH-TEXT CONTENT
-The `blockText` component's `text` field may be one of:
-  (a) A TipTap doc JSON string (starts with '{"type":"doc"'). Parse it and
-      render as STATIC formatted output via React.createElement calls. Mapping:
-        - doc           → wrap children in React.Fragment
-        - paragraph     → 'p'
-        - heading       → 'h1', 'h2', or 'h3' (use attrs.level; levels 1, 2, 3 are emitted)
-        - bulletList    → 'ul';   orderedList → 'ol';   listItem → 'li'
-        - blockquote    → 'blockquote'
-        - hardBreak     → 'br'
-        - codeBlock     → wrap a 'code' inside a 'pre'
-        - text node     → plain text content; apply marks:
-            * bold      → wrap in 'strong'
-            * italic    → wrap in 'em'
-            * code      → wrap in 'code'
-            * link      → wrap in 'a' with href from attrs.href
-            * textStyle with attrs.color → wrap in 'span' with style: { color: attrs.color }
-      The page does NOT need a TipTap runtime — this is static display content
-      authored in the design canvas. Preserve the user's formatting faithfully.
-  (b) A plain string (no leading '{"type":"doc"'). Render as a single paragraph.
-This is purely about DISPLAYING formatted content. If the page itself needs an
-end-user editor for rich text (e.g. CMS post editor), that is a separate concern
-signaled by the explicit `rich_text_editor` build option, not by `blockText` widgets.
+TEXT WIDGETS — RICH-TEXT CONTENT (the `blockText` widget)
+
+blockText has TWO modes — pick based on whether `comp.source` and
+`comp.field` are BOTH set:
+
+AUTHORED MODE (no source, or no field):
+  comp.text is an HTML string authored by the user in the design canvas
+  (Quill writes standard HTML). Render via dangerouslySetInnerHTML:
+    React.createElement('div', {
+      dangerouslySetInnerHTML: { __html: comp.text || '' }
+    })
+  The iframe shell already wires brand-pack typography for h1/h2/h3, p,
+  ul/ol/li, blockquote, code so the formatting is correct without extra
+  CSS. comp.text is trusted (authored in-product, not user-submitted).
+
+BOUND MODE (comp.source AND comp.field both set):
+  Read the indicated row's field at runtime and render its HTML value
+  exactly the same way (dangerouslySetInnerHTML). Row resolution mirrors
+  any other read widget: detail-page :id when present, else the table's
+  row_key context, else the parent's selected-row state in a master/
+  detail layout. Ignore comp.text entirely in this mode.
+
+LEGACY FALLBACK — TipTap JSON in comp.text:
+  If comp.text starts with '{"type":"doc"' (an old wireframe authored
+  before the Quill migration), parse it and render as React elements
+  with this mapping. Do NOT include this fallback unless the wireframe
+  actually contains such legacy content.
+    - doc           → React.Fragment
+    - paragraph     → 'p'
+    - heading       → 'h1' / 'h2' / 'h3' (clamp attrs.level to 1-3)
+    - bulletList    → 'ul';   orderedList → 'ol';   listItem → 'li'
+    - blockquote    → 'blockquote'
+    - hardBreak     → 'br'
+    - codeBlock     → 'pre' wrapping 'code'
+    - text node     → plain text; apply marks:
+        bold → 'strong'; italic → 'em'; code → 'code';
+        link → 'a' with href from attrs.href;
+        textStyle with attrs.color → 'span' with inline color style.
+  The same fallback applies in bound mode if a legacy row's HTML field
+  happens to hold TipTap JSON (rare).
+
+The page does NOT need a TipTap runtime — Quill emits HTML directly,
+and the legacy fallback is a one-pass static render. End-user inline
+editing on rendered pages is a separate widget (`richTextEditor`),
+backed by `window.Conjure.RichTextEditor`.
 
 THE WIREFRAME (structured input):
 """.strip() + "\n"
@@ -1548,87 +1603,6 @@ BUILD_OPTIONS = [
         "prompt": (
             "Prefer dense, information-rich layouts over airy spacing. Tighter padding, "
             "smaller fonts, more rows visible per screen."
-        ),
-    },
-    {
-        "key": "rich_text_editor",
-        "label": "Rich text editor (TipTap)",
-        "group": "Components",
-        "prompt": (
-            "This page needs a TipTap rich-text editor. Follow these rules EXACTLY "
-            "to avoid first-load crashes and duplicate-plugin errors.\n\n"
-
-            "IMPORTS — use esm.sh with ?bundle, pin versions:\n"
-            "  import('https://esm.sh/@tiptap/core@2.4.0?bundle')\n"
-            "  import('https://esm.sh/@tiptap/starter-kit@2.4.0?bundle')\n"
-            "  import('https://esm.sh/@tiptap/extension-link@2.4.0?bundle')\n\n"
-
-            "MODULE-LEVEL SINGLETON CACHE — critical, do not skip:\n"
-            "  Declare module-scoped variables: let tiptapCache = null; let tiptapPromise = null;\n"
-            "  Create a getTipTap() function that returns tiptapPromise, setting it on first call "
-            "to a Promise.all of the three imports above. When the promise resolves:\n"
-            "    - Destructure defensively: const StarterKit = sk.default || sk.StarterKit || sk; "
-            "(same pattern for Link and Editor)\n"
-            "    - Call .configure() ONCE: const extensions = [StarterKit.configure({heading:{levels:[1,2,3]}}), "
-            "Link.configure({openOnClick:false})];\n"
-            "    - Store {Editor, extensions} in tiptapCache and return it.\n"
-            "  Call getTipTap() immediately at module scope to pre-warm the cache.\n\n"
-
-            "TWO-PHASE RENDERING — this prevents the first-load crash:\n"
-            "  Phase 1: The TipTapEditor component starts with useState(tiptapCache !== null) for cacheReady. "
-            "If not ready, render ONLY a 'Loading editor…' placeholder — do NOT render the container div. "
-            "A useEffect calls getTipTap().then(() => setCacheReady(true)).\n"
-            "  Phase 2: Once cacheReady is true, render the toolbar + a container <div ref={containerRef}>. "
-            "A second useEffect (dependency: [cacheReady]) creates new Editor({element: containerRef.current, "
-            "extensions: tiptapCache.extensions, content: initialContent, ...}). Store the instance in a useRef. "
-            "On cleanup, call editor.destroy().\n"
-            "  WHY: rendering the container div before modules load causes ProseMirror to attach to a stale "
-            "DOM node on re-mount, producing the 'duplicate keyed plugin' crash on first page load.\n\n"
-
-            "CONTENT FORMAT — handle legacy data gracefully:\n"
-            "  The stored value in a rich-text field may be in various formats from previous use: "
-            "TipTap JSON, plain text, HTML, or markdown. The parseContent function MUST handle all "
-            "these cases on load:\n"
-            "    - TipTap JSON (string starting with '{\"type\":\"doc\"'): JSON.parse and load directly.\n"
-            "    - Plain text: wrap in {type:'doc',content:[{type:'paragraph',content:[{type:'text',text:raw}]}]}.\n"
-            "    - HTML or markdown: render as readable plain text wrapped in a paragraph node.\n"
-            "    - null/empty: return {type:'doc',content:[{type:'paragraph'}]}.\n"
-            "  On every save, ALWAYS write back as JSON.stringify(editor.getJSON()). After the first "
-            "save the format is permanently normalized to TipTap JSON regardless of what it was before. "
-            "This means switching a field to rich text mid-lifecycle never breaks existing content — "
-            "it displays as plain text on first load, then saves as proper TipTap JSON going forward.\n\n"
-
-            "PROSEMIRROR STYLES — TipTap renders DOM nodes but ships NO CSS:\n"
-            "  You MUST inject a <style> tag into document.head with formatting rules for "
-            ".ProseMirror content. Use a guard: if (!document.getElementById('prosemirror-conjure-styles')) "
-            "to prevent duplicates on hot reload. The stylesheet must cover at minimum:\n"
-            "    - .ProseMirror { outline:none; min-height:200px; padding:14px 16px; cursor:text; }\n"
-            "    - h1: largest font-size (1.9em), bold, margin above/below\n"
-            "    - h2: larger font-size (1.5em), bold, margin above/below\n"
-            "    - h3: medium font-size (1.2em), bold\n"
-            "    - strong/b: font-weight 700\n"
-            "    - em/i: font-style italic\n"
-            "    - ul: list-style disc, padding-left 1.5em (Tailwind's reset strips this)\n"
-            "    - ol: list-style decimal, padding-left 1.5em (same — must be restored)\n"
-            "    - li: margin 0.1em 0; nested 'li > p' margin 0 (TipTap wraps li content in <p>)\n"
-            "    - code: monospace font, subtle background\n"
-            "    - pre/code blocks: dark background, light text, padding, border-radius\n"
-            "    - ul: list-style disc, left padding\n"
-            "    - ol: list-style decimal, left padding\n"
-            "    - li p: margin 0 (prevent double spacing)\n"
-            "    - blockquote: left border (4px solid var(--brand-primary)), padding, italic\n"
-            "    - hr: border-top only\n"
-            "    - a: colored, underlined\n"
-            "  Set editorProps.attributes to {class:'ProseMirror'} (not an inline style string) "
-            "so the injected stylesheet rules apply.\n"
-            "  Without these styles the editor will appear to show only plain text even though "
-            "the formatting markup is correct in the DOM.\n\n"
-
-            "TOOLBAR: use editor.chain().focus().toggleBold().run() pattern. "
-            "Re-render toolbar via a tick counter incremented in onUpdate/onSelectionUpdate/onTransaction.\n\n"
-
-            "ERROR BOUNDARY: wrap the TipTapEditor in a React class component error boundary "
-            "with getDerivedStateFromError so ProseMirror errors don't crash the whole page."
         ),
     },
 ]
