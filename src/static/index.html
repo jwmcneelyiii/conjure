@@ -1717,6 +1717,164 @@ function duplicateManyComponentsByDelta(doc, ids, dCol, dRow) {
   return { doc: next, newIds };
 }
 
+// ── Clipboard / cursor-paste helpers ────────────────────────────────────────
+// Copy/cut/paste in the design canvas. Paste destination = the container
+// under the cursor at the moment Cmd+V fires (Figma-style). The clipboard
+// itself lives in a React ref at App level (see useClipboardShortcuts);
+// these helpers are pure utilities that resolve a DOM section-id back to a
+// container handle and compute valid paste placements.
+
+// Resolve a `data-section-id` attribute value back to a structured handle
+// the paste operation can act on. Returns:
+//   { kind, parentComponents, parentBounds, place(doc, comp, gridLayout) -> doc }
+// or null if the id doesn't resolve in the current doc. Mirrors how each
+// container's drop handler dispatches today, so paste lands in the same
+// place a drop would.
+function resolveContainerBySectionId(doc, sectionId) {
+  if (!doc || !sectionId) return null;
+  if (sectionId.startsWith('tab-')) {
+    // 'tab-{tabsCompId}-{tabIdx}' — tabsCompId is a UUID that itself can
+    // contain hyphens, so split on the LAST '-'.
+    const rest = sectionId.slice(4);
+    const last = rest.lastIndexOf('-');
+    if (last < 0) return null;
+    const tabsCompId = rest.slice(0, last);
+    const tabIdx = parseInt(rest.slice(last + 1), 10);
+    if (Number.isNaN(tabIdx)) return null;
+    const ctx = findTabContext(doc, tabsCompId, tabIdx);
+    if (!ctx) return null;
+    return {
+      kind: 'tab',
+      parentComponents: ctx.parentComponents,
+      parentBounds: ctx.parentBounds,
+      place: (d, comp, gl) => placeComponentInTab(d, tabsCompId, tabIdx, comp, gl),
+    };
+  }
+  if (sectionId.startsWith('tbl-hdr-')) {
+    const tableId = sectionId.slice('tbl-hdr-'.length);
+    const ctx = findTableStripContext(doc, tableId, 'header');
+    if (!ctx) return null;
+    return {
+      kind: 'tableHeader',
+      parentComponents: ctx.parentComponents,
+      parentBounds: ctx.parentBounds,
+      place: (d, comp, gl) => placeComponentInTableStrip(d, tableId, 'header', comp, gl),
+    };
+  }
+  if (sectionId.startsWith('tbl-row-')) {
+    const tableId = sectionId.slice('tbl-row-'.length);
+    const ctx = findTableStripContext(doc, tableId, 'rowTemplate');
+    if (!ctx) return null;
+    return {
+      kind: 'tableRow',
+      parentComponents: ctx.parentComponents,
+      parentBounds: ctx.parentBounds,
+      place: (d, comp, gl) => placeComponentInTableStrip(d, tableId, 'rowTemplate', comp, gl),
+    };
+  }
+  if (sectionId.startsWith('detail-')) {
+    const detailId = sectionId.slice('detail-'.length);
+    const ctx = findDetailLayoutContext(doc, detailId);
+    if (!ctx) return null;
+    return {
+      kind: 'detail',
+      parentComponents: ctx.parentComponents,
+      parentBounds: ctx.parentBounds,
+      place: (d, comp, gl) => placeComponentInDetailLayout(d, detailId, comp, gl),
+    };
+  }
+  if (sectionId.startsWith('modal-')) {
+    const modalId = sectionId.slice('modal-'.length);
+    const m = (doc.modals || []).find(x => x.id === modalId);
+    if (!m) return null;
+    if (!Array.isArray(m.components)) m.components = [];
+    return {
+      kind: 'modal',
+      parentComponents: m.components,
+      parentBounds: { cols: m.gridCols || 12, rows: m.gridRows || 12 },
+      place: (d, comp, gl) => placeComponentInModal(d, modalId, comp, gl),
+    };
+  }
+  // Fall through: treat as a top-level section UUID.
+  const sctx = findSectionContext(doc, sectionId);
+  if (!sctx) return null;
+  return {
+    kind: 'section',
+    parentComponents: sctx.section.components,
+    parentBounds: { cols: GRID_COLS, rows: GRID_ROWS },
+    place: (d, comp, gl) => placeComponentAt(d, sectionId, comp, gl),
+  };
+}
+
+// Walk up from elementFromPoint(x, y) until we hit an element with
+// data-section-id, then resolve that section-id to a container handle.
+// Returns { ...container, gridEl } or null when the cursor isn't over a
+// known container (e.g. the chrome around the canvas, or the cursor sits
+// off the design surface entirely).
+function findContainerAtCursor(clientX, clientY, doc) {
+  if (typeof clientX !== 'number' || typeof clientY !== 'number') return null;
+  if (!document || typeof document.elementFromPoint !== 'function') return null;
+  let cur = document.elementFromPoint(clientX, clientY);
+  while (cur) {
+    if (cur.dataset && cur.dataset.sectionId) {
+      const c = resolveContainerBySectionId(doc, cur.dataset.sectionId);
+      if (c) return { ...c, gridEl: cur };
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+// Compute layouts for pasting `comps` into `container` anchored at
+// `cursorCell`. Preserves the relative shape of the group: the first
+// component's top-left lands at the cursor; siblings keep their offsets.
+// Returns an array of { comp, layout } if the placement is valid, or null
+// when ANY piece would clip out-of-bounds or collide with an existing
+// sibling. Pure — does not mutate the doc.
+function computePasteAt(container, cursorCell, comps) {
+  if (!container || !comps || comps.length === 0) return null;
+  // Group bounding box → top-left used as the anchor relative to cursorCell.
+  let anchorCol = Infinity, anchorRow = Infinity;
+  for (const c of comps) {
+    const gl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+    if (gl.col < anchorCol) anchorCol = gl.col;
+    if (gl.row < anchorRow) anchorRow = gl.row;
+  }
+  if (!isFinite(anchorCol)) return null;
+  const dCol = cursorCell.col - anchorCol;
+  const dRow = cursorCell.row - anchorRow;
+  const placements = comps.map(c => {
+    const gl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+    return {
+      comp: c,
+      layout: { col: gl.col + dCol, row: gl.row + dRow,
+                colSpan: gl.colSpan, rowSpan: gl.rowSpan },
+    };
+  });
+  const { cols, rows } = container.parentBounds;
+  for (const p of placements) {
+    if (p.layout.col < 1 || p.layout.row < 1) return null;
+    if (p.layout.col + p.layout.colSpan - 1 > cols) return null;
+    if (p.layout.row + p.layout.rowSpan - 1 > rows) return null;
+    if (gridCollides(container.parentComponents, p.layout, null)) return null;
+  }
+  return placements;
+}
+
+// Snapshot the current selection into clipboard-ready clones. Each entry is
+// a deep copy of the component as it appears in the doc; ids are NOT
+// rewritten here — paste applies cloneWithFreshIds at the moment of paste so
+// repeated pastes from the same clipboard each get unique ids.
+function collectClipboardComps(doc, ids) {
+  const out = [];
+  for (const id of ids) {
+    const ctx = findComponentContext(doc, id);
+    if (!ctx) continue;
+    out.push(JSON.parse(JSON.stringify(ctx.comp)));
+  }
+  return out;
+}
+
 // Remove a component. Cascade-clean an empty top-level section unless it's the only one.
 function removeComponent(doc, componentId) {
   const next = JSON.parse(JSON.stringify(doc));
@@ -9822,6 +9980,23 @@ function App() {
   // Backwards-compat shim: existing code calls setSelectedNodeId(id|null)
   // expecting single-select / clear. Route to selectSingle.
   const setSelectedNodeId = selectSingle;
+
+  // Internal clipboard for Cmd+C / Cmd+X / Cmd+V on design-canvas widgets.
+  // Lives in a ref so it doesn't trigger re-renders. Shape: array of deep-
+  // cloned component objects; ids stay original — fresh ids are minted at
+  // paste-time via cloneWithFreshIds so multiple pastes from the same
+  // clipboard each produce a distinct widget tree.
+  const clipboardRef = useRef([]);
+  // Tracks the LAST observed mouse position (in client coords) so Cmd+V can
+  // paste at the cursor even though Cmd+V itself is a keyboard event with
+  // no x/y. Updated on every mousemove anywhere in the document. Stale
+  // when the user is typing without touching the mouse, but that's fine —
+  // they're free to nudge the mouse before pasting.
+  const lastCursorRef = useRef(null);
+  // Brief on-screen feedback when a paste can't fit at the cursor (out of
+  // bounds, no container under cursor, collides with existing widgets).
+  // {x, y} client coords, auto-cleared after a short delay.
+  const [pasteFailedAt, setPasteFailedAt] = useState(null);
   const wireframeSaveTimer = useRef(null);
   const wireframeLoadedFor = useRef(null);  // page id whose wireframe is currently loaded; suppresses save-on-load
   // Snapshot of the wireframe at the time of the last successful Build for this
@@ -11685,33 +11860,119 @@ RULES FOR THIS REBUILD:
     wireframeLoadedFor.current = activePage.id;
   }, [activePage && activePage.id]);
 
+  // Track the cursor position globally so Cmd+V (a keyboard event with no
+  // x/y) can paste at the visible cursor location. Active only in design
+  // mode — outside design mode the listener is unmounted so the rendered
+  // page doesn't pay the per-mousemove cost.
+  useEffect(() => {
+    if (!designMode) return;
+    const onMouseMove = (e) => {
+      lastCursorRef.current = { clientX: e.clientX, clientY: e.clientY };
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    return () => window.removeEventListener('mousemove', onMouseMove);
+  }, [designMode]);
+
+  // Auto-clear the "doesn't fit" flash after a short delay.
+  useEffect(() => {
+    if (!pasteFailedAt) return;
+    const t = setTimeout(() => setPasteFailedAt(null), 1400);
+    return () => clearTimeout(t);
+  }, [pasteFailedAt]);
+
   // Apply a wireframe edit + queue a debounced save. Drafts can be incomplete;
   // server-side validation only fires at Build time, so any in-progress shape
   // is fine to persist. ~500ms debounce keeps writes calm during rapid drags.
-  // Global keyboard: Delete / Backspace removes ALL selected widgets at
-  // once (multi-delete on a marquee/cmd-click selection). Skipped when the
-  // user is typing in an input / textarea / contentEditable so backspace
-  // still deletes characters in text widgets, the modal title bar, settings
-  // fields, etc. Lives at App level (not per-ComponentCard) so a single
-  // mutation removes the whole set; the per-card variant would race.
+  // Global design-canvas shortcuts:
+  //   Delete / Backspace — remove ALL selected widgets at once.
+  //   Cmd+C / Ctrl+C    — copy selected widgets to the internal clipboard.
+  //   Cmd+X / Ctrl+X    — cut: copy + delete in one stroke.
+  //   Cmd+V / Ctrl+V    — paste from clipboard at the cursor's container.
+  // Skipped when the user is typing in an input / textarea / contentEditable
+  // so each shortcut still does the obvious thing inside text fields. Lives
+  // at App level (not per-ComponentCard) so a single mutation handles the
+  // whole set; the per-card variant would race.
   useEffect(() => {
-    if (!selectedIds || selectedIds.size === 0) return;
+    if (!designMode) return;
     if (!wireframeDoc) return;
     const onKey = (e) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
-      e.preventDefault();
-      const ids = Array.from(selectedIds);
-      const next = removeManyComponents(wireframeDoc, ids);
-      // Route through the standard change handler so save debouncing +
-      // setWireframeDoc happen in one shot.
-      if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
-      setSelectedIds(new Set());
+      const cmdOrCtrl = e.metaKey || e.ctrlKey;
+
+      // Delete / Backspace — remove selected.
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds && selectedIds.size > 0) {
+        e.preventDefault();
+        const ids = Array.from(selectedIds);
+        const next = removeManyComponents(wireframeDoc, ids);
+        if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+        setSelectedIds(new Set());
+        return;
+      }
+
+      // Cmd+C — copy selection into the internal clipboard. No mutation.
+      if (cmdOrCtrl && (e.key === 'c' || e.key === 'C') && !e.altKey && !e.shiftKey
+          && selectedIds && selectedIds.size > 0) {
+        e.preventDefault();
+        clipboardRef.current = collectClipboardComps(wireframeDoc, Array.from(selectedIds));
+        return;
+      }
+
+      // Cmd+X — copy + delete in one stroke.
+      if (cmdOrCtrl && (e.key === 'x' || e.key === 'X') && !e.altKey && !e.shiftKey
+          && selectedIds && selectedIds.size > 0) {
+        e.preventDefault();
+        const ids = Array.from(selectedIds);
+        clipboardRef.current = collectClipboardComps(wireframeDoc, ids);
+        const next = removeManyComponents(wireframeDoc, ids);
+        if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+        setSelectedIds(new Set());
+        return;
+      }
+
+      // Cmd+V — paste at cursor. Resolve the container under the cursor,
+      // anchor the clipboard's bounding-box top-left at the cursor cell,
+      // validate, and insert with fresh ids. Failure cases (no cursor data,
+      // cursor not over a container, out of bounds, collision) flash a
+      // small "doesn't fit" indicator at the cursor.
+      if (cmdOrCtrl && (e.key === 'v' || e.key === 'V') && !e.altKey && !e.shiftKey
+          && clipboardRef.current && clipboardRef.current.length > 0) {
+        e.preventDefault();
+        const cursor = lastCursorRef.current;
+        if (!cursor) {
+          // Center the flash on screen as a last-resort hint.
+          setPasteFailedAt({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
+          return;
+        }
+        const container = findContainerAtCursor(cursor.clientX, cursor.clientY, wireframeDoc);
+        if (!container) {
+          setPasteFailedAt({ x: cursor.clientX, y: cursor.clientY });
+          return;
+        }
+        const cell = cellFromCursor(
+          container.gridEl, cursor.clientX, cursor.clientY,
+          container.parentBounds.cols, container.parentBounds.rows
+        );
+        const placements = computePasteAt(container, cell, clipboardRef.current);
+        if (!placements) {
+          setPasteFailedAt({ x: cursor.clientX, y: cursor.clientY });
+          return;
+        }
+        let next = wireframeDoc;
+        const newIds = [];
+        for (const p of placements) {
+          const clone = cloneWithFreshIds(p.comp);
+          newIds.push(clone.id);
+          next = container.place(next, clone, p.layout);
+        }
+        if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+        setSelectedIds(new Set(newIds));
+        return;
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedIds, wireframeDoc]);
+  }, [designMode, selectedIds, wireframeDoc]);
   // Stable ref so the keyboard handler can call the latest handleWireframeChange
   // without re-binding the listener on every Canvas re-render.
   const handleWireframeChangeRef = useRef(null);
@@ -11967,6 +12228,27 @@ RULES FOR THIS REBUILD:
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+      {/* Paste-failed flash — floats above everything when Cmd+V can't find
+          a valid drop spot under the cursor (off-canvas, out of bounds, or
+          collides). Auto-clears via the pasteFailedAt useEffect. */}
+      {pasteFailedAt && (
+        <div style={{
+          position: 'fixed',
+          left: pasteFailedAt.x + 12,
+          top: pasteFailedAt.y + 12,
+          padding: '6px 10px',
+          fontSize: 12, fontWeight: 600,
+          color: '#fff',
+          background: '#ef4444',
+          borderRadius: 4,
+          boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+          pointerEvents: 'none',
+          zIndex: 10000,
+          whiteSpace: 'nowrap',
+        }}>
+          Doesn't fit here
+        </div>
+      )}
       {/* Sidebar */}
       <div style={{ width: 220, flexShrink: 0, background: 'var(--brand-bg, #0f172a)',
                     borderRight: '1px solid var(--brand-surface, #1e293b)', display: 'flex', flexDirection: 'column',
