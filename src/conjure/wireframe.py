@@ -512,6 +512,47 @@ class RichTextEditorComponent(BaseModel):
     ]
 
 
+class AIPanelComponent(BaseModel):
+    """A controlled escape hatch — a labeled cell on the canvas where the AI
+    is free to generate arbitrary JSX (custom maps, gauges, Sankey diagrams,
+    embeddable iframes, anything that doesn't fit the standard component
+    catalog). The user writes a `prompt` describing what the panel should
+    do; a separate AI call (POST /conjure/ai-panel/generate) compiles that
+    prompt against the page's available data sources and returns JSX that
+    gets cached in `code`. The page-level Build then splices that cached
+    code into the rendered page inside an error boundary.
+
+    Distinct from the page-level Build because regenerating ONE panel is
+    a small AI call; rebuilding the whole page is a long one. Designers
+    iterate on a panel's prompt freely without touching the rest.
+
+    Two operating modes (see project_wireframe_is_product memory for the
+    full policy):
+
+      live   — destination tenant regenerates code from the prompt at
+               build time. Free-floating creativity. Use during iteration.
+      frozen — the cached code ships verbatim. Tenant-specific values get
+               stored as template placeholders ({{CONNECTION_ID:module_X}})
+               and the destination resolves them via simple substitution
+               at build time. No AI call, no drift, no hallucination.
+               Use when shipping vertical-market solutions where panel
+               behavior must be identical across tenants.
+
+    For shipped solutions: freeze panels that are crucial; leave less-
+    critical panels live. The wireframe export endpoint should warn if
+    any aiPanel in a shipped wireframe is still in `live` mode."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['aiPanel'] = 'aiPanel'
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    background: Optional[str] = None
+    title: Optional[str] = None  # heading above the panel; AI fills if None/empty
+    prompt: str = ''             # user's natural-language description
+    code: Optional[str] = None   # cached generated JSX (function definition)
+    mode: Literal['live', 'frozen'] = 'live'
+    image_url: Optional[str] = None  # optional vision input for the prompt
+
+
 # ── Page-context actions ────────────────────────────────────────────────────
 
 class ButtonNavigateAction(BaseModel):
@@ -650,7 +691,7 @@ Component = Annotated[
         VerticalLineComponent, TabsComponent,
         TableComponent, CardGridComponent, KanbanComponent,
         DetailComponent, KpiComponent, ChartComponent,
-        FilterBarComponent, RichTextEditorComponent,
+        FilterBarComponent, RichTextEditorComponent, AIPanelComponent,
         InputComponent, IconButtonComponent, CheckboxComponent,
         ButtonComponent,
     ],
@@ -876,7 +917,10 @@ def validate_wireframe_doc(
 
         kind = comp.kind
 
-        if kind in ('text', 'blockText', 'image', 'divider', 'verticalLine'):
+        if kind in ('text', 'blockText', 'image', 'divider', 'verticalLine', 'aiPanel'):
+            # Source-less kinds: literal authored content (text/blockText/image/
+            # dividers) or AI-generated content (aiPanel). No data references
+            # to validate against the catalog.
             return
 
         if kind == 'tabs':
