@@ -10547,6 +10547,19 @@ function App() {
     const updated = await res.json();
     await loadPages(user.id);
     setActive(updated);
+    // Re-sync the local wireframe state to the restored version. The
+    // activePage.id hasn't changed, so the wireframe-loading useEffect
+    // (which keys on id) won't re-run — without this explicit sync the
+    // canvas would keep whatever the user was last designing and the next
+    // edit would silently overwrite the restore.
+    let raw = updated.wireframe_doc;
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch { raw = null; }
+    }
+    const loaded = raw || emptyWireframeDoc();
+    setWireframeDoc(loaded);
+    setLastBuiltWireframe(loaded);
+    setSelectedNodeId(null);
     setShowVersions(false);
     renderPage(updated.code);
   }
@@ -11290,6 +11303,14 @@ function App() {
         var readOnly = !!props.readOnly;
         var minHeight = props.minHeight || 200;
 
+        // wrapperRef wraps BOTH the host div Quill mounts on AND the
+        // toolbar Quill creates as a sibling. Without this wrapper, the
+        // toolbar is a sibling of hostRef inside the toolbar's parent —
+        // React doesn't track it, so remounting (e.g. when the AI-
+        // generated page keys this component by row id) leaks toolbar
+        // copies into the DOM. With the wrapper, React unmount removes
+        // both the editor AND the toolbar in one go.
+        var wrapperRef = React.useRef(null);
         var hostRef = React.useRef(null);
         var quillRef = React.useRef(null);
         var lastEmittedRef = React.useRef(value);
@@ -11305,11 +11326,45 @@ function App() {
             hostRef.current.textContent = '(rich text editor failed to load)';
             return;
           }
+          var _toolbarContainer = _buildQuillToolbar(toolbar);
           var q = new window.Quill(hostRef.current, {
             theme: 'snow',
             placeholder: placeholder,
             readOnly: readOnly,
-            modules: { toolbar: _buildQuillToolbar(toolbar) }
+            modules: {
+              toolbar: _toolbarContainer === false ? false : {
+                container: _toolbarContainer,
+                // Override Quill's default 'image' handler — the default
+                // base64-encodes the file straight into the HTML, bloating
+                // the DB and bypassing the media library entirely. Route
+                // to Conjure.openMediaPicker instead so the user picks
+                // (or uploads) from the same media library the Image
+                // widget uses, and the editor inserts a stable /media/<id>
+                // URL reference.
+                handlers: {
+                  image: function() {
+                    var self = this;
+                    if (!window.Conjure || !window.Conjure.openMediaPicker) {
+                      // Fallback: defer to Quill's default if the picker
+                      // isn't available for some reason. Shouldn't happen
+                      // in normal Conjure runtime — but stay graceful.
+                      var input = document.createElement('input');
+                      input.type = 'file';
+                      input.accept = 'image/*';
+                      input.click();
+                      return;
+                    }
+                    window.Conjure.openMediaPicker({}).then(function(url) {
+                      if (!url) return;
+                      var range = self.quill.getSelection(true);
+                      var at = range ? range.index : self.quill.getLength();
+                      self.quill.insertEmbed(at, 'image', url, 'user');
+                      self.quill.setSelection(at + 1, 0, 'user');
+                    });
+                  }
+                }
+              }
+            }
           });
           if (value) {
             // dangerouslyPasteHTML is safe here — value is already trusted
@@ -11349,8 +11404,212 @@ function App() {
         }, [readOnly]);
 
         return React.createElement('div', {
+          ref: wrapperRef,
+          style: { background: '#fff' }
+        }, React.createElement('div', {
           ref: hostRef,
-          style: { minHeight: minHeight + 'px', background: '#fff' }
+          style: { minHeight: minHeight + 'px' }
+        }));
+      };
+
+      // ── Conjure.openMediaPicker ───────────────────────────────────────────
+      // Modal media-library picker. Async API: returns Promise<url|null> —
+      // resolves with the chosen media URL on pick, or null on cancel/
+      // backdrop. Used by the page-level Quill image button so end-user
+      // blog authors pick images from THEIR media library instead of
+      // base64-uploading bytes into the HTML.
+      //
+      // NOTE on duplication: there's a sibling implementation in the design
+      // app (ImagePickerBody, src/static/index.html ~line 3199) used by
+      // the Image widget settings. The two pickers share the SAME backend
+      // API (/conjure/media + /conjure/pages/.../available-media) and the
+      // same UX. They're separate definitions because the parent's JSX is
+      // Babel-compiled and .toString() injection into the iframe ran into
+      // runtime mismatches with Babel's JSX helpers. If you change picker
+      // behavior, update BOTH.
+      var useState = React.useState;
+      var useEffect = React.useEffect;
+      var useRef = React.useRef;
+      var h = React.createElement;
+
+      // Standalone iframe-side picker. Plain createElement, no JSX, no
+      // Babel runtime dependency. Same shape as ImagePickerBody minus the
+      // attached/library distinction (no activePage in the iframe context).
+      function IframeMediaPickerBody(props) {
+        var onPick = props.onPick;
+        var state = useState(null);
+        var items = state[0]; var setItems = state[1];
+        var loadingState = useState(true);
+        var loading = loadingState[0]; var setLoading = loadingState[1];
+        var uploadingState = useState(false);
+        var uploading = uploadingState[0]; var setUploading = uploadingState[1];
+        var errorState = useState(null);
+        var err = errorState[0]; var setErr = errorState[1];
+        var fileInputRef = useRef(null);
+
+        var refresh = function() {
+          setLoading(true);
+          var token = localStorage.getItem('conjure_token');
+          fetch('/conjure/media', { headers: { 'Authorization': 'Bearer ' + token } })
+            .then(function(r) { return r.ok ? r.json() : []; })
+            .then(function(list) { setItems(list); })
+            .catch(function() { setItems([]); })
+            .then(function() { setLoading(false); });
+        };
+        useEffect(function() { refresh(); }, []);
+
+        var upload = function(files) {
+          if (!files || files.length === 0) return;
+          setUploading(true); setErr(null);
+          var token = localStorage.getItem('conjure_token');
+          var lastItem = null;
+          var chain = Promise.resolve();
+          for (var i = 0; i < files.length; i++) {
+            (function(f) {
+              chain = chain.then(function() {
+                var fd = new FormData();
+                fd.append('file', f);
+                return fetch('/conjure/media', {
+                  method: 'POST',
+                  headers: { 'Authorization': 'Bearer ' + token },
+                  body: fd,
+                }).then(function(r) {
+                  if (!r.ok) throw new Error('Upload failed (' + r.status + ')');
+                  return r.json();
+                }).then(function(item) { lastItem = item; });
+              });
+            })(files[i]);
+          }
+          chain.then(function() {
+            refresh();
+            if (lastItem) onPick('/media/' + lastItem.id);
+          }).catch(function(e) {
+            setErr(e.message || String(e));
+          }).then(function() { setUploading(false); });
+        };
+
+        var Tile = function(item) {
+          return h('div', {
+            key: item.id,
+            onClick: function(ev) { ev.stopPropagation(); onPick('/media/' + item.id); },
+            title: item.name,
+            style: {
+              width: 72, height: 72, borderRadius: 4,
+              border: '1px solid var(--brand-border, #334155)',
+              background: 'var(--brand-bg, #0f172a)', cursor: 'pointer',
+              overflow: 'hidden',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            },
+          }, h('img', {
+            src: '/media/' + item.id,
+            alt: item.name,
+            style: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' },
+          }));
+        };
+
+        var rows = [];
+        rows.push(h('div', {
+          key: 'controls',
+          style: { display: 'flex', gap: 6, marginBottom: 6 },
+        },
+          h('button', {
+            onClick: function(ev) { ev.stopPropagation(); fileInputRef.current && fileInputRef.current.click(); },
+            disabled: uploading,
+            style: {
+              flex: 1, padding: '5px 8px', fontSize: 11, borderRadius: 3,
+              cursor: uploading ? 'wait' : 'pointer',
+              border: '1px solid var(--brand-primary, #2563eb)',
+              background: 'color-mix(in srgb, var(--brand-primary, #2563eb) 12%, transparent 88%)',
+              color: 'var(--brand-primary, #2563eb)',
+            },
+          }, uploading ? 'Uploading…' : 'Upload from computer'),
+          h('input', {
+            ref: fileInputRef, type: 'file', accept: 'image/*', multiple: true,
+            style: { display: 'none' },
+            onChange: function(ev) { upload(ev.target.files); },
+          })
+        ));
+        if (err) {
+          rows.push(h('div', {
+            key: 'err',
+            style: { fontSize: 10, color: '#ef4444', marginBottom: 6 },
+          }, err));
+        }
+        var grid;
+        if (loading) {
+          grid = h('div', {
+            style: { fontSize: 11, color: 'var(--brand-text-secondary, #94a3b8)', fontStyle: 'italic', padding: 6 },
+          }, 'Loading…');
+        } else if (!items || items.length === 0) {
+          grid = h('div', {
+            style: { fontSize: 11, color: 'var(--brand-text-secondary, #94a3b8)', fontStyle: 'italic', padding: 6 },
+          }, 'No images yet. Upload one above.');
+        } else {
+          grid = h('div', {
+            style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
+          }, items.map(Tile));
+        }
+        rows.push(h('div', {
+          key: 'grid',
+          style: {
+            maxHeight: 240, overflowY: 'auto',
+            border: '1px solid var(--brand-border, #334155)', borderRadius: 4,
+            padding: '6px 8px',
+          },
+        }, grid));
+        return h('div', { style: { width: '100%' } }, rows);
+      }
+
+      window.Conjure.openMediaPicker = function(opts) {
+        opts = opts || {};
+        return new Promise(function(resolve) {
+          var host = document.createElement('div');
+          document.body.appendChild(host);
+          var root = ReactDOM.createRoot(host);
+          var settled = false;
+          var finish = function(url) {
+            if (settled) return;
+            settled = true;
+            try { root.unmount(); } catch(e) {}
+            if (host.parentNode) host.parentNode.removeChild(host);
+            resolve(url);
+          };
+          var Modal = function() {
+            return h('div', {
+              style: {
+                position: 'fixed', inset: 0,
+                background: 'rgba(0,0,0,0.45)',
+                zIndex: 99999,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              },
+              onClick: function(e) { if (e.target === e.currentTarget) finish(null); },
+            }, h('div', {
+              style: {
+                background: 'var(--brand-surface, #1e293b)',
+                color: 'var(--brand-text, #e5e7eb)',
+                padding: 16, borderRadius: 8,
+                width: 360, maxWidth: '92vw', maxHeight: '90vh', overflow: 'auto',
+                boxShadow: '0 12px 32px rgba(0,0,0,0.4)',
+              },
+            },
+              h('div', {
+                style: { fontSize: 13, fontWeight: 600, marginBottom: 8 },
+              }, 'Choose an image'),
+              h(IframeMediaPickerBody, {
+                onPick: function(url) { finish(url); },
+              }),
+              h('div', {
+                onClick: function() { finish(null); },
+                style: {
+                  marginTop: 8, padding: '6px 10px', fontSize: 11,
+                  textAlign: 'center', cursor: 'pointer',
+                  border: '1px solid var(--brand-border, #334155)',
+                  borderRadius: 4, userSelect: 'none',
+                },
+              }, 'Cancel')
+            ));
+          };
+          root.render(h(Modal));
         });
       };
     })();

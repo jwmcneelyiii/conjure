@@ -82,10 +82,15 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
                 """,
                 user_id, title, nav_path, code, target_type, target_role_id
             )
+            # Snapshot the wireframe alongside the code (per project_wireframe_
+            # is_product). Brand-new pages typically have NULL wireframe at
+            # this moment — that's fine, the version row records that state
+            # accurately.
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, design_image, system_prompt, build_time_ms)
-                VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, design_image, system_prompt, build_time_ms, wireframe_doc)
+                VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8,
+                        (SELECT wireframe_doc FROM pages WHERE id = $1))
                 """,
                 page["id"], code, prompt, version_label or "Initial version", notes, design_image, system_prompt, build_time_ms
             )
@@ -100,22 +105,29 @@ async def clone_page(pool: Pool, page_id: str, user_id: str):
                 return None
             nav_path = await _unique_nav_path(conn, user_id, source["nav_path"] + "-copy")
             title = source["title"] + " (Copy)"
+            # Carry the source's wireframe to the clone — both as the working
+            # draft (pages.wireframe_doc) and as the initial version snapshot
+            # (page_versions.wireframe_doc). Without this, a clone starts with
+            # an empty design canvas even though the code came from a real
+            # wireframe-built page.
+            src_wf = source["wireframe_doc"]
             page = await conn.fetchrow(
                 """
-                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id, available_media)
-                VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id, available_media, wireframe_doc)
+                VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
                 RETURNING *
                 """,
                 user_id, title, nav_path, source["code"],
                 source["target_type"], source["target_role_id"],
-                source["available_media"] if source["available_media"] is not None else '[]'
+                source["available_media"] if source["available_media"] is not None else '[]',
+                src_wf,
             )
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, label)
-                VALUES ($1, 1, $2, 'Cloned from ' || $3)
+                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc)
+                VALUES ($1, 1, $2, 'Cloned from ' || $3, $4)
                 """,
-                page["id"], source["code"], source["title"]
+                page["id"], source["code"], source["title"], src_wf,
             )
             return page
 
@@ -220,10 +232,18 @@ async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = No
                 "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
                 page_id
             )
+            # Snapshot the wireframe alongside the code: the wireframe is the
+            # source of truth (per project_wireframe_is_product memory). When
+            # someone restores this version they should land back on the SAME
+            # design canvas that produced this build, not the current draft.
+            # The wireframe-doc PUT endpoint persists pages.wireframe_doc on
+            # every drag/drop, so reading from there at build time captures
+            # the layout that was sent to the AI for this build.
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt, build_time_ms)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt, build_time_ms, wireframe_doc)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                        (SELECT wireframe_doc FROM pages WHERE id = $1))
                 """,
                 page_id, next_version, code, prompt, label, notes, system_prompt, build_time_ms
             )
@@ -284,7 +304,11 @@ async def get_page_versions(pool: Pool, page_id: str):
 
 
 async def restore_version(pool: Pool, page_id: str, version_id: str):
-    """Restore a page to a previous version. Creates a new version labeled as a restore."""
+    """Restore a page to a previous version. Creates a new version labeled as
+    a restore. Restores BOTH the code and the wireframe — without restoring
+    the wireframe, the working draft sticks at whatever the user last
+    designed and the canvas no longer matches the running code, which
+    defeats the point of restore."""
     async with pool.acquire() as conn:
         async with conn.transaction():
             version = await conn.fetchrow(
@@ -300,18 +324,18 @@ async def restore_version(pool: Pool, page_id: str, version_id: str):
             restore_label = f"Restore — {version['label'] or f'version {version['version_num']}'}"
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, label)
-                VALUES ($1, $2, $3, $4)
+                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc)
+                VALUES ($1, $2, $3, $4, $5)
                 """,
-                page_id, next_version, version["code"], restore_label
+                page_id, next_version, version["code"], restore_label, version["wireframe_doc"],
             )
             return await conn.fetchrow(
                 """
-                UPDATE pages SET code = $1, updated_at = now()
-                WHERE id = $2
+                UPDATE pages SET code = $1, wireframe_doc = $2, updated_at = now()
+                WHERE id = $3
                 RETURNING *
                 """,
-                version["code"], page_id
+                version["code"], version["wireframe_doc"], page_id,
             )
 
 
