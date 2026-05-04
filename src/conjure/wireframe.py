@@ -763,12 +763,34 @@ class ModalComponent(BaseModel):
 
 class Section(BaseModel):
     """A section of the page. Holds Components directly (no row/column nesting).
-    Each Component's gridLayout places it on the section's 12×6 grid."""
+    Each Component's gridLayout places it on the section's 24×24 grid.
+
+    Sections are sub-units within a single page (the page is the nav-tree
+    entity; sections are layout subdivisions). Multiple sections enable
+    within-page navigation (list → detail) without crossing page boundaries.
+    See project_within_page_url_convention.md for the URL contract."""
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['section'] = 'section'
     title: Optional[str] = None
     components: list[Component] = []
+    # ── Per-section settings (added 2026-05-04 for within-page navigation) ──
+    # URL segment identifier when the page has multiple sections. None means
+    # this section has no URL segment (only valid for the default section, or
+    # when the page has just one section). Author-editable in the gear popover.
+    name: Optional[str] = None
+    # When True, the section's content can flow past the viewport — the
+    # geometric-grid contract is relaxed for this section only. Used for
+    # blog-post bodies, long-form content, article-style pages.
+    scrollable: bool = False
+    # When True, this section is shown at /pagename (no trailing segment).
+    # Exactly one section per page should be marked default; if zero or many
+    # are, the runtime falls back to the first section in layout order.
+    default: bool = False
+    # For id-bearing sections (those that show a single record's detail), the
+    # column on the bound table that appears in the URL — typically 'id' or
+    # 'slug'. None means this section is not id-bearing.
+    key_field: Optional[str] = None
 
 
 # Resolve forward references for Tab → Component → Tabs (recursion through Tabs).

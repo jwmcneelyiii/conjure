@@ -1035,7 +1035,31 @@ let _dndMultiMoveIds = null;
 let _dndMovingComponentId = null;
 
 function emptySection() {
-  return { id: newId(), kind: 'section', components: [] };
+  return { id: newId(), kind: 'section', components: [],
+           name: null, scrollable: false, default: false, key_field: null };
+}
+
+// Update a single field on a section by id. Mirrors setComponentField.
+// Preserves nulls, booleans, numbers, and objects as-is (only undefined
+// gets normalized to '').
+function setSectionField(doc, sectionId, slot, value) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findSectionContext(next, sectionId);
+  if (!ctx || !ctx.section) return doc;
+  ctx.section[slot] = value === undefined ? '' : value;
+  return next;
+}
+
+// Mark exactly one section as the page's default — clears `default` on every
+// other section. Used when the user checks "Default section" in the gear
+// popover so the invariant "at most one default per page" is enforced at the
+// edit layer, not left to the runtime fallback.
+function setDefaultSection(doc, sectionId) {
+  const next = JSON.parse(JSON.stringify(doc));
+  for (const s of (next.layout || [])) {
+    s.default = (s.id === sectionId);
+  }
+  return next;
 }
 
 // Locate a component by id, recursing through tabs[].components for nesting.
@@ -1310,19 +1334,20 @@ function placeComponentInTab(doc, tabsComponentId, tabIdx, comp, gridLayout) {
   return next;
 }
 
-// Append a brand-new section with a single placed component.
-function appendSectionWithComponent(doc, comp, gridLayout) {
-  const next = JSON.parse(JSON.stringify(doc));
-  next.layout = next.layout || [];
-  const sec = emptySection();
-  sec.components.push({ ...comp, gridLayout });
-  next.layout.push(sec);
-  return next;
-}
-
 // Append a brand-new empty section.
 function appendEmptySection(doc) {
   return { ...doc, layout: [...(doc.layout || []), emptySection()] };
+}
+
+// Remove a section by id. No-op if it's the last section (a page must have
+// at least one section to design into).
+function removeSection(doc, sectionId) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const idx = (next.layout || []).findIndex(s => s.id === sectionId);
+  if (idx < 0) return doc;
+  if (next.layout.length <= 1) return doc;
+  next.layout.splice(idx, 1);
+  return next;
 }
 
 // Move an existing component to a section as the new container.
@@ -9091,11 +9116,13 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
 // state. Placed components live in the same grid via gridLayout. Drop on a
 // cell places (palette) or moves (existing) at that cell. Overlaps are
 // rejected — ghost goes red, drop is suppressed.
-function SectionGrid({ section, draggingComponent, draggingAncestorContainerId,
+function SectionGrid({ section, sectionIndex, sectionCount,
+                        draggingComponent, draggingAncestorContainerId,
                         selectedNodeId, selectedIds,
                         onSelect, onToggleSelect, onSetSelection,
                         onDelete, onResize, onDragStart, onDragEnd, onDrop,
                         onOpenTablePicker, onOpenFieldPicker, onRemoveField, onUpdateProp, onUpdateProps,
+                        onOpenSectionSettings,
                         activePage, onPageMediaChange, tabsHandlers, tableHandlers, detailHandlers, pageSchema }) {
   const sectionRef = useRef(null);
   const [ghost, setGhost] = useState(null);  // { layout, valid } | null
@@ -9335,6 +9362,52 @@ function SectionGrid({ section, draggingComponent, draggingAncestorContainerId,
         // grid size and the canvas scrolls when the stack overflows.
         flex: '1 0 ' + (GRID_ROWS * GRID_ROW_HEIGHT_PX) + 'px',
       }}>
+      {/* Section header overlay — gear is always shown; label shown only
+          when there are 2+ sections (with one section, no disambiguation
+          is needed and the chrome stays clean). pointer-events: none on the
+          wrapper so the grid backdrop still receives marquee/clear-selection
+          mousedowns; the gear button re-enables its own pointer events. */}
+      <div style={{
+        position: 'absolute', top: 4, left: 8, right: 8, zIndex: 3,
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        pointerEvents: 'none',
+      }}>
+        {sectionCount > 1 ? (
+          <span style={{ fontSize: 10, fontWeight: 600,
+                         color: 'var(--brand-text-secondary)',
+                         textTransform: 'uppercase', letterSpacing: '0.06em',
+                         background: 'var(--brand-bg)', padding: '2px 6px',
+                         borderRadius: 4, border: '1px solid var(--brand-border)' }}>
+            {section.name || ('Section ' + ((sectionIndex || 0) + 1))}
+            {section.scrollable ? ' · ↓ scrolls' : ''}
+            {section.default ? ' · default' : ''}
+          </span>
+        ) : <span />}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            const triggerEl = e.currentTarget;
+            const r = triggerEl.getBoundingClientRect();
+            if (onOpenSectionSettings) {
+              onOpenSectionSettings(section.id,
+                { x: r.right - 300, y: r.bottom + 4 }, triggerEl);
+            }
+          }}
+          onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+          title="Section settings"
+          style={{
+            pointerEvents: 'auto',
+            width: 22, height: 22, borderRadius: '50%',
+            border: '1px solid var(--brand-border)',
+            background: 'var(--brand-bg)',
+            color: 'var(--brand-text-secondary)', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: 0,
+          }}>
+          <Icon name="settings" size={11} color="currentColor" />
+        </button>
+      </div>
       {placeholders}
       {ghost && (ghost.extraLayouts || []).map((el, i) => (
         <div key={'extra-' + i} style={{
@@ -9403,6 +9476,134 @@ function SectionGrid({ section, draggingComponent, draggingAncestorContainerId,
   );
 }
 
+// ── SectionSettingsPopover ────────────────────────────────────────────────────
+// Per-section settings: name (URL segment), scrollable, default, key_field.
+// `default` only relevant when 2+ sections; `key_field` is meaningful when the
+// section holds an id-bearing widget (Detail/Table-detail). Both are always
+// editable here — the runtime/AI ignore them when they don't apply, so a
+// future-proofed value is fine and we avoid hiding settings the user might
+// need later. Delete button removes the section (only enabled when 2+ remain).
+function SectionSettingsPopover({ section, sectionIndex, sectionCount, anchor,
+                                    triggerEl, onChange, onSetDefault, onDelete, onClose }) {
+  const sec = section;
+  const setField = (slot, value) => onChange(slot, value);
+
+  return (
+    <Popover anchor={anchor} onClose={onClose} width={300} triggerEl={triggerEl}>
+      <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ fontSize: 11, fontWeight: 600,
+                      color: 'var(--brand-text-secondary)',
+                      textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+          {sec.name || ('Section ' + ((sectionIndex || 0) + 1))} settings
+        </div>
+
+        {/* Name — URL segment when there are multiple sections. */}
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span style={{ color: 'var(--brand-text-secondary)' }}>Name</span>
+          <input
+            type="text"
+            value={sec.name || ''}
+            onChange={(e) => setField('name', e.target.value || null)}
+            placeholder={'e.g. detail, list, about'}
+            style={{ background: 'var(--brand-bg)',
+                     border: '1px solid var(--brand-border)',
+                     borderRadius: 4, padding: '6px 8px', fontSize: 12,
+                     color: 'var(--brand-text)' }}
+          />
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                          fontStyle: 'italic' }}>
+            Used as the URL segment when the page has multiple sections.
+          </span>
+        </label>
+
+        {/* Scrollable. */}
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8,
+                         fontSize: 12, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={!!sec.scrollable}
+            onChange={(e) => setField('scrollable', e.target.checked)}
+            style={{ marginTop: 2 }}
+          />
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span>Scrollable</span>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            fontStyle: 'italic' }}>
+              Content can flow past the viewport. Use for blog bodies, articles,
+              long-form content. Default is fixed-grid (dashboards, forms).
+            </span>
+          </span>
+        </label>
+
+        {/* Default — only meaningful with 2+ sections. */}
+        {sectionCount > 1 && (
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8,
+                           fontSize: 12, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={!!sec.default}
+              onChange={(e) => {
+                if (e.target.checked) onSetDefault();
+                else setField('default', false);
+              }}
+              style={{ marginTop: 2 }}
+            />
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span>Default section</span>
+              <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic' }}>
+                Shown at /pagename when no section segment is in the URL.
+              </span>
+            </span>
+          </label>
+        )}
+
+        {/* Key field — for id-bearing sections (detail-style). */}
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span style={{ color: 'var(--brand-text-secondary)' }}>Key field</span>
+          <input
+            type="text"
+            value={sec.key_field || ''}
+            onChange={(e) => setField('key_field', e.target.value || null)}
+            placeholder={'e.g. id, slug'}
+            style={{ background: 'var(--brand-bg)',
+                     border: '1px solid var(--brand-border)',
+                     borderRadius: 4, padding: '6px 8px', fontSize: 12,
+                     color: 'var(--brand-text)' }}
+          />
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                          fontStyle: 'italic' }}>
+            For detail-style sections: the column on the bound table that
+            appears in the URL. Leave blank if this section doesn't show a
+            single record.
+          </span>
+        </label>
+
+        {/* Delete — disabled when this is the only section. */}
+        <div style={{ display: 'flex', justifyContent: 'flex-end',
+                       marginTop: 4, paddingTop: 8,
+                       borderTop: '1px solid var(--brand-border)' }}>
+          <button
+            type="button"
+            disabled={sectionCount <= 1}
+            onClick={() => { onDelete(); onClose(); }}
+            style={{
+              fontSize: 11, padding: '5px 10px', borderRadius: 4,
+              border: '1px solid ' + (sectionCount <= 1 ? 'var(--brand-border)' : '#ef4444'),
+              background: 'transparent',
+              color: sectionCount <= 1 ? 'var(--brand-text-secondary)' : '#ef4444',
+              cursor: sectionCount <= 1 ? 'not-allowed' : 'pointer',
+              opacity: sectionCount <= 1 ? 0.5 : 1,
+            }}
+            title={sectionCount <= 1 ? 'A page must have at least one section' : 'Delete this section'}>
+            Delete section
+          </button>
+        </div>
+      </div>
+    </Popover>
+  );
+}
+
 // ── Canvas ────────────────────────────────────────────────────────────────────
 // Stacks SectionGrids vertically. Materializes a first empty section so the
 // user always sees a real grid to drop onto. A "+ section" zone at the bottom
@@ -9413,7 +9614,8 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
                     activePage, onPageMediaChange, pageSchema }) {
   const doc = wireframeDoc || emptyWireframeDoc();
   const [draggingComponentId, setDraggingComponentId] = useState(null);
-  const [newSectionDragOver, setNewSectionDragOver] = useState(false);
+  // Section whose settings popover is open: { id, anchor: { x, y } } | null.
+  const [sectionSettings, setSectionSettings] = useState(null);
 
   // Materialize the first section on first interaction so the user lands on a
   // real grid rather than an abstract drop zone. Idempotent — only fires once.
@@ -9478,23 +9680,6 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
       } else {
         onChange(moveComponentTo(doc, payload.componentId, sectionId, gridLayout));
       }
-    }
-  };
-
-  const handleNewSectionDrop = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setNewSectionDragOver(false);
-    const payload = readDragPayload(e);
-    if (!payload) return;
-    if (payload.kind === 'palette') {
-      const comp = buildEmptyComponent(payload.widgetType);
-      if (!comp) return;
-      onChange(appendSectionWithComponent(doc, comp, { ...DEFAULT_GRID_LAYOUT }));
-    } else if (payload.kind === 'move-component') {
-      const next = appendEmptySection(doc);
-      const newSec = next.layout[next.layout.length - 1];
-      onChange(moveComponentTo(next, payload.componentId, newSec.id, { ...DEFAULT_GRID_LAYOUT }));
     }
   };
 
@@ -9671,9 +9856,11 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
       onClick={() => onSelect(null)}
       style={{ flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto',
                padding: 24, gap: 20, background: 'var(--brand-bg)' }}>
-      {sections.map(section => (
+      {sections.map((section, idx) => (
         <SectionGrid key={section.id}
           section={section}
+          sectionIndex={idx}
+          sectionCount={sections.length}
           draggingComponent={draggingComponent}
           draggingAncestorContainerId={draggingAncestorContainerId}
           selectedNodeId={selectedNodeId}
@@ -9691,6 +9878,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
           onRemoveField={onRemoveField}
           onUpdateProp={handleUpdateProp}
           onUpdateProps={handleUpdateProps}
+          onOpenSectionSettings={(sid, anchor, triggerEl) => setSectionSettings({ id: sid, anchor, triggerEl })}
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
           tabsHandlers={tabsHandlers}
@@ -9698,21 +9886,49 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
           detailHandlers={detailHandlers}
           pageSchema={pageSchema} />
       ))}
-      <div
-        onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setNewSectionDragOver(true); }}
-        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setNewSectionDragOver(false); }}
-        onDrop={handleNewSectionDrop}
+      <button
+        type="button"
+        onClick={() => onChange(appendEmptySection(doc))}
         style={{
-          border: '1.5px dashed var(--brand-border)',
-          borderRadius: 8, padding: '14px 12px', textAlign: 'center',
-          color: newSectionDragOver ? 'var(--brand-primary)' : 'var(--brand-text-secondary)',
-          fontSize: 12, fontStyle: 'italic',
-          background: newSectionDragOver ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
-          borderColor: newSectionDragOver ? 'var(--brand-primary)' : 'var(--brand-border)',
-          transition: 'background 120ms ease, border-color 120ms ease',
+          alignSelf: 'center',
+          border: '1px solid var(--brand-border)',
+          background: 'var(--brand-surface)',
+          color: 'var(--brand-text-secondary)',
+          borderRadius: 'var(--brand-radius)',
+          padding: '8px 18px', fontSize: 13, cursor: 'pointer',
+          display: 'inline-flex', alignItems: 'center', gap: 6,
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.borderColor = 'var(--brand-primary)';
+          e.currentTarget.style.color = 'var(--brand-primary)';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.borderColor = 'var(--brand-border)';
+          e.currentTarget.style.color = 'var(--brand-text-secondary)';
         }}>
-        Drop here to add a new section below
-      </div>
+        + Section
+      </button>
+      {sectionSettings && (() => {
+        const sec = sections.find(s => s.id === sectionSettings.id);
+        if (!sec) return null;
+        const idx = sections.findIndex(s => s.id === sectionSettings.id);
+        return (
+          <SectionSettingsPopover
+            section={sec}
+            sectionIndex={idx}
+            sectionCount={sections.length}
+            anchor={sectionSettings.anchor}
+            triggerEl={sectionSettings.triggerEl}
+            onChange={(slot, value) => onChange(setSectionField(doc, sec.id, slot, value))}
+            onSetDefault={() => onChange(setDefaultSection(doc, sec.id))}
+            onDelete={() => {
+              onChange(removeSection(doc, sec.id));
+              setSectionSettings(null);
+            }}
+            onClose={() => setSectionSettings(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

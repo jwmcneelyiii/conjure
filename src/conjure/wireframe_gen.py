@@ -108,6 +108,11 @@ GRAMMAR
   component's `gridLayout` (col, row, colSpan, rowSpan). Both col and row are
   1-indexed; col+colSpan must be ≤ 25, row+rowSpan ≤ 25. Lay components out
   cleanly without overlap.
+- A Section MAY set `scrollable: true` when the request describes content
+  that should flow past the viewport — blog post bodies, long articles,
+  product descriptions, FAQ pages with many entries. Default is fixed-grid
+  (scrollable: false). DO NOT set scrollable on dashboard, list, or form
+  sections — fixed-grid is the right model there.
 - Every node (Section, Component, Modal, Tab) needs a unique `id` string —
   short kebab-case is fine (e.g. "section-deals", "table-deals").
 

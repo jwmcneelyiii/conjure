@@ -246,19 +246,25 @@ code that no longer appears in the wireframe, add any new modal that
 the wireframe declares.
 
 GRAMMAR
-- The page is a list of Sections, top to bottom. The page must occupy exactly
-  the viewport — no more, no less — and the Sections must share that height.
-  Render the App's outer container as a flex column with explicit 100vh height:
+- The page is a list of Sections, top to bottom. If every section is fixed
+  (the default), the page must occupy exactly the viewport — no more, no less
+  — and the Sections must share that height. If any section has
+  `scrollable: true`, the page may exceed the viewport and the browser
+  scrolls naturally. Render the App's outer container as a flex column. Use
+  `height: '100vh'` only when EVERY section is fixed; use `minHeight: '100vh'`
+  when any section is scrollable so the page can grow:
     React.createElement('div', {{ style: {{
-        height: '100vh',
+        // height: '100vh' if all sections are fixed; otherwise minHeight: '100vh'
+        height: <see above>,
         display: 'flex',
         flexDirection: 'column',
         margin: 0
     }} }}, ...sections)
-- Each Section is a CSS Grid: 24 columns × 24 rows, ALL rows EQUAL height.
-  Each Section uses `flex: 1` so the page's vertical space is divided evenly
-  among sections, and within each section the 24 rows are uniform. Render each
-  section as:
+
+- FIXED sections (the default — `section.scrollable !== true`) are CSS Grids:
+  24 columns × 24 rows, ALL rows EQUAL height. Each fixed Section uses
+  `flex: 1` so the viewport's vertical space is divided evenly among fixed
+  sections. Render a fixed section as:
     React.createElement('div', {{ style: {{
         flex: 1,
         display: 'grid',
@@ -267,14 +273,33 @@ GRAMMAR
         gap: '8px',
         minHeight: 0
     }} }}, ...components)
-  Result: with one section, each row is exactly viewport_height / 24. With N
-  sections, each row is (viewport_height / N) / 24. Resizing the window
-  recomputes everything via the `vh`/`fr` units; no JS layout math. The fine
-  grid lets one-row elements (header bars, tab strips, toolbars) be small
-  natural slivers (~30–40px on typical viewports) rather than wasted bands.
-- DO NOT use `auto`, `minmax(_, auto)`, or fixed pixel heights for row tracks.
-  Auto-sizing lets rows grow to fit content, which produces unequal row heights
-  and breaks the user's intended layout. The grid is GEOMETRIC, not content-fitted.
+  Result: each row is exactly section_height / 24. Resizing the window
+  recomputes via the `vh`/`fr` units; no JS layout math. The fine grid lets
+  one-row elements (header bars, tab strips, toolbars) be small natural
+  slivers (~30–40px on typical viewports) rather than wasted bands.
+
+- SCROLLABLE sections (`section.scrollable === true`) relax the geometric
+  contract for that section ONLY: content may flow past the viewport, the
+  section grows to fit content, and the browser scrolls. Used for blog-post
+  bodies, articles, and long-form content. Render a scrollable section as:
+    React.createElement('div', {{ style: {{
+        flex: '0 0 auto',                        // size to content, not viewport share
+        display: 'grid',
+        gridTemplateColumns: 'repeat(24, 1fr)',
+        gridAutoRows: 'minmax(40px, auto)',      // each row ≥ 40px, grows with content
+        gap: '8px',
+        minHeight: 0
+    }} }}, ...components)
+  Inside a scrollable section, the column geometry is preserved (24 columns,
+  components keep their col/colSpan), but row height is content-driven. A
+  blockText component placed at row 1 with rowSpan 20 will START at row 1
+  but its row will EXTEND past row 20 if the bound HTML is long. Other
+  components in lower rows are pushed down accordingly.
+
+- DO NOT use `auto`, `minmax(_, auto)`, or fixed pixel heights for row tracks
+  on FIXED sections. The fixed grid is GEOMETRIC, not content-fitted —
+  auto-sizing produces unequal row heights and breaks the user's intended
+  layout. Use auto-sizing ONLY when the section's `scrollable` flag is true.
 - Each component carries gridLayout: {{ col, row, colSpan, rowSpan }} — 1-indexed,
   with col+colSpan-1 ≤ 24 and row+rowSpan-1 ≤ 24 enforced by the editor.
   Place each component with:
