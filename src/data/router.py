@@ -31,8 +31,43 @@ HANDLERS = {
 ALLOWED_WHERE_OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "ilike", "is_null", "is_not_null"}
 NULLARY_OPS = {"is_null", "is_not_null"}
 
+# ops where the value is always-string (pattern matching) regardless of column
+# type — coercing 'true' to bool when the user wants ILIKE 'true' would be wrong.
+STRING_VALUED_OPS = {"ilike"}
 
-def _parse_where_clause(where: str | None, allowed_columns: set[str]) -> list[tuple[str, str, str | None]]:
+
+def _coerce_where_value(val: str, data_type: str | None) -> object:
+    """Coerce a where-clause value (always a string from the URL) to the
+    Python type asyncpg expects for the column's data_type. Mishandled
+    coercion raises HTTPException(400) so the client gets a clear error
+    instead of a stack trace from the driver.
+
+    Coerces only the common scalar types where asyncpg is strict. Strings,
+    dates, timestamps, uuids, and JSON pass through — asyncpg / Postgres
+    accept string literals for those.
+    """
+    if val is None or data_type is None:
+        return val
+    dt = data_type.lower()
+    try:
+        if dt == "boolean":
+            v = val.strip().lower()
+            if v in ("true", "t", "1", "yes"): return True
+            if v in ("false", "f", "0", "no"): return False
+            raise ValueError(f"not a boolean: {val!r}")
+        if dt in ("smallint", "integer", "bigint"):
+            return int(val)
+        if dt in ("real", "double precision", "numeric", "decimal"):
+            return float(val)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400,
+            detail=f"Invalid value for {dt} column: {val!r} ({e})")
+    return val
+
+
+def _parse_where_clause(where: str | None, allowed_columns: set[str],
+                         column_types: dict[str, str] | None = None
+                         ) -> list[tuple[str, str, object | None]]:
     """Parse ?where= into a list of (col, op, value) tuples.
 
     Validates column names against `allowed_columns` (rejects unknown columns
@@ -42,7 +77,7 @@ def _parse_where_clause(where: str | None, allowed_columns: set[str]) -> list[tu
     """
     if not where:
         return []
-    out: list[tuple[str, str, str | None]] = []
+    out: list[tuple[str, str, object | None]] = []
     for chunk in where.split(","):
         chunk = chunk.strip()
         if not chunk:
@@ -61,6 +96,11 @@ def _parse_where_clause(where: str | None, allowed_columns: set[str]) -> list[tu
                 status_code=400,
                 detail=f"Unknown or non-readable column in where clause: {col!r}",
             )
+        # Coerce string value to column's expected type (asyncpg is strict
+        # about booleans/integers — passing 'true' to a bool column raises
+        # DataError on bind). Pattern-match ops like ILIKE always stay strings.
+        if op not in NULLARY_OPS and op not in STRING_VALUED_OPS and column_types:
+            val = _coerce_where_value(val, column_types.get(col))
         out.append((col, op, val))
     return out
 
@@ -238,7 +278,10 @@ async def read_rows(
     # Parse the where clause (if any) — validates columns against the
     # source-readable set and the op against the allowlist. Annotation
     # fields are handled out-of-band, so excluded from filterable columns.
-    where_filters = _parse_where_clause(where, set(visible_source))
+    # Column types come from the catalog so 'true'/'1' get coerced to the
+    # right Python type before hitting asyncpg's strict bind layer.
+    column_types = {f["name"]: f.get("data_type") for f in table_meta.get("fields", [])}
+    where_filters = _parse_where_clause(where, set(visible_source), column_types)
 
     # If the client supplied an explicit ?fields=... list, restrict the
     # SELECT to those fields and resolve any one-hop dotted refs against the
