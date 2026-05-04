@@ -819,6 +819,19 @@ richTextEditor / aiPanel / chart)
                                      close it. On a dedicated detail page,
                                      navigate back. Don't reset values
                                      without warning if dirty.
+                    'detailDelete' → DELETE /data/<conn>/<schema>/<table>/<row.id>
+                                     for the record currently loaded in the
+                                     detail. ONLY valid in edit mode (skip it
+                                     in create/view mode — the record may not
+                                     exist). If action.confirm is true, show a
+                                     confirmation dialog first. On success,
+                                     close the surrounding modal OR navigate
+                                     back to the listing (mirror detailCancel's
+                                     exit behavior). On error, show the message
+                                     in the detail's error banner — do NOT
+                                     navigate away. Render visually as a
+                                     destructive action (e.g. red text or
+                                     subdued red background).
                   If an edit/create-mode Detail's layout has NO detailSubmit
                   button, append a default Submit button at the bottom
                   (right-aligned, brand-primary background) so every
@@ -1209,6 +1222,9 @@ __AI_PANEL_KIND_BLOCK__
                                       detail pane.
                     'detailCancel' — discard changes and exit (close modal,
                                       navigate back, etc.).
+                    'detailDelete' — DELETE the loaded record (only valid in
+                                      edit mode); respect comp.action.confirm.
+                                      On success, exit like detailCancel.
 
                   Modal-trigger action type (valid in any context):
                     'openModal'    — open the modal with id=action.targetId.

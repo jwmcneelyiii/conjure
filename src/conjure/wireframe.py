@@ -637,6 +637,15 @@ class ButtonDetailCancelAction(BaseModel):
     type: Literal['detailCancel'] = 'detailCancel'
 
 
+class ButtonDetailDeleteAction(BaseModel):
+    """DELETE the current record. Only valid when the surrounding Detail is in
+    'edit' mode (the record exists). When confirm=True, show a confirmation
+    dialog first. On success, navigate back / close the modal."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['detailDelete'] = 'detailDelete'
+    confirm: bool = True
+
+
 # ── Modal-trigger actions ───────────────────────────────────────────────────
 # Open a modal declared at page level (WireframeDoc.modals). The modal
 # overlays the page; on close it returns to the page state below.
@@ -665,7 +674,7 @@ ButtonAction = Annotated[
         ButtonNavigateAction, ButtonCreateAction, ButtonCustomAction,
         ButtonRowDetailAction, ButtonRowEditAction, ButtonRowDeleteAction,
         ButtonRowDuplicateAction, ButtonRowToggleAction,
-        ButtonDetailSubmitAction, ButtonDetailCancelAction,
+        ButtonDetailSubmitAction, ButtonDetailCancelAction, ButtonDetailDeleteAction,
         ButtonOpenModalAction, ButtonRowOpenModalAction,
     ],
     Field(discriminator='type'),

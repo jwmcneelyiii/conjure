@@ -6792,6 +6792,7 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
     ? [
         ['detailSubmit', 'Submit'],
         ['detailCancel', 'Cancel'],
+        ['detailDelete', 'Delete'],
         ['openModal', 'Open Modal'],
         ['custom', 'Custom'],
       ]
@@ -6823,6 +6824,7 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
     else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
     else if (next === 'detailSubmit')  onUpdateProp('action', { type: 'detailSubmit' });
     else if (next === 'detailCancel')  onUpdateProp('action', { type: 'detailCancel' });
+    else if (next === 'detailDelete')  onUpdateProp('action', { type: 'detailDelete', confirm: true });
     else if (next === 'openModal')   onUpdateProp('action', { type: 'openModal', targetId: '' });
     else if (next === 'rowOpenModal')onUpdateProp('action', { type: 'rowOpenModal', targetId: '' });
     else                             onUpdateProp('action', { type: 'custom', description: '' });
@@ -6986,6 +6988,22 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
               <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
                 Discards form changes — closes a modal or navigates back.
               </span>
+            )}
+            {actionType === 'detailDelete' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  DELETEs this record. Only valid in edit mode. On success, navigates back / closes the modal.
+                </span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6,
+                                  fontSize: 12, color: 'var(--brand-text)', cursor: 'pointer' }}>
+                  <input type="checkbox"
+                         checked={action.confirm !== false}
+                         onChange={(e) => updateActionField('confirm', e.target.checked)}
+                         onMouseDown={(ev) => ev.stopPropagation()}
+                         onClick={(ev) => ev.stopPropagation()} />
+                  Ask "Are you sure?" before deleting
+                </label>
+              </div>
             )}
             {(actionType === 'openModal' || actionType === 'rowOpenModal') && (
               <_ModalTargetPicker
@@ -7499,11 +7517,12 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
   // Action types available depend on context.
   //   Page-level:    navigate/create/openModal/custom
   //   Row-template:  rowDetail/rowEdit/rowDelete/rowDuplicate/rowToggle/rowOpenModal/custom
-  //   Detail layout: detailSubmit/detailCancel/openModal/custom
+  //   Detail layout: detailSubmit/detailCancel/detailDelete/openModal/custom
   const actionOptions = inDetail
     ? [
         ['detailSubmit', 'Submit'],
         ['detailCancel', 'Cancel'],
+        ['detailDelete', 'Delete'],
         ['openModal', 'Open Modal'],
         ['custom', 'Custom'],
       ]
@@ -7535,6 +7554,7 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
     else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
     else if (next === 'detailSubmit')  onUpdateProp('action', { type: 'detailSubmit' });
     else if (next === 'detailCancel')  onUpdateProp('action', { type: 'detailCancel' });
+    else if (next === 'detailDelete')  onUpdateProp('action', { type: 'detailDelete', confirm: true });
     else if (next === 'openModal')   onUpdateProp('action', { type: 'openModal', targetId: '' });
     else if (next === 'rowOpenModal')onUpdateProp('action', { type: 'rowOpenModal', targetId: '' });
     else                             onUpdateProp('action', { type: 'custom', description: '' });
@@ -7733,6 +7753,23 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                 Discards changes — closes a modal/drawer or navigates back,
                 depending on context.
               </span>
+            )}
+            {actionType === 'detailDelete' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  DELETEs the current record. Only valid when the surrounding Detail is in edit mode.
+                  On success, navigates back / closes the modal.
+                </span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6,
+                                  fontSize: 12, color: 'var(--brand-text)', cursor: 'pointer' }}>
+                  <input type="checkbox"
+                         checked={action.confirm !== false}
+                         onChange={(e) => updateActionField('confirm', e.target.checked)}
+                         onMouseDown={(ev) => ev.stopPropagation()}
+                         onClick={(ev) => ev.stopPropagation()} />
+                  Ask "Are you sure?" before deleting
+                </label>
+              </div>
             )}
             {(actionType === 'openModal' || actionType === 'rowOpenModal') && (
               <_ModalTargetPicker
