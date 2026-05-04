@@ -34,14 +34,13 @@ PAGE_CONTRACT = """
 
 Every Conjure page runs inside an iframe with two shell-provided APIs:
 
-1. window.Conjure.router — URL navigation with shareable, bookmarkable URLs.
-   When a page calls Conjure.router.go('something'), the browser address bar
-   updates so the URL can be copied and shared. On public pages, this produces
-   clean paths like /blog/my-post. On internal pages, it uses hash fragments
-   like /internal/blog#my-post.
+1. window.Conjure.router — cross-PAGE navigation only.
+   Use this to navigate from this page to a DIFFERENT page (e.g. parent shell
+   linking to a child blog page). DO NOT use it for list→detail flows within
+   a single page — see the WITHIN-PAGE NAVIGATION section below for that.
 
    API:
-     Conjure.router.go(name)             navigate to a route (updates address bar)
+     Conjure.router.go(name)             navigate to a different page
      Conjure.router.current()            current route string
      Conjure.router.params()             parsed params from a parameterized pattern
      Conjure.router.onChange(fn)         subscribe; returns unsubscribe
@@ -50,17 +49,63 @@ Every Conjure page runs inside an iframe with two shell-provided APIs:
    on click. Example:
      React.createElement('a', { 'data-conjure-route': 'about' }, 'About')
 
-   LIST/DETAIL PATTERN — ALWAYS USE THIS automatically when building a page
-   where users click an item from a list to see its detail view:
-   - Show the list by default.
-   - When an item is clicked, call Conjure.router.go(item.slug || item.id)
-     to switch to the detail view. The URL updates automatically.
-   - On initial load, check Conjure.router.current(). If it has a value,
-     fetch/show that single item's detail view instead of the list.
-   - Provide a back/return link that calls Conjure.router.go('') to return
-     to the list.
-   - The user should NEVER have to ask for this — it is how Conjure pages work.
-     Any clickable list-to-detail navigation must use the router.
+   WITHIN-PAGE NAVIGATION (list ↔ detail, master ↔ child) — REACT STATE, NOT THE ROUTER.
+
+   The router is a footgun for within-page flows because it (a) updates the
+   browser URL, which breaks when the page is embedded as a content widget
+   on a parent shell, (b) requires coordination across separately-generated
+   widgets, and (c) is unreliable in iframe contexts. Use page-level React
+   state instead — it works identically in standalone, embed, and design-
+   preview contexts because there is no boundary to cross.
+
+   PATTERN — multi-section page (the wireframe has 2+ sections, with at least
+   one detail-style section that shows ONE record):
+
+     function App() {{
+       const [nav, setNav] = useState({{
+         section: '<default-section-name>',  // see "section names" below
+         recordId: null,
+       }});
+
+       if (nav.section === '<list-section-name>') {{
+         return React.createElement(ListSection, {{
+           onSelect: (id) => setNav({{ section: '<detail-section-name>', recordId: id }})
+         }});
+       }} else {{
+         return React.createElement(DetailSection, {{
+           recordId: nav.recordId,
+           onBack: () => setNav({{ section: '<default-section-name>', recordId: null }})
+         }});
+       }}
+     }}
+
+   Render EXACTLY ONE section at a time based on nav.section. The
+   detail-style section receives nav.recordId and fetches that single
+   record. The detail section MUST include a visible back affordance
+   (link, button, or breadcrumb) at the top that calls onBack to return
+   to the default section.
+
+   PATTERN — single-section page with a list AND a detail widget on the
+   same section: same idea, but conditionally render list vs detail
+   inside the section based on nav.recordId being null vs set. No
+   section switching, just within-section view toggle.
+
+   SECTION NAMES — each Section in WireframeDoc.layout has a `name` field
+   (string or null). Use section.name as the identifier in nav state when
+   set; if null, use 'section-' + index (e.g. 'section-0', 'section-1').
+   The section marked `default: true` is the entry view; if no section is
+   marked default, use layout[0].
+
+   IDENTIFYING DETAIL SECTIONS — a section is "detail-style" when ANY of:
+     - The section sets `key_field` (e.g. 'id', 'slug').
+     - The section contains a Detail widget (kind='detail') NOT inside a
+       Table.rowTemplate — i.e. a page-level detail showing one record.
+     - The section's components are bound to a single record (not a list).
+
+   DO NOT call Conjure.router.go() for within-page list→detail. DO NOT
+   write data-conjure-route attributes for within-page navigation. DO NOT
+   read Conjure.router.params() to seed the selected record id. The
+   page's React state is the single source of truth.
 
 2. window.Conjure.bus — inter-widget event bus. Widgets do NOT touch this
    global directly. Each widget's App function receives a SCOPED bus as
@@ -260,6 +305,25 @@ GRAMMAR
         flexDirection: 'column',
         margin: 0
     }} }}, ...sections)
+
+- WHEN TO STACK ALL SECTIONS vs. RENDER ONE AT A TIME:
+  Default behavior (homepages, marketing pages, dashboards): render ALL
+  sections stacked vertically as described above. The user scrolls through
+  them in order.
+
+  WITHIN-PAGE NAVIGATION behavior (list↔detail flows): when the wireframe
+  has 2+ sections AND at least one is "detail-style" (sets `key_field`, OR
+  contains a page-level Detail widget showing one record), render EXACTLY
+  ONE section at a time, chosen by page-level React state. See the
+  WITHIN-PAGE NAVIGATION block in the page runtime contract for the
+  required `useState` / `setNav` pattern. The detail section's onBack
+  callback returns to the default section.
+
+  Inferring intent — if you see a list/grid widget (Table, CardGrid,
+  Kanban) on one section and a single-record Detail on another, that is
+  ALWAYS within-page navigation, regardless of whether key_field is set.
+  Stacked rendering of a list above a detail bound to no record produces
+  a "Post not found" empty state on initial load — that is wrong.
 
 - FIXED sections (the default — `section.scrollable !== true`) are CSS Grids:
   24 columns × 24 rows, ALL rows EQUAL height. Each fixed Section uses
