@@ -714,6 +714,43 @@ richTextEditor / aiPanel / chart)
                   Whole-card click follows comp.rowAction (same vocabulary
                   as table — detail / edit / openModal / rowActionTarget /
                   none); default 'detail'.
+
+                  ── LAYOUT (per-column scroll, no overall overflow) ────────
+                  The kanban container fills its grid cell exactly and never
+                  pushes past it. Required structure:
+                    outer:    height:100%, display:flex, flexDirection:column,
+                              minHeight:0, overflow:hidden
+                    title:    optional fixed-height title row (flex:none)
+                    columns:  flex:1, minHeight:0, display:flex,
+                              flexDirection:row, gap, overflow-x:auto
+                    column:   display:flex, flexDirection:column, minHeight:0,
+                              with three regions:
+                                - header  (flex:none) — column name + count
+                                - body    (flex:1, minHeight:0,
+                                           overflow-y:auto) — the cards
+                                - footer  (flex:none) — the "+ Add item" button
+                  Each column scrolls INTERNALLY when its cards overflow.
+                  The kanban itself MUST NOT grow taller than its grid cell.
+
+                  ── + ADD ITEM BUTTON (one per column, in the footer) ─────
+                  Always render a "+ Add item" button at the bottom of every
+                  column. Click semantics — pre-set the groupBy field to
+                  this column's value, then:
+                    rowAction == 'openModal' → open rowActionTarget modal in
+                                               'create' mode (override any
+                                               inner Detail's mode), passing
+                                               { [groupBy]: columnValue } as
+                                               the seed record
+                    rowAction == 'detail'    → navigate to the source's
+                                               create route (e.g.
+                                               <schema.table>/new) with
+                                               ?<groupBy>=<columnValue>
+                    rowAction == 'edit'      → same as 'detail' fallback
+                    rowAction == 'none'      → POST a minimal new record
+                                               { [groupBy]: columnValue }
+                                               directly and refresh the board
+                  After successful create, refresh the kanban so the new
+                  card appears in the right column.
 - detail        — single-record surface bound to comp.source. Replaces the
                   old separate `form` + `detail` widgets — Detail is the
                   canonical name and `mode` controls editability.

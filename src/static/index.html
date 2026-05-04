@@ -4257,6 +4257,10 @@ function MockKanban({ comp, onOpenFieldPicker, onRemoveField }) {
             {[0, 1].map(c => (
               <div key={c} style={{ height: 18, border: FAINT_BORDER, borderRadius: 3 }} />
             ))}
+            <div style={{ marginTop: 'auto', fontSize: 9, color: SKETCH_COLOR, opacity: 0.6,
+                           textAlign: 'center', borderTop: FAINT_BORDER, paddingTop: 3 }}>
+              + Add item
+            </div>
           </div>
         ))}
       </div>
