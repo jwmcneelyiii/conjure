@@ -113,17 +113,23 @@ async def read_row(connection_id: str, config: dict, schema: str, table: str,
 
 
 def _coerce_values(values: list) -> list:
-    """Parse ISO timestamp strings into datetime objects for asyncpg."""
+    """Parse ISO date/timestamp strings into date/datetime objects for asyncpg."""
     out = []
     for v in values:
-        if isinstance(v, str) and len(v) >= 19:
-            for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ",
-                        "%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        if isinstance(v, str):
+            if len(v) >= 19:
+                for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ",
+                            "%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+                    try:
+                        v = datetime.strptime(v, fmt)
+                        break
+                    except ValueError:
+                        continue
+            elif len(v) == 10:
                 try:
-                    v = datetime.strptime(v, fmt)
-                    break
+                    v = datetime.strptime(v, "%Y-%m-%d").date()
                 except ValueError:
-                    continue
+                    pass
         out.append(v)
     return out
 
