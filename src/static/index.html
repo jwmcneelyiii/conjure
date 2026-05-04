@@ -11040,6 +11040,55 @@ function App() {
     setChatStreaming(false);
   }
 
+  // Generate (or amend) a WireframeDoc from prose. Lands in Design Mode with
+  // the new wireframe loaded onto the canvas. Code generation does NOT happen
+  // here — the user hits Code (Build) afterward to render. v1: requires an
+  // active page (the schema slice + wireframe storage are page-scoped).
+  async function handleDesign(text) {
+    if (!activePage) return;
+    setGen(true);
+    setPrompt('');
+    setBuilderNotes(null);
+
+    try {
+      const res = await fetch('/conjure/pages/' + activePage.id + '/wireframe-from-prose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id, prompt: text }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || ('Generation failed (' + res.status + ')'));
+      }
+      const data = await res.json();
+
+      // Persist the new wireframe. Fire-and-forget so the canvas updates
+      // optimistically; the autosave debouncer also writes wireframe_doc on
+      // every subsequent edit, so a failed save here is recoverable.
+      fetch('/conjure/pages/' + activePage.id + '/wireframe-doc', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wireframe_doc: data.wireframe_doc }),
+      }).catch(e => console.error('Failed to save generated wireframe', e));
+
+      // Switch into Design Mode with the fresh wireframe loaded.
+      setWireframeDoc(data.wireframe_doc);
+      setSelectedNodeId(null);
+      if (chatMode) setChatMode(false);
+      setDesignMode(true);
+
+      if (data.validation && !data.validation.ok) {
+        console.warn('Generated wireframe has validation issues:',
+          data.validation.errors);
+      }
+    } catch (e) {
+      console.error('Design generation failed:', e);
+      alert('Design generation failed: ' + e.message);
+    } finally {
+      setGen(false);
+    }
+  }
+
   async function handlePrompt(text) {
     const buildStart = Date.now();
     setGen(true);
@@ -11786,12 +11835,29 @@ function App() {
           q.enable(!readOnly);
         }, [readOnly]);
 
+        // Wrapper fills the grid cell and clips overflow so the toolbar +
+        // editor stay inside the bounds the page designed. Toolbar (Quill
+        // inserts as sibling above hostRef) takes its natural height; host
+        // takes the rest with internal scroll. minHeight floors the
+        // editor when the cell is generously sized but content is short.
         return React.createElement('div', {
           ref: wrapperRef,
-          style: { background: '#fff' }
+          style: {
+            background: '#fff',
+            height: '100%',
+            width: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            minHeight: minHeight + 'px',
+            overflow: 'hidden',
+          }
         }, React.createElement('div', {
           ref: hostRef,
-          style: { minHeight: minHeight + 'px' }
+          style: {
+            flex: 1,
+            minHeight: 0,    // allow flex child to shrink below content
+            overflow: 'auto', // scroll long content within the editor area
+          }
         }));
       };
 
@@ -13554,20 +13620,35 @@ RULES FOR THIS REBUILD:
                   style={{ color: 'var(--brand-text)', flex: promptHeight ? 1 : undefined, overflowY: 'auto' }}
                 />
               </div>
-              <button
-                onClick={() => {
-                  if (chatMode) {
-                    if (prompt.trim() && !chatStreaming) handleChat(prompt);
-                  } else {
-                    if ((prompt.trim() || promptImage || wireframeDirty) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt);
-                  }
-                }}
-                disabled={chatMode ? (chatStreaming || !prompt.trim()) : (generating || (!prompt.trim() && !promptImage && !wireframeDirty) || !publicSlugValid || !homeConflictResolved)}
-                className="self-start bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
-                           font-medium px-4 py-2 rounded-lg text-sm transition-colors"
-              >
-                {chatMode ? 'Send' : (activePage ? 'Update' : 'Build')}
-              </button>
+              <div className="self-start" style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 88 }}>
+                <button
+                  onClick={() => {
+                    if (chatMode) {
+                      if (prompt.trim() && !chatStreaming) handleChat(prompt);
+                    } else {
+                      if ((prompt.trim() || promptImage || wireframeDirty) && !generating && publicSlugValid && homeConflictResolved) handlePrompt(prompt);
+                    }
+                  }}
+                  disabled={chatMode ? (chatStreaming || !prompt.trim()) : (generating || (!prompt.trim() && !promptImage && !wireframeDirty) || !publicSlugValid || !homeConflictResolved)}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
+                             font-medium px-4 py-2 rounded-lg text-sm transition-colors"
+                >
+                  {chatMode ? 'Send' : (activePage ? 'Code' : 'Build')}
+                </button>
+                {!chatMode && activePage && (
+                  <button
+                    onClick={() => {
+                      if (prompt.trim() && !generating && publicSlugValid && homeConflictResolved) handleDesign(prompt);
+                    }}
+                    disabled={generating || !prompt.trim() || !publicSlugValid || !homeConflictResolved}
+                    title="Generate a wireframe from your prompt and open the design canvas"
+                    className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
+                               font-medium px-4 py-2 rounded-lg text-sm transition-colors"
+                  >
+                    Design
+                  </button>
+                )}
+              </div>
             </div>
           </div>
           </>

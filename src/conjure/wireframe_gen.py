@@ -1,0 +1,324 @@
+"""Prose → WireframeDoc generation.
+
+Single entry point: `generate_wireframe_from_prose`. Takes a page's schema
+slice + the user's prose (and optionally the existing wireframe to amend),
+hits Bedrock with the WireframeDoc Pydantic schema as a tool definition,
+validates the returned doc against the schema slice's catalog, and retries
+once if bindings don't resolve.
+"""
+
+import json
+from typing import Optional
+
+from src.conjure.wireframe import (
+    WireframeDoc,
+    validate_wireframe_doc,
+    ValidationResult,
+)
+
+
+# ── Tool schema (Pydantic-derived, with OpenAPI extensions stripped) ────────
+
+def _strip_discriminator(node):
+    """Remove `discriminator` blocks (OpenAPI extension) so the schema is
+    plain JSON Schema. Pydantic emits both `discriminator` and `oneOf`; the
+    `oneOf` carries the actual variant info, the `discriminator` is hint-only
+    and not part of vanilla JSON Schema."""
+    if isinstance(node, dict):
+        node.pop("discriminator", None)
+        for v in node.values():
+            _strip_discriminator(v)
+    elif isinstance(node, list):
+        for v in node:
+            _strip_discriminator(v)
+    return node
+
+
+_WIREFRAME_TOOL_SCHEMA = _strip_discriminator(WireframeDoc.model_json_schema())
+
+WIREFRAME_TOOL = {
+    "name": "emit_wireframe",
+    "description": (
+        "Emit the complete WireframeDoc for the page. Do not return prose; "
+        "only call this tool with the structured wireframe."
+    ),
+    "input_schema": _WIREFRAME_TOOL_SCHEMA,
+}
+
+
+# ── Catalog lookup builder ──────────────────────────────────────────────────
+
+def build_catalog_lookup(schema_data: dict):
+    """Convert the /pages/{id}/schema response into the CatalogLookup callable
+    the validator expects: (connection_id, 'schema.table') -> dict | None.
+
+    Returned dicts hold:
+      fields: set[str]              — bare column names visible to the user
+      joins:  dict[label, dict]     — { right_table: 'schema.table',
+                                        fields: set[str] } per relation label
+    """
+    # per-connection table index: (conn_id, qualified) -> {fields, joins?}
+    index: dict[tuple[str, str], dict] = {}
+
+    for conn in schema_data.get("connections", []):
+        conn_id = str(conn["id"])
+        # First pass: populate fields per table.
+        for sch in conn.get("schemas", []):
+            for tbl in sch.get("tables", []):
+                qualified = tbl.get("qualified") or f"{sch['name']}.{tbl['name']}"
+                index[(conn_id, qualified)] = {
+                    "fields": {f["name"] for f in tbl.get("fields", [])},
+                    "joins": {},
+                }
+        # Second pass: attach joins to their left table; resolve right-side
+        # field set from the index we just built.
+        for j in conn.get("joins", []):
+            left = (conn_id, j["left_table"])
+            right = (conn_id, j["right_table"])
+            if left not in index or right not in index:
+                continue
+            index[left]["joins"][j["label"]] = {
+                "right_table": j["right_table"],
+                "fields": set(index[right]["fields"]),
+            }
+
+    def lookup(connection_id: str, qualified_table: str) -> Optional[dict]:
+        return index.get((str(connection_id), qualified_table))
+
+    return lookup
+
+
+# ── System prompt ───────────────────────────────────────────────────────────
+
+# The instructions are intentionally lean. The Pydantic tool schema enforces
+# shape; this prompt only conveys what the schema can't: WHEN to use which
+# component, binding semantics, and the project's policies on annotations
+# and modals.
+
+SYSTEM_INSTRUCTIONS = """\
+You design a Conjure page by emitting a structured WireframeDoc through the
+`emit_wireframe` tool. The wireframe is the page's *intent* — composition,
+data bindings, actions. It is NOT rendered React; visual polish (colors,
+spacing, hover states, etc.) is handled by a separate render step. Focus on
+WHAT the page contains and HOW the data is bound, not how it should look.
+
+GRAMMAR
+- A WireframeDoc has `layout: Section[]` and `modals: ModalComponent[]`.
+- A Section holds Components placed on a 24-column × 24-row grid via each
+  component's `gridLayout` (col, row, colSpan, rowSpan). Both col and row are
+  1-indexed; col+colSpan must be ≤ 25, row+rowSpan ≤ 25. Lay components out
+  cleanly without overlap.
+- Every node (Section, Component, Modal, Tab) needs a unique `id` string —
+  short kebab-case is fine (e.g. "section-deals", "table-deals").
+
+DATA BINDINGS
+- Every data widget (table, cardGrid, kanban, detail, kpi, chart, filterBar,
+  blockText) carries a `source: { connectionId, table }` reference. Use ONLY
+  the connection ids and `schema.table` names listed in the SCHEMA section
+  below — never invent one. The `table` value must be the qualified form,
+  exactly as shown (e.g. `module_cj_crm.deals`, not bare `deals`).
+- Field references inside a widget are bare column names from that widget's
+  bound table (e.g. `title`, `value`, `expected_close`).
+- One-hop joins are allowed on READ widgets via dotted notation: prefix is
+  the relation label from the schema's joins list, suffix is a column on the
+  right-side table (e.g. `owner.name` where the table has an `owner` join to
+  `module_cj_crm.owners`). Single hop only — `owner.manager.name` is invalid.
+- Detail widgets in 'edit' or 'create' mode are write surfaces: their fields
+  must NOT use dotted refs. Keep direct columns only on writes.
+- Type-match bindings sensibly: numeric columns for KPIs / chart Y-axes,
+  date/time columns for chart X-axes, boolean columns for toggles, etc.
+
+DO NOT
+- Do NOT invent annotation fields. Use only fields that appear in SCHEMA.
+  If the user's request implies a calculated value that isn't a column,
+  pick the closest real field or omit it — do not hallucinate columns.
+- Do NOT reference tables or connections that aren't in SCHEMA.
+- Do NOT emit any text response — only call `emit_wireframe`.
+
+MODALS
+- Create a modal when the layout calls for one (e.g. an inline add/edit
+  form opened from a row, a confirmation dialog). Each modal lives in
+  `WireframeDoc.modals` with a unique id; buttons trigger it via
+  `openModal` or `rowOpenModal` actions targeting that id. A modal's
+  components have their own gridLayout on the modal's inner gridCols ×
+  gridRows. Don't speculate modals that the request doesn't need.
+
+ACTIONS
+- Buttons / IconButtons inside a Table.rowTemplate use row-context actions
+  (rowDetail, rowEdit, rowDelete, rowDuplicate, rowToggle, rowOpenModal).
+- Buttons inside a Detail in edit mode use detail-context actions
+  (detailSubmit, detailCancel, detailDelete).
+- Page-level Buttons (outside any rowTemplate or Detail) use page actions
+  (navigate, create, openModal, custom).
+
+AMENDING AN EXISTING WIREFRAME
+- When the request includes a CURRENT WIREFRAME, return a complete new
+  WireframeDoc that incorporates the requested changes. Preserve sections,
+  components, ids, and bindings that the request does not address. Only
+  modify what the user asked you to modify.
+"""
+
+
+def _format_schema_for_prompt(schema_data: dict) -> str:
+    """Compact, model-friendly rendering of the page's schema slice.
+    One block per connection, then per-table field list, then joins."""
+    parts = ["SCHEMA — these are the only connections, tables, fields, and"
+             " relationships you may reference:\n"]
+
+    for conn in schema_data.get("connections", []):
+        parts.append(f"\nConnection: {conn['name']!r}")
+        parts.append(f"  connectionId: {conn['id']}")
+        parts.append(f"  type: {conn.get('conn_type', '?')}")
+
+        for sch in conn.get("schemas", []):
+            for tbl in sch.get("tables", []):
+                qualified = tbl.get("qualified") or f"{sch['name']}.{tbl['name']}"
+                desc = tbl.get("description")
+                perms = tbl.get("permissions", {})
+                perm_flags = "/".join(
+                    op for op in ("read", "create", "update", "delete") if perms.get(op)
+                ) or "none"
+                head = f"  table: {qualified}  ({perm_flags})"
+                if desc:
+                    head += f"  — {desc}"
+                parts.append(head)
+                if tbl.get("row_key"):
+                    parts.append(f"    row_key: {tbl['row_key']}")
+                for f in tbl.get("fields", []):
+                    fdesc = f" — {f['description']}" if f.get("description") else ""
+                    parts.append(f"    {f['name']}: {f.get('data_type', '?')}{fdesc}")
+
+        joins = conn.get("joins", [])
+        if joins:
+            parts.append(f"  joins (one-hop relationships, usable as dotted refs):")
+            for j in joins:
+                parts.append(
+                    f"    {j['left_table']}.{j['left_column']}"
+                    f"  --[{j['label']}]-->  {j['right_table']}.{j['right_column']}"
+                )
+
+    return "\n".join(parts)
+
+
+def build_system_blocks(schema_data: dict) -> list[dict]:
+    """Build the cacheable system content blocks.
+
+    Two blocks, both marked cacheable:
+      1. Static instructions (component grammar, binding rules, policies)
+      2. The page's schema slice (changes only when the catalog changes)
+
+    The dynamic prose (and current wireframe, when amending) goes in the
+    user message, AFTER these cached blocks, so cache hits are maximized.
+    """
+    return [
+        {
+            "type": "text",
+            "text": SYSTEM_INSTRUCTIONS,
+            "cache_control": {"type": "ephemeral"},
+        },
+        {
+            "type": "text",
+            "text": _format_schema_for_prompt(schema_data),
+            "cache_control": {"type": "ephemeral"},
+        },
+    ]
+
+
+# ── Generation ──────────────────────────────────────────────────────────────
+
+def _extract_tool_use(msg) -> Optional[dict]:
+    """Pull the WireframeDoc dict out of the model's tool_use block."""
+    for block in (msg.content or []):
+        if getattr(block, "type", None) == "tool_use":
+            return block.input
+    return None
+
+
+def _format_validation_errors(result: ValidationResult) -> str:
+    return "\n".join(f"  - {e.path}: {e.message}" for e in result.errors)
+
+
+async def generate_wireframe_from_prose(
+    *,
+    claude_client,
+    model: str,
+    schema_data: dict,
+    prompt: str,
+    existing_wireframe: Optional[dict] = None,
+) -> dict:
+    """Generate (or amend) a WireframeDoc from prose.
+
+    Returns:
+        {
+            "wireframe_doc": <validated dict>,
+            "validation": {"ok": bool, "errors": [{path, message}, ...]},
+            "model": str,
+            "retried": bool,
+        }
+
+    Raises HTTPException(502) if the model fails to return a tool_use block,
+    or if validation still fails after one retry.
+    """
+    from fastapi import HTTPException  # local import — avoid module-level dep
+
+    system_blocks = build_system_blocks(schema_data)
+
+    user_parts = []
+    if existing_wireframe:
+        user_parts.append(
+            "CURRENT WIREFRAME (modify per the request below; preserve what isn't addressed):\n"
+            f"{json.dumps(existing_wireframe, indent=2)}"
+        )
+    user_parts.append(f"REQUEST:\n{prompt.strip()}")
+    user_message = "\n\n".join(user_parts)
+
+    msg = await claude_client.messages.create(
+        model=model,
+        max_tokens=16000,
+        system=system_blocks,
+        tools=[WIREFRAME_TOOL],
+        tool_choice={"type": "tool", "name": "emit_wireframe"},
+        messages=[{"role": "user", "content": user_message}],
+    )
+
+    wireframe = _extract_tool_use(msg)
+    if not wireframe:
+        raise HTTPException(
+            status_code=502,
+            detail="AI did not call the emit_wireframe tool. Try rephrasing the prompt.",
+        )
+
+    # Validate against the page's allowed connections + catalog.
+    allowed_conn_ids = {str(c["id"]) for c in schema_data.get("connections", [])}
+    catalog_lookup = build_catalog_lookup(schema_data)
+    result = validate_wireframe_doc(wireframe, allowed_conn_ids, catalog_lookup)
+
+    retried = False
+    if not result.ok:
+        retried = True
+        retry_user = (
+            f"{user_message}\n\n"
+            "The previous attempt produced a wireframe with these validation "
+            "errors. Emit a new wireframe that fixes them — keep everything "
+            "else as-is:\n"
+            f"{_format_validation_errors(result)}"
+        )
+        msg2 = await claude_client.messages.create(
+            model=model,
+            max_tokens=16000,
+            system=system_blocks,
+            tools=[WIREFRAME_TOOL],
+            tool_choice={"type": "tool", "name": "emit_wireframe"},
+            messages=[{"role": "user", "content": retry_user}],
+        )
+        wireframe2 = _extract_tool_use(msg2)
+        if wireframe2:
+            wireframe = wireframe2
+            result = validate_wireframe_doc(wireframe, allowed_conn_ids, catalog_lookup)
+
+    return {
+        "wireframe_doc": wireframe,
+        "validation": result.model_dump(),
+        "model": model,
+        "retried": retried,
+    }

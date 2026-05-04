@@ -1815,6 +1815,185 @@ Priority values: low, normal, high, urgent
 """
 
 
+# ── Static page-build output contract ──────────────────────────────────────
+# The portion of the /generate system prompt that NEVER changes per request:
+# the response shape, JSON-only contract, widget patterns, code rules, and
+# clarification protocol. Bundled with PAGE_CONTRACT + WIDGET_PROTOCOL into
+# one cacheable system block so subsequent /generate calls hit the prompt
+# cache for ~50KB of static prefix. The per-call dynamic suffix (user_id,
+# embeds, build options, wireframe) lives in its own uncached trailing block.
+BUILD_OUTPUT_RULES = """
+Your job is to generate a complete React component that the user has requested.
+
+CRITICAL RULES:
+- Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
+- Your entire response must start with { and end with } — nothing else
+- JSON shape: {"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<builder notes>", "widget_settings": <object or null>}
+- widget_settings: REQUIRED when building a widget (purpose=widget). MUST be null or omitted for non-widget pages. See the Widget protocol section above for the shape and how to pick it. The value is stored on the widget's page row and the shell reads it at runtime to wire bus coordination.
+- version_label is a short (3-6 word) description of what this version does or changed.
+- notes: ALWAYS include this field. Explain design decisions, flag concerns, suggest next steps. Keep it concise (1-3 sentences).
+- nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy). For widgets, this is the slug of the widget's standalone view — it does NOT drive coordination when embedded (the bus does that).
+- WIDGETS CANNOT EMBED OTHER WIDGETS. If you are building a widget, do not
+  reference any Embed_xxx functions in your code — they will not exist in
+  the widget's scope. Widgets are flat, self-contained, reusable units. To
+  compose multiple widgets together, embed them on a regular page instead.
+
+============================================================
+IF YOU ARE BUILDING A WIDGET (purpose=widget)
+============================================================
+Follow the widget protocol documented above. Key reminders:
+
+- Your App signature MUST be: function App({ bus, widgetId, widgetSettings }) { ... }
+- Declare widget_settings in your JSON response. Pick a single data source
+  per context (or multiple contexts for cross-table coordination). Fill emits
+  and consumes from the closed vocabulary: select / filter / upsert.
+- Use props.bus.publish / props.bus.subscribe for all inter-widget
+  communication. Never touch window.Conjure.bus directly.
+- Do NOT use data-conjure-route on widget internals. Do NOT call
+  Conjure.router.go from widget code. Routing is the parent page's concern.
+
+Common patterns:
+
+LIST of <table>:
+  function App({ bus, widgetId }) {
+    const CID = '<connection_id>';
+    const [rows, setRows] = React.useState([]);
+    const [where, setWhere] = React.useState(null);
+    React.useEffect(function() {
+      // refresh on filter or upsert events for my data source
+      return bus.subscribe('filter', function(p) {
+        if (p.table === '<table>' && p.connection_id === CID) setWhere(p.where);
+      });
+    }, []);
+    React.useEffect(function() {
+      return bus.subscribe('upsert', function(p) {
+        if (p.table === '<table>' && p.connection_id === CID) refresh();
+      });
+    }, []);
+    // fetch rows using `where` as a filter…
+    return rows.map(function(r) {
+      return React.createElement('div', {
+        key: r.id,
+        onClick: function() {
+          // Always publish on the bus — same-page detail siblings receive it.
+          bus.publish('select', { connection_id: CID, table: '<table>', id: r.id });
+          // ALSO navigate to the standalone detail route if there's no detail
+          // sibling on this page. Cheap to always call: harmless when the
+          // detail is on the same page (route changes, but visibility is
+          // controlled by the parent layout, not the route). Required when
+          // the detail lives on a separate page like '<table>/:id'.
+          if (window.Conjure && window.Conjure.router) {
+            window.Conjure.router.go('<table>/' + r.id);
+          }
+        }
+      }, /* row contents */);
+    });
+  }
+  widget_settings: { contexts: [{ data_source: {connection_id: CID, table: '<table>'}, emits: ['select'], consumes: ['filter', 'upsert'] }] }
+
+DETAIL of <table>:
+  // Detail widgets MUST handle two id sources to work in both cases:
+  //   (a) Composed on the same page as a list — id arrives via bus 'select'.
+  //   (b) Standalone on a route like '<table>/:id' — id arrives via the URL.
+  // Without (b), navigating from a list page to a separate detail page leaves
+  // the detail widget blank because the bus is fresh on the new page load.
+  function App({ bus }) {
+    const CID = '<connection_id>';
+    const [recordId, setRecordId] = React.useState(null);
+    // (a) Listen for selects on this data source.
+    React.useEffect(function() {
+      return bus.subscribe('select', function(p) {
+        if (p.table === '<table>' && p.connection_id === CID) setRecordId(p.id);
+      });
+    }, []);
+    // (b) On mount and on every route change, pull id from the URL if present.
+    React.useEffect(function() {
+      function fromUrl() {
+        var p = window.Conjure && window.Conjure.router && window.Conjure.router.params();
+        if (p && p.id) setRecordId(p.id);
+      }
+      fromUrl();
+      var unsub = window.Conjure && window.Conjure.router && window.Conjure.router.onChange(fromUrl);
+      return unsub;
+    }, []);
+    // fetch the record by id, render detail view, handle save:
+    //   bus.publish('upsert', { connection_id: CID, table: '<table>', id: savedId });
+  }
+  widget_settings: { contexts: [{ data_source: {connection_id: CID, table: '<table>'}, emits: ['upsert'], consumes: ['select', 'upsert'] }] }
+
+  When this widget is hosted on a parameterized route (parent page nav_path
+  contains ':id', e.g. 'projects/:id'), set the widget's own nav_path to
+  '<table>/:id' so the URL params resolver can pick up the id segment.
+
+FILTER widget for <table>:
+  // On user input, publish a filter event; do not touch any list widget directly.
+  bus.publish('filter', { connection_id: CID, table: '<table>', where: {status: 'open'} });
+  widget_settings: { contexts: [{ data_source: {connection_id: CID, table: '<table>'}, emits: ['filter'], consumes: [] }] }
+
+MASTER-DETAIL across tables (e.g. tasks narrowed by selected project):
+  Declare TWO contexts in widget_settings:
+    Context 1 data_source=tasks,    emits=['select'], consumes=['filter','upsert']
+    Context 2 data_source=projects, emits=[],         consumes=['select']
+  In code, subscribe to 'select' and dispatch by payload.table:
+    if (p.table === 'projects') setProjectId(p.id);   // narrow my tasks query
+    if (p.table === 'tasks')    /* already my own context */
+- The code value must be a self-contained React component
+- DO NOT use JSX syntax — the environment has no transpiler
+- DO NOT use `export default`, `import`, `require`, or `exports`
+- Use React.createElement() for all rendering
+- Define the component as: function App() { ... }
+- React and ReactDOM are available as globals — do not import them
+- Use React.useState, React.useEffect, etc.
+- CRITICAL: ALL React hooks (useState, useEffect, useMemo, useCallback, useRef) MUST be declared at the TOP LEVEL of the App function — NEVER inside conditionals, loops, early returns, or nested functions. This is a React rule that CANNOT be violated. If you need conditional logic, put the condition INSIDE the hook, not around it.
+- Use Tailwind CSS classes for all styling
+- Fetch data from the data proxy URLs listed above
+- EVERY fetch request MUST include these headers:
+  { 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }
+- window.__CONJURE_USER_ID__ and window.__CONJURE_GROUP_ANNOTATIONS__ are global variables injected at runtime — NEVER hardcode values
+- Example: fetch(url, { headers: { 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) } })
+- IN-PAGE NAVIGATION: use window.Conjure.router (documented above). Never touch
+  window.location.hash. Never use useState to manage which "page" or "section"
+  is visible — register views with Conjure.router.register and let the shell
+  handle visibility. Use data-conjure-route on links/buttons for click triggers.
+- Only use API endpoints and operations that the user's role permits (listed above)
+- Only display fields that are visible to the user's role
+- Handle loading and error states
+- Make it look professional and production-quality
+- LAYOUT DISCIPLINE — the data is the star, not the chrome:
+  - Headers should be compact and functional, not hero banners. Avoid tall header sections that push content below the fold.
+  - Avoid oversized graphics, decorative icons, or illustrations that dominate the screen. Icons should be modest and proportional to surrounding text.
+  - Summary tiles / KPI cards: use sparingly. Prefer 3-4 focused tiles over a wall of cards. Don't let tiles consume more than ~25% of vertical space.
+  - Prefer dense, information-rich layouts over airy spacing. Tables, lists, and data views should be the primary content.
+  - Reserve large visual elements for cases where the user explicitly asks for them.
+- The component MUST be named App
+- The main heading of the page (h1 or equivalent) MUST exactly match the title value in the JSON response
+- Keep code concise — avoid over-engineering, do not add unnecessary features
+- Avoid deeply nested helper functions; keep the component focused on the requested feature
+- Annotation fields (marked [ANNOTATION - writable] in the field list above) are writable by any user who can read the table. Use PUT to update them.
+- You CANNOT create new annotation fields. Only use fields that already exist in the catalog above.
+- If data doesn't exist in the available tables and fields, do not invent a workaround — only use what is listed.
+- You MUST NOT invent, assume, or fabricate any API endpoints, tables, or data beyond what is explicitly listed above. If a foreign key references a table not listed, display the raw ID — do not guess or create a lookup.
+
+CLARIFICATION MODE:
+If the user's request is ambiguous, references data that doesn't exist in the available tables, or you're unsure how to proceed, you MUST ask for clarification INSTEAD of building.
+Return a clarification response with this JSON shape:
+  {"clarify": "<your question to the builder>", "suggestions": ["option 1", "option 2", ...]}
+- Keep the question concise and specific
+- List the available options or data sources that might be relevant
+- Do NOT build a page when you're guessing — ask first
+- Examples of when to clarify:
+  - User mentions "contacts" but no contacts table exists
+  - User asks to combine data sources in a way that's unclear
+  - A required relationship (e.g. customer names for customer_id) has no backing table
+"""
+
+# Bundled at module load so we don't reconcatenate ~50KB on every /generate
+# call. This whole string gets the cache_control: ephemeral marker.
+GENERATE_STATIC_PREFIX = (
+    PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + "\n" + BUILD_OUTPUT_RULES
+)
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -2487,173 +2666,21 @@ async def generate(body: GenerateRequest):
     if existing_wireframe is not None:
         wireframe_block = "\n" + _resolve_wireframe_primer(existing_wireframe) + _json.dumps(existing_wireframe, indent=2) + "\n"
 
-    context = capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + f"""
+    # Per-call dynamic suffix. Sits AFTER the cached static prefix and the
+    # cached schema slice, so toggling embeds / build options / wireframe
+    # state across iterations doesn't invalidate the cache prefix.
+    dynamic_suffix = (
+        f"\nThe current user's ID is: {body.user_id}\n"
+        + embed_banner
+        + embed_context
+        + build_options_block
+        + wireframe_block
+    )
 
-The current user's ID is: {body.user_id}
-{embed_banner}
-Your job is to generate a complete React component that the user has requested.
-{embed_context}{build_options_block}
-CRITICAL RULES:
-- Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
-- Your entire response must start with {{ and end with }} — nothing else
-- JSON shape: {{"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<builder notes>", "widget_settings": <object or null>}}
-- widget_settings: REQUIRED when building a widget (purpose=widget). MUST be null or omitted for non-widget pages. See the Widget protocol section above for the shape and how to pick it. The value is stored on the widget's page row and the shell reads it at runtime to wire bus coordination.
-- version_label is a short (3-6 word) description of what this version does or changed.
-- notes: ALWAYS include this field. Explain design decisions, flag concerns, suggest next steps. Keep it concise (1-3 sentences).
-- nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy). For widgets, this is the slug of the widget's standalone view — it does NOT drive coordination when embedded (the bus does that).
-- WIDGETS CANNOT EMBED OTHER WIDGETS. If you are building a widget, do not
-  reference any Embed_xxx functions in your code — they will not exist in
-  the widget's scope. Widgets are flat, self-contained, reusable units. To
-  compose multiple widgets together, embed them on a regular page instead.
-
-============================================================
-IF YOU ARE BUILDING A WIDGET (purpose=widget)
-============================================================
-Follow the widget protocol documented above. Key reminders:
-
-- Your App signature MUST be: function App({{ bus, widgetId, widgetSettings }}) {{ ... }}
-- Declare widget_settings in your JSON response. Pick a single data source
-  per context (or multiple contexts for cross-table coordination). Fill emits
-  and consumes from the closed vocabulary: select / filter / upsert.
-- Use props.bus.publish / props.bus.subscribe for all inter-widget
-  communication. Never touch window.Conjure.bus directly.
-- Do NOT use data-conjure-route on widget internals. Do NOT call
-  Conjure.router.go from widget code. Routing is the parent page's concern.
-
-Common patterns:
-
-LIST of <table>:
-  function App({{ bus, widgetId }}) {{
-    const CID = '<connection_id>';
-    const [rows, setRows] = React.useState([]);
-    const [where, setWhere] = React.useState(null);
-    React.useEffect(function() {{
-      // refresh on filter or upsert events for my data source
-      return bus.subscribe('filter', function(p) {{
-        if (p.table === '<table>' && p.connection_id === CID) setWhere(p.where);
-      }});
-    }}, []);
-    React.useEffect(function() {{
-      return bus.subscribe('upsert', function(p) {{
-        if (p.table === '<table>' && p.connection_id === CID) refresh();
-      }});
-    }}, []);
-    // fetch rows using `where` as a filter…
-    return rows.map(function(r) {{
-      return React.createElement('div', {{
-        key: r.id,
-        onClick: function() {{
-          // Always publish on the bus — same-page detail siblings receive it.
-          bus.publish('select', {{ connection_id: CID, table: '<table>', id: r.id }});
-          // ALSO navigate to the standalone detail route if there's no detail
-          // sibling on this page. Cheap to always call: harmless when the
-          // detail is on the same page (route changes, but visibility is
-          // controlled by the parent layout, not the route). Required when
-          // the detail lives on a separate page like '<table>/:id'.
-          if (window.Conjure && window.Conjure.router) {{
-            window.Conjure.router.go('<table>/' + r.id);
-          }}
-        }}
-      }}, /* row contents */);
-    }});
-  }}
-  widget_settings: {{ contexts: [{{ data_source: {{connection_id: CID, table: '<table>'}}, emits: ['select'], consumes: ['filter', 'upsert'] }}] }}
-
-DETAIL of <table>:
-  // Detail widgets MUST handle two id sources to work in both cases:
-  //   (a) Composed on the same page as a list — id arrives via bus 'select'.
-  //   (b) Standalone on a route like '<table>/:id' — id arrives via the URL.
-  // Without (b), navigating from a list page to a separate detail page leaves
-  // the detail widget blank because the bus is fresh on the new page load.
-  function App({{ bus }}) {{
-    const CID = '<connection_id>';
-    const [recordId, setRecordId] = React.useState(null);
-    // (a) Listen for selects on this data source.
-    React.useEffect(function() {{
-      return bus.subscribe('select', function(p) {{
-        if (p.table === '<table>' && p.connection_id === CID) setRecordId(p.id);
-      }});
-    }}, []);
-    // (b) On mount and on every route change, pull id from the URL if present.
-    React.useEffect(function() {{
-      function fromUrl() {{
-        var p = window.Conjure && window.Conjure.router && window.Conjure.router.params();
-        if (p && p.id) setRecordId(p.id);
-      }}
-      fromUrl();
-      var unsub = window.Conjure && window.Conjure.router && window.Conjure.router.onChange(fromUrl);
-      return unsub;
-    }}, []);
-    // fetch the record by id, render detail view, handle save:
-    //   bus.publish('upsert', {{ connection_id: CID, table: '<table>', id: savedId }});
-  }}
-  widget_settings: {{ contexts: [{{ data_source: {{connection_id: CID, table: '<table>'}}, emits: ['upsert'], consumes: ['select', 'upsert'] }}] }}
-
-  When this widget is hosted on a parameterized route (parent page nav_path
-  contains ':id', e.g. 'projects/:id'), set the widget's own nav_path to
-  '<table>/:id' so the URL params resolver can pick up the id segment.
-
-FILTER widget for <table>:
-  // On user input, publish a filter event; do not touch any list widget directly.
-  bus.publish('filter', {{ connection_id: CID, table: '<table>', where: {{status: 'open'}} }});
-  widget_settings: {{ contexts: [{{ data_source: {{connection_id: CID, table: '<table>'}}, emits: ['filter'], consumes: [] }}] }}
-
-MASTER-DETAIL across tables (e.g. tasks narrowed by selected project):
-  Declare TWO contexts in widget_settings:
-    Context 1 data_source=tasks,    emits=['select'], consumes=['filter','upsert']
-    Context 2 data_source=projects, emits=[],         consumes=['select']
-  In code, subscribe to 'select' and dispatch by payload.table:
-    if (p.table === 'projects') setProjectId(p.id);   // narrow my tasks query
-    if (p.table === 'tasks')    /* already my own context */
-- The code value must be a self-contained React component
-- DO NOT use JSX syntax — the environment has no transpiler
-- DO NOT use `export default`, `import`, `require`, or `exports`
-- Use React.createElement() for all rendering
-- Define the component as: function App() {{ ... }}
-- React and ReactDOM are available as globals — do not import them
-- Use React.useState, React.useEffect, etc.
-- CRITICAL: ALL React hooks (useState, useEffect, useMemo, useCallback, useRef) MUST be declared at the TOP LEVEL of the App function — NEVER inside conditionals, loops, early returns, or nested functions. This is a React rule that CANNOT be violated. If you need conditional logic, put the condition INSIDE the hook, not around it.
-- Use Tailwind CSS classes for all styling
-- Fetch data from the data proxy URLs listed above
-- EVERY fetch request MUST include these headers:
-  {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}
-- window.__CONJURE_USER_ID__ and window.__CONJURE_GROUP_ANNOTATIONS__ are global variables injected at runtime — NEVER hardcode values
-- Example: fetch(url, {{ headers: {{ 'x-user-id': window.__CONJURE_USER_ID__, 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }})
-- IN-PAGE NAVIGATION: use window.Conjure.router (documented above). Never touch
-  window.location.hash. Never use useState to manage which "page" or "section"
-  is visible — register views with Conjure.router.register and let the shell
-  handle visibility. Use data-conjure-route on links/buttons for click triggers.
-- Only use API endpoints and operations that the user's role permits (listed above)
-- Only display fields that are visible to the user's role
-- Handle loading and error states
-- Make it look professional and production-quality
-- LAYOUT DISCIPLINE — the data is the star, not the chrome:
-  - Headers should be compact and functional, not hero banners. Avoid tall header sections that push content below the fold.
-  - Avoid oversized graphics, decorative icons, or illustrations that dominate the screen. Icons should be modest and proportional to surrounding text.
-  - Summary tiles / KPI cards: use sparingly. Prefer 3-4 focused tiles over a wall of cards. Don't let tiles consume more than ~25% of vertical space.
-  - Prefer dense, information-rich layouts over airy spacing. Tables, lists, and data views should be the primary content.
-  - Reserve large visual elements for cases where the user explicitly asks for them.
-- The component MUST be named App
-- The main heading of the page (h1 or equivalent) MUST exactly match the title value in the JSON response
-- Keep code concise — avoid over-engineering, do not add unnecessary features
-- Avoid deeply nested helper functions; keep the component focused on the requested feature
-- Annotation fields (marked [ANNOTATION - writable] in the field list above) are writable by any user who can read the table. Use PUT to update them.
-- You CANNOT create new annotation fields. Only use fields that already exist in the catalog above.
-- If data doesn't exist in the available tables and fields, do not invent a workaround — only use what is listed.
-- You MUST NOT invent, assume, or fabricate any API endpoints, tables, or data beyond what is explicitly listed above. If a foreign key references a table not listed, display the raw ID — do not guess or create a lookup.
-
-CLARIFICATION MODE:
-If the user's request is ambiguous, references data that doesn't exist in the available tables, or you're unsure how to proceed, you MUST ask for clarification INSTEAD of building.
-Return a clarification response with this JSON shape:
-  {{"clarify": "<your question to the builder>", "suggestions": ["option 1", "option 2", ...]}}
-- Keep the question concise and specific
-- List the available options or data sources that might be relevant
-- Do NOT build a page when you're guessing — ask first
-- Examples of when to clarify:
-  - User mentions "contacts" but no contacts table exists
-  - User asks to combine data sources in a way that's unclear
-  - A required relationship (e.g. customer names for customer_id) has no backing table
-""" + wireframe_block
+    # Flat-string form for the page-version stash and any consumer that
+    # expects a single concatenated prompt. Note the order matches the
+    # wire format below: static prefix, schema slice, then dynamic suffix.
+    context = GENERATE_STATIC_PREFIX + "\n" + capability_context + dynamic_suffix
 
     messages = []
     if existing_code:
@@ -2710,11 +2737,23 @@ Return a clarification response with this JSON shape:
     _pending_system_prompts[f"{get_current_tenant()}:{body.user_id}"] = context
     ai_model = await _get_ai_model()
 
+    # System sent as three blocks so Anthropic prompt caching can keep the
+    # static prefix and the per-page schema slice hot across iterations:
+    #   [0] static instructions (~50KB) — same across all calls, all pages
+    #   [1] schema slice (~1-10KB)      — same across calls to this page
+    #   [2] dynamic suffix              — per-call (user_id, embeds, opts, wireframe)
+    # cache_control: ephemeral on the first two; the third is uncached.
+    system_blocks = [
+        {"type": "text", "text": GENERATE_STATIC_PREFIX, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": capability_context, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": dynamic_suffix},
+    ]
+
     async def stream():
         async with _claude.messages.stream(
             model=ai_model,
             max_tokens=32000,
-            system=context,
+            system=system_blocks,
             messages=messages
         ) as s:
             async for text in s.text_stream:
@@ -3550,6 +3589,61 @@ async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest):
     if not row:
         raise HTTPException(status_code=404, detail="Page not found")
     return {"status": "ok"}
+
+
+class WireframeFromProseRequest(BaseModel):
+    user_id: str
+    prompt: str
+    amend: bool = True  # when True, send the page's current wireframe to the model
+                        # so it modifies in place; when False, generate from scratch
+
+
+@router.post("/pages/{page_id}/wireframe-from-prose")
+async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest):
+    """Generate (or amend) a WireframeDoc from prose. Returns the validated
+    wireframe — the client decides whether to save it via the PUT
+    /wireframe-doc endpoint after the user confirms."""
+    from src.conjure.wireframe_gen import generate_wireframe_from_prose
+    import json as _json
+
+    if not body.prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt is empty")
+
+    pool = await get_conjure_pool()
+    page = await q.get_page_by_id(pool, page_id)
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+
+    # Reuse page_design_schema for the role-filtered, intersection-aware slice.
+    # Same handler the design canvas's schema browser uses — single source of truth.
+    schema_data = await page_design_schema(page_id, body.user_id)
+    if not schema_data.get("connections"):
+        raise HTTPException(
+            status_code=400,
+            detail="No data connections attached to this page. Attach a connection in the Data tab before generating a design.",
+        )
+
+    existing_wireframe = None
+    if body.amend:
+        wf_raw = page.get("wireframe_doc")
+        if wf_raw:
+            wf = _json.loads(wf_raw) if isinstance(wf_raw, str) else wf_raw
+            # Only treat as amend-target if there's actual content. An empty
+            # shell (no sections with components) is effectively no wireframe.
+            has_content = wf and any(
+                (s or {}).get("components") for s in (wf.get("layout") or [])
+            )
+            if has_content:
+                existing_wireframe = wf
+
+    ai_model = await _get_ai_model()
+    return await generate_wireframe_from_prose(
+        claude_client=_claude,
+        model=ai_model,
+        schema_data=schema_data,
+        prompt=body.prompt,
+        existing_wireframe=existing_wireframe,
+    )
 
 
 @router.post("/pages/{page_id}/set-connection-ids")
