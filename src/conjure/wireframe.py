@@ -111,6 +111,21 @@ class BlockTextComponent(BaseModel):
 
 
 class ImageComponent(BaseModel):
+    """Image widget. Two modes:
+
+    DECORATIVE — `src` set (a static `/media/<id>` URL or external URL),
+    `source`/`field` left empty. Renders the image directly. This is the
+    historical behavior.
+
+    INPUT — `source` and `field` set, `src` is ignored at runtime. Renders
+    the bound row's column value (a URL string) as the image; clicking
+    opens `window.Conjure.openMediaPicker(...)` to pick or upload media,
+    then PATCHes the URL back into the bound field. Suitable for avatar
+    fields, product photo fields, etc.
+
+    `field` cannot use dotted notation in INPUT mode — writes never
+    traverse joins. Same policy as Detail in edit/create mode.
+    """
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['image'] = 'image'
@@ -118,6 +133,8 @@ class ImageComponent(BaseModel):
     background: Optional[str] = None  # CSS color string, or None to use kind default
     src: Optional[str] = None
     alt: Optional[str] = None
+    source: Optional[SourceRef] = None  # bound table for INPUT mode
+    field: str = ''                      # column to read/write (URL string)
 
 
 class DividerComponent(BaseModel):
@@ -926,10 +943,24 @@ def validate_wireframe_doc(
 
         kind = comp.kind
 
-        if kind in ('text', 'blockText', 'image', 'divider', 'verticalLine', 'aiPanel'):
-            # Source-less kinds: literal authored content (text/blockText/image/
+        if kind in ('text', 'blockText', 'divider', 'verticalLine', 'aiPanel'):
+            # Source-less kinds: literal authored content (text/blockText/
             # dividers) or AI-generated content (aiPanel). No data references
             # to validate against the catalog.
+            return
+
+        if kind == 'image':
+            # Decorative mode (no source): nothing to validate against the
+            # catalog — `src` is a literal URL.
+            # Input mode (source + field set): validate the binding. Image
+            # input is a write surface (writes a URL string back to the
+            # bound column), so dotted refs are forbidden — same policy
+            # as Detail in edit mode.
+            if comp.source is None:
+                return
+            cat = validate_source(comp.source, f'{path}.source')
+            if comp.field:
+                validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
             return
 
         if kind == 'tabs':

@@ -3393,7 +3393,13 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
   const [dropOver, setDropOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const wrapperRef = useRef(null);
-  const hasImage = !!comp.src;
+  const isInput = !!(comp.source && comp.field);
+  const hasImage = !!comp.src && !isInput;
+  // Compact label for INPUT mode preview: "table.field" (or just the qualified
+  // name if field is empty mid-configuration).
+  const inputBindingLabel = isInput
+    ? (comp.source.table.split('.').slice(-1)[0] + '.' + comp.field)
+    : '';
 
   // Open the unified settings popover (image picker + background fill in one
   // panel). Triggered by:
@@ -3412,6 +3418,10 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
     e.preventDefault();
     e.stopPropagation();
     setDropOver(false);
+    // Drag-drop is meaningful only for the static-image (decorative) mode.
+    // In input mode the URL lives on the bound row, not on comp.src — so
+    // silently uploading and setting comp.src here would be confusing.
+    if (isInput) return;
     const files = e.dataTransfer && e.dataTransfer.files;
     if (!files || files.length === 0) return;
     setBusy(true);
@@ -3454,6 +3464,7 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
          onClick={handleClick}
          onDoubleClick={handleDoubleClick}
          onDragOver={(e) => {
+           if (isInput) return; // see handleDirectDrop comment
            if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
              e.preventDefault();
              e.stopPropagation();
@@ -3471,27 +3482,52 @@ function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChan
          style={{
            height: '100%', width: '100%', overflow: 'hidden',
            position: 'relative',
-           // Bound: no border, the image speaks for itself. Unbound: dashed
-           // border placeholder matching the rendered fallback. File-drop
+           // Decorative hasImage: no border. Input mode: subtle dashed border
+           // signalling "this is an interactive surface, not a picture."
+           // Unbound decorative (no src): dashed placeholder. File-drop
            // hover: bright primary outline.
            border: dropOver
              ? '2px solid var(--brand-primary)'
-             : hasImage ? 'none' : '1px dashed var(--brand-border)',
+             : isInput
+               ? '1px dashed color-mix(in srgb, var(--brand-primary) 50%, transparent 50%)'
+               : hasImage ? 'none' : '1px dashed var(--brand-border)',
            background: dropOver
              ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)'
-             : 'transparent',
+             : isInput
+               ? 'color-mix(in srgb, var(--brand-primary) 4%, transparent 96%)'
+               : 'transparent',
            display: 'flex', alignItems: 'center', justifyContent: 'center',
-           cursor: hasImage ? (isSelected ? 'pointer' : 'default') : 'pointer',
+           cursor: (hasImage && !isSelected) ? 'default' : 'pointer',
          }}>
-      {hasImage ? (
+      {isInput ? (
+        // INPUT mode preview — camera icon + binding label so the designer can
+        // see at a glance that this widget is an editable picker, not a static
+        // image. Runtime: clicking opens window.Conjure.openMediaPicker; the
+        // chosen URL is PATCHed into the bound field on the bound row.
+        <div style={{ pointerEvents: 'none',
+                        display: 'flex', flexDirection: 'column',
+                        alignItems: 'center', justifyContent: 'center', gap: 6,
+                        padding: 8, textAlign: 'center', maxWidth: '100%' }}>
+          <Icon name="upload" size={26} color="var(--brand-primary)" />
+          <span style={{ fontSize: 10, fontWeight: 600,
+                            color: 'var(--brand-primary)',
+                            letterSpacing: '0.04em', textTransform: 'uppercase' }}>
+            Image input
+          </span>
+          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            fontFamily: 'monospace', overflow: 'hidden',
+                            textOverflow: 'ellipsis', maxWidth: '100%',
+                            whiteSpace: 'nowrap' }}>
+            {inputBindingLabel}
+          </span>
+        </div>
+      ) : hasImage ? (
         <img src={comp.src} alt={comp.alt || ''}
              style={{ width: '100%', height: '100%', objectFit: 'contain',
                        display: 'block', pointerEvents: 'none' }} />
       ) : (
-        // Unbound: faint image icon centered as a "this is an image widget"
-        // hint. No "Choose image" button — clicking anywhere selects, and a
-        // second click opens the picker. Also matches what the rendered page
-        // shows for an empty-src image (an empty bordered placeholder box).
+        // Decorative + unbound: faint image icon as a "this is an image widget"
+        // hint. Click selects, second click opens the picker.
         <div style={{ pointerEvents: 'none',
                         display: 'flex', flexDirection: 'column',
                         alignItems: 'center', justifyContent: 'center', gap: 4,
@@ -7875,15 +7911,80 @@ function _LineSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
   );
 }
 
-// Image widget settings — unified panel containing the image picker AND
-// background fill. Picker is inlined (not a nested popover) so we avoid the
-// modal-stack mess of separate gear → "Choose image" → picker chains.
-function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear,
-                                  activePage, onPageMediaChange }) {
+// Image widget settings — Mode toggle (Decorative / Input), binding picker
+// when Input, and Background fill. Decorative renders a static image from
+// the media library or external URL (existing behavior). Input renders as
+// a click-to-pick control bound to a row's column; the runtime calls
+// Conjure.openMediaPicker and PATCHes the chosen URL into the bound field.
+function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, openRef, hideGear,
+                                  activePage, onPageMediaChange, pageSchema }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const bg = comp.background || '';
   const hasImage = !!comp.src;
+  const source = comp.source || null;
+  const fieldName = comp.field || '';
+  const isBound = !!source && !!fieldName;
+  const [mode, setMode] = useState(isBound ? 'input' : 'decorative');
+  // Sync local mode if the comp updates externally (e.g. AI rebuild).
+  useEffect(() => { setMode(isBound ? 'input' : 'decorative'); }, [isBound]);
+
+  // Tables eligible for INPUT binding need write permission (we PATCH back
+  // the chosen URL). Filter by update OR create — either capability lets
+  // the bound row accept the URL write.
+  const tableOptions = (() => {
+    const conns = (pageSchema && pageSchema.connections) || [];
+    const groups = [];
+    for (const conn of conns) {
+      const tables = [];
+      for (const sch of (conn.schemas || [])) {
+        for (const t of (sch.tables || [])) {
+          const p = t.permissions || {};
+          if (p.read && (p.update || p.create)) {
+            tables.push({ qualified: t.qualified, fields: t.fields || [] });
+          }
+        }
+      }
+      if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
+    }
+    return groups;
+  })();
+
+  // The bound column must be a string-ish type — the runtime stores a URL
+  // (e.g. /media/<id>) into it. Accept text/varchar/char/citext/uuid as
+  // common shapes; reject numeric/boolean/json types (a URL doesn't fit).
+  const TEXT_TYPES = /^(text|character varying|varchar|character|char|citext)/i;
+  const fieldOptions = (() => {
+    if (!source) return [];
+    for (const g of tableOptions) {
+      if (g.id !== source.connectionId) continue;
+      for (const t of g.tables) {
+        if (t.qualified !== source.table) continue;
+        return t.fields.filter(f => TEXT_TYPES.test(f.data_type || ''));
+      }
+    }
+    return [];
+  })();
+
+  const setSource = (v) => {
+    if (!v) { onUpdateProps({ source: null, field: '' }); return; }
+    const sep = v.indexOf('|');
+    onUpdateProps({
+      source: { connectionId: v.slice(0, sep), table: v.slice(sep + 1) },
+      field: '',
+    });
+  };
+
+  const switchMode = (next) => {
+    setMode(next);
+    // Switching to decorative: clear binding so the runtime resolves to
+    // the literal src path. Switching to input: leave comp.src in place
+    // (preserved for if the user switches back).
+    if (next === 'decorative' && isBound) {
+      onUpdateProps({ source: null, field: '' });
+    }
+  };
+
   return (
     <>
       {!hideGear && (
@@ -7896,13 +7997,106 @@ function _ImageSettingsButton({ comp, onUpdateProp, positionRight, openRef, hide
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
                  triggerEl={anchor.triggerEl}>
           <div style={{ padding: 12, width: '100%', boxSizing: 'border-box' }}>
-            <_SettingsSectionLabel>Image</_SettingsSectionLabel>
-            <ImagePickerBody
-              activePage={activePage}
-              currentSrc={comp.src}
-              onPick={(url) => onUpdateProp('src', url)}
-              onClear={hasImage ? () => onUpdateProp('src', '') : null}
-              onPageMediaChange={onPageMediaChange} />
+            <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {[
+                { key: 'decorative', label: 'Static image' },
+                { key: 'input',      label: 'Image input' },
+              ].map(opt => {
+                const on = mode === opt.key;
+                return (
+                  <div key={opt.key}
+                    onClick={() => switchMode(opt.key)}
+                    style={{ flex: 1, padding: '6px 10px', fontSize: 12, cursor: 'pointer',
+                              userSelect: 'none', borderRadius: 4, textAlign: 'center',
+                              border: on ? '1.5px solid var(--brand-primary)' : '1px solid var(--brand-border)',
+                              background: on ? 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' : 'var(--brand-bg)',
+                              color: on ? 'var(--brand-primary)' : 'var(--brand-text)',
+                              fontWeight: on ? 600 : 400 }}>
+                    {opt.label}
+                  </div>
+                );
+              })}
+            </div>
+
+            {mode === 'decorative' && (
+              <>
+                <_SettingsSectionLabel>Image</_SettingsSectionLabel>
+                <ImagePickerBody
+                  activePage={activePage}
+                  currentSrc={comp.src}
+                  onPick={(url) => onUpdateProp('src', url)}
+                  onClear={hasImage ? () => onUpdateProp('src', '') : null}
+                  onPageMediaChange={onPageMediaChange} />
+              </>
+            )}
+
+            {mode === 'input' && (
+              <>
+                <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
+                {tableOptions.length === 0 ? (
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic', padding: '8px 10px',
+                                  border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                    No writable tables available — image input needs a table the
+                    target audience can update.
+                  </div>
+                ) : (
+                  <select
+                    value={source ? (source.connectionId + '|' + source.table) : ''}
+                    onChange={(e) => setSource(e.target.value)}
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => ev.stopPropagation()}
+                    style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                              border: '1px solid var(--brand-border)', borderRadius: 4,
+                              background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                    <option value="">— pick a table —</option>
+                    {tableOptions.map(g => (
+                      <optgroup key={g.id} label={g.name}>
+                        {g.tables.map(t => (
+                          <option key={g.id + '|' + t.qualified}
+                                  value={g.id + '|' + t.qualified}>{t.qualified}</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                )}
+
+                <_SettingsSectionLabel>Field (URL column)</_SettingsSectionLabel>
+                {!source ? (
+                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic' }}>Pick a table first.</div>
+                ) : fieldOptions.length === 0 ? (
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic', padding: '8px 10px',
+                                  border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                    No string columns visible on this table to hold a URL.
+                  </div>
+                ) : (
+                  <select
+                    value={fieldName}
+                    onChange={(e) => onUpdateProp('field', e.target.value)}
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => ev.stopPropagation()}
+                    style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                              border: '1px solid var(--brand-border)', borderRadius: 4,
+                              background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                    <option value="">— pick a field —</option>
+                    {fieldOptions.map(f => (
+                      <option key={f.name} value={f.name}>
+                        {f.name} <span style={{ color: 'var(--brand-text-secondary)' }}>({f.data_type})</span>
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                              marginTop: 8, lineHeight: 1.4 }}>
+                  At runtime the image opens a media picker on click; the chosen
+                  URL is written back to this column.
+                </div>
+              </>
+            )}
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow
@@ -8664,9 +8858,11 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
       {comp.kind === 'image' && (
         <_ImageSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(patch) => onUpdateProps && onUpdateProps(comp.id, patch)}
           positionRight={8}
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
+          pageSchema={pageSchema}
           openRef={settingsOpenRef} hideGear={isNaked} />
       )}
       {(comp.kind === 'divider' || comp.kind === 'verticalLine') && (

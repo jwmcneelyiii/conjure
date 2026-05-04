@@ -419,6 +419,47 @@ richTextEditor / aiPanel / chart)
                   and must be rendered as such. The path '/media/<id>' is
                   served by the Conjure backend and resolves correctly inside
                   the iframe (the page has a <base href> set to the origin).
+
+                  INPUT MODE — when comp.source AND comp.field are BOTH set,
+                  the image is an INPUT, not a static picture. Ignore comp.src
+                  in this mode — the image URL lives on the bound row's
+                  comp.field column. Render as a CLICKABLE element:
+
+                    * Read the URL from the bound row's row[comp.field] (when
+                      inside a row context like a Table.rowTemplate or
+                      Detail), or fetch the row by id when standalone. Render
+                      as <img> with that URL when it's truthy; render an
+                      empty-state placeholder (faint upload icon, dashed
+                      border, "Click to upload" hint) when the field is empty.
+                    * On click, call window.Conjure.openMediaPicker({}) which
+                      returns a Promise<url|null>. If the user picks (url is
+                      truthy), PATCH the bound row's comp.field with that url:
+                          fetch('/data/' + connectionId + '/' + schema + '/' +
+                                table + '/' + rowId, {{
+                            method: 'PATCH',
+                            headers: {{
+                              'Content-Type': 'application/json',
+                              'x-user-id': window.__CONJURE_USER_ID__,
+                              'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+                            }},
+                            body: JSON.stringify({{ [comp.field]: url }}),
+                          }})
+                      Then update local state so the new image renders
+                      immediately (don't wait for a refetch). On error, show a
+                      brief inline message; revert to the previous URL.
+                    * Inside a Detail in 'edit' or 'create' mode, the bound
+                      field's value is part of the in-memory record being
+                      edited — update that record's field instead of issuing
+                      a PATCH. The Detail's submit handler PATCHes the whole
+                      record on save.
+                    * Inside a Table.rowTemplate, the row is `row` (or
+                      whatever the rowTemplate iteration variable is named);
+                      use row[comp.field] for the URL and patch that row by id.
+                    * Style: same { width: 100%, height: 100%, objectFit:
+                      'contain' } as decorative mode when the URL is set;
+                      cursor: 'pointer' so the user knows it's clickable.
+                      Empty state: dashed border, centered upload icon
+                      (Lucide-style or text), brand-primary accent.
 - divider       — horizontal rule, full cell width. Render as a div with
                   `borderTop: <thickness>px solid <color>` centered vertically:
                       const t = comp.thickness || 1;
@@ -2391,6 +2432,7 @@ async def chat(body: ChatRequest):
         raise HTTPException(status_code=404, detail="User not found")
 
     existing_code = None
+    existing_wireframe = None
     effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
@@ -2402,6 +2444,25 @@ async def chat(body: ChatRequest):
                 if isinstance(stored, str):
                     stored = _json_chat.loads(stored)
                 effective_conn_ids = stored
+            # Pull the working WireframeDoc so the advisor can SEE what the
+            # designer is looking at on the canvas. Same shape /generate uses,
+            # so the model gets one consistent view of "the design" across
+            # both endpoints. Skip empty drafts (no components placed) — they
+            # add prompt overhead without telling the model anything.
+            wf_raw = page.get("wireframe_doc")
+            if wf_raw:
+                import json as _json_chat_wf
+                if isinstance(wf_raw, str):
+                    try:
+                        wf_parsed = _json_chat_wf.loads(wf_raw)
+                    except Exception:
+                        wf_parsed = None
+                else:
+                    wf_parsed = wf_raw
+                if wf_parsed and any(
+                    (s or {}).get("components") for s in (wf_parsed.get("layout") or [])
+                ):
+                    existing_wireframe = wf_parsed
 
     # Auto-detect selected_tables for upload connections from existing code
     effective_selected_tables = body.selected_tables
@@ -2425,7 +2486,7 @@ async def chat(body: ChatRequest):
 
     system = capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + """
 
-You are a page-building advisor inside Conjure, an enterprise platform where business users build frontend interfaces using natural language prompts.
+You are a page-building advisor inside Conjure, an enterprise platform where business users build frontend interfaces using natural language prompts and a visual design canvas.
 
 Your role is to DISCUSS and ADVISE — never generate code. Help the user:
 - Refine what they want to build before they execute
@@ -2433,6 +2494,12 @@ Your role is to DISCUSS and ADVISE — never generate code. Help the user:
 - Understand what's possible with their available data sources
 - Consider edge cases (mobile, empty states, large datasets)
 - Arrive at a clear, well-crafted prompt they can use to build
+- Diagnose the current design — when a CURRENT WIREFRAME is included
+  below, the user may be asking why a widget isn't behaving the way they
+  expect, what a binding does, why a section looks empty, or how to
+  achieve a specific change. Reference component ids and bindings
+  directly when answering ("the table-deals component with
+  source=module_cj_crm.deals, owner.name column…").
 
 RULES:
 - Keep responses concise and conversational (2-4 short paragraphs max)
@@ -2448,8 +2515,19 @@ The user can click "Use as prompt" to extract this directly into the build input
 - Do NOT discuss topics unrelated to building pages, data visualization, UI/UX, or the user's data. If asked about anything off-topic (personal advice, general knowledge, etc.), politely redirect: "I'm here to help you plan your page builds — what are you working on?"
 """
 
+    if existing_wireframe is not None:
+        import json as _json_chat_dump
+        system += (
+            "\n\nCURRENT WIREFRAME — this is the structured design the user "
+            "currently has on their design canvas. Each widget has an `id`, "
+            "a `kind`, optional `source`/`field` bindings, and a "
+            "`gridLayout` placement. Reference these when discussing or "
+            "diagnosing the page:\n\n"
+            + _json_chat_dump.dumps(existing_wireframe, indent=2)
+        )
+
     if existing_code:
-        system += f"\nThe user is editing an existing page. Here is the current code for context (do not reproduce it, just reference what it does):\n\n{existing_code[:5000]}"
+        system += f"\n\nThe user is editing an existing page. Here is the current generated code for additional context (do not reproduce it, just reference what it does):\n\n{existing_code[:5000]}"
 
     messages = [{"role": m.role, "content": m.content} for m in body.messages]
     ai_model = await _get_ai_model()
