@@ -48,7 +48,14 @@ async def _call_function(func, **kwargs):
 
 async def read_rows(connection_id: str, config: dict, schema: str, table: str,
                     visible_fields: list[str], limit: int, offset: int,
-                    order_by: str = None, order_dir: str = "asc") -> list[dict]:
+                    order_by: str = None, order_dir: str = "asc",
+                    where_filters=None) -> list[dict]:
+    if where_filters:
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=400,
+            detail="where= is not supported on script connections; filter client-side.",
+        )
     func_config = _resolve_table_config(config, table)
     func = _load_function(func_config)
     rows = await _call_function(func)

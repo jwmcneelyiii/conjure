@@ -22,6 +22,49 @@ HANDLERS = {
 }
 
 
+# ── where= filter parsing ──────────────────────────────────────────────────
+# Syntax: ?where=col:op:value,col:op:value (comma-separated AND, no OR for v1)
+# Allowed ops are validated; column names are whitelisted against the
+# table's visible (source-readable) fields. Values are passed to asyncpg
+# as bound parameters — never inlined — so SQL injection is structurally
+# blocked.
+ALLOWED_WHERE_OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "ilike", "is_null", "is_not_null"}
+NULLARY_OPS = {"is_null", "is_not_null"}
+
+
+def _parse_where_clause(where: str | None, allowed_columns: set[str]) -> list[tuple[str, str, str | None]]:
+    """Parse ?where= into a list of (col, op, value) tuples.
+
+    Validates column names against `allowed_columns` (rejects unknown columns
+    so a malicious caller can't probe other columns). Validates op against
+    ALLOWED_WHERE_OPS (rejects unknown ops). Returns [] when `where` is None
+    or empty. Raises HTTPException(400) on any malformed entry.
+    """
+    if not where:
+        return []
+    out: list[tuple[str, str, str | None]] = []
+    for chunk in where.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        parts = chunk.split(":", 2)
+        if len(parts) < 2:
+            raise HTTPException(status_code=400, detail=f"Malformed where clause: {chunk!r}")
+        col, op = parts[0].strip(), parts[1].strip()
+        val = parts[2] if len(parts) == 3 else None
+        if op not in ALLOWED_WHERE_OPS:
+            raise HTTPException(status_code=400, detail=f"Unknown where op: {op!r}")
+        if op not in NULLARY_OPS and val is None:
+            raise HTTPException(status_code=400, detail=f"Op {op!r} requires a value")
+        if col not in allowed_columns:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown or non-readable column in where clause: {col!r}",
+            )
+        out.append((col, op, val))
+    return out
+
+
 def _get_table_meta(catalog: dict, schema: str, table: str) -> dict:
     """Get table metadata from catalog (row_key, fields with source info)."""
     for s in catalog.get("schemas", []):
@@ -183,6 +226,7 @@ async def read_rows(
     order_by: Optional[str] = Query(None),
     order_dir: Optional[str] = Query("asc"),
     fields: Optional[str] = Query(None),
+    where: Optional[str] = Query(None),
 ):
     handler, config, visible, table_meta, catalog, role_names, conn_type = \
         await _resolve_request(connection_id, schema, table, x_user_id, "read")
@@ -190,6 +234,11 @@ async def read_rows(
     shared = x_group_annotations == 'true'
 
     visible_source = [f for f in visible if f not in annotation_fields]
+
+    # Parse the where clause (if any) — validates columns against the
+    # source-readable set and the op against the allowlist. Annotation
+    # fields are handled out-of-band, so excluded from filterable columns.
+    where_filters = _parse_where_clause(where, set(visible_source))
 
     # If the client supplied an explicit ?fields=... list, restrict the
     # SELECT to those fields and resolve any one-hop dotted refs against the
@@ -205,10 +254,12 @@ async def read_rows(
         selected_dotted = [f for f in allowed if "." in f]
         kw = {"joins_by_label": joins_by_label} if conn_type == "postgres" else {}
         rows = await handler.read_rows(connection_id, config, schema, table,
-                                       sql_fields, limit, offset, order_by, order_dir, **kw)
+                                       sql_fields, limit, offset, order_by, order_dir,
+                                       where_filters=where_filters, **kw)
     else:
         rows = await handler.read_rows(connection_id, config, schema, table,
-                                       visible_source, limit, offset, order_by, order_dir)
+                                       visible_source, limit, offset, order_by, order_dir,
+                                       where_filters=where_filters)
 
     visible_annotations = [f for f in annotation_fields if f in visible]
     # If an explicit field list was given and didn't include any annotations,

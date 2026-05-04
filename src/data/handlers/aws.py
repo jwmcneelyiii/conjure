@@ -75,7 +75,14 @@ async def _run_sync(func, *args, **kwargs):
 
 async def read_rows(connection_id: str, config: dict, schema: str, table: str,
                     visible_fields: list[str], limit: int, offset: int,
-                    order_by: str = None, order_dir: str = "asc") -> list[dict]:
+                    order_by: str = None, order_dir: str = "asc",
+                    where_filters=None) -> list[dict]:
+    if where_filters:
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=400,
+            detail="where= is not supported on AWS connections; filter client-side.",
+        )
     key = f"{schema}.{table}"
     fetcher = FETCHERS.get(key)
     if not fetcher:

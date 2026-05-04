@@ -82,20 +82,70 @@ def _build_select(schema: str, table: str, visible_fields: list[str],
     return select_clause, join_clause, order_clause
 
 
+# Map where-clause op tokens to SQL operators. Keys must match
+# ALLOWED_WHERE_OPS in src/data/router.py exactly.
+_WHERE_OP_SQL = {
+    "eq":    "=",
+    "neq":   "<>",
+    "gt":    ">",
+    "gte":   ">=",
+    "lt":    "<",
+    "lte":   "<=",
+    "ilike": "ILIKE",
+}
+
+
+def _build_where_clause(filters: list[tuple[str, str, str | None]] | None,
+                        schema: str, table: str,
+                        next_param_idx: int = 1) -> tuple[str, list, int]:
+    """Compose a parameterized WHERE clause from validated filters.
+
+    Returns (sql_fragment, values, next_param_idx). The sql_fragment is
+    empty when filters is empty/None. Column names are quoted and
+    qualified with schema.table; values are bound as $N parameters so
+    asyncpg handles type coercion and SQL-injection is structurally
+    impossible. Callers MUST pass filters that came from
+    _parse_where_clause (which validates columns + ops).
+    """
+    if not filters:
+        return "", [], next_param_idx
+    parent = f'"{schema}"."{table}"'
+    parts = []
+    values: list = []
+    idx = next_param_idx
+    for col, op, val in filters:
+        col_sql = f'{parent}."{col}"'
+        if op == "is_null":
+            parts.append(f"{col_sql} IS NULL")
+        elif op == "is_not_null":
+            parts.append(f"{col_sql} IS NOT NULL")
+        else:
+            sql_op = _WHERE_OP_SQL.get(op)
+            if not sql_op:
+                # Defense-in-depth: caller already validated, but guard anyway.
+                continue
+            parts.append(f"{col_sql} {sql_op} ${idx}")
+            values.append(val)
+            idx += 1
+    return (" WHERE " + " AND ".join(parts)) if parts else "", values, idx
+
+
 async def read_rows(connection_id: str, config: dict, schema: str, table: str,
                     visible_fields: list[str], limit: int, offset: int,
                     order_by: str = None, order_dir: str = "asc",
-                    joins_by_label: dict | None = None) -> list[dict]:
+                    joins_by_label: dict | None = None,
+                    where_filters: list[tuple[str, str, str | None]] | None = None) -> list[dict]:
     pool = await get_pool(connection_id, config)
     select_clause, join_clause, order_clause = _build_select(
         schema, table, visible_fields, joins_by_label, order_by
     )
-    sql = f'SELECT {select_clause} FROM "{schema}"."{table}"{join_clause}'
+    where_sql, where_vals, _ = _build_where_clause(where_filters, schema, table)
+    sql = f'SELECT {select_clause} FROM "{schema}"."{table}"{join_clause}{where_sql}'
     if order_clause:
         direction = "DESC" if order_dir and order_dir.lower() == "desc" else "ASC"
         sql += f"{order_clause} {direction}"
     sql += f" LIMIT {limit} OFFSET {offset}"
-    rows = await pool.fetch(sql)
+    rows = await pool.fetch(sql, *where_vals)
     return [dict(r) for r in rows]
 
 

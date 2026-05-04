@@ -45,7 +45,17 @@ def _filter_fields(row: dict, visible_fields: list[str]) -> dict:
 
 async def read_rows(connection_id: str, config: dict, schema: str, table: str,
                     visible_fields: list[str], limit: int, offset: int,
-                    order_by: str = None, order_dir: str = "asc") -> list[dict]:
+                    order_by: str = None, order_dir: str = "asc",
+                    where_filters=None) -> list[dict]:
+    # Server-side where= filter not implemented on API connections — each
+    # upstream API has its own query language, so the AI should filter
+    # the returned rows client-side.
+    if where_filters:
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=400,
+            detail="where= is not supported on API connections; filter client-side.",
+        )
     client = _get_client()
     url = _build_url(config, schema, table)
 

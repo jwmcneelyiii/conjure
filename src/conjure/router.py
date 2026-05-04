@@ -1362,6 +1362,51 @@ MODALS — wireframeDoc.modals
   * detailSubmit / detailCancel inside the modal close the modal on
     success (or on user cancel).
 
+- AUTO-FILTER BY MODAL ROW CONTEXT — when a Modal is opened via
+  `rowOpenModal` (so it has an "open row" — typically the company /
+  customer / project being inspected) and contains data widgets bound to
+  OTHER tables, those widgets should AUTO-FILTER to rows related to the
+  open row by foreign key. This is the standard "drill-down detail"
+  pattern (open a Company → see THIS company's deals, contacts,
+  activities — not all deals, not all contacts).
+
+  Detection:
+    * The modal's "context table" is the table bound to the inner Detail
+      (or, if no Detail is present, the source table of the row passed
+      via rowOpenModal — same thing in practice).
+    * For each OTHER data widget inside the modal (Table, CardGrid,
+      Kanban, KPI, Chart, FilterBar — anything with its own source),
+      scan the schema slice's joins for a one-hop FK from the widget's
+      source table back to the context table.
+    * If exactly one such FK exists, automatically filter the widget's
+      list fetch with `?where=<fk_column>:eq:<contextRow.id>` so it shows
+      ONLY records related to the open row.
+    * If multiple FKs exist (rare — e.g. activities has both contact_id
+      and company_id back to companies), prefer the most direct match;
+      if ambiguous, render unfiltered with a small comment so the
+      designer can see the model didn't pick.
+
+  Example: a Modal contains a Detail bound to module_cj_crm.companies
+  (the context table) and a Table bound to module_cj_crm.deals. The
+  schema's joins list `deals.company_id → companies.id`. The deals
+  Table's fetch becomes:
+      /data/<conn>/module_cj_crm/deals?where=company_id:eq:<row.id>
+
+  Same convention applies to KPIs ("total deal value FOR THIS COMPANY"),
+  Charts ("revenue trend FOR THIS COMPANY"), and Tables of activities,
+  contacts, etc. — anything inside the modal that has an FK back to
+  the open row's table.
+
+  This convention applies ONLY inside modals opened via rowOpenModal.
+  Page-level data widgets do NOT auto-filter; they show all rows from
+  their source as before.
+
+  When the connection type is NOT postgres (so where= isn't supported),
+  fall back to client-side filtering: fetch the full list, then
+  Array.prototype.filter on the FK column matching contextRow.id before
+  rendering. Same outcome, less efficient — note this in the generated
+  code as a TODO so the user knows the pattern.
+
 BINDINGS
 - source: {{ connectionId, table }} where `table` is the QUALIFIED name
   in dotted form, e.g. "public.shipwrecks". The data API takes schema and
@@ -1380,11 +1425,29 @@ BINDINGS
   Endpoints:
     GET    /data/<conn>/<schema>/<table>           — list rows, supports
                                                      ?limit=&offset=&order_by=
-                                                     &order_dir=&where=
+                                                     &order_dir=&fields=&where=
     GET    /data/<conn>/<schema>/<table>/<row_id>  — single row
     POST   /data/<conn>/<schema>/<table>           — create
     PUT    /data/<conn>/<schema>/<table>/<row_id>  — update
     DELETE /data/<conn>/<schema>/<table>/<row_id>  — delete
+
+  WHERE FILTER syntax (postgres connections only — API/AWS/script reject
+  this and the AI must filter client-side for those):
+
+    ?where=<col>:<op>:<value>[,<col>:<op>:<value>...]
+
+  Multiple terms are AND-ed (no OR for v1). Allowed ops:
+    eq, neq, gt, gte, lt, lte, ilike, is_null, is_not_null
+  is_null and is_not_null take no value (and the trailing colon is omitted):
+    ?where=lost_reason:is_null
+  ilike values include % wildcards as needed:
+    ?where=name:ilike:%acme%
+  Multiple AND'd:
+    ?where=company_id:eq:abc-123,status:neq:lost,amount:gte:1000
+
+  IMPORTANT: column names in the where clause MUST be bare names on the
+  bound table — NOT dotted refs. The server validates the column against
+  the table's source-readable fields; unknown columns return 400.
 
   ALWAYS guard fetches: check res.ok before calling res.json(); on
   non-OK, render a clear error message in the widget instead of throwing
