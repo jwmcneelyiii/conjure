@@ -6601,8 +6601,19 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   const placeholder = comp.placeholder || '';
   const optionsSource = comp.optionsSource || null;
   const optionsLabelField = comp.optionsLabelField || '';
+  const optionsStatic = comp.optionsStatic || [];
   const bg = comp.background || '';
   const textColor = comp.textColor || '';
+
+  // Source-of-options is mutually exclusive: a table to fetch from, or a
+  // typed-in fixed list. Initial mode follows whatever data is set; default
+  // to 'table' when neither is configured.
+  const [optionsMode, setOptionsMode] = useState(() => (
+    optionsStatic.length > 0 && !optionsSource ? 'static' : 'table'
+  ));
+  // Local text mirror so an in-progress trailing newline survives the
+  // round-trip through the trimmed-and-filtered string list in props.
+  const [staticText, setStaticText] = useState(() => optionsStatic.join('\n'));
 
   // Tables the audience has read+update on (for write-back binding).
   const sourceOptions = _buildDataSourceOptions(pageSchema, 'update');
@@ -6620,6 +6631,23 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   const setOptionsSource = (next) => {
     if (!next) { onUpdateProps({ optionsSource: null, optionsLabelField: '' }); return; }
     onUpdateProps({ optionsSource: next, optionsLabelField: '' });
+  };
+
+  const switchOptionsMode = (next) => {
+    if (next === optionsMode) return;
+    setOptionsMode(next);
+    if (next === 'table') {
+      setStaticText('');
+      if (optionsStatic.length > 0) onUpdateProp('optionsStatic', []);
+    } else {
+      if (optionsSource) onUpdateProps({ optionsSource: null, optionsLabelField: '' });
+    }
+  };
+
+  const handleStaticTextChange = (text) => {
+    setStaticText(text);
+    const list = text.split('\n').map(s => s.trim()).filter(Boolean);
+    onUpdateProp('optionsStatic', list);
   };
 
   const modeBtnStyle = (active) => ({
@@ -6684,24 +6712,52 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
 
             {(mode === 'dropdownSingle' || mode === 'dropdownMulti') && (
               <>
-                <_SettingsSectionLabel>Options from</_SettingsSectionLabel>
-                <_DataSourceRow
-                  source={optionsSource}
-                  options={optionsTableOptions}
-                  onSourceChange={setOptionsSource}
-                  emptyMessage="No readable tables for option lookup." />
-                {optionsSource && (
-                  <div style={{ marginTop: 6 }}>
-                    <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
-                      Field used as the visible option label:
-                    </span>
-                    <_FieldDropdown
+                <_SettingsSectionLabel>Options</_SettingsSectionLabel>
+                <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                  <div onClick={() => switchOptionsMode('table')}
+                       style={modeBtnStyle(optionsMode === 'table')}>From table</div>
+                  <div onClick={() => switchOptionsMode('static')}
+                       style={modeBtnStyle(optionsMode === 'static')}>Static list</div>
+                </div>
+                {optionsMode === 'table' ? (
+                  <>
+                    <_DataSourceRow
                       source={optionsSource}
                       options={optionsTableOptions}
-                      currentField={optionsLabelField}
-                      typeRegex={null}
-                      onPick={(v) => onUpdateProp('optionsLabelField', v)} />
-                  </div>
+                      onSourceChange={setOptionsSource}
+                      emptyMessage="No readable tables for option lookup." />
+                    {optionsSource && (
+                      <div style={{ marginTop: 6 }}>
+                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                          Field used as the visible option label:
+                        </span>
+                        <_FieldDropdown
+                          source={optionsSource}
+                          options={optionsTableOptions}
+                          currentField={optionsLabelField}
+                          typeRegex={null}
+                          onPick={(v) => onUpdateProp('optionsLabelField', v)} />
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <textarea
+                      value={staticText}
+                      onChange={(e) => handleStaticTextChange(e.target.value)}
+                      placeholder={'One value per line, e.g.\nAll\nOverdue\nToday\nUpcoming'}
+                      onMouseDown={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => ev.stopPropagation()}
+                      rows={5}
+                      style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                                border: '1px solid var(--brand-border)', borderRadius: 4,
+                                background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                                fontFamily: 'inherit', resize: 'vertical' }} />
+                    <span style={{ display: 'block', marginTop: 4, fontSize: 10,
+                                    color: 'var(--brand-text-secondary)' }}>
+                      One option per line. The selected value is what gets written / filtered on.
+                    </span>
+                  </>
                 )}
               </>
             )}
