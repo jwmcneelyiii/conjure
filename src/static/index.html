@@ -12529,8 +12529,31 @@ function App() {
       if (_rootProps.isWidget) {
         _rootProps.bus = window.Conjure.bus._scoped(_rootProps.widgetId);
       }
+      // RootRouter — provides subRoute/setSubRoute props to the top-level
+      // App. The route comes from Conjure.router (which itself is seeded
+      // from __CONJURE_INITIAL_HASH__ and stays in sync with the parent's
+      // URL via postMessage). When the user clicks back/forward in the
+      // browser, the parent posts conjure:navigate, the router fires
+      // onChange, and this component re-renders. Result: the App can
+      // ignore Conjure.router entirely and just consume props.
+      function RootRouter(rootProps) {
+        var initial = (window.Conjure && window.Conjure.router && window.Conjure.router.current()) || '';
+        var s = React.useState(initial);
+        var route = s[0], setRoute = s[1];
+        React.useEffect(function () {
+          if (!window.Conjure || !window.Conjure.router) return undefined;
+          return window.Conjure.router.onChange(function (next) { setRoute(next || ''); });
+        }, []);
+        var setSubRoute = React.useCallback(function (s) {
+          if (window.Conjure && window.Conjure.router) {
+            window.Conjure.router.go(s || '');
+          }
+        }, []);
+        return React.createElement(App,
+          Object.assign({}, rootProps, { subRoute: route, setSubRoute: setSubRoute }));
+      }
       var root = ReactDOM.createRoot(document.getElementById('app'));
-      root.render(React.createElement(App, _rootProps.isWidget ? _rootProps : undefined));
+      root.render(React.createElement(RootRouter, _rootProps.isWidget ? _rootProps : {}));
     } catch (err) {
       window.parent.postMessage({
         type: 'conjure-page-err-794523br0',

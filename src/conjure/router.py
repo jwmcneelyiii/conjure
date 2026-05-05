@@ -34,126 +34,191 @@ PAGE_CONTRACT = """
 
 Every Conjure page runs inside an iframe with two shell-provided APIs:
 
-1. window.Conjure.router — cross-PAGE navigation only.
-   Use this to navigate from this page to a DIFFERENT page (e.g. parent shell
-   linking to a child blog page). DO NOT use it for list→detail flows within
-   a single page — see the WITHIN-PAGE NAVIGATION section below for that.
+1. ROUTING — props.subRoute and props.setSubRoute.
 
-   API:
-     Conjure.router.go(name)             navigate to a different page
-     Conjure.router.current()            current route string
-     Conjure.router.params()             parsed params from a parameterized pattern
-     Conjure.router.onChange(fn)         subscribe; returns unsubscribe
-     Conjure.router.register(name, el)   show/hide element based on active route
-   Declarative trigger: any element with data-conjure-route="<name>" navigates
-   on click. Example:
-     React.createElement('a', { 'data-conjure-route': 'about' }, 'About')
+   Every App function receives `props.subRoute` (a string) and
+   `props.setSubRoute(s)` (a function). This is the ONE routing
+   mechanism. It works identically whether the page is standalone, a
+   widget viewed standalone, embedded inside a parent shell, or in
+   design preview. You DO NOT touch window.Conjure.router, you DO NOT
+   touch window.history, you DO NOT touch window.location, you DO NOT
+   write data-conjure-route attributes. Just consume props.
 
-   WITHIN-PAGE NAVIGATION (list ↔ detail, master ↔ child) — REACT STATE, NOT THE ROUTER.
+   THE MODEL is hierarchical: each level of the page owns its own
+   segment of the URL and hands the remaining tail down to its child
+   as that child's `subRoute`.
 
-   The router is a footgun for within-page flows because it (a) updates the
-   browser URL, which breaks when the page is embedded as a content widget
-   on a parent shell, (b) requires coordination across separately-generated
-   widgets, and (c) is unreliable in iframe contexts. Use page-level React
-   state instead — it works identically in standalone, embed, and design-
-   preview contexts because there is no boundary to cross.
+     - props.subRoute is what THIS page/widget sees. It does not include
+       the page's own URL prefix — the runtime/parent strips that.
+     - props.setSubRoute(s) replaces the entire subRoute with s. Pass ''
+       to return to the default. The runtime translates this into the
+       real browser URL change (via the parent's postMessage bridge).
 
-   PATTERN — multi-section page (the wireframe has 2+ sections, with at least
-   one detail-style section that shows ONE record):
+   CASE A — page with NO sub-views (a static page; one section, no
+   list/detail; or just text):
+     Ignore props.subRoute. Render normally. Don't call setSubRoute.
 
-     function App() {{
-       const [nav, setNav] = useState({{
-         section: '<default-section-name>',  // see "section names" below
-         recordId: null,
-       }});
+   CASE B — page with within-page navigation (list ↔ detail; multiple
+   sections; tabs). Render exactly ONE view at a time, chosen by parsing
+   props.subRoute:
 
-       if (nav.section === '<list-section-name>') {{
-         return React.createElement(ListSection, {{
-           onSelect: (id) => setNav({{ section: '<detail-section-name>', recordId: id }})
-         }});
-       }} else {{
-         return React.createElement(DetailSection, {{
-           recordId: nav.recordId,
-           onBack: () => setNav({{ section: '<default-section-name>', recordId: null }})
-         }});
-       }}
-     }}
+     function App(props) {
+       var subRoute = props.subRoute || '';
+       // Parse: '' = default; 'about' = named; 'post/some-slug' = detail+id
+       var slash = subRoute.indexOf('/');
+       var name  = slash < 0 ? subRoute       : subRoute.slice(0, slash);
+       var rest  = slash < 0 ? ''             : subRoute.slice(slash + 1);
 
-   Render EXACTLY ONE section at a time based on nav.section. The
-   detail-style section receives nav.recordId and fetches that single
-   record. The detail section MUST include a visible back affordance
-   (link, button, or breadcrumb) at the top that calls onBack to return
-   to the default section.
-
-   PATTERN — single-section page with a list AND a detail widget on the
-   same section: same idea, but conditionally render list vs detail
-   inside the section based on nav.recordId being null vs set. No
-   section switching, just within-section view toggle.
-
-   SECTION NAMES — each Section in WireframeDoc.layout has a `name` field
-   (string or null). Use section.name as the identifier in nav state when
-   set; if null, use 'section-' + index (e.g. 'section-0', 'section-1').
-   The section marked `default: true` is the entry view; if no section is
-   marked default, use layout[0].
-
-   IDENTIFYING DETAIL SECTIONS — a section is "detail-style" when ANY of:
-     - The section sets `key_field` (e.g. 'id', 'slug').
-     - The section contains a Detail widget (kind='detail') NOT inside a
-       Table.rowTemplate — i.e. a page-level detail showing one record.
-     - The section's components are bound to a single record (not a list).
-
-   DO NOT call Conjure.router.go() for within-page list→detail. DO NOT
-   write data-conjure-route attributes for within-page navigation. DO NOT
-   read Conjure.router.params() to seed the selected record id. The
-   page's React state is the single source of truth.
-
-   URL ↔ STATE BINDING (only when PAGE_PATH is provided in your prompt
-   context, signalling a publicly-addressable page). For shareability and
-   browser back/forward support, additionally bind state to the URL via
-   two useEffects. Both are GUARDED so embedded contexts (where the
-   parent shell owns the URL) skip them automatically:
-
-     const PAGE_PATH = '<your provided PAGE_PATH>';
-
-     // Read URL on mount + popstate (browser back/forward); seed state.
-     React.useEffect(function () {
-       if (!window.location.pathname.startsWith(PAGE_PATH)) return;
-       function parseUrl() {
-         const path = window.location.pathname;
-         if (path === PAGE_PATH || path === PAGE_PATH + '/') {
-           setNav({ section: '<default-section-name>', recordId: null });
-         } else if (path.startsWith(PAGE_PATH + '/')) {
-           const id = decodeURIComponent(path.slice(PAGE_PATH.length + 1));
-           setNav({ section: '<detail-section-name>', recordId: id });
-         }
+       if (name === '' || name === '<default-section-name>') {
+         return React.createElement(ListSection, {
+           onSelect: function (id) { props.setSubRoute('<detail-section-name>/' + encodeURIComponent(id)); }
+         });
        }
-       parseUrl();
-       window.addEventListener('popstate', parseUrl);
-       return function () { window.removeEventListener('popstate', parseUrl); };
-     }, []);
-
-     // Push URL on state change.
-     React.useEffect(function () {
-       if (!window.location.pathname.startsWith(PAGE_PATH)) return;
-       const target = nav.recordId
-         ? PAGE_PATH + '/' + encodeURIComponent(nav.recordId)
-         : PAGE_PATH;
-       if (window.location.pathname !== target) {
-         window.history.pushState({}, '', target);
+       if (name === '<detail-section-name>') {
+         return React.createElement(DetailSection, {
+           recordId: rest ? decodeURIComponent(rest) : null,
+           onBack: function () { props.setSubRoute(''); }
+         });
        }
-     }, [nav.recordId]);
+       // Other named sections (about, contact, etc.):
+       if (name === 'about') {
+         return React.createElement(AboutSection);
+       }
+       // Unknown name — fall back to default
+       return React.createElement(ListSection, ...);
+     }
 
-   Why the guard: when the page is embedded as a content widget on a
-   parent shell, window.location.pathname is the PARENT's URL (e.g.
-   '/homepage'). It does NOT start with PAGE_PATH ('/blog'). The
-   useEffects bail out, leaving the parent's URL untouched and pure
-   state driving the within-widget navigation. When the same page is
-   viewed standalone at PAGE_PATH, the guard passes and URL binding
-   activates — same code, both contexts work.
+   Detail-style sections (carry a record id) MUST include a visible back
+   affordance that calls `props.setSubRoute('')`.
 
-   When PAGE_PATH is NOT provided in your prompt context (internal-app
-   pages, draft widgets without a public path), OMIT both useEffects.
-   State alone is sufficient.
+   SECTION NAMES come from each Section's `name` field in the wireframe.
+   If a section's name is null, use 'section-' + its 0-based layout
+   index ('section-0', 'section-1'). The section with `default: true`
+   is reached at subRoute = '' (empty string).
+
+   A section is DETAIL-STYLE when its `key_field` is set OR it contains
+   a page-level Detail widget showing one record (not inside a Table
+   rowTemplate). Detail-style sections take a record id; others don't.
+
+   CASE C — parent SHELL hosting embedded content widgets with a navbar.
+   The shell parses props.subRoute, finds the active widget by name
+   (matching window.Conjure.embeds[].navPath), and renders that one
+   widget passing it a SCOPED subRoute and setSubRoute:
+
+     function App(props) {
+       var subRoute = props.subRoute || '';
+       var slash = subRoute.indexOf('/');
+       var activeName = slash < 0 ? subRoute       : subRoute.slice(0, slash);
+       var childTail  = slash < 0 ? ''             : subRoute.slice(slash + 1);
+
+       var embeds = (window.Conjure && window.Conjure.embeds) || [];
+       var contentEmbeds = embeds.filter(function (e) { return e.placement === 'content'; });
+       var headerEmbeds  = embeds.filter(function (e) { return e.placement === 'header'; });
+       var footerEmbeds  = embeds.filter(function (e) { return e.placement === 'footer'; });
+
+       // Default to the first content embed when subRoute is empty.
+       var active = contentEmbeds.find(function (e) { return e.navPath === activeName; })
+                 || (activeName === '' ? contentEmbeds[0] : null);
+
+       function navTo(navPath) { props.setSubRoute(navPath); }
+
+       function makeChildSetSubRoute(parentName) {
+         return function (child) {
+           props.setSubRoute(child ? parentName + '/' + child : parentName);
+         };
+       }
+
+       return React.createElement('div', null,
+         // Header chrome — embeds that should appear on every "page"
+         headerEmbeds.map(function (e) { return React.createElement(window[e.funcName], { key: e.widgetId }); }),
+         // Nav bar — one button per content embed; clicking switches active
+         contentEmbeds.map(function (e) {
+           return React.createElement('button', {
+             key: e.widgetId,
+             onClick: function () { navTo(e.navPath); },
+             // ... styling: highlight when active.navPath === e.navPath ...
+           }, e.title);
+         }),
+         // Active content area
+         active && React.createElement(window[active.funcName], {
+           subRoute: childTail,
+           setSubRoute: makeChildSetSubRoute(active.navPath),
+         }),
+         // Footer chrome
+         footerEmbeds.map(function (e) { return React.createElement(window[e.funcName], { key: e.widgetId }); })
+       );
+     }
+
+   Why this works in every context, with no special cases:
+
+     - Standalone widget (its own iframe at /blog-2): the runtime wraps
+       App with RootRouter, which provides subRoute = the URL tail and
+       setSubRoute = a function that updates the browser URL. The widget
+       reads props.subRoute, renders accordingly, calls props.setSubRoute
+       on click. URL becomes /blog-2/post/some-slug. Refresh works,
+       back/forward works, sharing the URL works.
+
+     - Embedded inside a parent shell (parent at /, blog at /blog-2):
+       the shell's App parses props.subRoute = 'blog-2/post/some-slug',
+       extracts activeName = 'blog-2' and childTail = 'post/some-slug'.
+       It renders the blog embed passing subRoute = 'post/some-slug' and
+       a scoped setSubRoute that prepends 'blog-2/'. The blog widget's
+       App is identical to the standalone case — it reads its own
+       subRoute, calls its own setSubRoute. Identical code, both works.
+
+     - Browser back/forward: the runtime listens to popstate via the
+       parent and fires re-renders down through props. Nothing special
+       needed in your code.
+
+     - Direct URL entry (typing /blog-2/post/some-slug in the bar):
+       parent.html parses it, seeds the iframe with the right initial
+       route. Components read props.subRoute on mount, render the post.
+       Same code path.
+
+   THINGS YOU NEVER DO:
+     - DO NOT call window.Conjure.router.go(...). Use props.setSubRoute.
+     - DO NOT read window.Conjure.router.current(). Use props.subRoute.
+     - DO NOT subscribe to window.Conjure.router.onChange. Re-renders
+       happen automatically when subRoute changes.
+     - DO NOT touch window.history.pushState or window.location.
+     - DO NOT use data-conjure-route attributes.
+     - DO NOT use React state to track which section/view is active —
+       that creates a duplicate source of truth that fights the URL.
+       props.subRoute IS the active-view state; just read it.
+
+   REWRITING EXISTING CODE — IMPORTANT.
+
+   When updating an existing page that has older nav/routing code, the
+   nav/routing code is OBSOLETE and MUST be replaced. This is NOT
+   "behavioral detail to preserve" — it is STRUCTURE under the new
+   contract, and structure follows the wireframe + this contract,
+   never existing code. Specifically, if the existing App contains
+   ANY of these patterns, REWRITE them:
+
+     - `useState(...activeId...)` / `useState(...activeWidgetId...)` /
+       `useState(...activeTab...)` / similar local-state nav tracking
+       in a parent shell with content embeds. → Replace with the
+       parent-shell pattern (parse props.subRoute, render active embed
+       by navPath, pass scoped child subRoute/setSubRoute).
+     - `useState({ section, recordId, ... })` / `useState({ nav })` /
+       `useState({ activeSection })` / similar local-state nav tracking
+       within a single widget that has list↔detail or multiple sections.
+       → Replace with the within-page pattern (parse props.subRoute
+       directly, no useState for nav).
+     - `Conjure.router.go(...)` calls. → Replace with props.setSubRoute(...).
+     - `Conjure.router.current()` / `Conjure.router.onChange(...)`. →
+       Replace with reading props.subRoute directly.
+     - `data-conjure-route="..."` attributes. → Replace with onClick
+       handlers calling props.setSubRoute(...).
+     - `window.history.pushState` / `window.location.hash` / similar
+       direct URL manipulation. → Replace with props.setSubRoute(...).
+     - `setActiveId(widgetId)` style nav button onClick handlers in a
+       parent shell. → Replace with `props.setSubRoute(embed.navPath)`.
+
+   Do NOT preserve the old patterns even if they "appear to work."
+   They produce duplicate state that fights the URL and breaks browser
+   back/forward and shareable URLs. The single source of truth for
+   active view is props.subRoute, ALWAYS.
 
 2. window.Conjure.bus — inter-widget event bus. Widgets do NOT touch this
    global directly. Each widget's App function receives a SCOPED bus as
@@ -2757,16 +2822,12 @@ async def generate(body: GenerateRequest):
     existing_purpose = None
     existing_build_options = body.build_options or {}
     existing_wireframe = None
-    existing_nav_path = None
-    existing_public_path = None
     effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
             existing_code = page["code"]
             existing_purpose = page.get("purpose")
-            existing_nav_path = page.get("nav_path")
-            existing_public_path = page.get("public_path")
             bo_raw = page.get("build_options")
             if bo_raw:
                 if isinstance(bo_raw, str):
@@ -2940,21 +3001,10 @@ async def generate(body: GenerateRequest):
         )
 
     build_options_block = _build_options_prompt(existing_build_options)
-
-    # Page-path context — gives the AI the page's public URL path so it can
-    # emit URL<->state binding for within-page navigation on shareable pages.
-    # Only emitted when public_path is set (the page is a public web page);
-    # internal-app pages keep state-only navigation, no URL binding.
-    page_path_block = ""
-    if existing_public_path:
-        page_path_block = (
-            "\n--- Page URL ---\n"
-            f"This page is publicly addressable at PAGE_PATH = '{existing_public_path}'.\n"
-            "When the page has within-page list<->detail navigation, also emit a\n"
-            "URL<->state useEffect (see WITHIN-PAGE NAVIGATION in the contract) so\n"
-            "individual records have shareable URLs and the browser back/forward\n"
-            "buttons work. Use the literal string above as the PAGE_PATH constant.\n"
-        )
+    # URL binding goes through Conjure.router (postMessage to parent), not
+    # window.location — see URL ↔ STATE BINDING in PAGE_CONTRACT. The AI
+    # doesn't need to know the page's path because the parent (public.html
+    # or index.html) composes the visible URL from pagePath + router route.
 
     # Wireframe context — present only when the page has a non-empty WireframeDoc.
     # Placed at the very end of the system prompt so it lands closest to the
@@ -2971,7 +3021,6 @@ async def generate(body: GenerateRequest):
         + embed_banner
         + embed_context
         + build_options_block
-        + page_path_block
         + wireframe_block
     )
 

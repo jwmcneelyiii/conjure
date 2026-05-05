@@ -292,7 +292,23 @@ window.Conjure = window.Conjure || {};
         embedScripts +
         embedWrapScript +
         '<script>\n' + page.code + '\n' +
-        'if(typeof App!=="undefined"&&!document.getElementById("app").hasChildNodes()){ReactDOM.createRoot(document.getElementById("app")).render(React.createElement(App));}\n' +
+        // RootRouter — provides subRoute/setSubRoute props to App from
+        // Conjure.router. App can ignore Conjure.router entirely and just
+        // consume props. Mirrors the index.html runtime shape so widgets
+        // and pages behave identically in standalone vs design preview.
+        'function RootRouter(rootProps){' +
+          'var initial=(window.Conjure&&window.Conjure.router&&window.Conjure.router.current())||"";' +
+          'var s=React.useState(initial);var route=s[0],setRoute=s[1];' +
+          'React.useEffect(function(){' +
+            'if(!window.Conjure||!window.Conjure.router)return undefined;' +
+            'return window.Conjure.router.onChange(function(next){setRoute(next||"");});' +
+          '},[]);' +
+          'var setSubRoute=React.useCallback(function(s){' +
+            'if(window.Conjure&&window.Conjure.router){window.Conjure.router.go(s||"");}' +
+          '},[]);' +
+          'return React.createElement(App,Object.assign({},rootProps,{subRoute:route,setSubRoute:setSubRoute}));' +
+        '}' +
+        'if(typeof App!=="undefined"&&!document.getElementById("app").hasChildNodes()){ReactDOM.createRoot(document.getElementById("app")).render(React.createElement(RootRouter,{}));}\n' +
         '<\/script>\n' +
         '</body>\n</html>';
 
