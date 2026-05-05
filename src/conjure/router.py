@@ -107,6 +107,54 @@ Every Conjure page runs inside an iframe with two shell-provided APIs:
    read Conjure.router.params() to seed the selected record id. The
    page's React state is the single source of truth.
 
+   URL ↔ STATE BINDING (only when PAGE_PATH is provided in your prompt
+   context, signalling a publicly-addressable page). For shareability and
+   browser back/forward support, additionally bind state to the URL via
+   two useEffects. Both are GUARDED so embedded contexts (where the
+   parent shell owns the URL) skip them automatically:
+
+     const PAGE_PATH = '<your provided PAGE_PATH>';
+
+     // Read URL on mount + popstate (browser back/forward); seed state.
+     React.useEffect(function () {
+       if (!window.location.pathname.startsWith(PAGE_PATH)) return;
+       function parseUrl() {
+         const path = window.location.pathname;
+         if (path === PAGE_PATH || path === PAGE_PATH + '/') {
+           setNav({ section: '<default-section-name>', recordId: null });
+         } else if (path.startsWith(PAGE_PATH + '/')) {
+           const id = decodeURIComponent(path.slice(PAGE_PATH.length + 1));
+           setNav({ section: '<detail-section-name>', recordId: id });
+         }
+       }
+       parseUrl();
+       window.addEventListener('popstate', parseUrl);
+       return function () { window.removeEventListener('popstate', parseUrl); };
+     }, []);
+
+     // Push URL on state change.
+     React.useEffect(function () {
+       if (!window.location.pathname.startsWith(PAGE_PATH)) return;
+       const target = nav.recordId
+         ? PAGE_PATH + '/' + encodeURIComponent(nav.recordId)
+         : PAGE_PATH;
+       if (window.location.pathname !== target) {
+         window.history.pushState({}, '', target);
+       }
+     }, [nav.recordId]);
+
+   Why the guard: when the page is embedded as a content widget on a
+   parent shell, window.location.pathname is the PARENT's URL (e.g.
+   '/homepage'). It does NOT start with PAGE_PATH ('/blog'). The
+   useEffects bail out, leaving the parent's URL untouched and pure
+   state driving the within-widget navigation. When the same page is
+   viewed standalone at PAGE_PATH, the guard passes and URL binding
+   activates — same code, both contexts work.
+
+   When PAGE_PATH is NOT provided in your prompt context (internal-app
+   pages, draft widgets without a public path), OMIT both useEffects.
+   State alone is sufficient.
+
 2. window.Conjure.bus — inter-widget event bus. Widgets do NOT touch this
    global directly. Each widget's App function receives a SCOPED bus as
    props.bus. The scoped bus auto-tags emissions with the widget's id and
@@ -2709,12 +2757,16 @@ async def generate(body: GenerateRequest):
     existing_purpose = None
     existing_build_options = body.build_options or {}
     existing_wireframe = None
+    existing_nav_path = None
+    existing_public_path = None
     effective_conn_ids = body.connection_ids
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
             existing_code = page["code"]
             existing_purpose = page.get("purpose")
+            existing_nav_path = page.get("nav_path")
+            existing_public_path = page.get("public_path")
             bo_raw = page.get("build_options")
             if bo_raw:
                 if isinstance(bo_raw, str):
@@ -2889,6 +2941,21 @@ async def generate(body: GenerateRequest):
 
     build_options_block = _build_options_prompt(existing_build_options)
 
+    # Page-path context — gives the AI the page's public URL path so it can
+    # emit URL<->state binding for within-page navigation on shareable pages.
+    # Only emitted when public_path is set (the page is a public web page);
+    # internal-app pages keep state-only navigation, no URL binding.
+    page_path_block = ""
+    if existing_public_path:
+        page_path_block = (
+            "\n--- Page URL ---\n"
+            f"This page is publicly addressable at PAGE_PATH = '{existing_public_path}'.\n"
+            "When the page has within-page list<->detail navigation, also emit a\n"
+            "URL<->state useEffect (see WITHIN-PAGE NAVIGATION in the contract) so\n"
+            "individual records have shareable URLs and the browser back/forward\n"
+            "buttons work. Use the literal string above as the PAGE_PATH constant.\n"
+        )
+
     # Wireframe context — present only when the page has a non-empty WireframeDoc.
     # Placed at the very end of the system prompt so it lands closest to the
     # user's prose prompt and is treated as the most-attended-to instruction.
@@ -2904,6 +2971,7 @@ async def generate(body: GenerateRequest):
         + embed_banner
         + embed_context
         + build_options_block
+        + page_path_block
         + wireframe_block
     )
 
