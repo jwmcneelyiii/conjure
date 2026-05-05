@@ -167,9 +167,14 @@ def _coerce_values(values: list) -> list:
     out = []
     for v in values:
         if isinstance(v, str):
-            if len(v) >= 19:
+            # datetime-shaped: "YYYY-MM-DDTHH:MM..." — covers HTML5
+            # datetime-local (16 chars, no seconds) through full ISO with
+            # fractional seconds and timezone suffixes.
+            if len(v) >= 16 and 'T' in v:
                 for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ",
-                            "%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+                            "%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z",
+                            "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S",
+                            "%Y-%m-%dT%H:%M"):
                     try:
                         v = datetime.strptime(v, fmt)
                         break
