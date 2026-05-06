@@ -2144,7 +2144,7 @@ function _popoverJustClosed(el) {
   return !!(elCard && triggerCard && elCard === triggerCard);
 }
 
-function Popover({ anchor, onClose, children, width: widthProp, triggerEl }) {
+function Popover({ anchor, onClose, children, width: widthProp, triggerEl, chrome }) {
   const ref = useRef(null);
 
   useEffect(() => {
@@ -2160,7 +2160,7 @@ function Popover({ anchor, onClose, children, width: widthProp, triggerEl }) {
       // The triggerEl scopes the suppression to the element that owns this
       // popover, so an unrelated trigger click isn't accidentally swallowed.
       _popoverCloseAt = performance.now();
-      _popoverJustClosedTriggerEl = triggerEl || null;
+      _popoverJustClosedTriggerEl = triggerEl || (anchor && anchor.triggerEl) || null;
       onClose();
     }
     function onKey(e) {
@@ -2174,15 +2174,65 @@ function Popover({ anchor, onClose, children, width: widthProp, triggerEl }) {
     };
   }, [onClose]);
 
-  // Anchor coords are { x, y } in viewport pixels; popover renders below/right.
-  // Naive placement; flips off-screen edges. maxHeight is sized to ~80% of
-  // the viewport up to a hard cap, so dense settings popovers (like Input in
-  // dropdownSingle mode with all sections expanded) fit without clipping the
-  // bottom rows. Vertical scroll kicks in when even that isn't enough.
+  // Anchor coords are { x, y } in viewport pixels. Try to place the popover
+  // BELOW-RIGHT of the anchor; if that would cover the trigger element or
+  // run off-screen, flip to a side that doesn't. The trigger rect (when we
+  // have one) drives the avoidance — we never want a settings popover to
+  // sit on top of the widget the user is configuring.
+  //
+  // maxHeight is sized to ~80% of the viewport up to a hard cap so dense
+  // settings popovers fit without clipping the bottom rows. Vertical scroll
+  // kicks in when even that isn't enough.
   const width = widthProp || 280;
   const maxHeight = Math.min(Math.floor(window.innerHeight * 0.8), 600);
-  const left = Math.min(Math.max(8, anchor.x), window.innerWidth - width - 12);
-  const top = Math.min(anchor.y, window.innerHeight - maxHeight - 12);
+  const margin = 8;
+  // triggerEl can be passed explicitly OR carried on the anchor object —
+  // every settings gear stuffs `triggerEl: ev.currentTarget` on its anchor,
+  // so the wrapper reads from there as a fallback. This drives the
+  // "don't cover the trigger" repositioning below.
+  const effectiveTriggerEl = triggerEl || (anchor && anchor.triggerEl) || null;
+  const triggerRect = (effectiveTriggerEl && effectiveTriggerEl.getBoundingClientRect)
+    ? effectiveTriggerEl.getBoundingClientRect() : null;
+
+  let left;
+  let top = Math.min(anchor.y, window.innerHeight - maxHeight - 12);
+  top = Math.max(margin, top);
+
+  if (triggerRect) {
+    // Prefer to the RIGHT of the trigger; fall back to LEFT if no room.
+    const fitsRight = triggerRect.right + margin + width <= window.innerWidth - margin;
+    const fitsLeft  = triggerRect.left - margin - width >= margin;
+    if (fitsRight) {
+      left = triggerRect.right + margin;
+    } else if (fitsLeft) {
+      left = triggerRect.left - margin - width;
+    } else {
+      // Neither side fits — place below the trigger, clamped horizontally,
+      // and bump top down past the trigger so we don't cover it.
+      left = Math.min(Math.max(margin, anchor.x), window.innerWidth - width - margin);
+      const belowTop = triggerRect.bottom + margin;
+      if (belowTop + maxHeight <= window.innerHeight - margin) top = belowTop;
+      else top = Math.max(margin, triggerRect.top - margin - maxHeight);
+    }
+  } else {
+    left = Math.min(Math.max(margin, anchor.x), window.innerWidth - width - margin);
+  }
+
+  // Optional chrome — × close, behavior-notes textarea, and Done button —
+  // for popovers that double as configuration surfaces (settings panels).
+  // Default is no chrome so existing pickers (TablePicker, FieldPicker,
+  // etc.) keep their bare appearance.
+  //
+  //   chrome === true | { ... }       turn on default chrome
+  //   chrome.title                    sticky-header label (optional)
+  //   chrome.done !== false           render Done footer (default true when chrome enabled)
+  //   chrome.comp + chrome.onUpdateProp render Behavior Notes textarea below children
+  const chromeOpts = chrome === true ? {} : (chrome || null);
+  const showChrome = !!chromeOpts;
+  const chromeTitle = (chromeOpts && chromeOpts.title) || 'Settings';
+  const showDone = !!(chromeOpts && chromeOpts.done !== false);
+  const chromeComp = chromeOpts && chromeOpts.comp;
+  const chromeOnUpdateProp = chromeOpts && chromeOpts.onUpdateProp;
 
   // Portal to document.body so the popover escapes every ancestor's stacking
   // context (ComponentCard, SectionGrid, DesignSurface, etc.). Without this,
@@ -2198,9 +2248,61 @@ function Popover({ anchor, onClose, children, width: widthProp, triggerEl }) {
         border: '1px solid var(--brand-border)', borderRadius: 8,
         boxShadow: '0 12px 32px rgba(0,0,0,0.4)',
         display: 'flex', flexDirection: 'column',
-        overflowY: 'auto', overflowX: 'hidden',
+        overflow: 'hidden',
       }}>
-      {children}
+      {showChrome && (
+        <div style={{
+          flex: 'none',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          padding: '8px 8px 8px 12px',
+          borderBottom: '1px solid var(--brand-border)',
+          background: 'var(--brand-surface)',
+        }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
+                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)' }}>
+            {chromeTitle}
+          </div>
+          <button
+            onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+            onClick={(ev) => { ev.stopPropagation(); onClose(); }}
+            title="Close"
+            style={{ width: 22, height: 22, borderRadius: 4, padding: 0,
+                     border: '1px solid var(--brand-border)',
+                     background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                     cursor: 'pointer', fontSize: 14, lineHeight: '18px',
+                     display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            ×
+          </button>
+        </div>
+      )}
+      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden' }}>
+        {children}
+        {showChrome && chromeComp && chromeOnUpdateProp && (
+          <div style={{ padding: '0 12px 12px 12px', width: '100%',
+                         maxWidth: '90vw', boxSizing: 'border-box' }}>
+            <_NotesField comp={chromeComp} onUpdateProp={chromeOnUpdateProp} />
+          </div>
+        )}
+      </div>
+      {showChrome && showDone && (
+        <div style={{
+          flex: 'none',
+          display: 'flex', justifyContent: 'flex-end',
+          padding: 8,
+          borderTop: '1px solid var(--brand-border)',
+          background: 'var(--brand-surface)',
+        }}>
+          <button
+            onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+            onClick={(ev) => { ev.stopPropagation(); onClose(); }}
+            style={{ padding: '5px 14px', fontSize: 12, fontWeight: 600,
+                     border: '1px solid var(--brand-primary)',
+                     background: 'var(--brand-primary)', color: 'var(--brand-bg)',
+                     borderRadius: 4, cursor: 'pointer' }}>
+            Done
+          </button>
+        </div>
+      )}
     </div>,
     document.body
   );
@@ -5251,7 +5353,13 @@ function _ColorRow({ label, value, defaultPreview, onPick, onClear }) {
 // Reusable settings-gear icon button. The popover body is supplied by callers
 // — every kind-specific settings popover uses this same button + the standard
 // Popover shell, so the chrome is uniform across widget kinds.
-function _SettingsGearButton({ title, positionRight, onOpen }) {
+function _SettingsGearButton({ title, positionRight, onOpen, notesActive }) {
+  // notesActive tints the gear when the component carries non-empty
+  // behavior notes — at-a-glance signal that this widget has annotations
+  // (replaces the standalone notes-icon button on the canvas chrome).
+  const accentBorder = notesActive ? 'var(--brand-primary)' : 'var(--brand-border)';
+  const accentBg     = notesActive ? 'var(--brand-primary)' : 'var(--brand-bg)';
+  const accentColor  = notesActive ? 'var(--brand-bg)'      : 'var(--brand-text)';
   return (
     <button
       onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
@@ -5264,13 +5372,15 @@ function _SettingsGearButton({ title, positionRight, onOpen }) {
         const r = ev.currentTarget.getBoundingClientRect();
         onOpen({ x: r.right - 280, y: r.bottom + 4, triggerEl: ev.currentTarget });
       }}
-      title={title || 'Widget settings'}
+      title={notesActive
+        ? (title || 'Widget settings') + ' — notes set'
+        : (title || 'Widget settings')}
       style={{
         position: 'absolute', top: 4, right: positionRight, zIndex: 3,
         width: 22, height: 22, borderRadius: 4, padding: 0,
-        border: '1px solid var(--brand-border)',
-        background: 'var(--brand-bg)',
-        color: 'var(--brand-text)',
+        border: '1px solid ' + accentBorder,
+        background: accentBg,
+        color: accentColor,
         cursor: 'pointer',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}>
@@ -5293,70 +5403,31 @@ function _SettingsSectionLabel({ children }) {
   );
 }
 
-// Per-component behavior-notes button. A small note-pad icon on the
-// component's chrome (shown when selected) that opens a popover with a
-// single textarea. The text is free-form behavior/styling guidance for
-// THAT specific component — "turn green when checked", "filter to
-// status='open'", "fade in on mount", etc. The build-time AI honors
-// `comp.notes` as authoritative instructions when rendering. Filled vs
-// empty state is encoded in the button's color so authors can scan a
-// canvas and see at a glance which components carry annotations.
-function _NotesButton({ comp, onUpdateProp, position }) {
-  const [anchor, setAnchor] = useState(null);
-  const hasNotes = !!(comp.notes && String(comp.notes).trim());
-  const accent = hasNotes ? 'var(--brand-primary)' : 'var(--brand-text-secondary)';
+// Inline notes field rendered at the bottom of every settings popover.
+// Writes free-text behavior / styling instructions for the component into
+// comp.notes; the build-time AI honors these as authoritative per-node
+// guidance.
+function _NotesField({ comp, onUpdateProp }) {
   return (
     <>
-      <button
-        onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-        onClick={(ev) => {
-          ev.stopPropagation();
-          if (_popoverJustClosed(ev.currentTarget)) return;
-          const r = ev.currentTarget.getBoundingClientRect();
-          setAnchor(anchor ? null : { x: r.right + 4, y: r.bottom + 4, triggerEl: ev.currentTarget });
-        }}
-        title={hasNotes ? 'Behavior notes (set) — click to edit' : 'Behavior notes — click to add'}
-        style={{ position: 'absolute', ...position, width: 20, height: 20,
-                 borderRadius: '50%',
-                 border: '1.5px solid ' + accent,
-                 background: hasNotes ? accent : 'var(--brand-bg)',
-                 color: hasNotes ? 'var(--brand-bg)' : accent,
-                 cursor: 'pointer',
-                 display: 'flex', alignItems: 'center', justifyContent: 'center',
-                 padding: 0, zIndex: 3 }}>
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none"
-             stroke="currentColor" strokeWidth="2"
-             strokeLinecap="round" strokeLinejoin="round">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-          <line x1="8" y1="13" x2="16" y2="13" />
-          <line x1="8" y1="17" x2="13" y2="17" />
-        </svg>
-      </button>
-      {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}>
-          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
-            <_SettingsSectionLabel>Behavior notes</_SettingsSectionLabel>
-            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 6, lineHeight: 1.4 }}>
-              Free-text behavior, styling, and animation instructions for this
-              component. Honored by the AI at build time.
-            </div>
-            <textarea
-              autoFocus
-              value={comp.notes || ''}
-              onChange={(e) => onUpdateProp('notes', e.target.value)}
-              onMouseDown={(ev) => ev.stopPropagation()}
-              onClick={(ev) => ev.stopPropagation()}
-              placeholder={'e.g. Turn green when checked.\nAnimate fade-in on mount.\nRight-align numeric values.\nFilter to rows where status = \'open\'.'}
-              rows={7}
-              style={{ width: '100%', padding: '8px 10px', fontSize: 12,
-                       border: '1px solid var(--brand-border)', borderRadius: 4,
-                       background: 'var(--brand-bg)', color: 'var(--brand-text)',
-                       resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.45,
-                       boxSizing: 'border-box' }} />
-          </div>
-        </Popover>
-      )}
+      <_SettingsSectionLabel>Behavior notes</_SettingsSectionLabel>
+      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                     marginBottom: 6, lineHeight: 1.4 }}>
+        Free-text behavior, styling, and animation instructions for this
+        component. Honored by the AI at build time.
+      </div>
+      <textarea
+        value={comp.notes || ''}
+        onChange={(e) => onUpdateProp('notes', e.target.value)}
+        onMouseDown={(ev) => ev.stopPropagation()}
+        onClick={(ev) => ev.stopPropagation()}
+        placeholder={'e.g. Turn green when checked.\nAnimate fade-in on mount.\nFilter to rows where status = \'open\'.'}
+        rows={5}
+        style={{ width: '100%', padding: '8px 10px', fontSize: 12,
+                 border: '1px solid var(--brand-border)', borderRadius: 4,
+                 background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                 resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.45,
+                 boxSizing: 'border-box' }} />
     </>
   );
 }
@@ -5426,10 +5497,12 @@ function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
         <_SettingsGearButton
           title="Text settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Style</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
@@ -5638,10 +5711,12 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
         <_SettingsGearButton
           title="Table settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
               onUpdateProp={onUpdateProp}
@@ -5827,10 +5902,12 @@ function _KpiSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, 
     <>
       {!hideGear && (
         <_SettingsGearButton title="KPI settings" positionRight={positionRight}
-                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
             <_DataSourceRow source={source} options={sourceOptions}
@@ -6119,10 +6196,12 @@ function _ChartSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
     <>
       {!hideGear && (
         <_SettingsGearButton title="Chart settings" positionRight={positionRight}
-                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
 
             <_TitleSettingsBlock value={comp.title}
@@ -6328,10 +6407,12 @@ function _DetailSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
     <>
       {!hideGear && (
         <_SettingsGearButton title="Detail settings" positionRight={positionRight}
-                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
               onUpdateProp={onUpdateProp}
@@ -6433,10 +6514,12 @@ function _CardGridSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
     <>
       {!hideGear && (
         <_SettingsGearButton title="Cards settings" positionRight={positionRight}
-                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
               onUpdateProp={onUpdateProp}
@@ -6484,10 +6567,12 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
     <>
       {!hideGear && (
         <_SettingsGearButton title="Kanban settings" positionRight={positionRight}
-                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
               onUpdateProp={onUpdateProp}
@@ -6532,10 +6617,12 @@ function _FilterBarSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
     <>
       {!hideGear && (
         <_SettingsGearButton title="Filters settings" positionRight={positionRight}
-                              onOpen={(a) => setAnchor(anchor ? null : a)} />
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
               onUpdateProp={onUpdateProp}
@@ -6638,10 +6725,12 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
         <_SettingsGearButton
           title="Input settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
@@ -6939,10 +7028,12 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
         <_SettingsGearButton
           title="Icon Button settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={340}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Icon</_SettingsSectionLabel>
             <_IconPickerGrid currentName={icon}
@@ -7183,10 +7274,12 @@ function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
         <_SettingsGearButton
           title="Checkbox settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Style</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
@@ -7313,10 +7406,12 @@ function _AIPanelSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRig
         <_SettingsGearButton
           title="AI Panel settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
               onUpdateProp={onUpdateProp}
@@ -7475,10 +7570,12 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
         <_SettingsGearButton
           title="Rich Text Editor settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
               onUpdateProp={onUpdateProp}
@@ -7693,10 +7790,12 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
         <_SettingsGearButton
           title="Button settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Action</_SettingsSectionLabel>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
@@ -7933,10 +8032,12 @@ function _LineSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
         <_SettingsGearButton
           title={(isVertical ? 'Vertical line' : 'Horizontal line') + ' settings'}
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Line color</_SettingsSectionLabel>
             <_ColorRow
@@ -8045,11 +8146,13 @@ function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
         <_SettingsGearButton
           title="Image widget settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
-                 triggerEl={anchor.triggerEl}>
+                 triggerEl={anchor.triggerEl}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', boxSizing: 'border-box' }}>
             <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 4 }}>
@@ -8237,10 +8340,12 @@ function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
         <_SettingsGearButton
           title="BlockText widget settings"
           positionRight={positionRight}
-          onOpen={(a) => setAnchor(anchor ? null : a)} />
+          onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_SettingsSectionLabel>Source</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 4 }}>
@@ -8424,7 +8529,8 @@ function _TabsSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
       </button>
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}
+                 chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: 280, maxWidth: '90vw' }}>
             <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
                            letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
@@ -9050,23 +9156,10 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
         </button>
       )}
 
-      {/* Behavior-notes button — sits to the LEFT of the × delete. Always
-          shown when the component is the primary selection (regardless of
-          naked vs card chrome) so notes have a single, predictable entry
-          point. Filled state shows a darker fill so authors can scan and
-          see which components carry annotations. */}
-      {isPrimarySelection && (
-        <_NotesButton
-          comp={comp}
-          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
-          position={{ top: -8, right: 16 }} />
-      )}
-
       {/* Floating settings gear — naked widgets hide their inline gear (no
           card chrome), so when selected they get a small gear positioned
-          OUTSIDE the widget rect, next to the × delete and notes button.
-          Right-click also opens the settings; this is the click-discoverable
-          equivalent. */}
+          OUTSIDE the widget rect, next to the × delete. Right-click also
+          opens the settings; this is the click-discoverable equivalent. */}
       {isNaked && isPrimarySelection && (
         <button
           onClick={(e) => {
@@ -9077,10 +9170,16 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
             }
           }}
           onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
-          title="Widget settings (or right-click)"
-          style={{ position: 'absolute', top: -8, right: 40, width: 20, height: 20,
-                   borderRadius: '50%', border: '1.5px solid var(--brand-primary)',
-                   background: 'var(--brand-bg)', color: 'var(--brand-primary)',
+          title={(comp.notes && String(comp.notes).trim())
+            ? 'Widget settings — notes set (or right-click)'
+            : 'Widget settings (or right-click)'}
+          style={{ position: 'absolute', top: -8, right: 18, width: 20, height: 20,
+                   borderRadius: '50%',
+                   border: '1.5px solid var(--brand-primary)',
+                   background: (comp.notes && String(comp.notes).trim())
+                     ? 'var(--brand-primary)' : 'var(--brand-bg)',
+                   color: (comp.notes && String(comp.notes).trim())
+                     ? 'var(--brand-bg)' : 'var(--brand-primary)',
                    cursor: 'pointer',
                    display: 'flex', alignItems: 'center', justifyContent: 'center',
                    padding: 0, zIndex: 3 }}>
@@ -9102,10 +9201,13 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           borderRadius: 2,
           ...extra,
         });
+        // NE corner handle is intentionally absent — it conflicts with the
+        // delete / notes / gear chrome clustered at top-right. Use the N edge
+        // or E edge handle for a one-axis resize, or the NW handle anchored
+        // at the opposite corner for the same two-axis effect.
         const HANDLES = [
           { dir: 'nw', cursor: 'nwse-resize', pos: { left: -7, top: -7 }, title: 'Resize from top-left' },
           { dir: 'n',  cursor: 'ns-resize',   pos: { left: 'calc(50% - 6px)', top: -7 }, title: 'Resize from top' },
-          { dir: 'ne', cursor: 'nesw-resize', pos: { right: -7, top: -7 }, title: 'Resize from top-right' },
           { dir: 'e',  cursor: 'ew-resize',   pos: { right: -7, top: 'calc(50% - 6px)' }, title: 'Resize from right' },
           { dir: 'se', cursor: 'nwse-resize', pos: { right: -7, bottom: -7 }, title: 'Resize from bottom-right' },
           { dir: 's',  cursor: 'ns-resize',   pos: { left: 'calc(50% - 6px)', bottom: -7 }, title: 'Resize from bottom' },
@@ -9379,39 +9481,33 @@ function SectionGrid({ section, sectionIndex, sectionCount,
     }
   }
 
+  // Chrome strip height — drives the outer flex basis below so the grid
+  // itself still gets exactly GRID_ROWS * GRID_ROW_HEIGHT_PX of vertical
+  // space (matching the render-area dimensions for "design FOR the render
+  // area").
+  const _SECTION_CHROME_HEIGHT = 24;
+
   return (
-    <div
-      ref={sectionRef}
-      data-section-id={section.id}
-      onMouseDown={onGridMouseDown}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDropEvent}
-      style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(' + GRID_COLS + ', 1fr)',
-        // Fractional rows so all 6 rows are exactly equal (no border/clip
-        // artifacts) and the section sizes to fit the available canvas height.
-        gridTemplateRows: 'repeat(' + GRID_ROWS + ', 1fr)',
-        gap: 0, position: 'relative',
-        border: '1.5px dashed var(--brand-text-secondary)',
-        borderRadius: 8,
-        background: 'var(--brand-bg)',
-        overflow: 'hidden',
-        // flex-grow:1 so a single section fills the canvas vertically (matching
-        // the render-area dimensions for "design FOR the render area").
-        // flex-basis is the minimum, so multiple sections each get a usable
-        // grid size and the canvas scrolls when the stack overflows.
-        flex: '1 0 ' + (GRID_ROWS * GRID_ROW_HEIGHT_PX) + 'px',
-      }}>
-      {/* Section header overlay — gear is always shown; label shown only
-          when there are 2+ sections (with one section, no disambiguation
-          is needed and the chrome stays clean). pointer-events: none on the
-          wrapper so the grid backdrop still receives marquee/clear-selection
-          mousedowns; the gear button re-enables its own pointer events. */}
+    <div style={{
+      display: 'flex', flexDirection: 'column',
+      // Outer flex basis = grid height + chrome height so adding the chrome
+      // strip above doesn't shrink the grid relative to the original layout.
+      flex: '1 0 ' + (GRID_ROWS * GRID_ROW_HEIGHT_PX + _SECTION_CHROME_HEIGHT) + 'px',
+      minHeight: 0,
+    }}>
+      {/* Section chrome strip — sits ABOVE the grid in the breathing space
+          between the palette and the section's dashed border, so the gear
+          button never collides with widget chrome (× / gear / notes) at the
+          top-right of components. Label shown only when 2+ sections so the
+          chrome stays clean for single-section pages. pointer-events: none
+          on the strip so the grid backdrop still receives marquee/clear-
+          selection mousedowns; the gear button re-enables its own pointer
+          events. */}
       <div style={{
-        position: 'absolute', top: 4, left: 8, right: 8, zIndex: 3,
+        flex: 'none',
+        height: _SECTION_CHROME_HEIGHT,
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '0 4px',
         pointerEvents: 'none',
       }}>
         {sectionCount > 1 ? (
@@ -9450,6 +9546,29 @@ function SectionGrid({ section, sectionIndex, sectionCount,
           <Icon name="settings" size={11} color="currentColor" />
         </button>
       </div>
+      <div
+        ref={sectionRef}
+        data-section-id={section.id}
+        onMouseDown={onGridMouseDown}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDropEvent}
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(' + GRID_COLS + ', 1fr)',
+          // Fractional rows so all 24 rows are exactly equal (no border/clip
+          // artifacts) and the section sizes to fit the available canvas height.
+          gridTemplateRows: 'repeat(' + GRID_ROWS + ', 1fr)',
+          gap: 0, position: 'relative',
+          border: '1.5px dashed var(--brand-text-secondary)',
+          borderRadius: 8,
+          background: 'var(--brand-bg)',
+          overflow: 'hidden',
+          // Inside the new flex-column wrapper: the grid takes whatever
+          // vertical space remains after the chrome strip. minHeight: 0
+          // keeps it from blowing past its share when content overflows.
+          flex: 1, minHeight: 0,
+        }}>
       {placeholders}
       {ghost && (ghost.extraLayouts || []).map((el, i) => (
         <div key={'extra-' + i} style={{
@@ -9514,6 +9633,7 @@ function SectionGrid({ section, sectionIndex, sectionCount,
           selectedIds={selectedIds}
           pageSchema={pageSchema} />
       ))}
+      </div>
     </div>
   );
 }
@@ -9531,7 +9651,8 @@ function SectionSettingsPopover({ section, sectionIndex, sectionCount, anchor,
   const setField = (slot, value) => onChange(slot, value);
 
   return (
-    <Popover anchor={anchor} onClose={onClose} width={300} triggerEl={triggerEl}>
+    <Popover anchor={anchor} onClose={onClose} width={300} triggerEl={triggerEl}
+             chrome={{ comp: sec, onUpdateProp: setField, done: true }}>
       <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ fontSize: 11, fontWeight: 600,
                       color: 'var(--brand-text-secondary)',
@@ -10498,7 +10619,8 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps }) {
       </button>
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={280}
-                 triggerEl={btnRef.current}>
+                 triggerEl={btnRef.current}
+                 chrome={{ comp: modal, onUpdateProp, done: true }}>
           <div style={{ padding: 12 }}>
             <_SettingsSectionLabel>Inner grid</_SettingsSectionLabel>
             {intInput('gridCols', 'Columns', 1, 24)}
