@@ -340,16 +340,13 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
       - checkbox binding  ← comp.source + comp.field
       - checkbox style    ← comp.style ('box' | 'switch')
       - checkbox label    ← comp.label
-      - table columns     ← comp.columns (legacy shape)
       - row click action  ← comp.rowAction (table/cardGrid/kanban):
                               'detail' | 'edit' | 'openModal' | 'none'
       - row modal target  ← comp.rowActionTarget (modal id when
                               rowAction == 'openModal')
-      - table header strip ← comp.headerStrip.components (row-template shape)
-      - table row template ← comp.rowTemplate.components (row-template shape;
-                              if present, takes precedence over comp.columns)
-      - detail layout     ← comp.layout.components (grid shape; if present,
-                              takes precedence over comp.fields)
+      - table header strip ← comp.headerStrip.components
+      - table row template ← comp.rowTemplate.components
+      - detail layout     ← comp.layout.components
       - detail mode       ← comp.mode ('view' | 'edit' | 'create')
       - KPI mode          ← comp.mode (simple | ratio | percentOfTotal |
                               percentChange) — authoritative
@@ -923,16 +920,6 @@ richTextEditor / aiPanel / chart)
                   All cell click handlers MUST call event.stopPropagation() so
                   they don't also trigger the whole-row click (comp.rowAction).
 
-                  ── LEGACY COLUMNS SHAPE (older tables) ────────────────────
-                  When comp.rowTemplate is absent, fall back to the old
-                  column-list shape:
-                      comp.columns: list[str]   # ordered field names
-                  Render a standard <table> with one <th> per column name and
-                  one <td> per column-value per row.
-
-                  When BOTH shapes are present (mid-migration), prefer the
-                  rowTemplate shape and ignore comp.columns.
-
                   ── WHOLE-ROW CLICK ACTION ─────────────────────────────────
                   comp.rowAction governs what happens when the user clicks
                   anywhere on a row (excluding cells that called
@@ -1087,14 +1074,6 @@ richTextEditor / aiPanel / chart)
                   detail (or just below the submit button) using the brand
                   pack's success/error colors. Auto-dismiss success after a
                   few seconds; keep errors visible until the user retries.
-
-                  ── SIMPLE FIELD LIST (no inner layout) ───────────────────
-                  When comp.layout is absent, render a vertical stack from
-                  comp.fields:
-                    view mode:        labeled value rows (label : value)
-                    edit/create mode: labeled inputs + a Submit button
-                                       (same semantics as detailSubmit).
-                  Empty comp.fields means "all visible fields".
 
                   RECORD-PROTECTION RULE — never lose user data. Validate
                   on submit; show field-level errors inline; on network

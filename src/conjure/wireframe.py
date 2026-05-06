@@ -1,10 +1,10 @@
 """WireframeDoc — structured IR for Design Mode page intent.
 
 A WireframeDoc represents a page's design as a tree of Sections, each holding
-Components placed on a 2D grid (default 12 columns × 6 rows). Each Component
-carries its own grid placement (col, row, colSpan, rowSpan) and optional data
-binding. Source of truth for Design Mode authoring; lives in pages.wireframe_doc
-as a draft and in page_versions.wireframe_doc as immutable snapshots; sent to
+Components placed on a 24-column × 24-row grid. Each Component carries its
+own grid placement (col, row, colSpan, rowSpan) and optional data binding.
+Source of truth for Design Mode authoring; lives in pages.wireframe_doc as a
+draft and in page_versions.wireframe_doc as immutable snapshots; sent to
 the generation pipeline alongside prose/image inputs at Build time.
 
 Generation maps grid placements directly to CSS Grid in the rendered React.
@@ -30,7 +30,8 @@ from pydantic import BaseModel, ConfigDict, Field
 # ───── Grid placement ───────────────────────────────────────────────────────
 
 class GridLayout(BaseModel):
-    """Where on the section's 12×6 grid this component sits. 1-indexed."""
+    """Where on the section's 24×24 grid this component sits. 1-indexed.
+    col+colSpan must be ≤ 25; row+rowSpan must be ≤ 25."""
     model_config = ConfigDict(extra='forbid')
     col: int = 1
     row: int = 1
@@ -226,10 +227,6 @@ class TableComponent(BaseModel):
     # column set, prose prompt). When set, the AI uses this string verbatim.
     title: Optional[str] = None
     source: Optional[SourceRef] = None
-    # Legacy: ordered field names. New tables use headerStrip + rowTemplate
-    # below for full layout control. When both shapes are present, rowTemplate
-    # takes precedence; columns is preserved as a fallback for legacy tables.
-    columns: list[str] = []
     # Whole-row click action. 'detail' navigates to the row's detail page;
     # 'edit' opens an inline edit form; 'openModal' opens the modal whose
     # id is rowActionTarget (passing the row record as context, like
@@ -237,7 +234,7 @@ class TableComponent(BaseModel):
     rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
     rowActionTarget: Optional[str] = None  # modal id when rowAction == 'openModal'
     headerStrip: Optional[TableHeaderStrip] = None
-    rowTemplate: Optional[TableRowTemplate] = None
+    rowTemplate: TableRowTemplate = Field(default_factory=TableRowTemplate)
 
 
 class CardGridComponent(BaseModel):
@@ -285,22 +282,17 @@ class DetailLayout(BaseModel):
 class DetailComponent(BaseModel):
     """A record-detail surface. Binds to ONE record (via source — the row id is
     resolved at runtime from page context, route params, or a passed-in row in
-    the modal-open case). Lays out the record's fields.
+    the modal-open case).
 
     `mode` controls editability:
-      - 'view'   → read-only display of the record (the historic Detail).
-      - 'edit'   → editable, prefilled from the existing record (the historic
-                   Form in edit mode).
-      - 'create' → editable, blank record for a new row (the historic Form in
-                   create mode). detailSubmit POSTs; detailCancel discards.
+      - 'view'   → read-only display of the record.
+      - 'edit'   → editable, prefilled from the existing record.
+      - 'create' → editable, blank record for a new row. detailSubmit POSTs;
+                   detailCancel discards.
 
-    `layout` (when present) gives full grid-based design freedom — Inputs,
-    Text, Buttons placed on an inner grid. Without `layout`, the AI auto-
-    arranges the listed `fields` (or all visible fields when empty).
-
-    The kind name 'detail' is the canonical successor to the old 'form' +
-    'detail' split. Existing 'form' rows migrate to 'detail' with mode='edit'
-    or 'create' preserved.
+    `layout` carries the inner grid-based design — Inputs, Text labels,
+    RichTextEditor, Image, Checkbox, Buttons placed on an inner grid sized
+    by the detail's outer colSpan × rowSpan.
     """
     model_config = ConfigDict(extra='forbid')
     id: str
@@ -310,8 +302,7 @@ class DetailComponent(BaseModel):
     title: Optional[str] = None  # heading above the detail; AI fills if None/empty
     source: Optional[SourceRef] = None
     mode: Literal['view', 'edit', 'create'] = 'view'
-    fields: list[str] = []  # empty = all visible fields (used when layout is None)
-    layout: Optional[DetailLayout] = None  # full grid-based design
+    layout: DetailLayout = Field(default_factory=DetailLayout)
 
 
 class KpiComponent(BaseModel):
@@ -886,8 +877,9 @@ def validate_wireframe_doc(
     - Dotted field references must traverse exactly one hop via a configured
       join: the head is a relation label, the tail is a real field on the
       right-side table.
-    - Form.fields and Button.action.create reject dotted refs entirely.
-    - Component.gridLayout.col/row are 1-indexed; col+colSpan ≤ 13, row+rowSpan ≤ 7.
+    - Write surfaces (Detail.layout inputs, Image input mode, etc.) and
+      Button.action.create reject dotted refs entirely.
+    - Component.gridLayout.col/row are 1-indexed; col+colSpan ≤ 25, row+rowSpan ≤ 25.
     - All node ids across the tree are unique.
     - Unbound data widgets (source is None) — flagged but not fatal here; the
       Build pipeline rejects unbound widgets, but drafts can be incomplete.
@@ -1023,8 +1015,6 @@ def validate_wireframe_doc(
         dotted_ok = kind in READ_DOTTED_OK
 
         if kind == 'table':
-            for i, fld in enumerate(comp.columns):
-                validate_field(fld, cat, f'{path}.columns[{i}]', dotted_ok)
             # Header strip — components placed in a 12×1 grid; recurse with
             # those bounds so cell gridLayouts are checked.
             if comp.headerStrip is not None:
@@ -1036,14 +1026,13 @@ def validate_wireframe_doc(
                         max_cols=hs.cols, max_rows=1,
                     )
             # Row template — components placed in a cols × rows grid.
-            if comp.rowTemplate is not None:
-                rt = comp.rowTemplate
-                for j, child in enumerate(rt.components):
-                    validate_component(
-                        child,
-                        f'{path}.rowTemplate.components[{j}]',
-                        max_cols=rt.cols, max_rows=rt.rows,
-                    )
+            rt = comp.rowTemplate
+            for j, child in enumerate(rt.components):
+                validate_component(
+                    child,
+                    f'{path}.rowTemplate.components[{j}]',
+                    max_cols=rt.cols, max_rows=rt.rows,
+                )
         elif kind == 'cardGrid':
             if comp.titleField:
                 validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
@@ -1059,24 +1048,17 @@ def validate_wireframe_doc(
             for i, fld in enumerate(comp.bodyFields):
                 validate_field(fld, cat, f'{path}.bodyFields[{i}]', dotted_ok)
         elif kind == 'detail':
-            # Detail in 'edit'/'create' mode writes back to fields, so dotted
-            # field references aren't allowed there. View mode reads only,
-            # so dotted joins are permitted.
-            allow_dotted = (comp.mode == 'view') and dotted_ok
-            for i, fld in enumerate(comp.fields):
-                validate_field(fld, cat, f'{path}.fields[{i}]', allow_dotted)
             # Layout grid: recurse into placed components. Inner grid bounds
             # mirror the detail's outer placement (Tabs-style auto-derive).
-            if comp.layout is not None:
-                cgl = comp.gridLayout or GridLayout()
-                inner_cols = cgl.colSpan
-                inner_rows = max(1, cgl.rowSpan)
-                for j, child in enumerate(comp.layout.components):
-                    validate_component(
-                        child,
-                        f'{path}.layout.components[{j}]',
-                        max_cols=inner_cols, max_rows=inner_rows,
-                    )
+            cgl = comp.gridLayout or GridLayout()
+            inner_cols = cgl.colSpan
+            inner_rows = max(1, cgl.rowSpan)
+            for j, child in enumerate(comp.layout.components):
+                validate_component(
+                    child,
+                    f'{path}.layout.components[{j}]',
+                    max_cols=inner_cols, max_rows=inner_rows,
+                )
         elif kind == 'kpi':
             if comp.metric:
                 validate_field(comp.metric, cat, f'{path}.metric', dotted_ok)

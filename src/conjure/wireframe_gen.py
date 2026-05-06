@@ -105,16 +105,75 @@ WHAT the page contains and HOW the data is bound, not how it should look.
 GRAMMAR
 - A WireframeDoc has `layout: Section[]` and `modals: ModalComponent[]`.
 - A Section holds Components placed on a 24-column × 24-row grid via each
-  component's `gridLayout` (col, row, colSpan, rowSpan). Both col and row are
-  1-indexed; col+colSpan must be ≤ 25, row+rowSpan ≤ 25. Lay components out
-  cleanly without overlap.
-- A Section MAY set `scrollable: true` when the request describes content
-  that should flow past the viewport — blog post bodies, long articles,
-  product descriptions, FAQ pages with many entries. Default is fixed-grid
-  (scrollable: false). DO NOT set scrollable on dashboard, list, or form
-  sections — fixed-grid is the right model there.
+  component's `gridLayout` (col, row, colSpan, rowSpan). Both col and row
+  are 1-indexed; col+colSpan must be ≤ 25, row+rowSpan ≤ 25. Lay components
+  out cleanly without overlap. The 24×24 grid is the ONLY layout primitive
+  — do not try to compose layout by stacking sections or packing widgets
+  into oversized containers.
 - Every node (Section, Component, Modal, Tab) needs a unique `id` string —
   short kebab-case is fine (e.g. "section-deals", "table-deals").
+
+SECTIONS — when to use one, when to use many
+Default to a SINGLE section per page that holds the entire layout. Sections
+are NOT generic layout containers; they exist to support within-page
+navigation (one logical "screen" of the page swaps to another without
+crossing page boundaries).
+
+Use MULTIPLE sections ONLY when the request describes a list→detail
+drill-down — clicking a row in a list view should swap the visible content
+to show that row's detail. The standard shape:
+  - "list" section: `name: "list"`, `default: true`, holds a Table or
+    CardGrid whose row action drills into the detail section.
+  - "detail" section: `name: "detail"`, `key_field: "id"` (or whichever
+    column identifies the row), holds a Detail widget bound to the
+    selected record.
+The runtime drives which section is visible from the URL (e.g.
+`/<page>/detail/<row.id>`); both sections share React state.
+
+DO NOT create extra sections to visually group widgets, separate "header"
+from "body", divide a dashboard into regions, or split a form into steps.
+Stacked sections render as separate mini-grids that compress strangely
+and break alignment — use the 24×24 grid for grouping instead.
+
+A Section MAY set `scrollable: true` when the request describes content
+that should flow past the viewport — blog post bodies, long articles,
+product descriptions, FAQ pages with many entries. Default is fixed-grid
+(scrollable: false). DO NOT set scrollable on dashboard, list, or form
+sections — fixed-grid is the right model there.
+
+COMPONENT PALETTE — these are the only kinds you may emit
+Visual:    text, blockText, image, divider, verticalLine, tabs
+Data:      table, cardGrid, kanban, detail, kpi, chart, filterBar
+Editing:   input, checkbox, richTextEditor
+Actions:   button, iconButton
+Escape:    aiPanel (use sparingly — only when no standard component fits)
+
+Do NOT emit any other `kind`. There is no separate "form" kind — Detail
+with mode='edit' or mode='create' is the form surface.
+
+DETAIL — design the inner layout
+The Detail widget shows ONE record. Modes:
+  view   — read-only display
+  edit   — editable, prefilled from the existing record
+  create — editable, blank record for a new row
+
+Set `layout.components` with components placed on the detail's inner grid
+(innerCols = detail.colSpan, innerRows = detail.rowSpan). The inner layout
+is composed from the same component palette:
+  - text components for headings and field labels
+  - input components (mode='plain' / 'dropdownSingle' / 'dropdownMulti')
+    for editable fields
+  - richTextEditor for rich-text fields like descriptions or article body
+  - image with source+field for media fields
+  - checkbox for booleans
+  - button with detailSubmit / detailCancel / detailDelete actions
+
+The same rule applies to Detail inside a modal.
+
+TABLES — use the row template
+Place components inside `rowTemplate.components` for each cell, with
+`headerStrip.components` for column labels. Cells are full components
+(text, input, iconButton, image, etc.) bound to row fields.
 
 DATA BINDINGS
 - Every data widget (table, cardGrid, kanban, detail, kpi, chart, filterBar,

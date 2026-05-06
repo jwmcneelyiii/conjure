@@ -927,9 +927,15 @@ function collectBoundFields(wireframeDoc) {
       return;
     }
     const src = comp.source;
+    if (k === 'table') {
+      // Table cell bindings live inside headerStrip / rowTemplate components
+      // — recurse so their `field` references get collected too.
+      if (comp.headerStrip) (comp.headerStrip.components || []).forEach(visitComponent);
+      if (comp.rowTemplate) (comp.rowTemplate.components || []).forEach(visitComponent);
+      return;
+    }
     if (!src) return;
-    if (k === 'table') (comp.columns || []).forEach(f => addField(src, f));
-    else if (k === 'cardGrid') {
+    if (k === 'cardGrid') {
       addField(src, comp.titleField);
       (comp.bodyFields || []).forEach(f => addField(src, f));
       if (comp.imageField) addField(src, comp.imageField);
@@ -939,7 +945,11 @@ function collectBoundFields(wireframeDoc) {
       addField(src, comp.titleField);
       (comp.bodyFields || []).forEach(f => addField(src, f));
     }
-    else if (k === 'detail' || k === 'filterBar') {
+    else if (k === 'detail') {
+      // Detail bindings live inside layout.components.
+      if (comp.layout) (comp.layout.components || []).forEach(visitComponent);
+    }
+    else if (k === 'filterBar') {
       (comp.fields || []).forEach(f => addField(src, f));
     }
     else if (k === 'kpi') addField(src, comp.metric);
@@ -2010,8 +2020,7 @@ function setComponentSource(doc, componentId, source) {
   if (!ctx || !ctx.comp) return doc;
   ctx.comp.source = source;
   if (source === null) {
-    if (Array.isArray(ctx.comp.columns)) ctx.comp.columns = [];
-    if (Array.isArray(ctx.comp.fields)) ctx.comp.fields = [];
+    if (Array.isArray(ctx.comp.fields)) ctx.comp.fields = [];  // filterBar
     if (Array.isArray(ctx.comp.bodyFields)) ctx.comp.bodyFields = [];
     if (typeof ctx.comp.titleField === 'string') ctx.comp.titleField = '';
     if (typeof ctx.comp.imageField === 'string') ctx.comp.imageField = '';
@@ -2053,7 +2062,7 @@ function setComponentFields(doc, componentId, updates) {
   return next;
 }
 
-// Append a field to an array slot ('columns', 'fields', 'bodyFields').
+// Append a field to an array slot ('fields', 'bodyFields').
 // No-op if already present.
 function appendField(doc, componentId, slot, fieldName) {
   const next = JSON.parse(JSON.stringify(doc));
@@ -2650,7 +2659,7 @@ function buildEmptyComponent(widgetType) {
         { id: newId(), label: 'Tab 2', components: [] },
       ] };
     case 'table':        return { id, kind: 'table', source: null, title: null,
-      columns: [], rowAction: 'none',
+      rowAction: 'none',
       headerStrip: emptyTableHeaderStrip(),
       rowTemplate: emptyTableRowTemplate() };
     case 'cardGrid':     return { id, kind: 'cardGrid', source: null, title: null,
@@ -2658,7 +2667,7 @@ function buildEmptyComponent(widgetType) {
     case 'kanban':       return { id, kind: 'kanban', source: null, title: null,
       groupBy: '', titleField: '', bodyFields: [] };
     case 'detail':       return { id, kind: 'detail', source: null, title: null, mode: 'view',
-      fields: [], layout: emptyDetailLayout() };
+      layout: emptyDetailLayout() };
     case 'kpi':          return { id, kind: 'kpi', source: null,
       mode: 'simple', metric: '', aggregation: 'sum',
       metric2: '', aggregation2: null,
@@ -3968,9 +3977,6 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
 // recursive ComponentCard. Cells inside the rowTemplate strip get
 // `inRowTemplate=true` so their settings panel surfaces row-context actions.
 //
-// Legacy tables (pre-row-template) without headerStrip/rowTemplate fall
-// through to a backward-compat rendering using comp.columns — kept until we
-// auto-migrate.
 function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingComponent, selectedNodeId,
                      rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
                      onOpenTablePicker, onSelect, onDelete, onResize,
@@ -3978,50 +3984,6 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
                      tabsHandlers, pageSchema,
                      onOpenFieldPicker, onRemoveField }) {
 
-  // ── Legacy fallback ──────────────────────────────────────────────────────
-  // Pre-row-template tables had only `comp.columns: list[str]`. If that's all
-  // we have, render the old chip-based UI so they keep working.
-  if (!comp.headerStrip && !comp.rowTemplate) {
-    const bound = !!comp.source;
-    const cols = comp.columns || [];
-    const display = cols.length > 0 ? cols : ['—', '—', '—', '—'];
-    return (
-      <div style={{ border: SKETCH_BORDER, borderRadius: 4, overflow: 'hidden' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: 6,
-                       borderBottom: SKETCH_BORDER,
-                       background: 'color-mix(in srgb, var(--brand-text-secondary) 12%, transparent 88%)' }}>
-          {bound
-            ? cols.map((c, i) => (
-                <FieldChip key={i} value={c}
-                  onPick={(anchor) => onOpenFieldPicker('columns', i, 'replace', anchor)}
-                  onRemove={() => onRemoveField('columns', i)} />
-              ))
-            : display.map((c, i) => (
-                <span key={i} style={{ fontSize: 11, color: SKETCH_COLOR, padding: '3px 6px',
-                                         border: '1px dashed ' + SKETCH_COLOR, borderRadius: 4 }}>{c}</span>
-              ))}
-          {bound && (
-            <AddFieldChip onAppend={(anchor) => onOpenFieldPicker('columns', null, 'append', anchor)}
-                           label="+ column" />
-          )}
-        </div>
-        {[0, 1].map(r => (
-          <div key={r} style={{ display: 'grid',
-                                 gridTemplateColumns: 'repeat(' + Math.max(1, display.length) + ', 1fr)',
-                                 borderBottom: r < 1 ? FAINT_BORDER : 'none' }}>
-            {display.map((_, i) => (
-              <div key={i} style={{ padding: '5px 6px',
-                                     borderRight: i < display.length - 1 ? FAINT_BORDER : 'none' }}>
-                <div style={_placeholderLine('70%', 0.3)} />
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  // ── New row-template designer ────────────────────────────────────────────
   const headerStrip = comp.headerStrip || emptyTableHeaderStrip();
   const rowTemplate = comp.rowTemplate || emptyTableRowTemplate();
   const headerCols  = headerStrip.cols  || 12;
@@ -4330,19 +4292,14 @@ function MockKanban({ comp, onOpenFieldPicker, onRemoveField }) {
 }
 
 // MockDetail — flexible record-detail surface. Three modes:
-//   'view'   — read-only display (the historic Detail).
+//   'view'   — read-only display.
 //   'edit'   — editable, prefilled from the existing record.
 //   'create' — editable, blank record for a new row.
 //
-// When `comp.layout` is set, render the inner grid designer (the historic
-// Form's WYSIWYG layout). Inner grid dimensions auto-derive from the
-// detail's outer gridLayout (Tabs-style 1:1). Drop any primitive into the
-// grid: Inputs bound to fields, Text widgets as labels, Buttons with
+// Renders the inner grid designer. Inner grid dimensions auto-derive from
+// the detail's outer gridLayout (Tabs-style 1:1). Drop any primitive into
+// the grid: Inputs bound to fields, Text widgets as labels, Buttons with
 // detail-context actions (detailSubmit / detailCancel), etc.
-//
-// Without a layout, fall through to the simple field-listing rendering —
-// either editable rows (edit/create modes) or static read-only chips
-// (view mode).
 function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selectedNodeId,
                     rawOnOpenFieldPicker, rawOnRemoveField, rawOnUpdateProp, rawOnUpdateProps,
                     onOpenTablePicker, onSelect, onDelete, onResize,
@@ -4350,58 +4307,6 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
                     tabsHandlers, tableHandlers, pageSchema,
                     onOpenFieldPicker, onRemoveField }) {
 
-  // ── Simple-mode fallback (no inner layout grid) ──────────────────────────
-  // Lists fields in a vertical stack. View mode shows static chips; edit/
-  // create modes show input-style placeholders + a Submit button preview.
-  if (!comp.layout) {
-    const bound = !!comp.source;
-    const fields = comp.fields || [];
-    const display = fields.length > 0 ? fields : ['Field A', 'Field B', 'Field C'];
-    const mode = comp.mode || 'view';
-    const isEditable = mode === 'edit' || mode === 'create';
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <_MockTitleHeading title={comp.title} />
-        {bound ? (
-          fields.map((f, i) => (
-            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <FieldChip value={f}
-                onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
-                onRemove={() => onRemoveField('fields', i)} />
-              {isEditable ? (
-                <div style={{ flex: 1, height: 22, border: SKETCH_BORDER, borderRadius: 3,
-                               background: 'var(--brand-bg)' }} />
-              ) : (
-                <div style={{ flex: 1, ..._placeholderLine('100%', 0.3) }} />
-              )}
-            </div>
-          ))
-        ) : (
-          display.map((f, i) => (
-            <div key={i}>
-              <div style={{ fontSize: 10, color: SKETCH_COLOR, marginBottom: 2 }}>{f}</div>
-              {isEditable ? (
-                <div style={{ height: 22, border: SKETCH_BORDER, borderRadius: 3, background: 'var(--brand-bg)' }} />
-              ) : (
-                <div style={_placeholderLine('100%', 0.3)} />
-              )}
-            </div>
-          ))
-        )}
-        {bound && (
-          <AddFieldChip onAppend={(a) => onOpenFieldPicker('fields', null, 'append', a)} label="+ field" />
-        )}
-        {isEditable && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-            <div style={{ padding: '4px 12px', border: SKETCH_BORDER, borderRadius: 3,
-                           fontSize: 11, color: 'var(--brand-primary)' }}>{mode === 'edit' ? 'Save' : 'Create'}</div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // ── New-shape grid designer ──────────────────────────────────────────────
   const layout = comp.layout || emptyDetailLayout();
   const components = layout.components || [];
 
