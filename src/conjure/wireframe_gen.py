@@ -112,6 +112,16 @@ GRAMMAR
   into oversized containers.
 - Every node (Section, Component, Modal, Tab) needs a unique `id` string —
   short kebab-case is fine (e.g. "section-deals", "table-deals").
+- Every Section, Component, and Modal carries an optional `notes` string —
+  free-text behavior/styling instructions a human author would attach to
+  that specific node ("turn green when checked", "filter to rows where
+  status='open'", "fade in on mount", "right-align the value when
+  numeric"). When the user's prose carries intent that doesn't fit the
+  structured schema fields, capture it as a short, focused note on the
+  exact node it applies to. Do NOT use notes for things the schema
+  already expresses (placement, source, mode, action type, etc.) — keep
+  notes for the gray-area behavior/styling specifics that the build-time
+  AI honors when rendering the component.
 
 SECTIONS — when to use one, when to use many
 Default to a SINGLE section per page that holds the entire layout. Sections

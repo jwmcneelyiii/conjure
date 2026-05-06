@@ -60,6 +60,7 @@ class TextComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['text'] = 'text'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     text: str
     # Size: 1-5 selects a heading level (h1-h5 with brand-pack font sizes);
@@ -102,6 +103,7 @@ class BlockTextComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['blockText'] = 'blockText'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     text: str = ''                    # authored HTML (or legacy TipTap JSON)
@@ -130,6 +132,7 @@ class ImageComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['image'] = 'image'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     src: Optional[str] = None
@@ -142,6 +145,7 @@ class DividerComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['divider'] = 'divider'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
@@ -152,6 +156,7 @@ class VerticalLineComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['verticalLine'] = 'verticalLine'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
@@ -184,6 +189,7 @@ class TabsComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['tabs'] = 'tabs'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     tabs: list[Tab] = []
@@ -220,6 +226,7 @@ class TableComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['table'] = 'table'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied heading rendered above the table. When None or
@@ -241,6 +248,7 @@ class CardGridComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['cardGrid'] = 'cardGrid'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the grid; AI fills if None/empty
@@ -257,6 +265,7 @@ class KanbanComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['kanban'] = 'kanban'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the board; AI fills if None/empty
@@ -297,6 +306,7 @@ class DetailComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['detail'] = 'detail'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the detail; AI fills if None/empty
@@ -326,6 +336,7 @@ class KpiComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['kpi'] = 'kpi'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
@@ -369,6 +380,7 @@ class ChartComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['chart'] = 'chart'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied title rendered above the chart. When None or
@@ -404,6 +416,7 @@ class FilterBarComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['filterBar'] = 'filterBar'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # short label like "Filters"; AI fills if None/empty
@@ -418,6 +431,7 @@ class InputComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['input'] = 'input'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None
     textColor: Optional[str] = None
@@ -457,6 +471,7 @@ class IconButtonComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['iconButton'] = 'iconButton'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # button bg
     icon: ICON_NAMES = 'star'
@@ -477,6 +492,7 @@ class CheckboxComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['checkbox'] = 'checkbox'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None
     textColor: Optional[str] = None
@@ -509,6 +525,7 @@ class RichTextEditorComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['richTextEditor'] = 'richTextEditor'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the editor; AI fills if None/empty
@@ -552,6 +569,7 @@ class AIPanelComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['aiPanel'] = 'aiPanel'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the panel; AI fills if None/empty
@@ -693,6 +711,7 @@ class ButtonComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['button'] = 'button'
+    notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
     background: Optional[str] = None  # CSS color string, or None to use brand default
     textColor: Optional[str] = None   # CSS color, or None to use brand default
@@ -734,6 +753,7 @@ class ModalComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['modal'] = 'modal'
+    notes: str = ''
     title: Optional[str] = None
     showCloseX: bool = True
     resizable: bool = True
@@ -763,6 +783,7 @@ class Section(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     kind: Literal['section'] = 'section'
+    notes: str = ''
     title: Optional[str] = None
     components: list[Component] = []
     # ── Per-section settings (added 2026-05-04 for within-page navigation) ──

@@ -281,6 +281,20 @@ is supplementary — use it for styling, behavior, copy, and details
 the wireframe doesn't pin down. When prose conflicts with the
 wireframe on layout/structure, the wireframe wins.
 
+PER-NODE BEHAVIOR NOTES
+Every Section, Component, and Modal carries an optional `notes` string
+the designer attached directly to that node — free-text behavior or
+styling instructions specific to that one component (e.g. "turn green
+when checked", "filter to status='open' only", "fade in on mount",
+"right-align numeric values", "the slider switch should change color
+on state change"). Treat each node's `notes` as authoritative behavior
+guidance for THAT node, layered on top of the kind's default rendering.
+Apply notes at the level they're attached — a note on a Checkbox
+governs that checkbox; a note on a Section governs the section as a
+whole. If a note conflicts with the global prose prompt, the more
+specific note wins (the designer attached it to that exact component
+for a reason). Empty notes (`""`) carry no instruction — ignore them.
+
 WIREFRAME ALSO OVERRIDES EXISTING CODE
 When the user is updating an existing page, the wireframe is the SOLE
 source of truth for the page's STRUCTURE. The existing code is a

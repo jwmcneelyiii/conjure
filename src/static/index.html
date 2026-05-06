@@ -5293,6 +5293,74 @@ function _SettingsSectionLabel({ children }) {
   );
 }
 
+// Per-component behavior-notes button. A small note-pad icon on the
+// component's chrome (shown when selected) that opens a popover with a
+// single textarea. The text is free-form behavior/styling guidance for
+// THAT specific component — "turn green when checked", "filter to
+// status='open'", "fade in on mount", etc. The build-time AI honors
+// `comp.notes` as authoritative instructions when rendering. Filled vs
+// empty state is encoded in the button's color so authors can scan a
+// canvas and see at a glance which components carry annotations.
+function _NotesButton({ comp, onUpdateProp, position }) {
+  const [anchor, setAnchor] = useState(null);
+  const hasNotes = !!(comp.notes && String(comp.notes).trim());
+  const accent = hasNotes ? 'var(--brand-primary)' : 'var(--brand-text-secondary)';
+  return (
+    <>
+      <button
+        onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          if (_popoverJustClosed(ev.currentTarget)) return;
+          const r = ev.currentTarget.getBoundingClientRect();
+          setAnchor(anchor ? null : { x: r.right + 4, y: r.bottom + 4, triggerEl: ev.currentTarget });
+        }}
+        title={hasNotes ? 'Behavior notes (set) — click to edit' : 'Behavior notes — click to add'}
+        style={{ position: 'absolute', ...position, width: 20, height: 20,
+                 borderRadius: '50%',
+                 border: '1.5px solid ' + accent,
+                 background: hasNotes ? accent : 'var(--brand-bg)',
+                 color: hasNotes ? 'var(--brand-bg)' : accent,
+                 cursor: 'pointer',
+                 display: 'flex', alignItems: 'center', justifyContent: 'center',
+                 padding: 0, zIndex: 3 }}>
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" strokeWidth="2"
+             strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="8" y1="13" x2="16" y2="13" />
+          <line x1="8" y1="17" x2="13" y2="17" />
+        </svg>
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={360}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Behavior notes</_SettingsSectionLabel>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 6, lineHeight: 1.4 }}>
+              Free-text behavior, styling, and animation instructions for this
+              component. Honored by the AI at build time.
+            </div>
+            <textarea
+              autoFocus
+              value={comp.notes || ''}
+              onChange={(e) => onUpdateProp('notes', e.target.value)}
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              placeholder={'e.g. Turn green when checked.\nAnimate fade-in on mount.\nRight-align numeric values.\nFilter to rows where status = \'open\'.'}
+              rows={7}
+              style={{ width: '100%', padding: '8px 10px', fontSize: 12,
+                       border: '1px solid var(--brand-border)', borderRadius: 4,
+                       background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                       resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.45,
+                       boxSizing: 'border-box' }} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // Heading widget settings — Level radio + Background fill + Text color.
 // Both color rows show the resolved brand default; user only overrides when
 // they specifically want a non-brand splash heading.
@@ -8982,10 +9050,23 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
         </button>
       )}
 
+      {/* Behavior-notes button — sits to the LEFT of the × delete. Always
+          shown when the component is the primary selection (regardless of
+          naked vs card chrome) so notes have a single, predictable entry
+          point. Filled state shows a darker fill so authors can scan and
+          see which components carry annotations. */}
+      {isPrimarySelection && (
+        <_NotesButton
+          comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          position={{ top: -8, right: 16 }} />
+      )}
+
       {/* Floating settings gear — naked widgets hide their inline gear (no
           card chrome), so when selected they get a small gear positioned
-          OUTSIDE the widget rect, next to the × delete. Right-click also
-          opens the settings; this is the click-discoverable equivalent. */}
+          OUTSIDE the widget rect, next to the × delete and notes button.
+          Right-click also opens the settings; this is the click-discoverable
+          equivalent. */}
       {isNaked && isPrimarySelection && (
         <button
           onClick={(e) => {
@@ -8997,7 +9078,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           }}
           onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
           title="Widget settings (or right-click)"
-          style={{ position: 'absolute', top: -8, right: 18, width: 20, height: 20,
+          style={{ position: 'absolute', top: -8, right: 40, width: 20, height: 20,
                    borderRadius: '50%', border: '1.5px solid var(--brand-primary)',
                    background: 'var(--brand-bg)', color: 'var(--brand-primary)',
                    cursor: 'pointer',
