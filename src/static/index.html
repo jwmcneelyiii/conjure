@@ -78,7 +78,54 @@
     .text-slate-300    { color: var(--brand-text) !important; }
     .text-slate-400    { color: var(--brand-text-secondary) !important; }
     .text-slate-500    { color: var(--brand-text-secondary) !important; }
-  </style>
+
+    /* ── Design canvas palette tiles (frosted glass) ─────────────────── */
+    .cj-palette-tile {
+      background: linear-gradient(180deg,
+        color-mix(in srgb, var(--brand-primary) 3%, rgba(255,255,255,0.24)) 0%,
+        color-mix(in srgb, var(--brand-primary) 1.5%, rgba(255,255,255,0.13)) 100%);
+      backdrop-filter: blur(5px) saturate(1.2);
+      -webkit-backdrop-filter: blur(5px) saturate(1.2);
+      border: 1px solid color-mix(in srgb, var(--brand-primary) 12%, rgba(255,255,255,0.45));
+      box-shadow:
+        0 1px 2px rgba(15, 23, 42, 0.10),
+        0 2px 6px rgba(15, 23, 42, 0.06),
+        inset 0 1px 0 rgba(255, 255, 255, 0.65);
+      color: #1e293b;
+      transition: box-shadow 120ms ease, background 120ms ease, border-color 120ms ease;
+    }
+    .cj-palette-tile:hover {
+      background: linear-gradient(180deg,
+        color-mix(in srgb, var(--brand-primary) 5%, rgba(255,255,255,0.36)) 0%,
+        color-mix(in srgb, var(--brand-primary) 3%, rgba(255,255,255,0.22)) 100%);
+      border-color: color-mix(in srgb, var(--brand-primary) 22%, rgba(255,255,255,0.45));
+      box-shadow:
+        0 2px 4px rgba(15, 23, 42, 0.12),
+        0 5px 12px rgba(15, 23, 42, 0.09),
+        inset 0 1px 0 rgba(255, 255, 255, 0.78);
+    }
+    .cj-palette-tile:active {
+      background: linear-gradient(180deg,
+        color-mix(in srgb, var(--brand-primary) 4%, rgba(255,255,255,0.21)) 0%,
+        color-mix(in srgb, var(--brand-primary) 2%, rgba(255,255,255,0.10)) 100%);
+      box-shadow:
+        0 0 1px rgba(15, 23, 42, 0.10),
+        0 1px 2px rgba(15, 23, 42, 0.06),
+        inset 0 1px 1px rgba(15, 23, 42, 0.05);
+    }
+    @keyframes cj-twinkle {
+      0%, 100% { opacity: 0.30; transform: scale(0.85); }
+      50%      { opacity: 0.95; transform: scale(1.08); }
+    }
+    .cj-sparkle {
+      position: absolute; pointer-events: none; z-index: -1;
+      color: var(--brand-primary); transform-origin: center center;
+      animation: cj-twinkle 2.6s ease-in-out infinite;
+      filter: drop-shadow(0 0 3px color-mix(in srgb, var(--brand-primary) 70%, transparent));
+    }
+    .cj-sparkle.s2 { animation-duration: 3.4s; animation-delay: 0.7s; }
+    .cj-sparkle.s3 { animation-duration: 2.9s; animation-delay: 1.4s; }
+</style>
 </head>
 <body>
 <div id="root"></div>
@@ -2572,41 +2619,96 @@ const PALETTE_ITEMS = [
   // Display — no interaction, just chrome / content.
   { widgetType: 'text',           label: 'Text',      glyph: 'T',     group: 'display' },
   { widgetType: 'blockText',      label: 'BlockText', glyph: '¶',     group: 'display' },
-  { widgetType: 'image',          label: 'Image',     glyph: '🖼',    group: 'display' },
+  { widgetType: 'image',          label: 'Image',     glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+        <circle cx="8.5" cy="8.5" r="1.5"/>
+        <polyline points="21 15 16 10 5 21"/>
+      </svg>
+    ), group: 'display' },
   { widgetType: 'divider',        label: 'H-Line',    glyph: '─',     group: 'display' },
   { widgetType: 'verticalLine',   label: 'V-Line',    glyph: '│',     group: 'display' },
   // Primitives — atomic interactive elements; render naked on the canvas.
-  { widgetType: 'button',         label: 'Button',    glyph: '▭',     group: 'primitives' },
-  { widgetType: 'input',          label: 'Input',     glyph: '▭▭',    group: 'primitives' },
+  { widgetType: 'button',         label: 'Button',    glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+        <rect x="2" y="7" width="20" height="10" rx="2.5"/>
+      </svg>
+    ), group: 'primitives' },
+  { widgetType: 'input',          label: 'Input',     glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="8" width="20" height="8" rx="1.5"/>
+        <path d="M 15 11 L 17 13 L 19 11"/>
+      </svg>
+    ), group: 'primitives' },
   { widgetType: 'iconButton',     label: 'Icon Btn',  glyph: '◉',     group: 'primitives' },
-  { widgetType: 'checkbox',       label: 'Checkbox',  glyph: '☐',     group: 'primitives' },
+  { widgetType: 'checkbox',       label: 'Checkbox',  glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="3" width="18" height="18" rx="2"/>
+        <polyline points="7 12 11 16 17 8"/>
+      </svg>
+    ), group: 'primitives' },
   // Containers — hold sub-grids of other widgets.
   { widgetType: 'tabs',           label: 'Tabs',      glyph: '▭▭▭',   group: 'containers' },
   // Records — bound to a SourceRef, show or edit rows.
-  { widgetType: 'table',          label: 'Table',     glyph: '▦',     group: 'records' },
+  { widgetType: 'table',          label: 'Table',     glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="1.8"
+           strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="1"/>
+        <rect x="3" y="4" width="18" height="5" fill="currentColor" stroke="none"/>
+        <line x1="3" y1="14" x2="21" y2="14"/>
+      </svg>
+    ), group: 'records' },
   { widgetType: 'detail',         label: 'Detail',    glyph: '☰',     group: 'records' },
   { widgetType: 'cardGrid',       label: 'Cards',     glyph: '⬚⬚⬚',   group: 'records' },
-  { widgetType: 'kanban',         label: 'Kanban',    glyph: '⫼',     group: 'records' },
+  { widgetType: 'kanban',         label: 'Kanban',    glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="4" width="5" height="16" rx="1"/>
+        <rect x="9.5" y="4" width="5" height="16" rx="1"/>
+        <rect x="16" y="4" width="5" height="16" rx="1"/>
+      </svg>
+    ), group: 'records' },
   { widgetType: 'richTextEditor', label: 'Rich Text', glyph: '✎',     group: 'records' },
-  { widgetType: 'aiPanel',        label: 'AI Panel',  glyph: '✨',     group: 'records' },
+  { widgetType: 'aiPanel',        label: 'AI Panel',  glyph: '✧',     group: 'records' },
   // Insights — derived from data, not the data itself.
   { widgetType: 'kpi',            label: 'KPI',       glyph: '#',     group: 'insights' },
-  { widgetType: 'chart',          label: 'Chart',     glyph: '▁▃▆▅',  group: 'insights' },
-  { widgetType: 'filterBar',      label: 'Filters',   glyph: '⚲',     group: 'insights' },
+  { widgetType: 'chart',          label: 'Chart',     glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M 12 3 A 9 9 0 0 1 21 12 L 12 12 Z"
+              fill="currentColor" stroke="none"/>
+      </svg>
+    ), group: 'insights' },
+  { widgetType: 'filterBar',      label: 'Filters',   glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3"/>
+      </svg>
+    ), group: 'insights' },
 ];
 
 function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
   const tileStyle = {
     display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
     minWidth: 56, height: 48, padding: '4px 6px',
-    border: '1.5px dashed var(--brand-text-secondary)', borderRadius: 6,
-    background: 'var(--brand-bg)', color: 'var(--brand-text)',
+    borderRadius: 8,
     cursor: 'grab', userSelect: 'none',
     fontSize: 11, gap: 2,
   };
   const groupSepStyle = {
     width: 1, alignSelf: 'stretch', margin: '0 8px',
-    background: 'var(--brand-border)', flexShrink: 0,
+    background: 'transparent', flexShrink: 0,
   };
 
   const items = (group) => PALETTE_ITEMS.filter(i => i.group === group);
@@ -2627,6 +2729,7 @@ function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
         }));
       }}
       onDragEnd={() => { _dndPaletteWidgetType = null; }}
+      className="cj-palette-tile"
       style={tileStyle}>
       <div style={{ fontSize: 14, lineHeight: 1, color: 'var(--brand-primary)' }}>{item.glyph}</div>
       <div style={{ fontSize: 10 }}>{item.label}</div>
@@ -2666,7 +2769,37 @@ function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
     <div style={{ display: 'flex', alignItems: 'center', gap: 6,
                    padding: '8px 12px', background: 'var(--brand-surface)',
                    borderBottom: '1px solid var(--brand-border)', flexShrink: 0,
-                   overflowX: 'auto' }}>
+                   overflowX: 'auto', position: 'relative', isolation: 'isolate' }}>
+      <svg
+        aria-hidden="true"
+        preserveAspectRatio="none"
+        viewBox="0 0 800 60"
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
+                 pointerEvents: 'none', zIndex: -1 }}>
+        <path
+          d="M 0 32 C 90 14, 200 6, 300 26 C 380 42, 470 58, 560 40 C 650 24, 730 12, 800 30"
+          fill="none"
+          stroke="var(--brand-primary)"
+          strokeOpacity="0.85"
+          strokeWidth="2"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke" />
+      </svg>
+      <svg className="cj-sparkle" viewBox="-10 -10 20 20"
+           style={{ top: 1, right: 28, width: 13, height: 13 }}>
+        <polygon points="0,-10 1.2,-1.2 10,0 1.2,1.2 0,10 -1.2,1.2 -10,0 -1.2,-1.2"
+                 fill="currentColor" />
+      </svg>
+      <svg className="cj-sparkle s2" viewBox="-10 -10 20 20"
+           style={{ top: 36, right: 38, width: 8, height: 8 }}>
+        <polygon points="0,-10 1.2,-1.2 10,0 1.2,1.2 0,10 -1.2,1.2 -10,0 -1.2,-1.2"
+                 fill="currentColor" />
+      </svg>
+      <svg className="cj-sparkle s3" viewBox="-10 -10 20 20"
+           style={{ top: 38, right: 84, width: 10, height: 10 }}>
+        <polygon points="0,-10 1.2,-1.2 10,0 1.2,1.2 0,10 -1.2,1.2 -10,0 -1.2,-1.2"
+                 fill="currentColor" />
+      </svg>
       {sections}
     </div>
   );
@@ -2690,8 +2823,19 @@ function _ModalPaletteTile({ tileStyle, modals, onCreateModal, onPickModal }) {
           const r = e.currentTarget.getBoundingClientRect();
           setAnchor({ x: r.left, y: r.bottom + 4 });
         }}
+        className="cj-palette-tile"
         style={{ ...tileStyle, cursor: 'pointer' }}>
-        <div style={{ fontSize: 14, lineHeight: 1, color: 'var(--brand-primary)' }}>▢</div>
+        <div style={{ fontSize: 14, lineHeight: 1, color: 'var(--brand-primary)' }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" strokeWidth="2"
+               strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="1.5"/>
+            <line x1="3" y1="9" x2="21" y2="9"/>
+            <circle cx="6" cy="6.5" r="0.6" fill="currentColor"/>
+            <circle cx="8.5" cy="6.5" r="0.6" fill="currentColor"/>
+            <circle cx="11" cy="6.5" r="0.6" fill="currentColor"/>
+          </svg>
+        </div>
         <div style={{ fontSize: 10 }}>Modal</div>
       </div>
       {anchor && (
@@ -9459,22 +9603,27 @@ function SectionGrid({ section, sectionIndex, sectionCount,
     onDrop(section.id, payload, local.layout, e.altKey);
   };
 
-  // Faint grid backdrop — 72 cells with dashed borders. Brightens when ghost present.
+  // Faint grid backdrop — dots at every cell corner. Each cell renders a
+  // quarter-dot at each of its four corners; neighboring cells contribute
+  // their quarters at shared intersections, so interior intersections show a
+  // full dot, edges show half, and the section corners show a quarter.
+  // Brightens while a ghost is present so the grid is legible while placing.
   const placeholders = [];
-  // Lower than the old 12×6 grid's opacity because 24×24 has 8× more cells —
-  // at the previous 0.25 baseline the canvas reads as fishnet. Brightens
-  // during a drag so the grid is legible while placing.
-  const backdropOpacity = ghost ? 0.3 : 0.12;
+  const dotAlpha = ghost ? 0.55 : 0.30;
+  const dotColor = 'rgba(60,50,40,' + dotAlpha + ')';
+  const dotBg =
+    'radial-gradient(circle at 0 0, ' + dotColor + ' 1.2px, transparent 1.5px),' +
+    'radial-gradient(circle at 100% 0, ' + dotColor + ' 1.2px, transparent 1.5px),' +
+    'radial-gradient(circle at 0 100%, ' + dotColor + ' 1.2px, transparent 1.5px),' +
+    'radial-gradient(circle at 100% 100%, ' + dotColor + ' 1.2px, transparent 1.5px)';
   for (let r = 1; r <= GRID_ROWS; r++) {
     for (let c = 1; c <= GRID_COLS; c++) {
       placeholders.push(
         <div key={r + '-' + c}
           style={{
             gridColumn: c, gridRow: r,
-            border: '1px dashed color-mix(in srgb, var(--brand-text-secondary) ' +
-                     Math.round(backdropOpacity * 100) + '%, transparent ' +
-                     Math.round((1 - backdropOpacity) * 100) + '%)',
-            background: 'transparent',
+            backgroundImage: dotBg,
+            backgroundRepeat: 'no-repeat',
             pointerEvents: 'none',
           }} />
       );
@@ -9562,7 +9711,7 @@ function SectionGrid({ section, sectionIndex, sectionCount,
           gap: 0, position: 'relative',
           border: '1.5px dashed var(--brand-text-secondary)',
           borderRadius: 8,
-          background: 'var(--brand-bg)',
+          background: '#f8f6f1',
           overflow: 'hidden',
           // Inside the new flex-column wrapper: the grid takes whatever
           // vertical space remains after the chrome strip. minHeight: 0
@@ -10018,7 +10167,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
     <div
       onClick={() => onSelect(null)}
       style={{ flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto',
-               padding: 24, gap: 20, background: 'var(--brand-bg)' }}>
+               padding: 12, gap: 20, backgroundColor: '#ffffff' }}>
       {sections.map((section, idx) => (
         <SectionGrid key={section.id}
           section={section}
