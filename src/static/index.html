@@ -2213,10 +2213,13 @@ function Popover({ anchor, onClose, children, width: widthProp, triggerEl, chrom
     function onKey(e) {
       if (e.key === 'Escape') onClose();
     }
-    document.addEventListener('mousedown', onDown);
+    // Capture phase — fires before any React handler can stopPropagation,
+    // so clicks on the SectionGrid backdrop (which stops propagation for its
+    // marquee-select machinery) still trigger the click-outside close.
+    document.addEventListener('mousedown', onDown, true);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('mousedown', onDown, true);
       document.removeEventListener('keydown', onKey);
     };
   }, [onClose]);
@@ -5347,7 +5350,9 @@ const _NAKED_KINDS = new Set([
 // edit mode so the inner input / Quill editor doesn't auto-focus on first click.
 const _EDITABLE_KINDS = new Set(['text', 'blockText', 'button', 'input']);
 function defaultKindBackground(kind) {
-  return _CARD_TRANSPARENT_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
+  // Design canvas: card-style widgets default to white against the off-white
+  // section surface — clean separation without needing a sketch border.
+  return _CARD_TRANSPARENT_KINDS.has(kind) ? 'transparent' : '#ffffff';
 }
 function effectiveCardBackground(comp) {
   // Tabs is a special case: its colors are governed entirely by its settings
@@ -9010,19 +9015,23 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
     : {
         gridColumn: layout.col + ' / span ' + layout.colSpan,
         gridRow: layout.row + ' / span ' + layout.rowSpan,
-        border: isSelected ? '2px solid var(--brand-primary)' : SKETCH_BORDER,
-        borderRadius: brandRadius,
+        border: isSelected ? '2px solid var(--brand-primary)' : '1.5px solid transparent',
+        borderRadius: 8,
         padding: '20px 12px 12px 12px',
         background: effectiveCardBackground(comp),
         color: 'var(--brand-text)',
         cursor: 'grab',
         position: 'relative',
-        overflow: 'hidden',
-        // Grid items default to min-width:auto / min-height:auto, which lets them
-        // grow past their cell when content is large. Forcing 0 keeps the card
-        // bounded by its cell so the resize handle stays anchored to the actual
-        // bottom-right and content beyond the cell is clipped (or scrolled by
-        // widget-internal mechanics).
+        overflow: 'visible',
+        // Subtle bottom shadow — lifts each card off the off-white section
+        // surface so adjacent cards read as separate objects without needing
+        // a sketch border between them.
+        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.04)',
+        // Visible (not hidden) so the floating controls — delete / gear /
+        // resize handles, positioned at top: -8 / right: -8 etc. — render
+        // fully outside the card the same way they do on naked widgets.
+        // Grid placement still bounds the wrapper's box, so resize handles
+        // stay anchored to the cell's actual edges regardless of content.
         minWidth: 0,
         minHeight: 0,
         opacity: isDragging ? 0.35 : 1,
@@ -9082,8 +9091,8 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
-      onMouseEnter={isNaked ? () => setIsHovered(true) : undefined}
-      onMouseLeave={isNaked ? () => setIsHovered(false) : undefined}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={baseStyle}>
 
       {/* Click shield — overlays editable content when NOT in edit mode so
@@ -9143,13 +9152,13 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
         <_TabsSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'text' && (
         <_TextSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'blockText' && (
         <_BlockTextSettingsButton comp={comp}
@@ -9157,7 +9166,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'image' && (
         <_ImageSettingsButton comp={comp}
@@ -9167,13 +9176,13 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {(comp.kind === 'divider' || comp.kind === 'verticalLine') && (
         <_LineSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'button' && (
         <_ButtonSettingsButton comp={comp}
@@ -9182,7 +9191,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           pageSchema={pageSchema}
           inRowTemplate={inRowTemplate}
           inDetail={inDetail}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'richTextEditor' && (
         <_RichTextEditorSettingsButton comp={comp}
@@ -9190,7 +9199,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'aiPanel' && (
         <_AIPanelSettingsButton comp={comp}
@@ -9199,7 +9208,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           positionRight={8}
           pageSchema={pageSchema}
           activePage={activePage}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'table' && (
         <_TableSettingsButton comp={comp}
@@ -9207,7 +9216,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'input' && (
         <_InputSettingsButton comp={comp}
@@ -9215,7 +9224,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'iconButton' && (
         <_IconButtonSettingsButton comp={comp}
@@ -9225,7 +9234,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           pageSchema={pageSchema}
           inRowTemplate={inRowTemplate}
           inDetail={inDetail}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'checkbox' && (
         <_CheckboxSettingsButton comp={comp}
@@ -9233,7 +9242,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'kpi' && (
         <_KpiSettingsButton comp={comp}
@@ -9241,7 +9250,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'chart' && (
         <_ChartSettingsButton comp={comp}
@@ -9249,7 +9258,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'detail' && (
         <_DetailSettingsButton comp={comp}
@@ -9257,7 +9266,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'cardGrid' && (
         <_CardGridSettingsButton comp={comp}
@@ -9265,7 +9274,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'kanban' && (
         <_KanbanSettingsButton comp={comp}
@@ -9273,7 +9282,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'filterBar' && (
         <_FilterBarSettingsButton comp={comp}
@@ -9281,30 +9290,32 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
-          openRef={settingsOpenRef} hideGear={isNaked} />
+          openRef={settingsOpenRef} hideGear={true} />
       )}
 
       {/* Legacy paint-bucket fill swatch is gone — every kind has its own
           settings popover that handles background fill (and friends). */}
 
-      {isPrimarySelection && (
+      {(isPrimarySelection || isHovered) && (
         <button
           onClick={(e) => { e.stopPropagation(); onDelete(comp.id); }}
           title="Delete this component"
           style={{ position: 'absolute', top: -8, right: -8, width: 20, height: 20,
-                   borderRadius: '50%', border: '1.5px solid var(--brand-primary)',
-                   background: 'var(--brand-bg)', color: 'var(--brand-primary)',
+                   borderRadius: '50%',
+                   border: '1px solid color-mix(in srgb, var(--brand-primary) 45%, transparent 55%)',
+                   background: '#ffffff', color: 'var(--brand-primary)',
+                   boxShadow: '0 1px 2px rgba(15, 23, 42, 0.18)',
                    cursor: 'pointer', fontSize: 12, lineHeight: '16px',
                    display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, zIndex: 3 }}>
           ×
         </button>
       )}
 
-      {/* Floating settings gear — naked widgets hide their inline gear (no
-          card chrome), so when selected they get a small gear positioned
-          OUTSIDE the widget rect, next to the × delete. Right-click also
-          opens the settings; this is the click-discoverable equivalent. */}
-      {isNaked && isPrimarySelection && (
+      {/* Floating settings gear — every widget gets the same external gear
+          positioned just left of the × delete on the top-right corner.
+          Right-click also opens the settings; this is the click-discoverable
+          equivalent. */}
+      {(isPrimarySelection || isHovered) && (
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -9319,11 +9330,12 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
             : 'Widget settings (or right-click)'}
           style={{ position: 'absolute', top: -8, right: 18, width: 20, height: 20,
                    borderRadius: '50%',
-                   border: '1.5px solid var(--brand-primary)',
+                   border: '1px solid color-mix(in srgb, var(--brand-primary) 45%, transparent 55%)',
                    background: (comp.notes && String(comp.notes).trim())
-                     ? 'var(--brand-primary)' : 'var(--brand-bg)',
+                     ? 'var(--brand-primary)' : '#ffffff',
                    color: (comp.notes && String(comp.notes).trim())
-                     ? 'var(--brand-bg)' : 'var(--brand-primary)',
+                     ? '#ffffff' : 'var(--brand-primary)',
+                   boxShadow: '0 1px 2px rgba(15, 23, 42, 0.18)',
                    cursor: 'pointer',
                    display: 'flex', alignItems: 'center', justifyContent: 'center',
                    padding: 0, zIndex: 3 }}>
@@ -9337,12 +9349,13 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           edge, only the right side moves; etc. Same visual style for all
           handles regardless of widget kind, sitting just outside the
           selection bounds so 1×1 cells still have grabbable chrome. */}
-      {isPrimarySelection && (() => {
+      {(isPrimarySelection || isHovered) && (() => {
         const handleStyle = (extra) => ({
-          position: 'absolute', width: 12, height: 12, zIndex: 3,
-          background: 'var(--brand-bg)',
-          border: '1.5px solid var(--brand-primary)',
-          borderRadius: 2,
+          position: 'absolute', width: 8, height: 8, zIndex: 3,
+          background: '#ffffff',
+          border: '1px solid color-mix(in srgb, var(--brand-primary) 45%, transparent 55%)',
+          borderRadius: '50%',
+          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.18)',
           ...extra,
         });
         // NE corner handle is intentionally absent — it conflicts with the
@@ -9350,13 +9363,13 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
         // or E edge handle for a one-axis resize, or the NW handle anchored
         // at the opposite corner for the same two-axis effect.
         const HANDLES = [
-          { dir: 'nw', cursor: 'nwse-resize', pos: { left: -7, top: -7 }, title: 'Resize from top-left' },
-          { dir: 'n',  cursor: 'ns-resize',   pos: { left: 'calc(50% - 6px)', top: -7 }, title: 'Resize from top' },
-          { dir: 'e',  cursor: 'ew-resize',   pos: { right: -7, top: 'calc(50% - 6px)' }, title: 'Resize from right' },
-          { dir: 'se', cursor: 'nwse-resize', pos: { right: -7, bottom: -7 }, title: 'Resize from bottom-right' },
-          { dir: 's',  cursor: 'ns-resize',   pos: { left: 'calc(50% - 6px)', bottom: -7 }, title: 'Resize from bottom' },
-          { dir: 'sw', cursor: 'nesw-resize', pos: { left: -7, bottom: -7 }, title: 'Resize from bottom-left' },
-          { dir: 'w',  cursor: 'ew-resize',   pos: { left: -7, top: 'calc(50% - 6px)' }, title: 'Resize from left' },
+          { dir: 'nw', cursor: 'nwse-resize', pos: { left: -4, top: -4 }, title: 'Resize from top-left' },
+          { dir: 'n',  cursor: 'ns-resize',   pos: { left: 'calc(50% - 4px)', top: -4 }, title: 'Resize from top' },
+          { dir: 'e',  cursor: 'ew-resize',   pos: { right: -4, top: 'calc(50% - 4px)' }, title: 'Resize from right' },
+          { dir: 'se', cursor: 'nwse-resize', pos: { right: -4, bottom: -4 }, title: 'Resize from bottom-right' },
+          { dir: 's',  cursor: 'ns-resize',   pos: { left: 'calc(50% - 4px)', bottom: -4 }, title: 'Resize from bottom' },
+          { dir: 'sw', cursor: 'nesw-resize', pos: { left: -4, bottom: -4 }, title: 'Resize from bottom-left' },
+          { dir: 'w',  cursor: 'ew-resize',   pos: { left: -4, top: 'calc(50% - 4px)' }, title: 'Resize from left' },
         ];
         return HANDLES.map((h) => (
           <div key={h.dir}
@@ -9709,6 +9722,7 @@ function SectionGrid({ section, sectionIndex, sectionCount,
           // artifacts) and the section sizes to fit the available canvas height.
           gridTemplateRows: 'repeat(' + GRID_ROWS + ', 1fr)',
           gap: 0, position: 'relative',
+          padding: 8,
           border: '1.5px dashed var(--brand-text-secondary)',
           borderRadius: 8,
           background: '#f8f6f1',
@@ -10167,7 +10181,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
     <div
       onClick={() => onSelect(null)}
       style={{ flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto',
-               padding: 12, gap: 20, backgroundColor: '#ffffff' }}>
+               padding: 12, paddingTop: 6, gap: 20, backgroundColor: '#ffffff' }}>
       {sections.map((section, idx) => (
         <SectionGrid key={section.id}
           section={section}
@@ -13730,13 +13744,13 @@ RULES FOR THIS REBUILD:
                 style={{
                   padding: '5px 8px', paddingLeft: 8 + depth * 12,
                   fontSize: 11, fontWeight: 600, textTransform: 'uppercase',
-                  letterSpacing: '0.05em', color: 'var(--brand-text-secondary)',
+                  letterSpacing: '0.05em', color: 'var(--brand-text-on-primary)',
                   display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                   cursor: moveMode ? 'grab' : 'pointer',
-                  background: isFolderTarget ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)'
-                             : 'color-mix(in srgb, var(--brand-bg) 70%, black 30%)',
+                  background: isFolderTarget ? 'color-mix(in srgb, var(--brand-primary) 80%, white 20%)'
+                             : 'var(--brand-primary)',
                   margin: '2px 6px', borderRadius: 'var(--brand-radius)',
-                  border: isFolderTarget ? '1px dashed var(--brand-primary)' : '1px solid transparent',
+                  border: isFolderTarget ? '1px dashed var(--brand-text-on-primary)' : '1px solid transparent',
                   transition: 'background 0.15s, border 0.15s'
                 }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -13849,7 +13863,22 @@ RULES FOR THIS REBUILD:
       <div style={{ width: 220, flexShrink: 0, background: 'var(--brand-bg, #0f172a)',
                     borderRight: '1px solid var(--brand-surface, #1e293b)', display: 'flex', flexDirection: 'column',
                     overflowY: 'auto' }}>
-        <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid var(--brand-surface, #1e293b)' }}>
+        <div style={{ padding: '8px 12px 8px', borderBottom: '1px solid var(--brand-surface, #1e293b)' }}>
+          {/* Conjure platform wordmark — placeholder until a real logo
+              exists. Italic serif + animated sparkles for a touch of
+              magic. Lives ABOVE any tenant logo so the platform brand is
+              always present. */}
+          <div style={{ marginBottom: 8 }}>
+            <span style={{ fontFamily: 'Georgia, "Times New Roman", serif',
+                           fontStyle: 'italic', fontSize: 12,
+                           letterSpacing: '0.22em',
+                           color: 'var(--brand-primary)',
+                           fontWeight: 500 }}>Conjure</span>
+            <span style={{ fontFamily: 'system-ui, sans-serif',
+                           fontSize: 9, fontWeight: 400,
+                           color: 'var(--brand-text-secondary)',
+                           marginLeft: 4 }}>by envisionData</span>
+          </div>
           {branding.logo_url ? (
             <img src={branding.logo_url} alt={branding.app_name} style={{ maxHeight: 28, marginBottom: 4 }} />
           ) : (

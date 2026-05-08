@@ -258,7 +258,18 @@ function Sidebar({ active, onNavigate, onLogout, errorCount, isSuperAdmin }) {
   return (
     <div style={{ width: 200, flexShrink: 0, background: 'var(--brand-bg)',
                   borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
-      <div style={{ padding: '16px 12px 8px', borderBottom: '1px solid var(--brand-surface)' }}>
+      <div style={{ padding: '8px 12px 8px', borderBottom: '1px solid var(--brand-surface)' }}>
+        <div style={{ marginBottom: 8 }}>
+          <span style={{ fontFamily: 'Georgia, "Times New Roman", serif',
+                         fontStyle: 'italic', fontSize: 12,
+                         letterSpacing: '0.22em',
+                         color: 'var(--brand-primary)',
+                         fontWeight: 500 }}>Conjure</span>
+          <span style={{ fontFamily: 'system-ui, sans-serif',
+                         fontSize: 9, fontWeight: 400,
+                         color: 'var(--brand-text-secondary)',
+                         marginLeft: 4 }}>by envisionData</span>
+        </div>
         {_adminBranding.logo_url ? (
           <img src={_adminBranding.logo_url} alt={_adminBranding.app_name} style={{ maxHeight: 28, marginBottom: 4 }} />
         ) : (
