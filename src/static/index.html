@@ -3097,6 +3097,20 @@ function _blockTextToHtml(raw) {
   return trimmed;
 }
 
+// Register a custom font-size whitelist on Quill's inline-style Size
+// attributor. Using the style-based version (not the class-based default)
+// means saved HTML carries style="font-size:48px" — the runtime renders
+// it correctly with zero extra CSS coupling.
+const _QUILL_SIZE_WHITELIST = ['12px', '14px', '18px', '24px', '32px', '48px', '64px', '96px', '128px'];
+let _quillSizeRegistered = false;
+function _registerQuillSize() {
+  if (_quillSizeRegistered || !window.Quill) return;
+  const SizeStyle = window.Quill.import('attributors/style/size');
+  SizeStyle.whitelist = _QUILL_SIZE_WHITELIST;
+  window.Quill.register(SizeStyle, true);
+  _quillSizeRegistered = true;
+}
+
 // Inject Quill canvas styles once. Tailwind's reset (loaded later) eats
 // heading sizes, list bullets, and italic styling, so we re-establish them
 // with !important — same idea as the iframe shell's typography rules.
@@ -3129,6 +3143,13 @@ function _ensureQuillCanvasStyles() {
     '.conjure-blocktext .ql-editor code { font-family: ui-monospace, monospace; background: color-mix(in srgb, var(--brand-text-secondary) 18%, transparent 82%); padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }',
     '.conjure-blocktext .ql-editor pre { background: color-mix(in srgb, var(--brand-text-secondary) 12%, transparent 88%); padding: 8px 10px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 0.9em; overflow-x: auto; }',
     '.conjure-blocktext .ql-editor a { color: var(--brand-primary); text-decoration: underline; }',
+    // Size picker labels — Quill Snow only ships labels for small/large/huge.
+    // For our px whitelist we render the value itself as the label.
+    '.conjure-blocktext .ql-snow .ql-picker.ql-size { width: 64px; }',
+    '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-label::before,'
+      + '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-item::before { content: attr(data-value); }',
+    '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-label:not([data-value])::before,'
+      + '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-item:not([data-value])::before { content: "Size"; }',
   ].join('\n');
   document.head.appendChild(style);
   _quillCanvasStylesInjected = true;
@@ -3239,6 +3260,7 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
       return;
     }
     _ensureQuillCanvasStyles();
+    _registerQuillSize();
     const q = new window.Quill(containerRef.current, {
       theme: 'snow',
       placeholder: 'Type your text here…',
@@ -3278,6 +3300,18 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
             <option value="2"></option>
             <option value="3"></option>
             <option value=""></option>
+          </select>
+          <select className="ql-size" defaultValue="">
+            <option value=""></option>
+            <option value="12px"></option>
+            <option value="14px"></option>
+            <option value="18px"></option>
+            <option value="24px"></option>
+            <option value="32px"></option>
+            <option value="48px"></option>
+            <option value="64px"></option>
+            <option value="96px"></option>
+            <option value="128px"></option>
           </select>
         </span>
         <span className="ql-formats">
