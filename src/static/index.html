@@ -3243,6 +3243,91 @@ function MockText({ comp, onUpdateProp }) {
   );
 }
 
+// Toolbar text-color button for BlockText. Replaces Quill's stock
+// `ql-color` select with the same brand/status/accent ColorSwatchPicker
+// used by the Text widget settings, so brand swatches are one click away
+// from prose. Lives in the toolbar alongside Quill's own buttons; it does
+// NOT carry a `ql-*` class so Quill's auto-binder leaves it alone.
+//
+// Selection handling: Quill's selection clears the moment focus leaves
+// the editor (clicking the button OR a swatch inside the popover). The
+// range is captured on button-click and re-applied via formatText() so
+// the chosen color lands on what the user had highlighted, even after
+// the popover stole focus.
+function _BlockTextColorButton({ quillRef }) {
+  const [anchor, setAnchor] = useState(null);
+  const [currentColor, setCurrentColor] = useState('');
+  const savedRangeRef = useRef(null);
+
+  const open = (ev) => {
+    ev.stopPropagation();
+    const q = quillRef.current;
+    if (!q) return;
+    if (anchor) { setAnchor(null); return; }
+    // Capture selection BEFORE the popover mounts and steals focus.
+    const range = q.getSelection();
+    savedRangeRef.current = range;
+    if (range) {
+      const fmt = q.getFormat(range);
+      setCurrentColor(fmt && fmt.color ? fmt.color : '');
+    } else {
+      setCurrentColor('');
+    }
+    const r = ev.currentTarget.getBoundingClientRect();
+    setAnchor({ x: r.right - 240, y: r.bottom + 4 });
+  };
+
+  const apply = (color) => {
+    const q = quillRef.current;
+    if (!q) return;
+    const range = savedRangeRef.current;
+    if (!range) return;
+    const value = color || false;  // Quill removes the format when value is false
+    if (range.length > 0) {
+      q.formatText(range.index, range.length, 'color', value, 'user');
+    } else {
+      // Caret-only: restore selection so the format applies to subsequent typing.
+      q.setSelection(range, 'silent');
+      q.format('color', value, 'user');
+    }
+    setCurrentColor(color || '');
+  };
+
+  return (
+    <>
+      <button
+        onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+        onClick={open}
+        title="Text color"
+        style={{ background: 'transparent', border: 'none', padding: '3px 5px',
+                 cursor: 'pointer', display: 'inline-flex',
+                 alignItems: 'center', justifyContent: 'center',
+                 width: 28, height: 24 }}>
+        <span style={{ fontSize: 13, fontWeight: 700, lineHeight: 1,
+                       color: 'var(--brand-text)',
+                       borderBottom: '3px solid ' + (currentColor || 'var(--brand-text)'),
+                       paddingBottom: 1 }}>A</span>
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div style={{ padding: '8px 10px' }}>
+            <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                           letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>Text color</div>
+            <ColorSwatchPicker
+              currentColor={currentColor}
+              onPick={(c) => apply(c)}
+              onClear={() => apply(null)}
+              onCommit={() => setAnchor(null)}
+              clearLabel="Default"
+              allowTransparent={false} />
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // Inline blockText editor — wraps a Quill instance in the design canvas.
 // Quill is loaded by the page-level <script> at the top of index.html.
 // Toolbar appears only when the widget is selected. The toolbar lives in
@@ -3346,7 +3431,7 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
         </span>
         <span className="ql-formats">
           <button className="ql-link" />
-          <select className="ql-color" />
+          <_BlockTextColorButton quillRef={quillRef} />
         </span>
         <span className="ql-formats">
           <button className="ql-clean" />
