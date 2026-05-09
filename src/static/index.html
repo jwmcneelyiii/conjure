@@ -3111,6 +3111,16 @@ function _registerQuillSize() {
   _quillSizeRegistered = true;
 }
 
+// Inline-style alignment — saved HTML carries style="text-align:center" etc.,
+// which the runtime renders correctly without depending on Quill CSS.
+let _quillAlignRegistered = false;
+function _registerQuillAlign() {
+  if (_quillAlignRegistered || !window.Quill) return;
+  const AlignStyle = window.Quill.import('attributors/style/align');
+  window.Quill.register(AlignStyle, true);
+  _quillAlignRegistered = true;
+}
+
 // Inject Quill canvas styles once. Tailwind's reset (loaded later) eats
 // heading sizes, list bullets, and italic styling, so we re-establish them
 // with !important — same idea as the iframe shell's typography rules.
@@ -3261,6 +3271,7 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
     }
     _ensureQuillCanvasStyles();
     _registerQuillSize();
+    _registerQuillAlign();
     const q = new window.Quill(containerRef.current, {
       theme: 'snow',
       placeholder: 'Type your text here…',
@@ -3322,6 +3333,12 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
         <span className="ql-formats">
           <button className="ql-list" value="bullet" />
           <button className="ql-list" value="ordered" />
+        </span>
+        <span className="ql-formats">
+          <button className="ql-align" value="" />
+          <button className="ql-align" value="center" />
+          <button className="ql-align" value="right" />
+          <button className="ql-align" value="justify" />
         </span>
         <span className="ql-formats">
           <button className="ql-blockquote" />
