@@ -13585,6 +13585,140 @@ RULES FOR THIS REBUILD:
     // re-binds when wireframeDoc / activePage changes (which is what
     // would invalidate the saveWireframeOnly closure anyway).
   }, [designMode, selectedIds, wireframeDoc]);
+
+  // Paste from the OS clipboard directly onto the design canvas. Distinct
+  // from the Cmd+V handler above (which pastes the in-app component
+  // clipboard); this fires for every `paste` event and handles raw
+  // text/image clipboard payloads.
+  //   - image/* file  → upload via /conjure/media, drop an image component
+  //   - text/plain    → text component (single line) or blockText (multi)
+  // Skipped when focus is on an editable element so native paste still
+  // works inside Quill, inputs, settings dialogs, etc. Cursor is taken
+  // from lastCursorRef (paste is a keyboard event, no x/y); failures
+  // flash the existing "doesn't fit" indicator.
+  useEffect(() => {
+    if (!designMode) return;
+    if (!wireframeDoc) return;
+    const onPaste = (e) => {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+      const cd = e.clipboardData;
+      if (!cd) return;
+
+      const cursor = lastCursorRef.current;
+      const flashFail = () => {
+        const f = cursor || { clientX: window.innerWidth / 2, clientY: window.innerHeight / 2 };
+        setPasteFailedAt({ x: f.clientX, y: f.clientY });
+      };
+
+      // Image first — a screenshot or copied image takes precedence even if
+      // the OS also surfaces a text representation alongside it.
+      let imageFile = null;
+      if (cd.items) {
+        for (let i = 0; i < cd.items.length; i++) {
+          const it = cd.items[i];
+          if (it.kind === 'file' && it.type && it.type.startsWith('image/')) {
+            imageFile = it.getAsFile();
+            if (imageFile) break;
+          }
+        }
+      }
+
+      if (imageFile) {
+        e.preventDefault();
+        if (!cursor) { flashFail(); return; }
+        const docNow = currentDocRef.current || wireframeDoc;
+        const container = findContainerAtCursor(cursor.clientX, cursor.clientY, docNow);
+        if (!container) { flashFail(); return; }
+        const cell = cellFromCursor(
+          container.gridEl, cursor.clientX, cursor.clientY,
+          container.parentBounds.cols, container.parentBounds.rows
+        );
+        const free = findNearestFreeCell(
+          container.parentComponents, cell.col, cell.row, 4, 4,
+          container.parentBounds.cols, container.parentBounds.rows
+        );
+        if (!free) { flashFail(); return; }
+        // Upload, then place. The placement target was captured above
+        // against the live doc; if a competing edit lands a widget on
+        // that cell while the upload is in flight, the paste will
+        // overlap — visible and easy to nudge, which beats blocking.
+        (async () => {
+          try {
+            const item = await _uploadAndAttachMedia(imageFile, activePage && activePage.id);
+            if (item._updated_available_media !== undefined) {
+              setActive(prev => prev
+                ? { ...prev, available_media: item._updated_available_media }
+                : prev);
+            }
+            const comp = { id: newId(), kind: 'image', src: '/media/' + item.id };
+            const docLatest = currentDocRef.current || wireframeDoc;
+            const next = container.place(docLatest, comp, free);
+            if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+            setSelectedIds(new Set([comp.id]));
+          } catch (err) {
+            console.error('Image paste upload failed', err);
+            flashFail();
+          }
+        })();
+        return;
+      }
+
+      // Text path. Prefer plain text; multi-line becomes a BlockText with
+      // each non-empty line as a paragraph (HTML-escaped so a pasted
+      // "<script>" can't render as one). HTML clipboard payload is
+      // intentionally ignored — pasting from the web brings inline styles
+      // and scripts that don't belong on the canvas; the user can format
+      // in Quill afterward.
+      const text = cd.getData('text/plain');
+      if (!text) return;
+      e.preventDefault();
+      if (!cursor) { flashFail(); return; }
+      const docNow = currentDocRef.current || wireframeDoc;
+      const container = findContainerAtCursor(cursor.clientX, cursor.clientY, docNow);
+      if (!container) { flashFail(); return; }
+      const cell = cellFromCursor(
+        container.gridEl, cursor.clientX, cursor.clientY,
+        container.parentBounds.cols, container.parentBounds.rows
+      );
+
+      const trimmed = text.replace(/\r\n/g, '\n').trim();
+      const isMultiline = trimmed.indexOf('\n') !== -1;
+      const escHtml = (s) => s
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      let comp, colSpan, rowSpan;
+      if (isMultiline) {
+        const html = trimmed.split('\n')
+          .map(line => line.trim())
+          .filter(Boolean)
+          .map(line => '<p>' + escHtml(line) + '</p>')
+          .join('');
+        comp = { id: newId(), kind: 'blockText', text: html };
+        colSpan = 6; rowSpan = 4;
+      } else {
+        comp = { id: newId(), kind: 'text', text: trimmed,
+                 level: 'normal', fontFamily: 'body', italic: false,
+                 underline: false, align: 'left' };
+        // Rough character-width estimate so a 4-word paste lands tight
+        // and a 30-word paste gets enough columns to read.
+        colSpan = Math.max(3, Math.min(12, Math.ceil(trimmed.length / 12)));
+        rowSpan = 1;
+      }
+
+      const free = findNearestFreeCell(
+        container.parentComponents, cell.col, cell.row, colSpan, rowSpan,
+        container.parentBounds.cols, container.parentBounds.rows
+      );
+      if (!free) { flashFail(); return; }
+      const next = container.place(docNow, comp, free);
+      if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+      setSelectedIds(new Set([comp.id]));
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, [designMode, wireframeDoc, activePage && activePage.id]);
+
   // Stable ref so the keyboard handler can call the latest handleWireframeChange
   // without re-binding the listener on every Canvas re-render.
   const handleWireframeChangeRef = useRef(null);
