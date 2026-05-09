@@ -3134,8 +3134,15 @@ function _ensureQuillCanvasStyles() {
   const style = document.createElement('style');
   style.id = 'conjure-quill-canvas-styles';
   style.textContent = [
-    '.conjure-blocktext .ql-toolbar { border: none !important; padding: 2px 0 4px; border-bottom: 1px dashed var(--brand-border) !important; background: transparent !important; }',
-    '.conjure-blocktext .ql-toolbar button { color: var(--brand-text) !important; }',
+    // Floating toolbar — lives in a portal under document.body, so the
+    // `.conjure-blocktext` ancestor isn't available. Class scopes Quill's
+    // styles cleanly on the floating panel without touching the editor.
+    '.conjure-blocktext-floating-toolbar.ql-toolbar { border: none !important; padding: 0 !important; background: transparent !important; }',
+    '.conjure-blocktext-floating-toolbar button { color: var(--brand-text) !important; }',
+    '.conjure-blocktext-floating-toolbar .ql-picker { color: var(--brand-text) !important; }',
+    '.conjure-blocktext-floating-toolbar .ql-picker-options { background: var(--brand-surface) !important; border-color: var(--brand-border) !important; color: var(--brand-text) !important; }',
+    '.conjure-blocktext-floating-toolbar .ql-stroke { stroke: var(--brand-text) !important; }',
+    '.conjure-blocktext-floating-toolbar .ql-fill { fill: var(--brand-text) !important; }',
     '.conjure-blocktext .ql-container { border: none !important; font-family: inherit; font-size: 13px; }',
     '.conjure-blocktext .ql-editor { padding: 6px 0; min-height: 40px; color: var(--brand-text); line-height: 1.5; }',
     '.conjure-blocktext .ql-editor.ql-blank::before { color: var(--brand-text-secondary); font-style: italic; left: 0; right: 0; }',
@@ -3155,11 +3162,11 @@ function _ensureQuillCanvasStyles() {
     '.conjure-blocktext .ql-editor a { color: var(--brand-primary); text-decoration: underline; }',
     // Size picker labels — Quill Snow only ships labels for small/large/huge.
     // For our px whitelist we render the value itself as the label.
-    '.conjure-blocktext .ql-snow .ql-picker.ql-size { width: 64px; }',
-    '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-label::before,'
-      + '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-item::before { content: attr(data-value); }',
-    '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-label:not([data-value])::before,'
-      + '.conjure-blocktext .ql-snow .ql-picker.ql-size .ql-picker-item:not([data-value])::before { content: "Size"; }',
+    '.conjure-blocktext-floating-toolbar.ql-snow .ql-picker.ql-size { width: 64px; }',
+    '.conjure-blocktext-floating-toolbar.ql-snow .ql-picker.ql-size .ql-picker-label::before,'
+      + '.conjure-blocktext-floating-toolbar.ql-snow .ql-picker.ql-size .ql-picker-item::before { content: attr(data-value); }',
+    '.conjure-blocktext-floating-toolbar.ql-snow .ql-picker.ql-size .ql-picker-label:not([data-value])::before,'
+      + '.conjure-blocktext-floating-toolbar.ql-snow .ql-picker.ql-size .ql-picker-item:not([data-value])::before { content: "Size"; }',
   ].join('\n');
   document.head.appendChild(style);
   _quillCanvasStylesInjected = true;
@@ -3330,13 +3337,19 @@ function _BlockTextColorButton({ quillRef }) {
 
 // Inline blockText editor — wraps a Quill instance in the design canvas.
 // Quill is loaded by the page-level <script> at the top of index.html.
-// Toolbar appears only when the widget is selected. The toolbar lives in
-// the same conjure-blocktext container so its show/hide reflows neatly.
+// Toolbar is portal'd to body and floats above the cell when the widget
+// is selected, flipping below when there isn't headroom. Keeps small
+// cells fully usable: the editor area is no longer eaten by the toolbar.
 function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
+  const wrapperRef = useRef(null);
   const containerRef = useRef(null);
   const toolbarRef = useRef(null);
   const quillRef = useRef(null);
   const lastEmittedRef = useRef(initialHtml || '');
+  // Floating toolbar position. null until first measurement; set to
+  // {top, left} in viewport coords. Driven by the wrapper's bounding rect
+  // and re-measured on scroll/resize so the toolbar tracks the cell.
+  const [toolbarPos, setToolbarPos] = useState(null);
 
   // Fresh handler bridge so the Quill text-change listener always reaches
   // the LATEST onChangeHtml — without it the closure would capture the
@@ -3345,9 +3358,9 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
   const onChangeRef = useRef(onChangeHtml);
   useEffect(() => { onChangeRef.current = onChangeHtml; });
 
-  // Mount Quill once. Toolbar element exists in the DOM regardless of
-  // selection, but we visually hide it when isSelected is false (Quill
-  // bound it at construction time).
+  // Mount Quill once. The toolbar element is portal'd to body but exists
+  // in the DOM from first render (visibility: hidden when not selected),
+  // so Quill can bind to it at construction time as before.
   useEffect(() => {
     if (!containerRef.current || quillRef.current) return;
     if (!window.Quill) {
@@ -3379,64 +3392,124 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
     return () => { quillRef.current = null; };
   }, []);
 
+  // Position the floating toolbar. Defaults above the cell with a small
+  // gap; flips below when there isn't room above. Horizontal: anchored
+  // to the cell's left edge but clamped so the toolbar always fits in
+  // the viewport. Re-runs on scroll (capture, so any ancestor scroll
+  // catches), resize, and any size change of the wrapper or toolbar.
+  useEffect(() => {
+    if (!isSelected) { setToolbarPos(null); return; }
+    if (!wrapperRef.current) return;
+    const update = () => {
+      const wrap = wrapperRef.current;
+      const tb = toolbarRef.current;
+      if (!wrap) return;
+      const wr = wrap.getBoundingClientRect();
+      const tbH = (tb && tb.offsetHeight) || 36;
+      const tbW = (tb && tb.offsetWidth) || 320;
+      const GAP = 6;
+      const MARGIN = 8;
+      let top = wr.top - tbH - GAP;
+      if (top < MARGIN) top = wr.bottom + GAP;  // flip below when no headroom
+      let left = wr.left;
+      if (left + tbW > window.innerWidth - MARGIN) {
+        left = Math.max(MARGIN, window.innerWidth - tbW - MARGIN);
+      }
+      if (left < MARGIN) left = MARGIN;
+      setToolbarPos({ top, left });
+    };
+    update();
+    // The toolbar reflows after the first paint (Quill picker widths
+    // settle, custom buttons measure); rAF re-measure catches that.
+    const raf = requestAnimationFrame(update);
+    window.addEventListener('scroll', update, true);
+    window.addEventListener('resize', update);
+    const ro = new ResizeObserver(update);
+    ro.observe(wrapperRef.current);
+    if (toolbarRef.current) ro.observe(toolbarRef.current);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', update, true);
+      window.removeEventListener('resize', update);
+      ro.disconnect();
+    };
+  }, [isSelected]);
+
+  const toolbar = (
+    <div ref={toolbarRef}
+         className="conjure-blocktext-floating-toolbar"
+         data-popover="true"
+         onMouseDown={(ev) => ev.stopPropagation()}
+         style={{
+           position: 'fixed',
+           top: toolbarPos ? toolbarPos.top : -9999,
+           left: toolbarPos ? toolbarPos.left : -9999,
+           visibility: (isSelected && toolbarPos) ? 'visible' : 'hidden',
+           display: 'flex', flexWrap: 'wrap', gap: 2,
+           zIndex: 1000,
+           background: 'var(--brand-surface)',
+           border: '1px solid var(--brand-border)',
+           borderRadius: 8,
+           padding: '4px 6px',
+           boxShadow: '0 6px 18px rgba(0,0,0,0.25)',
+           maxWidth: 'calc(100vw - 16px)',
+         }}>
+      <span className="ql-formats">
+        <select className="ql-header" defaultValue="">
+          <option value="1"></option>
+          <option value="2"></option>
+          <option value="3"></option>
+          <option value=""></option>
+        </select>
+        <select className="ql-size" defaultValue="">
+          <option value=""></option>
+          <option value="12px"></option>
+          <option value="14px"></option>
+          <option value="18px"></option>
+          <option value="24px"></option>
+          <option value="32px"></option>
+          <option value="48px"></option>
+          <option value="64px"></option>
+          <option value="96px"></option>
+          <option value="128px"></option>
+        </select>
+      </span>
+      <span className="ql-formats">
+        <button className="ql-bold" />
+        <button className="ql-italic" />
+        <button className="ql-underline" />
+      </span>
+      <span className="ql-formats">
+        <button className="ql-list" value="bullet" />
+        <button className="ql-list" value="ordered" />
+      </span>
+      <span className="ql-formats">
+        <button className="ql-align" value="" />
+        <button className="ql-align" value="center" />
+        <button className="ql-align" value="right" />
+        <button className="ql-align" value="justify" />
+      </span>
+      <span className="ql-formats">
+        <button className="ql-blockquote" />
+        <button className="ql-code-block" />
+      </span>
+      <span className="ql-formats">
+        <button className="ql-link" />
+        <_BlockTextColorButton quillRef={quillRef} />
+      </span>
+      <span className="ql-formats">
+        <button className="ql-clean" />
+      </span>
+    </div>
+  );
+
   return (
-    <div className="conjure-blocktext"
+    <div ref={wrapperRef}
+         className="conjure-blocktext"
          onMouseDown={(ev) => ev.stopPropagation()}
          draggable={false}
          style={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {/* Toolbar — visible only when the widget is selected. We declare it as
-          a static <div> so Quill can attach at construction time; the
-          surrounding wrapper toggles display via inline style. */}
-      <div ref={toolbarRef}
-           style={{ display: isSelected ? 'flex' : 'none',
-                    flexWrap: 'wrap', gap: 2, flexShrink: 0 }}>
-        <span className="ql-formats">
-          <select className="ql-header" defaultValue="">
-            <option value="1"></option>
-            <option value="2"></option>
-            <option value="3"></option>
-            <option value=""></option>
-          </select>
-          <select className="ql-size" defaultValue="">
-            <option value=""></option>
-            <option value="12px"></option>
-            <option value="14px"></option>
-            <option value="18px"></option>
-            <option value="24px"></option>
-            <option value="32px"></option>
-            <option value="48px"></option>
-            <option value="64px"></option>
-            <option value="96px"></option>
-            <option value="128px"></option>
-          </select>
-        </span>
-        <span className="ql-formats">
-          <button className="ql-bold" />
-          <button className="ql-italic" />
-          <button className="ql-underline" />
-        </span>
-        <span className="ql-formats">
-          <button className="ql-list" value="bullet" />
-          <button className="ql-list" value="ordered" />
-        </span>
-        <span className="ql-formats">
-          <button className="ql-align" value="" />
-          <button className="ql-align" value="center" />
-          <button className="ql-align" value="right" />
-          <button className="ql-align" value="justify" />
-        </span>
-        <span className="ql-formats">
-          <button className="ql-blockquote" />
-          <button className="ql-code-block" />
-        </span>
-        <span className="ql-formats">
-          <button className="ql-link" />
-          <_BlockTextColorButton quillRef={quillRef} />
-        </span>
-        <span className="ql-formats">
-          <button className="ql-clean" />
-        </span>
-      </div>
+      {ReactDOM.createPortal(toolbar, document.body)}
       <div ref={containerRef} style={{ flex: 1, minHeight: 0, overflow: 'auto' }} />
     </div>
   );
