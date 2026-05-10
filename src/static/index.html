@@ -11996,13 +11996,15 @@ function App() {
     if (!activePage) return;
     setGen(true);
     setPrompt('');
+    const imageToSend = promptImage;
+    setPromptImage(null);
     setBuilderNotes(null);
 
     try {
       const res = await fetch('/conjure/pages/' + activePage.id + '/wireframe-from-prose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.id, prompt: text }),
+        body: JSON.stringify({ user_id: user.id, prompt: text, image: imageToSend || undefined }),
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
@@ -14758,9 +14760,9 @@ RULES FOR THIS REBUILD:
                 {!chatMode && activePage && (
                   <button
                     onClick={() => {
-                      if (prompt.trim() && !generating && publicSlugValid && homeConflictResolved) handleDesign(prompt);
+                      if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handleDesign(prompt);
                     }}
-                    disabled={generating || !prompt.trim() || !publicSlugValid || !homeConflictResolved}
+                    disabled={generating || (!prompt.trim() && !promptImage) || !publicSlugValid || !homeConflictResolved}
                     title="Generate a wireframe from your prompt and open the design canvas"
                     className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
                                font-medium px-4 py-2 rounded-lg text-sm transition-colors"

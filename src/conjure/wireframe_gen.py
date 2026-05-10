@@ -230,6 +230,22 @@ AMENDING AN EXISTING WIREFRAME
   WireframeDoc that incorporates the requested changes. Preserve sections,
   components, ids, and bindings that the request does not address. Only
   modify what the user asked you to modify.
+
+REFERENCE IMAGES (image or PDF attached to the user message)
+- When the user attaches a visual reference (mockup, screenshot, sketch,
+  PDF wireframe), treat it as the PRIMARY specification of the page's
+  composition. Read the image carefully and reproduce its layout
+  faithfully: same component types in the same regions, same overall
+  structure (e.g. if the image shows a kanban board, emit a `kanban`
+  component — do NOT default to a `table`; if it shows cards in a grid,
+  emit `cardGrid`; if it shows tabs across the top, emit `tabs`).
+- Bind the depicted components to the SCHEMA tables/fields that best
+  match the labels and content visible in the image. Pick fields by
+  semantic match (a "Status" column → a status-like field; a "Title"
+  → a name/title field). Never invent fields not in SCHEMA.
+- The image governs structure and component choice. The prose, if any,
+  refines or overrides specifics. If the prose and image disagree, the
+  prose wins for the parts it addresses.
 """
 
 
@@ -312,6 +328,32 @@ def _format_validation_errors(result: ValidationResult) -> str:
     return "\n".join(f"  - {e.path}: {e.message}" for e in result.errors)
 
 
+def _build_user_content(text: str, image: Optional[str]):
+    """Build a user message body. With no image, returns the text string
+    directly (keeps simple prompts simple). With an image data URL, returns a
+    content-block list with the image/document first, text second — matches
+    the pattern used by /generate so the model treats the image as primary
+    visual context."""
+    if not image:
+        return text
+    parts = image.split(",", 1)
+    media_type = parts[0].split(":")[1].split(";")[0] if ":" in parts[0] else "image/png"
+    file_data = parts[1] if len(parts) > 1 else parts[0]
+    blocks = []
+    if media_type == "application/pdf":
+        blocks.append({
+            "type": "document",
+            "source": {"type": "base64", "media_type": "application/pdf", "data": file_data},
+        })
+    else:
+        blocks.append({
+            "type": "image",
+            "source": {"type": "base64", "media_type": media_type, "data": file_data},
+        })
+    blocks.append({"type": "text", "text": text})
+    return blocks
+
+
 async def generate_wireframe_from_prose(
     *,
     claude_client,
@@ -319,6 +361,7 @@ async def generate_wireframe_from_prose(
     schema_data: dict,
     prompt: str,
     existing_wireframe: Optional[dict] = None,
+    image: Optional[str] = None,
 ) -> dict:
     """Generate (or amend) a WireframeDoc from prose.
 
@@ -337,14 +380,17 @@ async def generate_wireframe_from_prose(
 
     system_blocks = build_system_blocks(schema_data)
 
+    prompt_text = prompt.strip() if prompt.strip() else "Build a wireframe that looks like this design."
     user_parts = []
     if existing_wireframe:
         user_parts.append(
             "CURRENT WIREFRAME (modify per the request below; preserve what isn't addressed):\n"
             f"{json.dumps(existing_wireframe, indent=2)}"
         )
-    user_parts.append(f"REQUEST:\n{prompt.strip()}")
-    user_message = "\n\n".join(user_parts)
+    user_parts.append(f"REQUEST:\n{prompt_text}")
+    user_message_text = "\n\n".join(user_parts)
+
+    user_content = _build_user_content(user_message_text, image)
 
     msg = await claude_client.messages.create(
         model=model,
@@ -352,7 +398,7 @@ async def generate_wireframe_from_prose(
         system=system_blocks,
         tools=[WIREFRAME_TOOL],
         tool_choice={"type": "tool", "name": "emit_wireframe"},
-        messages=[{"role": "user", "content": user_message}],
+        messages=[{"role": "user", "content": user_content}],
     )
 
     wireframe = _extract_tool_use(msg)
@@ -370,20 +416,21 @@ async def generate_wireframe_from_prose(
     retried = False
     if not result.ok:
         retried = True
-        retry_user = (
-            f"{user_message}\n\n"
+        retry_text = (
+            f"{user_message_text}\n\n"
             "The previous attempt produced a wireframe with these validation "
             "errors. Emit a new wireframe that fixes them — keep everything "
             "else as-is:\n"
             f"{_format_validation_errors(result)}"
         )
+        retry_content = _build_user_content(retry_text, image)
         msg2 = await claude_client.messages.create(
             model=model,
             max_tokens=16000,
             system=system_blocks,
             tools=[WIREFRAME_TOOL],
             tool_choice={"type": "tool", "name": "emit_wireframe"},
-            messages=[{"role": "user", "content": retry_user}],
+            messages=[{"role": "user", "content": retry_content}],
         )
         wireframe2 = _extract_tool_use(msg2)
         if wireframe2:

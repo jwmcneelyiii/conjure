@@ -3936,6 +3936,7 @@ class WireframeFromProseRequest(BaseModel):
     prompt: str
     amend: bool = True  # when True, send the page's current wireframe to the model
                         # so it modifies in place; when False, generate from scratch
+    image: str | None = None  # data URL: data:image/png;base64,... or data:application/pdf;base64,...
 
 
 @router.post("/pages/{page_id}/wireframe-from-prose")
@@ -3946,7 +3947,7 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest):
     from src.conjure.wireframe_gen import generate_wireframe_from_prose
     import json as _json
 
-    if not body.prompt.strip():
+    if not body.prompt.strip() and not body.image:
         raise HTTPException(status_code=400, detail="Prompt is empty")
 
     pool = await get_conjure_pool()
@@ -3983,6 +3984,7 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest):
         schema_data=schema_data,
         prompt=body.prompt,
         existing_wireframe=existing_wireframe,
+        image=body.image,
     )
 
 
