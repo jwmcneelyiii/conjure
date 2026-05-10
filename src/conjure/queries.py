@@ -88,11 +88,11 @@ async def create_page(pool: Pool, user_id: str, title: str, nav_path: str, code:
             # accurately.
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, design_image, system_prompt, build_time_ms, wireframe_doc)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, design_image, system_prompt, build_time_ms, wireframe_doc, created_by)
                 VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8,
-                        (SELECT wireframe_doc FROM pages WHERE id = $1))
+                        (SELECT wireframe_doc FROM pages WHERE id = $1), $9)
                 """,
-                page["id"], code, prompt, version_label or "Initial version", notes, design_image, system_prompt, build_time_ms
+                page["id"], code, prompt, version_label or "Initial version", notes, design_image, system_prompt, build_time_ms, user_id
             )
             return page
 
@@ -124,10 +124,10 @@ async def clone_page(pool: Pool, page_id: str, user_id: str):
             )
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc)
-                VALUES ($1, 1, $2, 'Cloned from ' || $3, $4)
+                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc, created_by)
+                VALUES ($1, 1, $2, 'Cloned from ' || $3, $4, $5)
                 """,
-                page["id"], source["code"], source["title"], src_wf,
+                page["id"], source["code"], source["title"], src_wf, user_id,
             )
             return page
 
@@ -225,7 +225,7 @@ async def get_page_by_id(pool: Pool, page_id: str):
 
 async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None,
                            label: str = None, notes: str = None, system_prompt: str = None,
-                           build_time_ms: int = None):
+                           build_time_ms: int = None, user_id: str = None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             next_version = await conn.fetchval(
@@ -241,11 +241,11 @@ async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = No
             # the layout that was sent to the AI for this build.
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt, build_time_ms, wireframe_doc)
+                INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt, build_time_ms, wireframe_doc, created_by)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-                        (SELECT wireframe_doc FROM pages WHERE id = $1))
+                        (SELECT wireframe_doc FROM pages WHERE id = $1), $9)
                 """,
-                page_id, next_version, code, prompt, label, notes, system_prompt, build_time_ms
+                page_id, next_version, code, prompt, label, notes, system_prompt, build_time_ms, user_id
             )
             return await conn.fetchrow(
                 """
@@ -303,7 +303,7 @@ async def get_page_versions(pool: Pool, page_id: str):
     )
 
 
-async def restore_version(pool: Pool, page_id: str, version_id: str):
+async def restore_version(pool: Pool, page_id: str, version_id: str, user_id: str = None):
     """Restore a page to a previous version. Creates a new version labeled as
     a restore. Restores BOTH the code and the wireframe — without restoring
     the wireframe, the working draft sticks at whatever the user last
@@ -324,10 +324,10 @@ async def restore_version(pool: Pool, page_id: str, version_id: str):
             restore_label = f"Restore — {version['label'] or f'version {version['version_num']}'}"
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc)
-                VALUES ($1, $2, $3, $4, $5)
+                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc, created_by)
+                VALUES ($1, $2, $3, $4, $5, $6)
                 """,
-                page_id, next_version, version["code"], restore_label, version["wireframe_doc"],
+                page_id, next_version, version["code"], restore_label, version["wireframe_doc"], user_id,
             )
             return await conn.fetchrow(
                 """
