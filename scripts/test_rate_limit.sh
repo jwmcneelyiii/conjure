@@ -4,11 +4,16 @@
 # client-IP, so running this from your normal dev machine would lock
 # yourself out of the browser for the window.
 #
-# Sends malformed JSON bodies so each request consumes a rate-limit slot
-# WITHOUT actually invoking the AI handler — pydantic rejects the body
-# with 422 before Anthropic is ever called. Cost: $0.
+# Sends a structurally-valid body with a sentinel non-existent user_id.
+# The body passes pydantic validation, the slowapi decorator increments
+# the rate-limit bucket, then the handler looks up the user, finds None,
+# and returns 404 — all WITHOUT invoking Anthropic. Cost: $0.
 #
-# Expected pattern: ~20 × 422 followed by ~5 × 429.
+# (Why not malformed JSON? Pydantic 422s before the slowapi decorator
+# fires, so empty-body floods never touch the bucket. We need to pass
+# validation to test the limiter.)
+#
+# Expected pattern: ~20 × 404 followed by ~5 × 429.
 #
 # Usage:
 #   ./test_rate_limit.sh https://your-tenant.example.com
@@ -27,11 +32,13 @@ fi
 
 ENDPOINT="${URL%/}/conjure/generate"
 
-echo "Hammering ${ENDPOINT} with 25 malformed POSTs."
-echo "Expect ~20 × 422 (handler rejects empty body), then ~5 × 429 (rate-limited)."
+echo "Hammering ${ENDPOINT} with 25 valid-shape POSTs (sentinel user_id)."
+echo "Expect ~20 × 404 (no such user), then ~5 × 429 (rate-limited)."
 echo
 
-count_422=0
+PAYLOAD='{"user_id":"00000000-0000-0000-0000-000000000000","prompt":"rate-limit test"}'
+
+count_404=0
 count_429=0
 count_other=0
 first_429_at=""
@@ -40,10 +47,10 @@ for i in $(seq 1 25); do
   status=$(curl -s -o /dev/null -w "%{http_code}" \
     -X POST "${ENDPOINT}" \
     -H "Content-Type: application/json" \
-    -d '{}')
+    -d "${PAYLOAD}")
   printf "  %2d: HTTP %s\n" "$i" "$status"
   case "$status" in
-    422) count_422=$((count_422 + 1)) ;;
+    404) count_404=$((count_404 + 1)) ;;
     429)
       count_429=$((count_429 + 1))
       [ -z "$first_429_at" ] && first_429_at="$i"
@@ -53,17 +60,17 @@ for i in $(seq 1 25); do
 done
 
 echo
-echo "Summary: ${count_422} × 422, ${count_429} × 429, ${count_other} × other"
+echo "Summary: ${count_404} × 404, ${count_429} × 429, ${count_other} × other"
 [ -n "$first_429_at" ] && echo "First 429 at request #${first_429_at} (limit is 20/min)."
 
-if [ "$count_429" -gt 0 ] && [ "$count_422" -ge 15 ]; then
+if [ "$count_429" -gt 0 ] && [ "$count_404" -ge 15 ]; then
   echo "✓ Rate limiter is working."
   exit 0
 else
   echo "✗ Rate limiter does NOT appear to be working as expected."
-  echo "  Expected: ~20 × 422 followed by ~5 × 429"
+  echo "  Expected: ~20 × 404 followed by ~5 × 429"
   echo "  Possible causes: limiter not registered, X-Forwarded-For not"
   echo "  reaching the server (so all requests bucket to the ALB IP),"
-  echo "  or the deploy doesn't include the rate_limit branch yet."
+  echo "  or the deploy doesn't include the rate-limit branch yet."
   exit 1
 fi

@@ -133,19 +133,17 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 app = FastAPI(title="Conjure", lifespan=lifespan)
 
-# Rate limiting — see src/rate_limit.py. SlowAPIMiddleware runs at the
-# middleware layer, BEFORE FastAPI's pydantic body validation. Without it
-# the decorator-based limits only fire on requests that pass validation —
-# which means a flood of malformed requests would 422 forever and never
-# touch the bucket. With the middleware, every request to a decorated
-# route consumes a slot before validation even runs.
+# Rate limiting — see src/rate_limit.py. Per-route decorators only fire
+# on requests that pass pydantic validation (the decorator wraps the
+# handler, which FastAPI invokes after parsing the body). That's the
+# right behavior for the actual threat model: a real attacker spamming
+# valid requests gets rate-limited; a malformed-body flood is cheap to
+# 422 and never touches Anthropic anyway.
 from src.rate_limit import limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
-from slowapi.middleware import SlowAPIMiddleware
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-app.add_middleware(SlowAPIMiddleware)
 
 app.add_middleware(TenantMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
