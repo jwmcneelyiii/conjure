@@ -3208,17 +3208,26 @@ async def generate(body: GenerateRequest):
         {"type": "text", "text": dynamic_suffix},
     ]
 
-    # Prepend the server-injected aiPanel preamble before Claude's tokens.
-    # The frontend reads the stream as a single growing string and POSTs the
-    # full result back, so preamble + AI body ends up persisted as the page's
-    # code. On the next edit, _strip_ai_panel_preamble peels it off before
-    # the model sees it again. Empty string when the page has no aiPanels
-    # (or none with compiled code) — same wire shape as today.
+    # Server-side aiPanel splice: Claude emits a JSON object (the frontend
+    # parses it to extract `code`, `title`, `widget_settings`, etc.), so we
+    # can't prepend the preamble before Claude's output — that would break
+    # JSON parsing on the client (the preamble's `class _AiPanelBoundary {`
+    # parses as a JSON object opening, then `constructor(props)` is invalid
+    # and the whole response is lost).
+    #
+    # Instead: buffer Claude's response, parse the JSON, prepend the
+    # preamble into the `code` field, return the modified JSON. The frontend
+    # sees a JSON it can parse, with `code` already containing preamble +
+    # AI body. Streaming becomes effectively one-shot, which is fine because
+    # the frontend already accumulates the stream and only parses at the
+    # end — no live-preview UX is lost.
+    #
+    # Empty preamble (no aiPanels with code) → pass Claude's stream through
+    # unmodified, identical to pre-splice behavior.
     ai_panel_preamble = _build_ai_panel_preamble(existing_wireframe)
 
     async def stream():
-        if ai_panel_preamble:
-            yield ai_panel_preamble
+        chunks = []
         async with _claude.messages.stream(
             model=ai_model,
             max_tokens=32000,
@@ -3226,7 +3235,29 @@ async def generate(body: GenerateRequest):
             messages=messages
         ) as s:
             async for text in s.text_stream:
-                yield text
+                chunks.append(text)
+        full_text = "".join(chunks)
+
+        if not ai_panel_preamble:
+            yield full_text
+            return
+
+        # Splice preamble into the JSON `code` field. If anything about the
+        # response shape is unexpected, fall back to yielding the raw text
+        # so the frontend's existing failure modes apply — better to lose
+        # the splice than break the build entirely.
+        try:
+            response_obj = _json.loads(full_text)
+        except (ValueError, TypeError):
+            yield full_text
+            return
+
+        if not isinstance(response_obj, dict) or not isinstance(response_obj.get("code"), str):
+            yield full_text
+            return
+
+        response_obj["code"] = ai_panel_preamble + response_obj["code"]
+        yield _json.dumps(response_obj)
 
     return StreamingResponse(stream(), media_type="text/plain")
 
@@ -3277,9 +3308,17 @@ OUTPUT FORMAT — STRICT:
   can call it).
 - The function takes one argument `props` (use {} if you don't need
   props).
-- Return React elements. JSX is OK — the page will be Babel-compiled,
-  so JSX in your output gets transformed automatically. React.createElement
-  also works.
+- Return React elements via React.createElement ONLY. Do NOT use JSX
+  syntax (no `<Tag />`, no `<div>...</div>`). The page runtime executes
+  your code through `new Function` without a JSX transform, so any JSX
+  in your output causes `SyntaxError: Unexpected token '<'` at render
+  time. Build everything imperatively, e.g.:
+    React.createElement('div', { className: 'p-4' },
+      React.createElement('h2', null, 'Title'),
+      items.map(function (it) {
+        return React.createElement('div', { key: it.id }, it.label);
+      })
+    )
 - Wrap data fetches in useEffect with cleanup (cancellation flag)
   to avoid setState-after-unmount warnings.
 - Show a loading state while fetching, an empty state when there's
