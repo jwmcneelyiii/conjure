@@ -1000,6 +1000,7 @@ richTextEditor / aiPanel / chart)
                                                directly and refresh the board
                   After successful create, refresh the kanban so the new
                   card appears in the right column.
+__KANBAN_DND_BLOCK__
 - detail        — single-record surface bound to comp.source. Replaces the
                   old separate `form` + `detail` widgets — Detail is the
                   canonical name and `mode` controls editability.
@@ -1837,13 +1838,104 @@ def _wireframe_has_aipanel(wireframe_doc) -> bool:
     return False
 
 
+# ── kanban drag-and-drop block (conditionally injected) ────────────────────
+# Extends the kanban kind description with non-optional drag-and-drop
+# semantics. Only injected when the wireframe actually contains a kanban,
+# so non-kanban pages don't pay the token cost.
+KANBAN_DND_BLOCK = """                  ── DRAG-AND-DROP (always include, not optional) ──────────
+                  Every kanban MUST support card drag-and-drop. Cards can
+                  be reordered within a column and moved to a different
+                  column. This is required behavior on every kanban —
+                  never omit it.
+
+                  Drop-position indicator (computed from the dragover
+                  event's clientY vs. the hover target's bounding rect):
+                    - Over the TOP half of an existing card → render a
+                      ~2px horizontal line ABOVE that card (e.g. a
+                      `<div className="h-0.5 bg-blue-500 rounded" />`).
+                    - Over the BOTTOM half of an existing card → render
+                      the same 2px line BELOW that card.
+                    - Over the empty space at the END of a column's body
+                      (below the last card) → render the same 2px line
+                      at the bottom of that column to mean "drop at end".
+                  Exactly one indicator is visible across the board at a
+                  time. Clear it on dragleave / dragend / drop.
+
+                  On drop:
+                    - Into a DIFFERENT column → PATCH the dragged
+                      record's comp.groupBy field to the destination
+                      column's value, then refresh the kanban so the
+                      card appears in the new column at the indicated
+                      position.
+                    - Within the SAME column at a different position →
+                      reorder client-side immediately (optimistic). If
+                      the source table exposes a numeric ordering field
+                      (look for `sort_order`, `position`, `order`, or
+                      `rank` in the catalog), also PATCH that field so
+                      the new order persists. If no such field exists,
+                      the reorder is session-local — still render the
+                      DnD affordance; do not skip it.
+
+                  Implement with native HTML5 DnD: `draggable=true` on
+                  each card; `onDragStart` records the dragged card's id;
+                  `onDragOver` calls `event.preventDefault()` and updates
+                  the hover target state (card id + 'above'|'below', or
+                  'column-end' for the column body); `onDrop` performs
+                  the PATCH/reorder above; `onDragEnd` clears state.
+                  Set `dataTransfer.effectAllowed = 'move'` and
+                  `dropEffect = 'move'`. Dim the dragged card (opacity
+                  ~0.4) while in flight.
+"""
+
+
+def _wireframe_has_kanban(wireframe_doc) -> bool:
+    """True if the wireframe contains at least one kanban component
+    anywhere — top-level sections, tabs, detail layouts, table strips, or
+    modals. Gates inclusion of KANBAN_DND_BLOCK in the system prompt."""
+    if not wireframe_doc or not isinstance(wireframe_doc, dict):
+        return False
+    def walk(comps):
+        for c in (comps or []):
+            if not isinstance(c, dict):
+                continue
+            if c.get('kind') == 'kanban':
+                return True
+            if c.get('kind') == 'tabs':
+                for t in (c.get('tabs') or []):
+                    if walk(t.get('components') or []):
+                        return True
+            if c.get('kind') == 'detail':
+                layout = c.get('layout') or {}
+                if walk(layout.get('components') or []):
+                    return True
+            if c.get('kind') == 'table':
+                hs = c.get('headerStrip') or {}
+                if walk(hs.get('components') or []):
+                    return True
+                rt = c.get('rowTemplate') or {}
+                if walk(rt.get('components') or []):
+                    return True
+        return False
+    for section in (wireframe_doc.get('layout') or []):
+        if walk((section or {}).get('components') or []):
+            return True
+    for modal in (wireframe_doc.get('modals') or []):
+        if walk((modal or {}).get('components') or []):
+            return True
+    return False
+
+
 def _resolve_wireframe_primer(wireframe_doc) -> str:
-    """Substitute the conditional aiPanel block placeholder in
-    WIREFRAME_PRIMER based on whether the wireframe actually uses aiPanel.
-    Pages without aiPanel get a leaner primer; pages with aiPanel get the
-    full rendering instructions."""
-    block = AI_PANEL_KIND_BLOCK if _wireframe_has_aipanel(wireframe_doc) else ""
-    return WIREFRAME_PRIMER.replace("__AI_PANEL_KIND_BLOCK__\n", block)
+    """Substitute the conditional block placeholders in WIREFRAME_PRIMER
+    based on which component kinds the wireframe actually uses. Pages get
+    only the rendering instructions for the kinds they contain."""
+    ai_block = AI_PANEL_KIND_BLOCK if _wireframe_has_aipanel(wireframe_doc) else ""
+    kanban_block = KANBAN_DND_BLOCK if _wireframe_has_kanban(wireframe_doc) else ""
+    return (
+        WIREFRAME_PRIMER
+        .replace("__AI_PANEL_KIND_BLOCK__\n", ai_block)
+        .replace("__KANBAN_DND_BLOCK__\n", kanban_block)
+    )
 
 
 # ── aiPanel server-side splice ──────────────────────────────────────────────
