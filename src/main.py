@@ -133,6 +133,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 app = FastAPI(title="Conjure", lifespan=lifespan)
 
+# Rate limiting — see src/rate_limit.py. Registered before routers so the
+# decorator on individual endpoints can find the limiter via app.state.
+from src.rate_limit import limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi import _rate_limit_exceeded_handler
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 app.add_middleware(TenantMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(

@@ -1,5 +1,6 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
+from src.rate_limit import limiter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import base64
@@ -2447,7 +2448,8 @@ async def debug_capability_context(user_id: str, target_type: str = "self", targ
 
 
 @router.post("/suggest")
-async def suggest(body: SuggestRequest):
+@limiter.limit("60/minute;600/hour")
+async def suggest(request: Request, body: SuggestRequest):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, body.user_id)
     if not user:
@@ -2565,7 +2567,8 @@ class DebugPromptRequest(BaseModel):
     selected_tables: dict[str, list[str]] | None = None
 
 @router.post("/debug-prompt")
-async def debug_prompt(body: DebugPromptRequest):
+@limiter.limit("30/minute;300/hour")
+async def debug_prompt(request: Request, body: DebugPromptRequest):
     """Return the full system prompt that would be sent to Claude, without generating."""
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, body.user_id)
@@ -2683,7 +2686,8 @@ async def debug_prompt(body: DebugPromptRequest):
 
 
 @router.post("/chat")
-async def chat(body: ChatRequest):
+@limiter.limit("60/minute;600/hour")
+async def chat(request: Request, body: ChatRequest):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, body.user_id)
     if not user:
@@ -2804,7 +2808,8 @@ The user can click "Use as prompt" to extract this directly into the build input
 
 
 @router.post("/generate")
-async def generate(body: GenerateRequest):
+@limiter.limit("20/minute;200/hour")
+async def generate(request: Request, body: GenerateRequest):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, body.user_id)
     if not user:
@@ -3187,7 +3192,8 @@ doesn't crash the whole panel.
 
 
 @router.post("/ai-panel/generate")
-async def ai_panel_generate(body: AIPanelGenerateRequest):
+@limiter.limit("30/minute;300/hour")
+async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest):
     """Compile one panel's prompt into a React function. The returned code
     is stored on the panel's `code` field and spliced into the page at the
     next Build."""
