@@ -1719,7 +1719,20 @@ function cloneWithFreshIds(comp) {
   const out = JSON.parse(JSON.stringify(comp));
   const rewrite = (node) => {
     if (!node || typeof node !== 'object') return;
-    if (typeof node.id === 'string') node.id = newId();
+    if (typeof node.id === 'string') {
+      const oldId = node.id;
+      node.id = newId();
+      // aiPanel's compiled `code` hardcodes the function name as
+      // AiPanel_<oldId-with-hyphens-as-underscores>. Without rewriting,
+      // the server preamble would emit a function the page-level Build's
+      // call site (which uses the *new* id) can't find — ReferenceError
+      // at render time.
+      if (node.kind === 'aiPanel' && typeof node.code === 'string' && node.code) {
+        const oldFn = 'AiPanel_' + oldId.replace(/-/g, '_');
+        const newFn = 'AiPanel_' + node.id.replace(/-/g, '_');
+        node.code = node.code.split(oldFn).join(newFn);
+      }
+    }
     // Recurse into known child-component containers.
     if (Array.isArray(node.tabs)) node.tabs.forEach(rewrite);
     if (Array.isArray(node.components)) node.components.forEach(rewrite);

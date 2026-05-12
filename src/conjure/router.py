@@ -1474,8 +1474,23 @@ __AI_PANEL_KIND_BLOCK__
                                      wireframeDoc.modals. See the MODALS
                                      section for rendering and lifecycle.
 
-                  VISUAL — the rendered look derives from comp.background and
-                  comp.textColor:
+                  VISUAL — AUTHORITATIVE. comp.background and comp.textColor
+                  are the user's explicit design choices. Apply them verbatim.
+                  Do NOT reinterpret the button's appearance based on the
+                  label's meaning ("Stop", "Delete", "Cancel", "Disabled",
+                  etc.) — the user picked the colors and they win, period.
+                  In particular:
+                    - NEVER add opacity, filter, or any dimming effect.
+                    - NEVER substitute var(--brand-text-secondary),
+                      var(--brand-border), or any "muted" tokens for the
+                      colors the user chose.
+                    - NEVER change font-weight, border, or padding based on
+                      what you think the label implies. font-weight is 600
+                      across all three variants below.
+                    - The label is just a string. Render it. Style derives
+                      ONLY from comp.background / comp.textColor.
+
+                  The three resolved looks (comp.background drives which):
                     * comp.background is empty (default) → render a FILLED
                       brand-primary button: var(--brand-primary) background,
                       no border, text color var(--brand-text-on-primary)
@@ -1994,12 +2009,34 @@ def _build_ai_panel_preamble(wireframe_doc) -> str:
     function definition. Wrapped in sentinel comments so it can be
     stripped from existing_code on subsequent edits without confusing
     the page-level AI. Returns "" when the page has no aiPanels with
-    compiled code, in which case no preamble is prepended."""
+    compiled code, in which case no preamble is prepended.
+
+    Canonicalizes each panel's function name to match its current
+    component id. Panels that were duplicated via copy/paste or
+    Option-drag inherit the SOURCE panel's compiled code, which has the
+    source's id baked into `function AiPanel_<source-id-with-underscores>`.
+    The page-level AI builds the call site from the DUPLICATE's id, so
+    without rewriting, the call references a function that doesn't exist
+    and React renders `undefined`. Doing the rename here means it doesn't
+    matter how the panel got into that state — every preamble we emit is
+    self-consistent with the call sites the page AI is about to write.
+    """
+    import re as _re
+    fn_decl_re = _re.compile(r'function\s+(AiPanel_[A-Za-z0-9_]+)\s*\(')
     panels = []
     def visit(c):
         code = c.get('code')
-        if isinstance(code, str) and code.strip():
-            panels.append(code.strip())
+        if not (isinstance(code, str) and code.strip()):
+            return
+        code = code.strip()
+        comp_id = c.get('id') or ''
+        expected_fn = 'AiPanel_' + comp_id.replace('-', '_')
+        m = fn_decl_re.search(code)
+        if m:
+            actual_fn = m.group(1)
+            if actual_fn != expected_fn:
+                code = code.replace(actual_fn, expected_fn)
+        panels.append(code)
     _walk_aipanels(wireframe_doc, visit)
     if not panels:
         return ""
@@ -3343,8 +3380,23 @@ async def generate(request: Request, body: GenerateRequest):
         # response shape is unexpected, fall back to yielding the raw text
         # so the frontend's existing failure modes apply — better to lose
         # the splice than break the build entirely.
+        #
+        # Match the frontend's lenient JSON extraction: Claude occasionally
+        # leaks a leading explanation or a trailing thought despite the
+        # CRITICAL RULES, and the frontend already handles that by slicing
+        # between the first `{` and last `}`. The server's strict parse used
+        # to fall through silently when that happened, dropping the aiPanel
+        # preamble while the frontend still parsed the JSON — so the page
+        # built but the panel's function definition wasn't there. Mirror
+        # the same slicing here so the splice runs whenever the frontend
+        # would have succeeded.
+        candidate = full_text.strip()
+        jstart = candidate.find("{")
+        jend = candidate.rfind("}")
+        if jstart >= 0 and jend > jstart:
+            candidate = candidate[jstart:jend + 1]
         try:
-            response_obj = _json.loads(full_text)
+            response_obj = _json.loads(candidate)
         except (ValueError, TypeError):
             yield full_text
             return
