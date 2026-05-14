@@ -784,7 +784,7 @@ function UnpublishModal({ page, onConfirm, onCancel }) {
 }
 
 // ── Context Menu ──────────────────────────────────────────────────────────────
-function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onSetPurpose, onPublish, onUnpublish, onDelete, onClose, canPublish, isOwner }) {
+function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onPublish, onUnpublish, onDelete, onClose, canPublish, isOwner }) {
   const menuRef = React.useRef(null);
   const [pos, setPos] = React.useState({ top: y, left: x });
 
@@ -804,29 +804,18 @@ function ContextMenu({ x, y, page, onRename, onMove, onClone, onSetLanding, onSe
     }
   }, [x, y]);
 
-  const isPublishedNotMine = page.role_id && !isOwner;
-  const items = [];
-  if (!isPublishedNotMine) {
-    items.push({ label: 'Rename', action: onRename });
-  }
-  items.push({ label: 'Move', action: onMove });
-  items.push({ label: 'Clone', action: onClone });
-  items.push({ label: 'Set as Landing Page', action: onSetLanding });
-  if (!isPublishedNotMine) {
-    if (page.purpose !== 'widget') items.push({ label: 'Convert to Widget', action: () => onSetPurpose('widget') });
-    if (page.purpose !== 'web_page') items.push({ label: 'Convert to Web Page', action: () => onSetPurpose('web_page') });
-    if (page.purpose !== 'internal') items.push({ label: 'Convert to Internal', action: () => onSetPurpose('internal') });
-  }
-  if (canPublish && !page.role_id) {
-    items.push({ label: 'Publish to Role…', action: onPublish, highlight: true });
-  }
-  if (canPublish && page.role_id && isOwner) {
-    items.push({ label: 'Re-publish', action: onPublish, highlight: true });
-    items.push({ label: 'Unpublish', action: onUnpublish });
-  }
-  if (!isPublishedNotMine) {
-    items.push({ label: 'Delete', action: onDelete, danger: true });
-  }
+  const items = [
+    { label: 'Rename', action: onRename, disabled: !isOwner },
+    { label: 'Move', action: onMove },
+    ...(canPublish ? [{ label: 'Clone', action: onClone }] : []),
+    { label: 'Set as Landing Page', action: onSetLanding },
+    ...(!page.role_id ? [{ label: 'Publish to Role…', action: onPublish, highlight: true, disabled: !isOwner }] : []),
+    ...(canPublish && page.role_id && isOwner ? [
+      { label: 'Re-publish', action: onPublish, highlight: true },
+      { label: 'Unpublish', action: onUnpublish },
+    ] : []),
+    { label: 'Delete', action: onDelete, danger: true, disabled: !isOwner },
+  ];
 
   return (
     <div ref={menuRef} style={{ position: 'fixed', top: pos.top, left: pos.left, background: 'var(--brand-surface)',
@@ -15776,7 +15765,6 @@ RULES FOR THIS REBUILD:
           onMove={() => setMoveMode(true)}
           onClone={() => handleClone(contextMenu.page)}
           onSetLanding={() => handleSetLandingPage(contextMenu.page)}
-          onSetPurpose={(purpose) => handleSetPurpose(contextMenu.page, purpose)}
           onPublish={() => setPublishTarget(contextMenu.page)}
           onUnpublish={() => setUnpublishTarget(contextMenu.page)}
           onDelete={() => setDeleteTarget(contextMenu.page)}
