@@ -1,10 +1,16 @@
 import jwt
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from fastapi import Header, HTTPException
 from src.db import get_tenant_settings, get_tenant_secret
 
 ALGORITHM = "HS256"
 EXPIRE_HOURS = 24
+
+# Sentinel returned when a route is reached without an Authorization header.
+# Used by routes that serve both authenticated users and unauthenticated
+# public visitors (the data API for /data/* on web pages).
+PUBLIC_USER = "__public__"
 
 
 async def create_token(user_id: str) -> str:
@@ -32,6 +38,23 @@ async def decode_token(token: str) -> str:
 
 async def require_user(authorization: str = Header(...)) -> str:
     """FastAPI dependency — extracts user_id from Bearer token."""
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing Bearer token")
+    return await decode_token(authorization[7:])
+
+
+async def require_user_or_public(
+    authorization: Optional[str] = Header(default=None),
+) -> str:
+    """FastAPI dependency — returns the JWT user_id, or PUBLIC_USER when no
+    Authorization header is present. Use only on routes intentionally
+    reachable by unauthenticated visitors (data API for public web pages).
+    A malformed or expired token raises 401 — the route doesn't silently
+    downgrade to public, because that would let an attacker forge a bad
+    token and still get public-role access (which they could get anyway
+    without the header)."""
+    if not authorization:
+        return PUBLIC_USER
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer token")
     return await decode_token(authorization[7:])

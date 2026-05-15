@@ -962,6 +962,10 @@ async def webhook_stripe(body: bytes, headers: dict) -> dict:
     return {"status": "ok"}
 
 
+# Explicit registry — only handlers listed here are reachable via /webhooks/store/*.
+WEBHOOKS = {"stripe": webhook_stripe}
+
+
 # ── Confirmation Email Body ──────────────────────────────────────
 
 

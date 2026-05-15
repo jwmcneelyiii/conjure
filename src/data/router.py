@@ -1,6 +1,7 @@
 import json
-from fastapi import APIRouter, HTTPException, Header, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
 from typing import Optional
+from src.auth import require_user_or_public
 from src.data.permissions import (
     get_user_roles, get_connection_catalog,
     check_table_permission, get_visible_fields,
@@ -195,7 +196,7 @@ async def _resolve_request(connection_id: str, schema: str, table: str,
                            user_id: str, operation: str):
     """Common setup: load roles, catalog, check permission, return handler + config + visible fields + table meta + catalog + role names + conn type."""
     if not user_id:
-        raise HTTPException(status_code=401, detail="Missing x-user-id header")
+        raise HTTPException(status_code=401, detail="Authentication required")
 
     # Anonymous public visitors use a sentinel value instead of a real user ID
     if user_id == "__public__":
@@ -259,7 +260,7 @@ async def _merge_annotations(rows: list[dict], connection_id: str, schema: str,
 @router.get("/{connection_id}/{schema}/{table}")
 async def read_rows(
     connection_id: str, schema: str, table: str,
-    x_user_id: str = Header(..., alias="x-user-id"),
+    user_id: str = Depends(require_user_or_public),
     x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
     limit: int = Query(100, ge=1, le=10000),
     offset: int = Query(0, ge=0),
@@ -269,7 +270,7 @@ async def read_rows(
     where: Optional[str] = Query(None),
 ):
     handler, config, visible, table_meta, catalog, role_names, conn_type = \
-        await _resolve_request(connection_id, schema, table, x_user_id, "read")
+        await _resolve_request(connection_id, schema, table, user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
     shared = x_group_annotations == 'true'
 
@@ -311,7 +312,7 @@ async def read_rows(
         requested_set = set(f.strip() for f in fields.split(",") if f.strip())
         visible_annotations = [a for a in visible_annotations if a in requested_set]
     rows = await _merge_annotations(rows, connection_id, schema, table, table_meta, visible_annotations,
-                                    user_id=x_user_id, shared=shared)
+                                    user_id=user_id, shared=shared)
 
     return rows
 
@@ -320,12 +321,12 @@ async def read_rows(
 @router.get("/{connection_id}/{schema}/{table}/{row_id}")
 async def read_row(
     connection_id: str, schema: str, table: str, row_id: str,
-    x_user_id: str = Header(..., alias="x-user-id"),
+    user_id: str = Depends(require_user_or_public),
     x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
     fields: Optional[str] = Query(None),
 ):
     handler, config, visible, table_meta, catalog, role_names, conn_type = \
-        await _resolve_request(connection_id, schema, table, x_user_id, "read")
+        await _resolve_request(connection_id, schema, table, user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
     shared = x_group_annotations == 'true'
 
@@ -352,7 +353,7 @@ async def read_row(
     row_key = table_meta.get("row_key")
     if row_key and visible_annotations:
         ann = await get_annotation(connection_id, schema, table, str(row.get(row_key, row_id)),
-                                   user_id=x_user_id, shared=shared)
+                                   user_id=user_id, shared=shared)
         for field in visible_annotations:
             row[field] = ann.get(field, None)
 
@@ -364,10 +365,10 @@ async def read_row(
 async def create_row(
     connection_id: str, schema: str, table: str,
     request: Request,
-    x_user_id: str = Header(..., alias="x-user-id"),
+    user_id: str = Depends(require_user_or_public),
 ):
     handler, config, visible, table_meta, _catalog, _roles, _ctype = \
-        await _resolve_request(connection_id, schema, table, x_user_id, "create")
+        await _resolve_request(connection_id, schema, table, user_id, "create")
     source_fields, annotation_fields = _split_fields(table_meta)
     body = await request.json()
 
@@ -412,7 +413,7 @@ async def create_row(
 async def update_row(
     connection_id: str, schema: str, table: str, row_id: str,
     request: Request,
-    x_user_id: str = Header(..., alias="x-user-id"),
+    user_id: str = Depends(require_user_or_public),
     x_group_annotations: Optional[str] = Header(None, alias="x-group-annotations"),
 ):
     body = await request.json()
@@ -422,7 +423,7 @@ async def update_row(
     # Source field updates require "update" permission
 
     # First resolve with "read" — minimum needed for annotations
-    handler, config, visible, table_meta, _, _, _ = await _resolve_request(connection_id, schema, table, x_user_id, "read")
+    handler, config, visible, table_meta, _, _, _ = await _resolve_request(connection_id, schema, table, user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
 
     source_data = {k: v for k, v in body.items() if k not in annotation_fields and k in source_fields}
@@ -465,7 +466,7 @@ async def update_row(
     row = None
     if source_data:
         try:
-            handler2, config2, visible2, _, _, _, _ = await _resolve_request(connection_id, schema, table, x_user_id, "update")
+            handler2, config2, visible2, _, _, _, _ = await _resolve_request(connection_id, schema, table, user_id, "update")
             visible_source = [f for f in visible2 if f not in annotation_fields]
             try:
                 row = await handler2.update_row(connection_id, config2, schema, table, visible_source, row_id, source_data)
@@ -480,7 +481,7 @@ async def update_row(
     row_key = table_meta.get("row_key")
     if row_key and ann_data:
         merged = await upsert_annotation(connection_id, schema, table, row_id, ann_data,
-                                         user_id=x_user_id, shared=shared)
+                                         user_id=user_id, shared=shared)
         if row is None:
             visible_source = [f for f in visible if f not in annotation_fields]
             row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id)
@@ -501,7 +502,7 @@ async def update_row(
         row_key = table_meta.get("row_key")
         if row_key and visible_annotations:
             ann = await get_annotation(connection_id, schema, table, row_id,
-                                       user_id=x_user_id, shared=shared)
+                                       user_id=user_id, shared=shared)
             for field in visible_annotations:
                 row[field] = ann.get(field, None)
     return row
@@ -511,9 +512,9 @@ async def update_row(
 @router.delete("/{connection_id}/{schema}/{table}/{row_id}")
 async def delete_row(
     connection_id: str, schema: str, table: str, row_id: str,
-    x_user_id: str = Header(..., alias="x-user-id"),
+    user_id: str = Depends(require_user_or_public),
 ):
-    handler, config, visible, table_meta, _, _, _ = await _resolve_request(connection_id, schema, table, x_user_id, "delete")
+    handler, config, visible, table_meta, _, _, _ = await _resolve_request(connection_id, schema, table, user_id, "delete")
     result = await handler.delete_row(connection_id, config, schema, table, row_id)
     if not result:
         raise HTTPException(status_code=404, detail="Row not found")

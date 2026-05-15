@@ -202,19 +202,28 @@ async def deploy_webhook(request: Request):
 
 @app.post("/webhooks/{module}/{name}")
 async def module_webhook(module: str, name: str, request: Request):
-    """Generic webhook dispatcher — routes inbound webhooks to module scripts.
+    """Webhook dispatcher — routes inbound webhooks to module scripts.
 
-    Modules export webhook handlers by convention: webhook_{name}(request_body, headers).
-    E.g. POST /webhooks/store/stripe -> src.scripts.store.webhook_stripe()
+    A module must export a `WEBHOOKS` dict mapping name -> handler. Handlers
+    are responsible for verifying their own provider signature (Stripe HMAC,
+    GitHub HMAC, SES SNS signature, etc.) — the dispatcher does not
+    authenticate the caller. The registry exists so an unrelated function in
+    a module can't be reached just by naming it `webhook_*`.
     """
+    # Reject anything that could traverse out of the scripts package.
+    if not module.replace("_", "").isalnum():
+        raise HTTPException(status_code=404, detail="Module not found")
+
     import importlib
     try:
         mod = importlib.import_module(f"src.scripts.{module}")
     except ModuleNotFoundError:
         raise HTTPException(status_code=404, detail=f"Module '{module}' not found")
 
-    handler_name = f"webhook_{name}"
-    handler = getattr(mod, handler_name, None)
+    registry = getattr(mod, "WEBHOOKS", None)
+    if not isinstance(registry, dict):
+        raise HTTPException(status_code=404, detail=f"Module '{module}' exposes no webhooks")
+    handler = registry.get(name)
     if not handler:
         raise HTTPException(status_code=404, detail=f"Webhook '{name}' not found in module '{module}'")
 

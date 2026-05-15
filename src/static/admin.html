@@ -4,6 +4,31 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Conjure Admin</title>
+  <script>
+    // Auto-inject Authorization on every same-origin /conjure/* /data/* /admin/* fetch.
+    (function() {
+      const _origFetch = window.fetch;
+      window.fetch = function(input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const isProtected = url.startsWith('/conjure/') || url.startsWith('/data/') ||
+                            url.startsWith('/admin/') || url.startsWith('/superadmin/') ||
+                            url.startsWith('/uploads/');
+        const isLogin = url === '/conjure/login';
+        if (isProtected && !isLogin) {
+          const token = localStorage.getItem('conjure_admin_token') || localStorage.getItem('conjure_token');
+          if (token) {
+            init = init || {};
+            const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
+            if (!headers.has('Authorization')) {
+              headers.set('Authorization', 'Bearer ' + token);
+              init.headers = headers;
+            }
+          }
+        }
+        return _origFetch(input, init);
+      };
+    })();
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>

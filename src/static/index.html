@@ -11,6 +11,33 @@
       if (args[0] && typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com')) return;
       _origWarn.apply(console, args);
     };
+
+    // Auto-inject Authorization on every same-origin /conjure/* and /data/* fetch.
+    // Lets us secure the server without editing every fetch call in this file or
+    // in any AI-generated iframe (the iframe pre-script repeats this wrapper).
+    (function() {
+      const _origFetch = window.fetch;
+      window.fetch = function(input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const isProtected = url.startsWith('/conjure/') || url.startsWith('/data/') ||
+                            url.startsWith('/admin/') || url.startsWith('/superadmin/') ||
+                            url.startsWith('/uploads/');
+        // /conjure/login issues the token, so it must not require one.
+        const isLogin = url === '/conjure/login';
+        if (isProtected && !isLogin) {
+          const token = localStorage.getItem('conjure_token') || localStorage.getItem('conjure_admin_token');
+          if (token) {
+            init = init || {};
+            const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
+            if (!headers.has('Authorization')) {
+              headers.set('Authorization', 'Bearer ' + token);
+              init.headers = headers;
+            }
+          }
+        }
+        return _origFetch(input, init);
+      };
+    })();
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
@@ -12432,11 +12459,25 @@ function App() {
     });
 
     // Resolve relative URLs against the parent origin (blob: URLs have no base)
+    // and auto-inject Authorization on /conjure/* and /data/* calls so old
+    // AI-generated pages keep working after the server stopped trusting x-user-id.
     const _parentOrigin = "${window.location.origin}";
+    const _conjureToken = "${(localStorage.getItem('conjure_token') || '').replace(/[^A-Za-z0-9._\\-]/g, '')}";
     const _origFetch = window.fetch;
     window.fetch = async function(...args) {
       if (typeof args[0] === 'string' && args[0].startsWith('/')) {
-        args[0] = _parentOrigin + args[0];
+        const path = args[0];
+        const needsAuth = path.startsWith('/conjure/') || path.startsWith('/data/') ||
+                          path.startsWith('/admin/') || path.startsWith('/uploads/');
+        args[0] = _parentOrigin + path;
+        if (needsAuth && _conjureToken) {
+          args[1] = args[1] || {};
+          const h = new Headers(args[1].headers || {});
+          if (!h.has('Authorization')) {
+            h.set('Authorization', 'Bearer ' + _conjureToken);
+            args[1].headers = h;
+          }
+        }
       }
       try {
         const res = await _origFetch(...args);
