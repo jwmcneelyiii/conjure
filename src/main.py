@@ -170,20 +170,30 @@ async def health():
 
 @app.post("/deploy")
 async def deploy_webhook(request: Request):
-    """GitHub webhook endpoint — verifies signature and triggers deploy."""
+    """GitHub webhook endpoint — verifies signature and triggers deploy.
+
+    The endpoint refuses to operate without DEPLOY_SECRET. The previous
+    behavior — skip verification when the env var is unset — meant that
+    any deployment without the secret was a publicly callable deploy
+    button on the box."""
     import hashlib, hmac, os, subprocess
     secret = os.environ.get("DEPLOY_SECRET", "")
+    if not secret:
+        # Looks like "no such endpoint" externally; internally a clear log line.
+        import logging as _logging
+        _logging.error("/deploy called but DEPLOY_SECRET is unset — refusing")
+        raise HTTPException(status_code=404, detail="Not Found")
+
     branch = os.environ.get("DEPLOY_BRANCH", "production")
     deploy_script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy_dev", "deploy.sh")
 
     body = await request.body()
 
     # Verify GitHub HMAC signature
-    if secret:
-        signature = request.headers.get("x-hub-signature-256", "")
-        expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(signature, expected):
-            raise HTTPException(status_code=403, detail="Invalid signature")
+    signature = request.headers.get("x-hub-signature-256", "")
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise HTTPException(status_code=403, detail="Invalid signature")
 
     import json as _json
     try:

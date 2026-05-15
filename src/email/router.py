@@ -4,6 +4,8 @@ Email routes — SES webhook for delivery tracking.
 
 import json
 import logging
+import os
+import re
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -15,6 +17,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/email", tags=["email"])
 
 
+# Allowed AWS SNS hostnames for outbound URL fetches in the subscription
+# confirmation handler. Without this, the handler is an SSRF gun pointed
+# at internal infrastructure (instance metadata, RDS, anything the box can
+# reach). Matches sns.<region>.amazonaws.com and the China-region variant.
+_SNS_URL_RE = re.compile(r"^https://sns\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?/")
+
+
+def _ses_is_configured() -> bool:
+    """SES is considered active for this process when the configuration set
+    name is set in the environment. With no configuration set, no legitimate
+    SNS notifications can fire here, so the webhook is dead code that only
+    serves as attack surface."""
+    return bool(os.environ.get("SES_CONFIGURATION_SET"))
+
+
 # ── SNS webhook for SES event notifications ──────────────────────
 
 
@@ -23,20 +40,38 @@ async def ses_webhook(request: Request):
     """Receive SES event notifications via SNS.
 
     SNS sends three message types:
-    - SubscriptionConfirmation: auto-confirm by fetching the SubscribeURL
+    - SubscriptionConfirmation: auto-confirm by fetching a strictly-validated SubscribeURL
     - Notification: delivery/bounce/complaint/open/click events from SES
     - UnsubscribeConfirmation: acknowledgement (no action needed)
+
+    Security model:
+    - Endpoint returns 404 unless SES_CONFIGURATION_SET is set on the
+      process. Closes the SSRF surface on every deployment not using SES.
+    - Any outbound URL pulled from the body (SubscribeURL) must match the
+      AWS SNS hostname pattern. Without this, an attacker could POST a
+      forged SubscriptionConfirmation pointing SubscribeURL at internal
+      services (e.g. 169.254.169.254 for instance metadata).
+    - TODO: full SNS signature verification (Signature, SigningCertURL,
+      canonical string-to-sign) for tenants that turn on SES — needed to
+      prevent forged Notification messages from poisoning contact metadata.
     """
+    if not _ses_is_configured():
+        # Don't reveal the endpoint exists when SES isn't on. 404 looks
+        # identical to "no such route" to an external scanner.
+        raise HTTPException(status_code=404, detail="Not Found")
+
     body = await request.json()
     msg_type = request.headers.get("x-amz-sns-message-type", "")
 
     # ── Auto-confirm SNS subscription ──
     if msg_type == "SubscriptionConfirmation":
-        subscribe_url = body.get("SubscribeURL")
-        if subscribe_url:
-            async with httpx.AsyncClient() as client:
-                await client.get(subscribe_url)
-            logger.info("SNS subscription confirmed")
+        subscribe_url = body.get("SubscribeURL") or ""
+        if not _SNS_URL_RE.match(subscribe_url):
+            logger.warning(f"Refusing SNS subscription with non-AWS SubscribeURL host: {subscribe_url[:80]}")
+            raise HTTPException(status_code=400, detail="SubscribeURL must be an AWS SNS endpoint")
+        async with httpx.AsyncClient() as client:
+            await client.get(subscribe_url)
+        logger.info("SNS subscription confirmed")
         return {"status": "subscribed"}
 
     # ── Process SES event notification ──
