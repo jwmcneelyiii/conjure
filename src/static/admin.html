@@ -3836,26 +3836,42 @@ function App() {
   const [errorCount, setErrorCount] = useState(0);
 
   useEffect(() => {
-    // Check for SSO token in URL
+    // SSO lands with ?auth_code — exchange for a JWT via POST so the token
+    // never appears in a URL, log, history entry, or Referer.
     const params = new URLSearchParams(window.location.search);
-    const ssoToken = params.get('sso_token');
-    if (ssoToken) {
-      localStorage.setItem('conjure_admin_token', ssoToken);
-      window.history.replaceState(null, '', window.location.pathname);
+    const authCode = params.get('auth_code');
+
+    function finishWithToken(token) {
+      fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+        .then(u => {
+          const isAdmin = (u.roles || []).some(r => r.name === 'Administrator');
+          if (!isAdmin) throw new Error();
+          setUser(u);
+          adminFetch(`${API}/admin/ensure-system-roles`, { method: 'POST' }).catch(() => {});
+        })
+        .catch(() => localStorage.removeItem('conjure_admin_token'))
+        .finally(() => setRestoring(false));
     }
-    const token = ssoToken || localStorage.getItem('conjure_admin_token');
-    if (!token) { setRestoring(false); return; }
-    fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
-      .then(r => { if (!r.ok) throw new Error(); return r.json(); })
-      .then(u => {
-        const isAdmin = (u.roles || []).some(r => r.name === 'Administrator');
-        if (!isAdmin) throw new Error();
-        setUser(u);
-        // Ensure system roles exist on every admin login
-        adminFetch(`${API}/admin/ensure-system-roles`, { method: 'POST' }).catch(() => {});
+
+    if (authCode) {
+      window.history.replaceState(null, '', window.location.pathname);
+      fetch('/sso/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auth_code: authCode }),
       })
-      .catch(() => localStorage.removeItem('conjure_admin_token'))
-      .finally(() => setRestoring(false));
+        .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+        .then(user => {
+          localStorage.setItem('conjure_admin_token', user.token);
+          finishWithToken(user.token);
+        })
+        .catch(() => setRestoring(false));
+    } else {
+      const token = localStorage.getItem('conjure_admin_token');
+      if (!token) { setRestoring(false); return; }
+      finishWithToken(token);
+    }
     // Fetch unresolved error count
     adminFetch(`${API}/admin/page-errors/count`)
       .then(r => r.json())

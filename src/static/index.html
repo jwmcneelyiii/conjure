@@ -11433,17 +11433,32 @@ function App() {
   const [publishTarget, setPublishTarget] = useState(null);
   const [publishableRoles, setPublishableRoles] = useState([]);
 
-  // Restore session from JWT on mount (or from SSO redirect token)
+  // Restore session from JWT on mount (or finish an SSO landing)
   useEffect(() => {
-    // Check for SSO token in URL
+    // SSO lands with ?auth_code=<single-use opaque code>. Exchange it for
+    // the JWT via POST so the token never appears in a URL, log, history
+    // entry, or Referer header. The code is single-use and expires fast.
     const params = new URLSearchParams(window.location.search);
-    const ssoToken = params.get('sso_token');
-    if (ssoToken) {
-      localStorage.setItem('conjure_token', ssoToken);
-      // Clean the URL
+    const authCode = params.get('auth_code');
+    if (authCode) {
+      // Strip the code from the URL before doing anything else — a paused
+      // exchange shouldn't leave a code sitting in the address bar.
       window.history.replaceState(null, '', window.location.pathname);
+      fetch('/sso/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auth_code: authCode }),
+      })
+        .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+        .then(user => {
+          localStorage.setItem('conjure_token', user.token);
+          handleLogin(user);
+        })
+        .catch(() => { /* fall through to localStorage / login */ })
+        .finally(() => setRestoring(false));
+      return;
     }
-    const token = ssoToken || localStorage.getItem('conjure_token');
+    const token = localStorage.getItem('conjure_token');
     if (!token) { setRestoring(false); return; }
     fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })

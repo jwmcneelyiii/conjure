@@ -1,4 +1,5 @@
 import jwt
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import Header, HTTPException
@@ -11,6 +12,46 @@ EXPIRE_HOURS = 24
 # Used by routes that serve both authenticated users and unauthenticated
 # public visitors (the data API for /data/* on web pages).
 PUBLIC_USER = "__public__"
+
+# Single-use auth codes for the SSO landing flow. Replaces the previous
+# ?sso_token=<JWT> URL parameter, which leaked the JWT to ALB logs, browser
+# history, and Referer headers. The code is opaque, short-lived, and consumed
+# on first exchange.
+#
+# In-memory map: code → (user_id, expiry datetime). Single process is fine
+# for now — when we go multi-replica this should move to Redis or a DB
+# table. Crash-loss is acceptable because the user just clicks SSO again.
+AUTH_CODE_TTL_SECONDS = 30
+_auth_codes: dict[str, tuple[str, datetime]] = {}
+
+
+def create_auth_code(user_id: str) -> str:
+    """Mint a single-use code that exchanges for a JWT within 30 seconds."""
+    code = secrets.token_urlsafe(32)
+    expiry = datetime.now(timezone.utc) + timedelta(seconds=AUTH_CODE_TTL_SECONDS)
+    _auth_codes[code] = (user_id, expiry)
+    _gc_expired_auth_codes()
+    return code
+
+
+def consume_auth_code(code: str) -> str:
+    """Exchange a code for the user_id it was minted with. Raises 401 if
+    the code is unknown, already used, or expired."""
+    record = _auth_codes.pop(code, None)
+    if not record:
+        raise HTTPException(status_code=401, detail="Invalid or expired auth code")
+    user_id, expiry = record
+    if datetime.now(timezone.utc) > expiry:
+        raise HTTPException(status_code=401, detail="Invalid or expired auth code")
+    return user_id
+
+
+def _gc_expired_auth_codes() -> None:
+    """Drop any expired entries. Cheap because the dict is small."""
+    now = datetime.now(timezone.utc)
+    stale = [c for c, (_, exp) in _auth_codes.items() if exp < now]
+    for c in stale:
+        _auth_codes.pop(c, None)
 
 
 async def create_token(user_id: str) -> str:

@@ -19,7 +19,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from onelogin.saml2.settings import OneLogin_Saml2_Settings
-from src.auth import create_token
+from pydantic import BaseModel
+from src.auth import consume_auth_code, create_auth_code, create_token
 from src.db import get_conjure_pool, get_tenant_settings
 
 router = APIRouter(prefix="/sso", tags=["sso"])
@@ -35,11 +36,19 @@ async def _get_saml_settings(request: Request) -> dict:
         raise HTTPException(status_code=404, detail="SSO is not configured for this tenant")
     base_url = _base_url(request)
     return {
-        "strict": False,
-        "debug": True,
+        # strict: True rejects SAML responses that fail signature, replay, or
+        # destination checks. debug: False prevents the library from emitting
+        # response internals on failure. Together these close the "accept any
+        # SAML assertion" hole the previous defaults left open.
+        "strict": True,
+        "debug": False,
         "security": {
             "wantNameId": False,
-            "wantAssertionsSigned": False,
+            # Require the IdP to sign assertions. Without this, the SP would
+            # accept an unsigned (forgeable) assertion as authentic. AWS IAM
+            # Identity Center signs assertions by default; if your IdP doesn't,
+            # SSO will fail until it's enabled there.
+            "wantAssertionsSigned": True,
             "wantMessagesSigned": False,
             "wantAssertionsEncrypted": False,
             "wantNameIdEncrypted": False,
@@ -144,14 +153,49 @@ async def sso_acs(request: Request):
             email,
         )
 
-    token = await create_token(str(user["id"]))
+    # Single-use auth code in the URL (not the JWT). The JWT itself never
+    # appears in a URL — so it can't leak via ALB access logs, Referer, or
+    # browser history. The frontend exchanges the code for a JWT via a POST
+    # to /sso/exchange immediately after landing.
+    code = create_auth_code(str(user["id"]))
 
     relay_state = (await request.form()).get("RelayState", "internal")
     target = "/admin" if relay_state == "admin" else "/internal"
     return RedirectResponse(
-        f"{_base_url(request)}{target}?sso_token={token}",
+        f"{_base_url(request)}{target}?auth_code={code}",
         status_code=303,
     )
+
+
+class ExchangeRequest(BaseModel):
+    auth_code: str
+
+
+@router.post("/exchange")
+async def sso_exchange(body: ExchangeRequest):
+    """Trade a single-use auth code for the JWT it was minted for.
+
+    Called by the frontend immediately after an SSO landing. The token is
+    returned in the response body (not a URL or a redirect), so it never
+    appears in any log, history, or Referer header. Returns the full user
+    record so the frontend has roles/permissions ready to render.
+    """
+    user_id = consume_auth_code(body.auth_code)
+
+    pool = await get_conjure_pool()
+    user = await pool.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+
+    from src.data.permissions import get_user_roles
+    roles = await get_user_roles(user_id)
+    user_dict = dict(user)
+    user_dict["roles"] = roles
+    user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
+    user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
+    user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
+    user_dict["token"] = await create_token(user_id)
+    return user_dict
 
 
 @router.get("/metadata")
