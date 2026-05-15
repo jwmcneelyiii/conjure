@@ -1,0 +1,90 @@
+# Conjure conventions
+
+Coding rules Claude and humans must follow when working in this repo.
+Short by design — if a rule needs three paragraphs of explanation it
+isn't a rule.
+
+---
+
+## Auth: identity comes from the JWT. Period.
+
+**Every route that mutates state (POST/PUT/PATCH/DELETE) must declare an
+auth dependency.** No exceptions short of the ones listed in
+"intentionally public" below.
+
+```python
+@router.post("/something")
+async def something(body: SomethingRequest, user_id: str = Depends(require_user)):
+    ...
+```
+
+Available dependencies in [`src/auth.py`](src/auth.py):
+
+| Dependency | Use when |
+|---|---|
+| `require_user` | Standard authenticated route. Most cases. |
+| `require_admin` | Already applied to the whole `/admin` router. |
+| `require_superadmin` | Already applied to `/superadmin`. |
+| `require_user_or_public` | A route a public web visitor can hit (returns `__public__` if no Authorization header) — currently `/data/*` and `/conjure/page-errors`. |
+
+### Hard rules
+
+- **Never read `user_id` from a request body, query param, or path
+  segment.** It must come from `Depends(require_user)`. URL/body
+  identity is forgeable.
+- **Never pass the JWT in a URL.** Use `Authorization: Bearer` headers
+  (or a single-use exchange code → POST body → JWT, as in `/sso/exchange`).
+- **Page-mutating routes call `_assert_page_access(pool, page_id, user_id)`**
+  before mutating, to enforce ownership.
+
+### Intentionally public (the entire allowlist)
+
+If you're adding a route to this list, justify it in the PR description.
+
+| Route | Why |
+|---|---|
+| `POST /conjure/login` | Issues the token; can't require one. |
+| `POST /sso/exchange` | Trades a single-use code for a token. |
+| `GET  /sso/login`, `POST /sso/acs`, `GET /sso/metadata` | SAML round-trip. |
+| `GET  /conjure/public-home`, `/public-page`, `/public-pages` | Serve public web pages. |
+| `GET  /conjure/build-options`, `/roles` | Static catalog reads. |
+| `GET  /branding`, `/branding/logo`, `/branding/icon` | Public branding. |
+| `GET  /media/{id}` | Public media (used in public pages). |
+| `POST /email/webhooks/ses` | Gated by `SES_CONFIGURATION_SET` env + AWS-SNS-host URL allowlist. |
+| `POST /webhooks/{module}/{name}` | Each handler verifies its own provider signature (Stripe HMAC, etc.). |
+| `POST /deploy` | GitHub HMAC + `DEPLOY_SECRET` required; 404 without secret. |
+| `GET  /health` | Health check. |
+
+### How to verify before merging
+
+```bash
+poetry run python scripts/check-auth-coverage.py
+```
+
+Lists every mutation route in `src/conjure/`, `src/data/`, `src/admin/`,
+`src/uploads/`, and `src/email/` with its auth state. Any route that
+isn't on the allowlist and isn't protected is a bug.
+
+### History
+
+The original auth design protected `/admin/*` and `/uploads/*` at the
+router level (via `dependencies=[Depends(require_admin/require_user)]`).
+`/conjure/*` did not — auth was per-route and got skipped on most
+mutations during a year of feature work. That gap was the entire P0-A
+finding in [docs/security-audit-p0.md](docs/security-audit-p0.md). The
+fix made every conjure mutation route explicitly auth-gated; this
+document and the check script exist so the same drift doesn't happen
+again.
+
+---
+
+## Other rules worth knowing
+
+- **Migrations are append-only.** Never edit a numbered migration that's
+  already run; add a new higher-numbered file.
+- **DDL runs in Beekeeper.** Provide SQL for the user to paste.
+- **No ORM.** Raw asyncpg, parameterized queries, numbered SQL migrations.
+- **Minimal DB constraints.** Avoid NOT NULL / FK / CHECK / enums unless
+  there's a strong reason; rely on application logic.
+- **Don't start servers.** The user runs their own uvicorn.
+- **Use Poetry.** `poetry add`, not `pip install`.

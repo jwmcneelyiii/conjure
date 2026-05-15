@@ -102,20 +102,108 @@ async def lifespan(app: FastAPI):
     await close_pools()
 
 
-from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+from starlette.responses import Response
+from urllib.parse import urlparse
+
+
+def _resolve_host(request: Request) -> str:
+    """Resolve the request host the same way TenantMiddleware does, so the
+    CORS layer agrees with tenant routing on which tenant is in play."""
+    host = request.headers.get("host", "localhost").split(":")[0]
+    if host == "127.0.0.1":
+        host = "localhost"
+    return host
+
+
+def _allowed_origin_hosts_for_request(request: Request) -> set[str]:
+    """Return the set of hostnames that share a tenant config with the
+    requesting host. Per-tenant CORS: a tenant's response only ever
+    references that tenant's own domains, never any other tenant's."""
+    from src.db import _tenants_by_host
+    config = _tenants_by_host.get(_resolve_host(request))
+    if not config:
+        return set()
+    hostnames = config["hostname"]
+    if isinstance(hostnames, str):
+        hostnames = [hostnames]
+    return {h.lower() for h in hostnames}
+
+
+def _origin_host_allowed(origin: str, allowed_hosts: set[str]) -> bool:
+    """Parse the Origin header and check it against the tenant's host set."""
+    if not origin:
+        return False
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return (parsed.hostname or "").lower() in allowed_hosts
 
 
 class TenantMiddleware(BaseHTTPMiddleware):
     """Set the current tenant based on the incoming Host header."""
 
     async def dispatch(self, request: Request, call_next):
-        host = request.headers.get("host", "localhost").split(":")[0]
-        if host == "127.0.0.1":
-            host = "localhost"
-        set_current_tenant(host)
+        set_current_tenant(_resolve_host(request))
         return await call_next(request)
+
+
+class PerTenantCORSMiddleware(BaseHTTPMiddleware):
+    """Per-tenant CORS.
+
+    Replaces a wildcard `Access-Control-Allow-Origin: *` with a per-request
+    decision: the Origin is allowed only if its hostname is one of the
+    hostnames mapped to the requesting tenant in tenants.json. Each
+    response echoes back exactly the one Origin that asked, never a list,
+    never `*` — so tenant A is never told about tenant B's domains, and
+    credentialed CORS (cookies, future migrations) is forward-compatible.
+
+    Requests with no Origin header pass through unchanged (same-origin
+    browser fetches, curl, webhooks).
+    """
+
+    ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    # `x-user-id` is the legacy header AI-generated pages still send; the
+    # server ignores it but the browser preflights on it. Drop it from this
+    # list once all old pages have been rebuilt.
+    ALLOW_HEADERS = "Authorization, Content-Type, x-group-annotations, x-user-id"
+    MAX_AGE = "600"
+
+    async def dispatch(self, request: Request, call_next):
+        origin = request.headers.get("origin", "")
+        allowed_hosts = _allowed_origin_hosts_for_request(request) if origin else set()
+        origin_ok = _origin_host_allowed(origin, allowed_hosts)
+
+        # Preflight: short-circuit before any route logic runs.
+        if request.method == "OPTIONS" and origin:
+            if not origin_ok:
+                return Response(status_code=403)
+            return Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Credentials": "true",
+                    "Access-Control-Allow-Methods": self.ALLOW_METHODS,
+                    "Access-Control-Allow-Headers": self.ALLOW_HEADERS,
+                    "Access-Control-Max-Age": self.MAX_AGE,
+                    "Vary": "Origin",
+                },
+            )
+
+        response = await call_next(request)
+
+        if origin and origin_ok:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+            # Tell caches/CDNs the response varies by Origin so a response
+            # for tenant A's domain is never served back to tenant B.
+            response.headers["Vary"] = "Origin"
+
+        return response
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -147,12 +235,7 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(TenantMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(PerTenantCORSMiddleware)
 
 app.include_router(conjure_router)
 app.include_router(admin_router)
