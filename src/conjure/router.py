@@ -2612,12 +2612,6 @@ class AIPanelGenerateRequest(BaseModel):
     image_url: str | None = None  # optional vision input (deferred for MVP)
 
 
-class CreateUserRequest(BaseModel):
-    username: str
-    password: str
-    email: str = None
-
-
 class PageErrorRequest(BaseModel):
     page_id: str | None = None
     error_type: str
@@ -3608,14 +3602,6 @@ async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, call
         "function_name": function_name,
         "model": ai_model,
     }
-
-
-@router.post("/users")
-async def create_user(body: CreateUserRequest):
-    pool = await get_conjure_pool()
-    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
-    user = await q.create_user(pool, body.username, hashed, body.email)
-    return dict(user)
 
 
 @router.get("/roles")
