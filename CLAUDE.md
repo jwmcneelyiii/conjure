@@ -78,6 +78,29 @@ again.
 
 ---
 
+## Dependency vulnerabilities
+
+Every push and every day at 07:00 UTC, GitHub Actions runs `pip-audit`
+against `poetry.lock` ([.github/workflows/pip-audit.yml](.github/workflows/pip-audit.yml)).
+If any dependency has a known CVE, the workflow fails. To check locally:
+
+```bash
+poetry run pip-audit
+```
+
+When a CVE shows up:
+1. Read the `--desc on` output to understand if Conjure is actually
+   exposed (sometimes the vulnerable code path isn't one we use).
+2. Bump the package — `poetry update <pkg>` for transitive deps, or
+   widen the version constraint in `pyproject.toml` first if it's a
+   direct dep capped below the fixed version.
+3. Re-run `poetry run pip-audit` to confirm 0 findings.
+4. If a finding is genuinely a false positive or unexploitable in
+   context, suppress it with `--ignore-vuln <ID>` in the workflow file
+   and leave a comment explaining why.
+
+---
+
 ## Other rules worth knowing
 
 - **Migrations are append-only.** Never edit a numbered migration that's

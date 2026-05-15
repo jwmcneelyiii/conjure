@@ -1,0 +1,40 @@
+# Scans every Python dependency against the PyPI advisory database for
+# known CVEs. Fails the workflow on any finding so a vulnerability has to
+# be either fixed or explicitly suppressed before merging. Also runs on a
+# daily schedule so we hear about newly-published CVEs against deps we
+# already had — same code, new disclosure.
+#
+# To suppress a known-and-accepted finding, add it to the --ignore-vuln
+# arg list with a comment explaining why.
+name: pip-audit
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+  schedule:
+    # 07:00 UTC daily — early enough that a CVE published overnight
+    # surfaces by the time anyone starts work.
+    - cron: "0 7 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Poetry
+        run: pipx install poetry
+
+      - name: Install project dependencies
+        run: poetry install --no-interaction --no-root
+
+      - name: Audit dependencies for known CVEs
+        run: poetry run pip-audit --desc on --strict
