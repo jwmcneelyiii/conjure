@@ -216,6 +216,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-XSS-Protection"] = "1; mode=block"
+        # HSTS: tell browsers to upgrade all future visits to HTTPS for a year,
+        # including subdomains. Emitted unconditionally — the spec requires
+        # browsers to ignore HSTS over plain HTTP, so there's no harm in
+        # always sending it, and it sidesteps any oddities in
+        # X-Forwarded-Proto detection behind the ALB. Companion config: the
+        # ALB's port-80 listener must 301 redirect to HTTPS, otherwise a
+        # user's first HTTP visit never reaches HTTPS to see the header.
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
 
