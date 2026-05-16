@@ -65,7 +65,14 @@ async def create_token(user_id: str) -> str:
 
 
 async def decode_token(token: str) -> str:
-    """Returns user_id or raises HTTPException."""
+    """Returns user_id or raises HTTPException.
+
+    During a key-rotation overlap window the tenant has two valid signing
+    keys: the current one (used for new signatures) and the previous one
+    (still accepted so in-flight sessions don't break the moment we rotate).
+    We try current first; if the signature fails AND the previous key's
+    expiry hasn't passed, we try previous. Any other JWT error is fatal.
+    """
     settings = await get_tenant_settings()
     secret = get_tenant_secret(settings, "jwt_secret_ssm")
     try:
@@ -73,6 +80,20 @@ async def decode_token(token: str) -> str:
         return payload["sub"]
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidSignatureError:
+        # Maybe it was signed under the previous key during a rotation window.
+        previous_path = settings.get("jwt_secret_previous_ssm")
+        expires_at = settings.get("jwt_secret_previous_expires_at")
+        if previous_path and expires_at and expires_at > datetime.now(timezone.utc):
+            try:
+                previous_secret = get_tenant_secret(settings, "jwt_secret_previous_ssm")
+                payload = jwt.decode(token, previous_secret, algorithms=[ALGORITHM])
+                return payload["sub"]
+            except jwt.ExpiredSignatureError:
+                raise HTTPException(status_code=401, detail="Token expired")
+            except jwt.InvalidTokenError:
+                pass
+        raise HTTPException(status_code=401, detail="Invalid token")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
 

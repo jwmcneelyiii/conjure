@@ -3288,6 +3288,81 @@ function SuperAdminPanel() {
     }
   }
 
+  const [rotatingJwt, setRotatingJwt] = useState(false);
+  // null = idle, 'loading' = in flight, 'error' = failed, object = loaded
+  const [jwtStatus, setJwtStatus] = useState(null);
+  async function loadJwtStatus() {
+    if (!selectedTenant) { setJwtStatus(null); return; }
+    setJwtStatus('loading');
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/jwt-status`);
+      if (!r.ok) {
+        setJwtStatus({ _error: `HTTP ${r.status}` });
+        return;
+      }
+      setJwtStatus(await r.json());
+    } catch (e) {
+      setJwtStatus({ _error: String(e) });
+    }
+  }
+  useEffect(() => { loadJwtStatus(); }, [selectedTenant?.id]);
+  async function handleRotateJwt() {
+    if (!selectedTenant) return;
+    if (!confirm(
+      `Rotate the JWT signing key for tenant "${selectedTenant.id}"?\n\n` +
+      `Active sessions will keep working during a 25-hour overlap window. ` +
+      `No users will be kicked.`
+    )) return;
+    setRotatingJwt(true);
+    const res = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/rotate-jwt-secret`, {
+      method: 'POST',
+    });
+    setRotatingJwt(false);
+    if (res.ok) {
+      const data = await res.json();
+      await loadJwtStatus();
+      alert(
+        `JWT signing key rotated for "${selectedTenant.id}".\n\n` +
+        `Previous key valid until: ${new Date(data.previous_expires_at).toLocaleString()}\n` +
+        `Active sessions: preserved.`
+      );
+    } else {
+      const body = await res.text();
+      alert(`Rotation failed: ${body}`);
+    }
+  }
+
+  async function handleForceInvalidateJwt() {
+    if (!selectedTenant) return;
+    if (!confirm(
+      `⚠ EMERGENCY: Force-invalidate all sessions for tenant "${selectedTenant.id}"?\n\n` +
+      `This rotates the JWT signing key AND immediately invalidates the previous key. ` +
+      `Every active session for this tenant will return 401 on the next request — ` +
+      `users will have to log in again.\n\n` +
+      `Only do this if you suspect the current key has leaked. Continue?`
+    )) return;
+    const confirmText = prompt(
+      `Type the tenant id "${selectedTenant.id}" to confirm:`
+    );
+    if (confirmText !== selectedTenant.id) {
+      alert('Cancelled — tenant id did not match.');
+      return;
+    }
+    setRotatingJwt(true);
+    const res = await adminFetch(
+      `${API}/admin/superadmin/tenants/${selectedTenant.id}/rotate-jwt-secret?force_invalidate=true`,
+      { method: 'POST' }
+    );
+    setRotatingJwt(false);
+    if (res.ok) {
+      await loadJwtStatus();
+      alert(`JWT signing key force-rotated. All sessions for "${selectedTenant.id}" invalidated.`);
+    } else {
+      const body = await res.text();
+      alert(`Force rotation failed: ${body}`);
+    }
+  }
+
   const [installMsg, setInstallMsg] = useState(null);
   async function handleInstallModule(modName) {
     if (!selectedDb && !selectedTenant) return;
@@ -3567,6 +3642,63 @@ function SuperAdminPanel() {
                         {modelSaving ? 'Saving...' : 'Save Model'}
                       </button>
                     )}
+                  </div>
+
+                  {/* JWT Token */}
+                  <div style={{ ...sectionBox, flex: '1 1 320px', minWidth: 300 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>JWT Token</div>
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+                      The signing key for this tenant's session tokens. Routine rotation preserves
+                      active sessions during a 25-hour overlap window. Use Force-Invalidate only
+                      if the key is suspected to have leaked.
+                    </div>
+                    {jwtStatus === 'loading' ? (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading rotation status...</div>
+                    ) : jwtStatus && jwtStatus._error ? (
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                        Failed to load rotation status: {jwtStatus._error}
+                      </div>
+                    ) : jwtStatus && jwtStatus.needs_migration ? (
+                      <div style={{ fontSize: 11, color: '#f59e0b', marginBottom: 12, padding: '8px 10px', background: 'rgba(245,158,11,0.1)', borderRadius: 6, border: '1px solid #f59e0b' }}>
+                        This tenant database is missing migration 017 (JWT rotation columns). Apply pending platform migrations via the Databases tab \u2192 Upgrade Platform button on this tenant's database.
+                      </div>
+                    ) : jwtStatus ? (
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                        {jwtStatus.rotated_at ? (() => {
+                          const rotated = new Date(jwtStatus.rotated_at);
+                          const ageMs = Date.now() - rotated.getTime();
+                          const ageDays = Math.floor(ageMs / (1000 * 60 * 60 * 24));
+                          const previousActive = jwtStatus.previous_expires_at && new Date(jwtStatus.previous_expires_at) > new Date();
+                          return (<>
+                            <div>Last rotated: <span style={{ color: 'var(--brand-text)' }}>{rotated.toLocaleString()}</span></div>
+                            <div>Age: <span style={{ color: 'var(--brand-text)' }}>{ageDays} day{ageDays === 1 ? '' : 's'}</span></div>
+                            {previousActive && (
+                              <div style={{ marginTop: 6, color: '#f59e0b' }}>
+                                Overlap window active \u2014 previous key accepted until {new Date(jwtStatus.previous_expires_at).toLocaleString()}
+                              </div>
+                            )}
+                          </>);
+                        })() : (
+                          <div>Never rotated. The original signing key from tenant creation is still in use.</div>
+                        )}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>No tenant selected.</div>
+                    )}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      <button onClick={handleRotateJwt} disabled={rotatingJwt}
+                        title="Rotate the JWT signing key. Existing sessions keep working for 25 hours."
+                        style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
+                                 borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                        {rotatingJwt ? 'Rotating...' : '\u21BB Rotate JWT Key'}
+                      </button>
+                      <button onClick={handleForceInvalidateJwt} disabled={rotatingJwt}
+                        title="EMERGENCY: invalidate every active session for this tenant. Use only if the key has leaked."
+                        style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid #ef4444',
+                                 borderRadius: 6, color: '#ef4444', cursor: 'pointer' }}>
+                        {rotatingJwt ? 'Working...' : '\u26A0 Force-Invalidate Sessions'}
+                      </button>
+                    </div>
                   </div>
 
                   {/* DNS */}

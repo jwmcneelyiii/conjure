@@ -78,6 +78,42 @@ again.
 
 ---
 
+## Secret rotation
+
+### JWT signing keys
+
+- Each tenant has a current key (`tenant_settings.jwt_secret_ssm`) and,
+  during a rotation window, a previous key (`jwt_secret_previous_ssm`).
+- `decode_token` tries the current key first; on signature mismatch and
+  if `jwt_secret_previous_expires_at > now()`, it tries the previous key.
+- The in-app scheduler in [`src/secret_rotation.py`](src/secret_rotation.py)
+  sweeps every 6 hours and rotates any tenant whose current key is older
+  than `JWT_ROTATE_AFTER_DAYS` (default 90).
+- Manual rotation: `POST /admin/superadmin/tenants/{tenant_id}/rotate-jwt-secret`.
+- Emergency rotation (kicks every session immediately): same endpoint
+  with `?force_invalidate=true`. Use only when a key is suspected to
+  have leaked.
+- Overlap window: `JWT_ROTATION_OVERLAP_HOURS` (default 25, slightly
+  longer than the 24h token TTL so no routine rotation interrupts a
+  live session).
+
+### Tenant database passwords
+
+- Manual rotation only today: `POST /admin/superadmin/tenants/{tenant_id}/rotate-password`,
+  also reachable via the "Rotate Password" button under Superadmin →
+  Tenants in `admin.html`.
+- The button is hidden when the tenant's Postgres role is `conjure_app`
+  (shared across tenants). Per-tenant Postgres roles are a planned
+  follow-up that will let this rotate per-tenant cleanly.
+
+### What's NOT rotated automatically
+
+Stripe keys, SAML certs, connection secrets — all are admin-UI rotatable
+on demand. No schedule. Rotate when an upstream forces it (Stripe key
+compromised, IdP rotates its cert) or as part of routine ops.
+
+---
+
 ## Dependency vulnerabilities
 
 Every push and every day at 07:00 UTC, GitHub Actions runs `pip-audit`

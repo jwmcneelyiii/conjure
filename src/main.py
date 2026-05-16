@@ -95,11 +95,26 @@ async def migrate_connection_secrets():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    import asyncio
+    from src.secret_rotation import run_scheduler
     load_tenants()
     await ensure_uploads_system()
     await migrate_connection_secrets()
-    yield
-    await close_pools()
+    # JWT signing-key rotation runs as a long-lived background task. Tied
+    # to lifespan so it shuts down cleanly on SIGTERM. Single-process safe;
+    # multi-process safe because the sweeper takes a Postgres advisory
+    # lock per tenant before rotating.
+    rotation_stop = asyncio.Event()
+    rotation_task = asyncio.create_task(run_scheduler(rotation_stop))
+    try:
+        yield
+    finally:
+        rotation_stop.set()
+        try:
+            await asyncio.wait_for(rotation_task, timeout=5)
+        except asyncio.TimeoutError:
+            rotation_task.cancel()
+        await close_pools()
 
 
 from starlette.middleware.base import BaseHTTPMiddleware

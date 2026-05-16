@@ -229,6 +229,88 @@ async def rotate_tenant_password(tenant_id: str):
     return {"status": "ok", "tenant_id": tenant_id, "message": "Password rotated successfully"}
 
 
+# ── JWT signing-key rotation ────────────────────────────────────────────────
+
+
+@router.get("/tenants/{tenant_id}/jwt-status")
+async def get_tenant_jwt_status(tenant_id: str):
+    """Return the JWT signing-key rotation state for one tenant — last
+    rotation timestamp and (if a rotation is in flight) when the previous
+    key stops being accepted. Used by the superadmin UI to render the
+    'JWT Token' pane.
+
+    Returns `needs_migration=True` if migration 017 hasn't been applied to
+    this tenant's database yet — the UI surfaces that as a one-click hint
+    instead of a 500.
+    """
+    pool = await _get_tenant_pool(tenant_id)
+    try:
+        try:
+            row = await pool.fetchrow(
+                "SELECT jwt_secret_rotated_at, jwt_secret_previous_expires_at "
+                "FROM tenant_settings WHERE id = 1"
+            )
+        except asyncpg.exceptions.UndefinedColumnError:
+            return {
+                "rotated_at": None,
+                "previous_expires_at": None,
+                "needs_migration": True,
+            }
+    finally:
+        await pool.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="No tenant_settings row")
+    return {
+        "rotated_at": row["jwt_secret_rotated_at"].isoformat() if row["jwt_secret_rotated_at"] else None,
+        "previous_expires_at": row["jwt_secret_previous_expires_at"].isoformat() if row["jwt_secret_previous_expires_at"] else None,
+        "needs_migration": False,
+    }
+
+
+@router.post("/tenants/{tenant_id}/rotate-jwt-secret")
+async def rotate_tenant_jwt_secret(tenant_id: str, force_invalidate: bool = False):
+    """Rotate the JWT signing key for a tenant.
+
+    Normal rotation (the default) installs a new signing key while keeping
+    the previous key valid for verification during an overlap window of
+    JWT_ROTATION_OVERLAP_HOURS hours (default 25). No active sessions are
+    interrupted; existing tokens continue to validate until they expire
+    naturally on their own 24h TTL.
+
+    Pass ?force_invalidate=true when you suspect the current key has
+    leaked. The previous key's expiry is set to NOW, which kicks every
+    active session for that tenant immediately. Use sparingly — it
+    triggers a sign-in storm.
+    """
+    from src.db import set_current_tenant
+    from src.secret_rotation import rotate_jwt_secret_for_current_tenant
+
+    data = read_tenants()
+    config = data.get(tenant_id)
+    if not config:
+        raise HTTPException(status_code=404, detail=f"Tenant '{tenant_id}' not found")
+
+    hostnames = config.get("hostname")
+    if isinstance(hostnames, list):
+        hostname = hostnames[0] if hostnames else None
+    else:
+        hostname = hostnames
+    if not hostname:
+        raise HTTPException(status_code=400, detail="Tenant has no hostname")
+
+    set_current_tenant(hostname)
+    try:
+        result = await rotate_jwt_secret_for_current_tenant(force_invalidate=force_invalidate)
+    finally:
+        set_current_tenant("")
+
+    return {
+        "status": "ok",
+        "tenant_id": tenant_id,
+        **result,
+    }
+
+
 # ── Per-tenant AI model ─────────────────────────────────────────────────────
 
 
