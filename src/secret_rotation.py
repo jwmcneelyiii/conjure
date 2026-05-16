@@ -1,20 +1,24 @@
-"""JWT signing-key rotation.
+"""Secret rotation — JWT signing keys and per-tenant DB passwords.
 
-Replaces a tenant's `jwt_secret_ssm` value with a fresh random secret,
-moving the prior value into `jwt_secret_previous_ssm` so existing
-sessions don't break for the overlap window. After the window expires
-the previous key stops being accepted, so a leaked key has a bounded
-lifetime even if rotation happens silently.
+Two independent rotation tracks, both swept by the same scheduler:
 
-Two ways this gets called:
+  JWT signing keys
+    Replaces a tenant's `jwt_secret_ssm` value with a fresh random secret,
+    moving the prior value into `jwt_secret_previous_ssm` so existing
+    sessions don't break for the overlap window. After the window expires
+    the previous key stops being accepted, so a leaked key has a bounded
+    lifetime even if rotation happens silently.
 
-1. Manually via the superadmin endpoint when an operator believes a key
-   has leaked (use `force_invalidate=True` to set the previous-expires
-   timestamp to now, kicking every active session and requiring re-login).
+  Per-tenant Postgres role passwords
+    Converges every tenant onto `cj_<tenant_id>` with a fresh password in
+    SSM. Idempotent: works whether the tenant currently uses the shared
+    `conjure_app` role, has its own role, or has no working credentials.
+    Postgres can't dual-validate passwords (unlike JWT) so other boxes
+    self-heal via the InvalidPasswordError handler in main.py.
 
-2. Automatically by the in-app scheduler (`run_scheduler`), which sweeps
-   every tenant on a cadence and rotates any whose current key is older
-   than `ROTATE_AFTER_DAYS`.
+Both tracks run on the same cadence (every 6 hours by default), use the
+same per-tenant advisory-lock pattern, and read their rotation thresholds
+from `platform_settings.json` (editable in Superadmin → Settings).
 """
 from __future__ import annotations
 
@@ -36,17 +40,34 @@ from src.db import (
 
 logger = logging.getLogger(__name__)
 
-# How old a current key has to be before the scheduler will rotate it.
-ROTATE_AFTER_DAYS = int(os.environ.get("JWT_ROTATE_AFTER_DAYS", "90"))
+# Default rotation cadence (in days). Read from platform_settings.json
+# at sweep time, with env-var fallback for first run before anyone clicks
+# Save, and a hardcoded default for first-run before S3 even exists.
+_DEFAULT_JWT_ROTATE_AFTER_DAYS = int(os.environ.get("JWT_ROTATE_AFTER_DAYS", "90"))
+_DEFAULT_DB_PASSWORD_ROTATE_AFTER_DAYS = int(os.environ.get("DB_PASSWORD_ROTATE_AFTER_DAYS", "90"))
 
-# How long the previous key remains accepted after a rotation. Must be
-# longer than the JWT TTL (24h) so no one gets booted by a routine
-# rotation. Override for testing.
+# How long the previous JWT key remains accepted after a rotation. Must
+# be longer than the JWT TTL (24h) so no one gets booted by a routine
+# rotation. Postgres has no equivalent — a role has one password.
 OVERLAP_HOURS = int(os.environ.get("JWT_ROTATION_OVERLAP_HOURS", "25"))
 
 # How often the scheduler sweeps. Doesn't need to be precise; it just
 # needs to catch a 90-day cycle within a day.
 SWEEP_INTERVAL_SECONDS = int(os.environ.get("JWT_ROTATION_SWEEP_SECONDS", str(6 * 3600)))
+
+
+def _rotation_thresholds() -> tuple[int, int]:
+    """Read current rotation cadence from platform settings, falling back
+    to env vars then hardcoded defaults. Returns (jwt_days, db_pw_days).
+    """
+    try:
+        from src.admin_settings_store import read_settings
+        cfg = read_settings().get("secret_rotation", {}) or {}
+        jwt_days = int(cfg.get("jwt_rotate_after_days", _DEFAULT_JWT_ROTATE_AFTER_DAYS))
+        db_days = int(cfg.get("db_password_rotate_after_days", _DEFAULT_DB_PASSWORD_ROTATE_AFTER_DAYS))
+        return jwt_days, db_days
+    except Exception:
+        return _DEFAULT_JWT_ROTATE_AFTER_DAYS, _DEFAULT_DB_PASSWORD_ROTATE_AFTER_DAYS
 
 
 def _previous_ssm_path(current_path: str) -> str:
@@ -129,9 +150,9 @@ async def rotate_jwt_secret_for_current_tenant(*, force_invalidate: bool = False
     }
 
 
-async def _rotate_if_due_for_tenant(tenant_id: str, hostname: str) -> str:
-    """Run a rotation for one tenant if its current key is older than the
-    cadence. Returns a one-word status for logging."""
+async def _rotate_jwt_if_due_for_tenant(tenant_id: str, hostname: str, threshold_days: int) -> str:
+    """Run a JWT rotation for one tenant if its current key is older than
+    the cadence. Returns a one-word status for logging."""
     set_current_tenant(hostname)
     try:
         pool = await get_conjure_pool()
@@ -153,7 +174,7 @@ async def _rotate_if_due_for_tenant(tenant_id: str, hostname: str) -> str:
                 if not row:
                     return "no-settings"
                 rotated_at = row["jwt_secret_rotated_at"]
-                cutoff = datetime.now(timezone.utc) - timedelta(days=ROTATE_AFTER_DAYS)
+                cutoff = datetime.now(timezone.utc) - timedelta(days=threshold_days)
                 if rotated_at and rotated_at > cutoff:
                     return "not-due"
                 await rotate_jwt_secret_for_current_tenant()
@@ -168,9 +189,84 @@ async def _rotate_if_due_for_tenant(tenant_id: str, hostname: str) -> str:
         set_current_tenant("")
 
 
+async def _rotate_db_password_if_due_for_tenant(
+    tenant_id: str, hostname: str, threshold_days: int
+) -> str:
+    """Run a DB-password rotation for one tenant if its current password is
+    older than the cadence. The 'due' check reads from tenants.json
+    (`db_password_rotated_at`) rather than the tenant DB so it works even
+    for tenants currently on the shared `conjure_app` role (no canonical
+    role yet → never rotated → always due, which is the right behavior:
+    the first sweep migrates them).
+
+    Uses the same advisory-lock pattern as JWT rotation (against the
+    tenant DB) for multi-process safety. Returns a one-word status.
+    """
+    from src.tenants_store import read_tenants
+
+    data = read_tenants()
+    config = data.get(tenant_id)
+    if not config:
+        return "no-config"
+
+    rotated_at_str = config.get("db_password_rotated_at")
+    if rotated_at_str:
+        try:
+            rotated_at = datetime.fromisoformat(rotated_at_str)
+            cutoff = datetime.now(timezone.utc) - timedelta(days=threshold_days)
+            if rotated_at > cutoff:
+                return "not-due"
+        except ValueError:
+            pass  # malformed timestamp → treat as due
+
+    set_current_tenant(hostname)
+    try:
+        pool = await get_conjure_pool()
+        rotated_ok = False
+        async with pool.acquire() as conn:
+            got_lock = await conn.fetchval(
+                "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
+                f"db-pw-rotate-{tenant_id}",
+            )
+            if not got_lock:
+                return "lock-busy"
+            try:
+                # Deferred import — superadmin imports from db.py which
+                # imports from secret_rotation indirectly. Function-scope
+                # keeps the import graph acyclic at module load.
+                from src.admin.superadmin import reset_db_credentials_for_tenant
+                # Skip pool eviction inside the function: pool.close()
+                # waits for checked-out connections to return, and we're
+                # still holding `conn` from this very pool. Eviction
+                # happens below, after the connection is released.
+                await reset_db_credentials_for_tenant(tenant_id, evict_pool=False)
+                rotated_ok = True
+                logger.info(f"[db-pw-rotation] rotated tenant '{tenant_id}'")
+            finally:
+                await conn.execute(
+                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+                    f"db-pw-rotate-{tenant_id}",
+                )
+
+        # Connection is back in the pool now. Safe to evict so the next
+        # acquire on this process rebuilds with the freshly-written SSM
+        # password. Other boxes self-heal via main.py's exception handler.
+        if rotated_ok:
+            from src.db import invalidate_tenant_pool_for_hostname
+            await invalidate_tenant_pool_for_hostname(hostname)
+        return "rotated" if rotated_ok else "lock-busy"
+    finally:
+        set_current_tenant("")
+
+
 async def _sweep_once() -> None:
     """Walk every tenant and rotate any due. One hostname per tenant DB
-    is enough — multiple hostnames may alias to the same DB."""
+    is enough — multiple hostnames may alias to the same DB. Two
+    independent checks per tenant (JWT, DB password) so the cadences can
+    diverge without coupling.
+    """
+    jwt_days, db_days = _rotation_thresholds()
+
     seen_dbs = set()
     for tenant_id, config in _tenants_by_id.items():
         db = config.get("database")
@@ -187,11 +283,18 @@ async def _sweep_once() -> None:
             continue
 
         try:
-            status = await _rotate_if_due_for_tenant(tenant_id, hostname)
+            status = await _rotate_jwt_if_due_for_tenant(tenant_id, hostname, jwt_days)
             if status not in ("not-due", "lock-busy"):
                 logger.info(f"[jwt-rotation] tenant '{tenant_id}': {status}")
         except Exception as e:
             logger.warning(f"[jwt-rotation] tenant '{tenant_id}' failed: {e}")
+
+        try:
+            status = await _rotate_db_password_if_due_for_tenant(tenant_id, hostname, db_days)
+            if status not in ("not-due", "lock-busy"):
+                logger.info(f"[db-pw-rotation] tenant '{tenant_id}': {status}")
+        except Exception as e:
+            logger.warning(f"[db-pw-rotation] tenant '{tenant_id}' failed: {e}")
 
 
 async def run_scheduler(stop_event: asyncio.Event) -> None:

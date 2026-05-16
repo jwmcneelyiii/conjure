@@ -182,51 +182,147 @@ async def create_tenant(body: TenantCreate):
     return {"status": "ok", "tenant_id": body.id, "username": username}
 
 
-@router.post("/tenants/{tenant_id}/rotate-password")
-async def rotate_tenant_password(tenant_id: str):
-    """Generate a new password for a tenant's Postgres role and update SSM."""
+async def reset_db_credentials_for_tenant(tenant_id: str, evict_pool: bool = True) -> dict:
+    """Idempotent: create-or-rotate the per-tenant Postgres role for one tenant.
+
+    Converges every tenant onto the canonical `cj_<tenant_id>` role with a
+    fresh password in `/conjure/db/<tenant_id>/password`, regardless of
+    whether the tenant currently uses the shared `conjure_app` role, has
+    its own role, or has no DB credentials configured at all.
+
+    Steps:
+      1. Generate a strong password.
+      2. CREATE ROLE if missing, ALTER ROLE if present (single DO block).
+      3. _grant_app_role — idempotent privilege grants.
+      4. Write password to SSM at the canonical path.
+      5. Update tenants.json (username, password_ssm, db_password_rotated_at).
+      6. (optional) Evict the tenant's pools so the next acquire rebuilds
+         with the new password.
+
+    Pass `evict_pool=False` if the caller already holds an acquired
+    connection from the tenant's pool (e.g. the scheduler holding an
+    advisory lock). `pool.close()` waits for checked-out connections to
+    return, so calling it while still holding one would deadlock. The
+    caller is then responsible for eviction once it releases.
+
+    Returns a status dict including `was_migrated=True` if the tenant
+    was previously on a different (or no) role, useful for the UI's
+    confirmation toast.
+    """
+    from datetime import datetime, timezone
+
+    data = read_tenants()
+    config = data.get(tenant_id)
+    if not config:
+        raise RuntimeError(f"Tenant '{tenant_id}' not found")
+
+    database = config.get("database", "")
+    if not database:
+        raise RuntimeError(f"Tenant '{tenant_id}' has no database configured")
+
+    target_username = _tenant_username(tenant_id)
+    target_ssm_path = _tenant_ssm_path(tenant_id)
+    was_migrated = config.get("username") != target_username
+
+    password = _generate_password()
+
+    # Create-or-alter the Postgres role in a single statement. The DO
+    # block is idempotent: missing → CREATE, present → ALTER. Either
+    # way the role ends up with the new password.
+    conn, env, host_args, psql = _get_admin_conn()
+    upsert_sql = (
+        "DO $$ BEGIN "
+        f"IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{target_username}') THEN "
+        f"CREATE ROLE \"{target_username}\" WITH LOGIN PASSWORD '{password}'; "
+        "ELSE "
+        f"ALTER ROLE \"{target_username}\" WITH LOGIN PASSWORD '{password}'; "
+        "END IF; END $$;"
+    )
+    result = subprocess.run(
+        [psql] + host_args + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", upsert_sql],
+        capture_output=True, text=True, env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"CREATE/ALTER ROLE failed: {result.stderr.strip()}")
+
+    # Grants are idempotent — re-running is safe and ensures coverage of
+    # any schemas added since this role was last touched.
+    from src.scripts.databases import _grant_app_role
+    _grant_app_role(host_args, env, database, target_username)
+
+    # Write the new password to SSM (also updates the in-process cache).
+    # Doing this AFTER the ALTER ensures we never publish a password the
+    # database doesn't accept. If this fails, the next sweep retries from
+    # a fresh state (the rotated_at timestamp wasn't updated).
+    _put_ssm_parameter(target_ssm_path, password)
+
+    # Update tenants.json with canonical username + ssm path + timestamp.
+    # Always set these, so a manual rotation also resets the auto-rotation
+    # clock and so a partial state (no username) gets fixed up.
+    config["username"] = target_username
+    config["password_ssm"] = target_ssm_path
+    config["db_password_rotated_at"] = datetime.now(timezone.utc).isoformat()
+    write_tenants(data)
+    load_tenants()
+
+    # Evict pools for this tenant so the next acquire rebuilds with the
+    # new credentials. Other boxes self-heal via the InvalidPasswordError
+    # handler in main.py.
+    if evict_pool:
+        pools_to_close = []
+        for key, pool in list(_pools.items()):
+            if key == tenant_id:
+                pools_to_close.append((key, pool))
+        for key, pool in pools_to_close:
+            await pool.close()
+            del _pools[key]
+        hostnames = config.get("hostname", "")
+        if isinstance(hostnames, str):
+            hostnames = [hostnames]
+        for h in hostnames:
+            if h in _pools:
+                del _pools[h]
+
+    return {
+        "status": "ok",
+        "tenant_id": tenant_id,
+        "username": target_username,
+        "was_migrated": was_migrated,
+        "rotated_at": config["db_password_rotated_at"],
+    }
+
+
+@router.post("/tenants/{tenant_id}/reset-db-credentials")
+async def reset_db_credentials(tenant_id: str):
+    """Create-or-rotate the per-tenant Postgres role.
+
+    Idempotent. Safe to call regardless of whether the tenant currently
+    uses the shared `conjure_app` role, its own per-tenant role, or has
+    no working credentials at all. Always converges to `cj_<tenant_id>`
+    with a fresh password.
+    """
+    try:
+        return await reset_db_credentials_for_tenant(tenant_id)
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/tenants/{tenant_id}/db-credentials-status")
+async def get_tenant_db_credentials_status(tenant_id: str):
+    """Return the DB-credential state for one tenant, mirroring the JWT
+    status endpoint. Used by the superadmin UI to render the credentials
+    pane (last rotated, age, migration hint)."""
     data = read_tenants()
     config = data.get(tenant_id)
     if not config:
         raise HTTPException(status_code=404, detail=f"Tenant '{tenant_id}' not found")
-
-    username = config.get("username", "")
-    ssm_path = config.get("password_ssm", "")
-    if not username or not ssm_path:
-        raise HTTPException(status_code=400, detail="Tenant has no managed username/password")
-
-    password = _generate_password()
-
-    # ALTER the Postgres role password
-    conn, env, host_args, psql = _get_admin_conn()
-    alter_sql = f"ALTER ROLE \"{username}\" WITH PASSWORD '{password}';"
-    result = subprocess.run(
-        [psql] + host_args + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", alter_sql],
-        capture_output=True, text=True, env=env,
-    )
-    if result.returncode != 0:
-        raise HTTPException(status_code=400, detail=f"ALTER ROLE failed: {result.stderr.strip()}")
-
-    # Update SSM with the new password (also updates in-process cache)
-    _put_ssm_parameter(ssm_path, password)
-
-    # Close existing connection pools for this tenant
-    pools_to_close = []
-    for key, pool in list(_pools.items()):
-        if key == tenant_id:
-            pools_to_close.append((key, pool))
-    for key, pool in pools_to_close:
-        await pool.close()
-        del _pools[key]
-    # Also remove hostname aliases pointing to the same pool
-    hostname = config.get("hostname", "")
-    if isinstance(hostname, str):
-        hostname = [hostname]
-    for h in hostname:
-        if h in _pools:
-            del _pools[h]
-
-    return {"status": "ok", "tenant_id": tenant_id, "message": "Password rotated successfully"}
+    canonical_username = _tenant_username(tenant_id)
+    return {
+        "username":               config.get("username", ""),
+        "canonical_username":      canonical_username,
+        "on_canonical_role":       config.get("username") == canonical_username,
+        "rotated_at":              config.get("db_password_rotated_at"),
+    }
 
 
 # ── JWT signing-key rotation ────────────────────────────────────────────────
@@ -704,15 +800,23 @@ async def get_platform_settings():
 
 class PlatformSettingsUpdate(BaseModel):
     rate_limits: Optional[dict] = None
+    secret_rotation: Optional[dict] = None
 
 
 @router.put("/platform-settings")
 async def put_platform_settings(body: PlatformSettingsUpdate):
     """Write platform settings to S3 and refresh the in-memory cache.
-    Other boxes pick up the new values within the cache TTL (30s)."""
-    from src.admin_settings_store import write_settings
-    payload: dict = {}
+    Other boxes pick up the new values within the cache TTL (30s).
+
+    Partial update: only sections present in the payload are overwritten;
+    unmentioned sections fall through to their current values so an older
+    client doesn't accidentally clobber sections it doesn't know about.
+    """
+    from src.admin_settings_store import write_settings, read_settings
+    payload: dict = dict(read_settings(force_refresh=True))
     if body.rate_limits is not None:
         payload["rate_limits"] = body.rate_limits
+    if body.secret_rotation is not None:
+        payload["secret_rotation"] = body.secret_rotation
     saved = write_settings(payload)
     return {"current": saved}

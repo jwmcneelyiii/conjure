@@ -256,6 +256,38 @@ from slowapi import _rate_limit_exceeded_handler
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+
+# Self-heal handler for Postgres auth failures. When another box rotates
+# a tenant's DB password, this box's cached pool still holds the old
+# password. Existing pooled connections survive (PG doesn't kick them),
+# but a new acquire raises InvalidPasswordError. Catch that here, evict
+# the stale pool + SSM cache for this tenant, and return 503 with a
+# Retry-After hint. The next request rebuilds the pool with the rotated
+# password freshly fetched from SSM.
+import asyncpg as _asyncpg_module
+from starlette.responses import JSONResponse as _JSONResponse
+
+
+@app.exception_handler(_asyncpg_module.InvalidPasswordError)
+@app.exception_handler(_asyncpg_module.InvalidAuthorizationSpecificationError)
+async def _pg_auth_failure_self_heal(request: Request, exc: Exception):
+    import logging
+    from src.db import invalidate_tenant_pool_for_hostname
+    hostname = _resolve_host(request)
+    try:
+        await invalidate_tenant_pool_for_hostname(hostname)
+        logging.warning(
+            f"[pool-self-heal] evicted pool for '{hostname}' after auth failure "
+            f"(likely DB password rotation on another box): {exc}"
+        )
+    except Exception as inner:
+        logging.warning(f"[pool-self-heal] eviction failed for '{hostname}': {inner}")
+    return _JSONResponse(
+        status_code=503,
+        content={"detail": "Credential rotation in progress; please retry."},
+        headers={"Retry-After": "1"},
+    )
+
 app.add_middleware(TenantMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(PerTenantCORSMiddleware)

@@ -287,3 +287,47 @@ async def close_pools():
         await pool.close()
         closed.add(id(pool))
     _pools.clear()
+
+
+async def invalidate_tenant_pool_for_hostname(hostname: str) -> bool:
+    """Drop the cached pool and SSM-cached password for the tenant served
+    by `hostname`. Used by the InvalidPasswordError self-heal path when
+    another box rotated this tenant's DB credentials.
+
+    The next call to `get_conjure_pool` will rebuild the pool with the
+    new password freshly fetched from SSM. Returns True if anything was
+    invalidated, False if the hostname is unknown.
+    """
+    config = _tenants_by_host.get(hostname)
+    if not config:
+        return False
+
+    tenant_id = config.get("id", "")
+    password_ssm = config.get("password_ssm", "")
+
+    # Clear SSM cache so the rebuilt pool fetches the rotated password
+    if password_ssm:
+        _ssm_cache.pop(password_ssm, None)
+
+    # Close every cached pool that points at this tenant (the same pool
+    # may be aliased under both tenant_id and one or more hostnames).
+    pools_to_close = []
+    for key in list(_pools.keys()):
+        if key == tenant_id or key == hostname or _tenants_by_host.get(key, {}).get("id") == tenant_id:
+            pool = _pools.pop(key, None)
+            if pool is not None and id(pool) not in [id(p) for _, p in pools_to_close]:
+                pools_to_close.append((key, pool))
+    for _, pool in pools_to_close:
+        try:
+            await pool.close()
+        except Exception:
+            pass
+
+    # Also clear the cached tenant_settings for any hostname pointing here
+    hostnames = config.get("hostname", "")
+    if isinstance(hostnames, str):
+        hostnames = [hostnames]
+    for h in hostnames:
+        _tenant_settings_cache.pop(h, None)
+
+    return True

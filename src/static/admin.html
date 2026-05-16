@@ -3275,16 +3275,47 @@ function SuperAdminPanel() {
   }
 
   const [rotating, setRotating] = useState(false);
-  async function handleRotatePassword() {
+  const [dbCredStatus, setDbCredStatus] = useState(null);
+  async function loadDbCredStatus() {
+    if (!selectedTenant) { setDbCredStatus(null); return; }
+    setDbCredStatus('loading');
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/db-credentials-status`);
+      if (!r.ok) { setDbCredStatus({ _error: `HTTP ${r.status}` }); return; }
+      setDbCredStatus(await r.json());
+    } catch (e) {
+      setDbCredStatus({ _error: String(e) });
+    }
+  }
+  useEffect(() => { loadDbCredStatus(); }, [selectedTenant?.id]);
+
+  async function handleResetDbCredentials() {
     if (!selectedTenant) return;
-    if (!confirm(`Rotate the database password for tenant "${selectedTenant.id}"? Active connections will be dropped.`)) return;
+    const onCanonical = dbCredStatus && !dbCredStatus._error && dbCredStatus.on_canonical_role;
+    const confirmMsg = onCanonical
+      ? `Rotate the database password for tenant "${selectedTenant.id}"?\n\n` +
+        `Pooled connections survive. New connections on other boxes will return 503 once and recover on retry.`
+      : `Migrate tenant "${selectedTenant.id}" to a dedicated Postgres role and rotate its password?\n\n` +
+        `Creates "${dbCredStatus?.canonical_username || ('cj_' + selectedTenant.id)}" if needed, grants privileges, ` +
+        `stores password in SSM, and updates this tenant's config to use the new role.`;
+    if (!confirm(confirmMsg)) return;
     setRotating(true);
-    const res = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/rotate-password`, {
+    const res = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/reset-db-credentials`, {
       method: 'POST',
     });
     setRotating(false);
     if (res.ok) {
-      alert('Password rotated successfully.');
+      const data = await res.json();
+      await loadDbCredStatus();
+      await loadTenants();
+      alert(
+        data.was_migrated
+          ? `Migrated tenant "${selectedTenant.id}" to dedicated role "${data.username}".`
+          : `DB credentials rotated for "${selectedTenant.id}".`
+      );
+    } else {
+      const body = await res.text();
+      alert(`Reset failed: ${body}`);
     }
   }
 
@@ -3310,7 +3341,10 @@ function SuperAdminPanel() {
     try {
       const r = await adminFetch(`${API}/admin/superadmin/platform-settings`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rate_limits: platformSettings.rate_limits })
+        body: JSON.stringify({
+          rate_limits: platformSettings.rate_limits,
+          secret_rotation: platformSettings.secret_rotation,
+        })
       });
       if (!r.ok) { alert(`Save failed: HTTP ${r.status}`); return; }
       const j = await r.json();
@@ -3646,15 +3680,6 @@ function SuperAdminPanel() {
                         <span onClick={() => setUpgradeMsg(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'\u2715'}</span>
                       </div>
                     )}
-                    {selectedTenant.username && selectedTenant.username !== 'conjure_app' && (
-                      <div style={{ marginTop: 12 }}>
-                        <button onClick={handleRotatePassword} disabled={rotating}
-                          style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
-                                   borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
-                          {rotating ? 'Rotating...' : '\u21BB Rotate Password'}
-                        </button>
-                      </div>
-                    )}
                   </div>
 
                   {/* Right: Modules */}
@@ -3744,6 +3769,52 @@ function SuperAdminPanel() {
                         {rotatingJwt ? 'Working...' : '\u26A0 Force-Invalidate Sessions'}
                       </button>
                     </div>
+                  </div>
+
+                  {/* DB Credentials */}
+                  <div style={{ ...sectionBox, flex: '1 1 320px', minWidth: 300 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>DB Credentials</div>
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+                      The Postgres role and password this tenant uses to connect.
+                      Rotation creates a dedicated role (cj_&lt;tenant_id&gt;) if needed and
+                      stores the password in SSM. Auto-rotates on the cadence set in Settings.
+                    </div>
+                    {dbCredStatus === 'loading' ? (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading credentials status...</div>
+                    ) : dbCredStatus && dbCredStatus._error ? (
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                        Failed to load credentials status: {dbCredStatus._error}
+                      </div>
+                    ) : dbCredStatus ? (
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                        <div>Role: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{dbCredStatus.username || '(none)'}</span></div>
+                        {!dbCredStatus.on_canonical_role && (
+                          <div style={{ marginTop: 6, color: '#f59e0b' }}>
+                            On shared role. Click Reset to migrate to dedicated <span style={{ fontFamily: 'ui-monospace, monospace' }}>{dbCredStatus.canonical_username}</span>.
+                          </div>
+                        )}
+                        {dbCredStatus.rotated_at ? (() => {
+                          const rotated = new Date(dbCredStatus.rotated_at);
+                          const ageDays = Math.floor((Date.now() - rotated.getTime()) / (1000 * 60 * 60 * 24));
+                          return (<>
+                            <div>Last rotated: <span style={{ color: 'var(--brand-text)' }}>{rotated.toLocaleString()}</span></div>
+                            <div>Age: <span style={{ color: 'var(--brand-text)' }}>{ageDays} day{ageDays === 1 ? '' : 's'}</span></div>
+                          </>);
+                        })() : (
+                          <div style={{ marginTop: 6 }}>Never rotated by Conjure.</div>
+                        )}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>No tenant selected.</div>
+                    )}
+                    <button onClick={handleResetDbCredentials} disabled={rotating}
+                      title="Create (or rotate) the per-tenant Postgres role. Idempotent."
+                      style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
+                               borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                      {rotating ? 'Working...' : (dbCredStatus && !dbCredStatus._error && !dbCredStatus.on_canonical_role
+                        ? '→ Migrate to Dedicated Role'
+                        : '↻ Reset DB Credentials')}
+                    </button>
                   </div>
 
                   {/* DNS */}
@@ -3959,6 +4030,34 @@ function SuperAdminPanel() {
                           <input type="number" min="0" value={platformSettings.rate_limits[key]?.per_hour ?? 0}
                             onChange={e => updateLimit(key, 'per_hour', e.target.value)}
                             style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ ...sectionBox, marginBottom: 16 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Secret Rotation</div>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 14 }}>
+                      How old a secret may get before the background scheduler auto-rotates it. Manual rotation via the tenant panes is always available regardless of these thresholds.
+                    </div>
+                    {[
+                      { key: 'jwt_rotate_after_days',         label: 'JWT signing keys (per tenant)' },
+                      { key: 'db_password_rotate_after_days', label: 'Postgres role passwords (per tenant)' },
+                    ].map(({ key, label }) => (
+                      <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 0', borderTop: '1px solid var(--brand-border)' }}>
+                        <div style={{ flex: '1 1 auto', fontSize: 12, color: 'var(--brand-text)' }}>{label}</div>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          rotate after&nbsp;
+                          <input type="number" min="1" value={platformSettings.secret_rotation?.[key] ?? 90}
+                            onChange={e => {
+                              const n = parseInt(e.target.value, 10);
+                              if (!Number.isFinite(n) || n < 1) return;
+                              setPlatformSettings(prev => ({
+                                ...prev,
+                                secret_rotation: { ...(prev.secret_rotation || {}), [key]: n }
+                              }));
+                            }}
+                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
+                          &nbsp;days
                         </label>
                       </div>
                     ))}

@@ -301,13 +301,19 @@ def _grant_app_role(host_args, env, new_db: str, app_role: str):
 
     Runs as postgres. After this, the app role can connect and the role/priv grid
     in admin governs what tenant users can actually do.
+
+    Role name is quoted via %I so identifiers containing hyphens or other
+    characters that aren't bare-word safe still work. Inside the inline
+    grants below, the role is double-quoted to match Postgres identifier
+    quoting rules (any embedded `"` is doubled).
     """
     psql = _find_pg_tool("psql")
+    quoted_role = '"' + app_role.replace('"', '""') + '"'
 
     # GRANT CONNECT must run against the 'postgres' maintenance DB
     subprocess.run(
         [psql] + host_args + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
-         f'GRANT CONNECT ON DATABASE "{new_db}" TO {app_role}'],
+         f'GRANT CONNECT ON DATABASE "{new_db}" TO {quoted_role}'],
         capture_output=True, text=True, env=env, check=True,
     )
 
@@ -321,16 +327,16 @@ def _grant_app_role(host_args, env, new_db: str, app_role: str):
               AND nspname NOT LIKE 'pg_temp_%'
               AND nspname NOT LIKE 'pg_toast_temp_%'
         LOOP
-            EXECUTE format('GRANT USAGE ON SCHEMA %I TO {app_role}', s);
-            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO {app_role}', s);
-            EXECUTE format('GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA %I TO {app_role}', s);
-            EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO {app_role}', s);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {app_role}', s);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {app_role}', s);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO {app_role}', s);
+            EXECUTE format('GRANT USAGE ON SCHEMA %I TO {quoted_role}', s);
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO {quoted_role}', s);
+            EXECUTE format('GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA %I TO {quoted_role}', s);
+            EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO {quoted_role}', s);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {quoted_role}', s);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {quoted_role}', s);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO {quoted_role}', s);
             -- uploads schema needs CREATE so the app can make tables dynamically
             IF s = 'uploads' THEN
-                EXECUTE format('GRANT CREATE ON SCHEMA %I TO {app_role}', s);
+                EXECUTE format('GRANT CREATE ON SCHEMA %I TO {quoted_role}', s);
             END IF;
         END LOOP;
     END $$;

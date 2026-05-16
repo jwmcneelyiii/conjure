@@ -33,6 +33,12 @@ DEFAULTS: dict = {
         # Per-IP — pre-auth, no JWT available yet.
         "login":       {"per_minute": 5,  "per_hour": 20},
     },
+    "secret_rotation": {
+        # How old a secret must be before the scheduler auto-rotates it.
+        # Manual rotation via the UI is always available regardless.
+        "jwt_rotate_after_days":         90,
+        "db_password_rotate_after_days": 90,
+    },
 }
 
 _cache: dict | None = None
