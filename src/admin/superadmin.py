@@ -684,3 +684,35 @@ async def create_dns_record(body: DnsCreate):
         return create_dns({"name": body.name})
     except (ValueError, RuntimeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+
+# ── Platform settings ────────────────────────────────────────────────────────
+
+
+@router.get("/platform-settings")
+async def get_platform_settings():
+    """Return the current platform-wide settings (rate-limit thresholds,
+    etc.). Defaults are applied to any unset fields, so the response is
+    always fully populated. Edited via PUT below."""
+    from src.admin_settings_store import read_settings, DEFAULTS
+    return {
+        "current": read_settings(force_refresh=True),
+        "defaults": DEFAULTS,
+    }
+
+
+class PlatformSettingsUpdate(BaseModel):
+    rate_limits: Optional[dict] = None
+
+
+@router.put("/platform-settings")
+async def put_platform_settings(body: PlatformSettingsUpdate):
+    """Write platform settings to S3 and refresh the in-memory cache.
+    Other boxes pick up the new values within the cache TTL (30s)."""
+    from src.admin_settings_store import write_settings
+    payload: dict = {}
+    if body.rate_limits is not None:
+        payload["rate_limits"] = body.rate_limits
+    saved = write_settings(payload)
+    return {"current": saved}

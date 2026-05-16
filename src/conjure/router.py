@@ -1,6 +1,6 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
-from src.rate_limit import limiter
+from src.rate_limit import limiter, login_limiter, rl_ai_generate, rl_ai_chat, rl_ai_panel, rl_ai_debug, rl_login
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import base64
@@ -2653,7 +2653,8 @@ class UpdatePageRequest(BaseModel):
 
 
 @router.post("/login")
-async def login(body: LoginRequest):
+@login_limiter.limit(rl_login)
+async def login(request: Request, body: LoginRequest):
     pool = await get_conjure_pool()
     user = await q.get_user_by_username(pool, body.username)
     if not user or not bcrypt.checkpw(body.password.encode(), user["password"].encode()):
@@ -2697,7 +2698,7 @@ async def debug_capability_context(target_type: str = "self", target_role_id: st
 
 
 @router.post("/suggest")
-@limiter.limit("60/minute;600/hour")
+@limiter.limit(rl_ai_chat)
 async def suggest(request: Request, body: SuggestRequest, user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, user_id)
@@ -2815,7 +2816,7 @@ class DebugPromptRequest(BaseModel):
     selected_tables: dict[str, list[str]] | None = None
 
 @router.post("/debug-prompt")
-@limiter.limit("30/minute;300/hour")
+@limiter.limit(rl_ai_debug)
 async def debug_prompt(request: Request, body: DebugPromptRequest, user_id: str = Depends(require_user)):
     """Return the full system prompt that would be sent to Claude, without generating."""
     pool = await get_conjure_pool()
@@ -2934,7 +2935,7 @@ async def debug_prompt(request: Request, body: DebugPromptRequest, user_id: str 
 
 
 @router.post("/chat")
-@limiter.limit("60/minute;600/hour")
+@limiter.limit(rl_ai_chat)
 async def chat(request: Request, body: ChatRequest, user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, user_id)
@@ -3056,7 +3057,7 @@ The user can click "Use as prompt" to extract this directly into the build input
 
 
 @router.post("/generate")
-@limiter.limit("20/minute;200/hour")
+@limiter.limit(rl_ai_generate)
 async def generate(request: Request, body: GenerateRequest, user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, user_id)
@@ -3512,7 +3513,7 @@ doesn't crash the whole panel.
 
 
 @router.post("/ai-panel/generate")
-@limiter.limit("30/minute;300/hour")
+@limiter.limit(rl_ai_panel)
 async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, caller_id: str = Depends(require_user)):
     """Compile one panel's prompt into a React function. The returned code
     is stored on the panel's `code` field and spliced into the page at the

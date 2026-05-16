@@ -3289,6 +3289,51 @@ function SuperAdminPanel() {
   }
 
   const [rotatingJwt, setRotatingJwt] = useState(false);
+  const [platformSettings, setPlatformSettings] = useState(null);
+  const [platformDefaults, setPlatformDefaults] = useState(null);
+  const [platformSaving, setPlatformSaving] = useState(false);
+  async function loadPlatformSettings() {
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/platform-settings`);
+      if (!r.ok) { setPlatformSettings({ _error: `HTTP ${r.status}` }); return; }
+      const j = await r.json();
+      setPlatformSettings(j.current);
+      setPlatformDefaults(j.defaults);
+    } catch (e) {
+      setPlatformSettings({ _error: String(e) });
+    }
+  }
+  useEffect(() => { if (tab === 'settings' && !platformSettings) loadPlatformSettings(); }, [tab]);
+  async function savePlatformSettings() {
+    if (!platformSettings || platformSettings._error) return;
+    setPlatformSaving(true);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/platform-settings`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rate_limits: platformSettings.rate_limits })
+      });
+      if (!r.ok) { alert(`Save failed: HTTP ${r.status}`); return; }
+      const j = await r.json();
+      setPlatformSettings(j.current);
+      alert('Platform settings saved.');
+    } finally { setPlatformSaving(false); }
+  }
+  function restorePlatformDefaults() {
+    if (!platformDefaults) return;
+    if (!confirm('Restore all platform settings to defaults?')) return;
+    setPlatformSettings(JSON.parse(JSON.stringify(platformDefaults)));
+  }
+  function updateLimit(group, field, value) {
+    const n = parseInt(value, 10);
+    if (!Number.isFinite(n) || n < 0) return;
+    setPlatformSettings(prev => ({
+      ...prev,
+      rate_limits: {
+        ...prev.rate_limits,
+        [group]: { ...prev.rate_limits[group], [field]: n }
+      }
+    }));
+  }
   // null = idle, 'loading' = in flight, 'error' = failed, object = loaded
   const [jwtStatus, setJwtStatus] = useState(null);
   async function loadJwtStatus() {
@@ -3496,12 +3541,12 @@ function SuperAdminPanel() {
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Tabs */}
       <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
-        {['tenants', 'databases'].map(t => (
+        {['tenants', 'databases', 'settings'].map(t => (
           <div key={t} onClick={() => { setTab(t); setSelectedTenant(null); setSelectedDb(null); setModules([]); setPlatformVersion(null); }}
             style={{ padding: '10px 20px', fontSize: 13, cursor: 'pointer', fontWeight: tab === t ? 600 : 400,
                      borderBottom: tab === t ? '2px solid var(--brand-primary)' : '2px solid transparent',
                      color: tab === t ? 'var(--brand-text)' : 'var(--brand-text-secondary)' }}>
-            {t === 'tenants' ? 'Tenants' : 'Databases'}
+            {t === 'tenants' ? 'Tenants' : t === 'databases' ? 'Databases' : 'Settings'}
           </div>
         ))}
       </div>
@@ -3871,6 +3916,66 @@ function SuperAdminPanel() {
               </div>
             )}
           </>
+        )}
+
+        {/* ═══════════ SETTINGS TAB ═══════════ */}
+        {tab === 'settings' && (
+          <div style={{ flex: 1, overflowY: 'auto', padding: 20 }}>
+            <div style={{ maxWidth: 720 }}>
+              <h2 style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)', marginTop: 0, marginBottom: 4 }}>Global Platform Settings</h2>
+              <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 20 }}>
+                Platform-wide thresholds applied to every tenant. Per-user buckets for AI endpoints; per-IP for the login endpoint. Stored in <code style={{fontFamily:'ui-monospace,monospace',fontSize:11}}>platform_settings.json</code> in the tenants S3 bucket; other boxes pick up changes within 30 seconds.
+              </div>
+              {!platformSettings ? (
+                <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Loading...</div>
+              ) : platformSettings._error ? (
+                <div style={{ fontSize: 11, color: '#ef4444', padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                  Failed to load: {platformSettings._error}
+                </div>
+              ) : (
+                <>
+                  <div style={{ ...sectionBox, marginBottom: 16 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Rate Limits</div>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 14 }}>
+                      How many requests a single user (or IP, for login) may make in a given window before being rate-limited (HTTP 429).
+                    </div>
+                    {[
+                      { key: 'ai_generate', label: 'AI: /generate (page builds)' },
+                      { key: 'ai_chat',     label: 'AI: /chat and /suggest (conversational)' },
+                      { key: 'ai_panel',    label: 'AI: /ai-panel/generate (single panel)' },
+                      { key: 'ai_debug',    label: 'AI: /debug-prompt' },
+                      { key: 'login',       label: 'Login (per IP, brute-force protection)' },
+                    ].map(({ key, label }) => (
+                      <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 0', borderTop: '1px solid var(--brand-border)' }}>
+                        <div style={{ flex: '1 1 auto', fontSize: 12, color: 'var(--brand-text)' }}>{label}</div>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          per minute&nbsp;
+                          <input type="number" min="0" value={platformSettings.rate_limits[key]?.per_minute ?? 0}
+                            onChange={e => updateLimit(key, 'per_minute', e.target.value)}
+                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
+                        </label>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          per hour&nbsp;
+                          <input type="number" min="0" value={platformSettings.rate_limits[key]?.per_hour ?? 0}
+                            onChange={e => updateLimit(key, 'per_hour', e.target.value)}
+                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                    <button onClick={savePlatformSettings} disabled={platformSaving}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                      {platformSaving ? 'Saving...' : 'Save'}
+                    </button>
+                    <a onClick={restorePlatformDefaults} style={{ fontSize: 11, color: 'var(--brand-text-secondary)', cursor: 'pointer', textDecoration: 'underline' }}>
+                      Restore defaults
+                    </a>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         )}
       </div>
 
