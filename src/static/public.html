@@ -259,14 +259,14 @@ window.Conjure = window.Conjure || {};
         '<meta charset="UTF-8"/>\n' +
         '<base href="' + origin + '/" />\n' +
         '<script src="https://cdn.tailwindcss.com"><\/script>\n' +
-        '<script src="https://unpkg.com/react@18/umd/react.development.js"><\/script>\n' +
-        '<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"><\/script>\n' +
+        '<script src="/static/vendor/react-18.3.1.min.js"><\/script>\n' +
+        '<script src="/static/vendor/react-dom-18.3.1.min.js"><\/script>\n' +
         // Recharts UMD — exposes a global `Recharts` namespace with BarChart,
         // LineChart, AreaChart, PieChart, ScatterChart, ComposedChart,
         // ResponsiveContainer, Cell, Tooltip, Legend, etc. Required for the
         // `chart` widget kind (see WIREFRAME_PRIMER + chart prompt section).
-        '<script src="https://unpkg.com/prop-types@15/prop-types.min.js"><\/script>\n' +
-        '<script src="https://unpkg.com/recharts@2/umd/Recharts.js"><\/script>\n' +
+        '<script src="/static/vendor/prop-types-15.8.1.min.js"><\/script>\n' +
+        '<script src="/static/vendor/recharts-2.15.4.js"><\/script>\n' +
         '<style>' + fontImport + brandCSS + 'body{margin:0;font-family:var(--brand-font-body,system-ui,sans-serif);background:var(--brand-bg);color:var(--brand-text);}</style>\n' +
         '</head>\n<body>\n<div id="app"></div>\n' +
         '<script>\n' +

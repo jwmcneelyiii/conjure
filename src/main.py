@@ -260,6 +260,10 @@ app.add_middleware(TenantMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(PerTenantCORSMiddleware)
 
+# Serve vendored frontend libraries (and any future static files) under
+# /static/. Without this the iframe shells 404 on /static/vendor/react... etc.
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
 app.include_router(conjure_router)
 app.include_router(admin_router)
 app.include_router(superadmin_router)
