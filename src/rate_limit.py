@@ -84,13 +84,15 @@ def _limit_for(key: str) -> str:
 
 
 # Limit-string callables for the decorator sites. Each returns a string
-# of the form "N/minute;M/hour" derived from the current settings. Used
-# as `@limiter.limit(rl_ai_generate)` etc., evaluated per-request.
-def rl_ai_generate(request: Request) -> str:  return _limit_for("ai_generate")
-def rl_ai_chat(request: Request) -> str:      return _limit_for("ai_chat")
-def rl_ai_panel(request: Request) -> str:     return _limit_for("ai_panel")
-def rl_ai_debug(request: Request) -> str:     return _limit_for("ai_debug")
-def rl_login(request: Request) -> str:        return _limit_for("login")
+# of the form "N/minute;M/hour" derived from the current settings. slowapi
+# invokes the limit provider with no arguments at request time, so these
+# take no parameters (do not add `request: Request` — slowapi 0.1.9
+# raises TypeError if the callable has required args).
+def rl_ai_generate() -> str:  return _limit_for("ai_generate")
+def rl_ai_chat() -> str:      return _limit_for("ai_chat")
+def rl_ai_panel() -> str:     return _limit_for("ai_panel")
+def rl_ai_debug() -> str:     return _limit_for("ai_debug")
+def rl_login() -> str:        return _limit_for("login")
 
 
 # Most AI endpoints want per-user keying.
