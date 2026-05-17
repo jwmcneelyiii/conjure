@@ -54,13 +54,38 @@ def _gc_expired_auth_codes() -> None:
         _auth_codes.pop(c, None)
 
 
-async def create_token(user_id: str) -> str:
+async def _current_token_version(user_id: str) -> int:
+    """Read the user's current token_version. Tokens carry this as a
+    claim; decode rejects mismatches. Bumping the value on password
+    change / MFA disable / admin force-logout effectively revokes every
+    outstanding session for that user.
+
+    Graceful: if migration 020 hasn't been applied yet (no `token_version`
+    column), return 0. Tokens minted before the migration also default
+    to `tv=0` via the `payload.get("tv", 0)` read in decode_token, so
+    the comparison still validates and the feature is effectively off
+    until the migration lands.
+    """
+    import asyncpg
+    from src.db import get_conjure_pool
+    pool = await get_conjure_pool()
+    try:
+        v = await pool.fetchval("SELECT token_version FROM users WHERE id = $1", user_id)
+    except asyncpg.exceptions.UndefinedColumnError:
+        return 0
+    return int(v or 0)
+
+
+async def create_token(user_id: str, *, extra_claims: dict | None = None) -> str:
     settings = await get_tenant_settings()
     secret = get_tenant_secret(settings, "jwt_secret_ssm")
     payload = {
         "sub": user_id,
+        "tv":  await _current_token_version(user_id),
         "exp": datetime.now(timezone.utc) + timedelta(hours=EXPIRE_HOURS),
     }
+    if extra_claims:
+        payload.update(extra_claims)
     return jwt.encode(payload, secret, algorithm=ALGORITHM)
 
 
@@ -72,12 +97,17 @@ async def decode_token(token: str) -> str:
     (still accepted so in-flight sessions don't break the moment we rotate).
     We try current first; if the signature fails AND the previous key's
     expiry hasn't passed, we try previous. Any other JWT error is fatal.
+
+    On valid-signature decode we also enforce token_version equality with
+    the user row — gives us effective session revocation despite JWTs
+    being stateless. Tokens that predate a password change / MFA change /
+    admin force-logout return 401.
     """
     settings = await get_tenant_settings()
     secret = get_tenant_secret(settings, "jwt_secret_ssm")
+    payload = None
     try:
         payload = jwt.decode(token, secret, algorithms=[ALGORITHM])
-        return payload["sub"]
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
     except jwt.InvalidSignatureError:
@@ -88,14 +118,42 @@ async def decode_token(token: str) -> str:
             try:
                 previous_secret = get_tenant_secret(settings, "jwt_secret_previous_ssm")
                 payload = jwt.decode(token, previous_secret, algorithms=[ALGORITHM])
-                return payload["sub"]
             except jwt.ExpiredSignatureError:
                 raise HTTPException(status_code=401, detail="Token expired")
             except jwt.InvalidTokenError:
-                pass
-        raise HTTPException(status_code=401, detail="Invalid token")
+                raise HTTPException(status_code=401, detail="Invalid token")
+        else:
+            raise HTTPException(status_code=401, detail="Invalid token")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
+
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    # Token-version revocation check. Treat missing `tv` claim (old
+    # tokens issued before this code shipped) as version 0 — matches
+    # the default for users who haven't had their version bumped.
+    token_tv = int(payload.get("tv", 0))
+    current_tv = await _current_token_version(user_id)
+    if token_tv != current_tv:
+        raise HTTPException(status_code=401, detail="Session revoked; please sign in again")
+    return user_id
+
+
+async def bump_token_version(user_id: str) -> None:
+    """Increment the user's token_version. Use after password change,
+    MFA toggle, or admin force-logout to invalidate all outstanding
+    tokens for the user. No-op if migration 020 hasn't been applied."""
+    import asyncpg
+    from src.db import get_conjure_pool
+    pool = await get_conjure_pool()
+    try:
+        await pool.execute(
+            "UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = $1",
+            user_id,
+        )
+    except asyncpg.exceptions.UndefinedColumnError:
+        return
 
 
 async def require_user(authorization: str = Header(...)) -> str:

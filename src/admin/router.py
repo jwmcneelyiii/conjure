@@ -1036,3 +1036,547 @@ async def migrate_secrets_to_ssm():
         )
         migrated.append({"id": str(c["id"]), "name": c["name"]})
     return {"migrated": migrated, "count": len(migrated)}
+
+
+# ── Email sender settings (per-tenant) ─────────────────────────────────────
+#
+# Two-layer model:
+#   - Always-editable by a tenant admin: display_name, reply_to, subject_prefix
+#   - Gated by `custom_email_enabled` (set by superadmin per enterprise tier):
+#       domain, local_part, DKIM verification flow
+#
+# Custom-domain endpoints are still under /admin (require_admin), not
+# /admin/superadmin, because the customer's own admin self-services DNS.
+# The superadmin's role is purely flipping the feature flag.
+
+
+class UpdateEmailSettingsRequest(BaseModel):
+    email_display_name: Optional[str] = None
+    email_reply_to: Optional[str] = None
+    email_subject_prefix: Optional[str] = None
+    admin_notification_email: Optional[str] = None
+
+
+@router.get("/email-settings")
+async def get_email_settings():
+    """Return the tenant's email sender config plus the resolved effective
+    sender (helpful so the UI can show 'Currently sending as: ...')."""
+    from src.email.sender import resolve_sender, _platform_from_address
+    from src.email.identity import cname_records_for
+
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        """SELECT email_display_name, email_reply_to, email_subject_prefix,
+                  admin_notification_email,
+                  custom_email_enabled, custom_email_domain,
+                  custom_email_local_part, custom_email_status,
+                  custom_email_dkim_tokens, custom_email_verified_at,
+                  custom_email_last_checked_at
+             FROM tenant_settings WHERE id = 1"""
+    )
+    settings = dict(row) if row else {}
+    sender = await resolve_sender()
+
+    cnames = []
+    if settings.get("custom_email_domain") and settings.get("custom_email_dkim_tokens"):
+        cnames = cname_records_for(
+            settings["custom_email_domain"],
+            list(settings["custom_email_dkim_tokens"]),
+        )
+
+    return {
+        "email_display_name":         settings.get("email_display_name") or "",
+        "email_reply_to":             settings.get("email_reply_to") or "",
+        "email_subject_prefix":       settings.get("email_subject_prefix") or "",
+        "admin_notification_email":   settings.get("admin_notification_email") or "",
+        "custom_email_enabled":       bool(settings.get("custom_email_enabled")),
+        "custom_email_domain":        settings.get("custom_email_domain") or "",
+        "custom_email_local_part":    settings.get("custom_email_local_part") or "",
+        "custom_email_status":        settings.get("custom_email_status") or None,
+        "custom_email_dkim_tokens":   list(settings.get("custom_email_dkim_tokens") or []),
+        "custom_email_cname_records": cnames,
+        "custom_email_verified_at":   settings["custom_email_verified_at"].isoformat() if settings.get("custom_email_verified_at") else None,
+        "custom_email_last_checked_at": settings["custom_email_last_checked_at"].isoformat() if settings.get("custom_email_last_checked_at") else None,
+        "effective_from_address":     sender["from_address"],
+        "effective_using_custom":     sender["using_custom"],
+        "platform_fallback_address":  _platform_from_address(),
+    }
+
+
+@router.put("/email-settings")
+async def update_email_settings(
+    body: UpdateEmailSettingsRequest,
+    user_id: str = Depends(require_admin),
+):
+    """Save display name, reply-to, and subject prefix. Custom-domain
+    fields are handled by the dedicated endpoints below."""
+    pool = await get_conjure_pool()
+
+    updates: list[str] = []
+    params: list = []
+    idx = 1
+    for col, val in (
+        ("email_display_name",       body.email_display_name),
+        ("email_reply_to",           body.email_reply_to),
+        ("email_subject_prefix",     body.email_subject_prefix),
+        ("admin_notification_email", body.admin_notification_email),
+    ):
+        if val is not None:
+            updates.append(f"{col} = ${idx}")
+            # Empty strings normalize to NULL so the UI's empty inputs
+            # mean "use the platform default" rather than "literal empty".
+            params.append(val or None)
+            idx += 1
+
+    if updates:
+        await pool.execute(
+            f"UPDATE tenant_settings SET {', '.join(updates)} WHERE id = 1",
+            *params,
+        )
+    return await get_email_settings()
+
+
+class SendTestEmailRequest(BaseModel):
+    to: str
+
+
+@router.post("/email-settings/test")
+async def send_test_email(
+    body: SendTestEmailRequest,
+    user_id: str = Depends(require_admin),
+):
+    """Send a real email through the current effective sender. Lets the
+    tenant admin confirm end-to-end deliverability — DKIM verification
+    alone doesn't prove anything actually reaches an inbox."""
+    from src.email.sender import send_tenant_email
+
+    to = (body.to or "").strip()
+    if not to or "@" not in to:
+        raise HTTPException(status_code=400, detail="A valid recipient address is required.")
+
+    html = (
+        "<p>This is a test email from Conjure.</p>"
+        "<p>If you can read this, the sender configuration is working.</p>"
+    )
+    text = "This is a test email from Conjure.\nIf you can read this, the sender configuration is working."
+
+    try:
+        result = await send_tenant_email(
+            to=to,
+            subject="Conjure test email",
+            html_body=html,
+            text_body=text,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"SES error: {e!r}")
+
+    return {
+        "ok": True,
+        "message_id": result["message_id"],
+        "from_address": result["from_address"],
+        "used_fallback": result["used_fallback"],
+    }
+
+
+class SetCustomDomainRequest(BaseModel):
+    domain: str
+    local_part: Optional[str] = "noreply"
+
+
+@router.post("/email-settings/custom-domain")
+async def set_custom_email_domain(
+    body: SetCustomDomainRequest,
+    user_id: str = Depends(require_admin),
+):
+    """Provision an SES email identity for the tenant's domain and store
+    the resulting DKIM tokens. Gated by `custom_email_enabled`. If the
+    tenant previously had a different domain configured, the old SES
+    identity is deleted to avoid orphans piling up in our AWS account.
+    """
+    from src.email import identity as identity_module
+    import re
+
+    pool = await get_conjure_pool()
+    settings = await pool.fetchrow(
+        """SELECT custom_email_enabled, custom_email_domain
+             FROM tenant_settings WHERE id = 1"""
+    )
+    if not settings or not settings["custom_email_enabled"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Custom email domain is not enabled for this tenant. Contact support to upgrade.",
+        )
+
+    domain = (body.domain or "").strip().lower()
+    local_part = (body.local_part or "noreply").strip().lower()
+
+    if not re.match(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$", domain):
+        raise HTTPException(status_code=400, detail="Domain doesn't look like a valid hostname.")
+    if not re.match(r"^[a-z0-9._-]+$", local_part):
+        raise HTTPException(status_code=400, detail="Local part may only contain a–z, 0–9, dot, underscore, hyphen.")
+
+    # If the tenant is switching domains, tear down the old SES identity
+    # so we don't accumulate unused identities under the platform AWS
+    # account (each one costs nothing but counts toward SES's per-account
+    # identity quota and clutters CloudWatch).
+    old_domain = settings["custom_email_domain"]
+    if old_domain and old_domain != domain:
+        try:
+            identity_module.delete_email_identity(old_domain)
+        except Exception:
+            pass
+
+    try:
+        state = identity_module.create_email_identity(domain)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"SES create failed: {e!r}")
+
+    from src.email.health import _ses_status_to_app_status
+    app_status = _ses_status_to_app_status(state["dkim_status"], state["verified_for_sending"])
+
+    await pool.execute(
+        """UPDATE tenant_settings
+             SET custom_email_domain         = $1,
+                 custom_email_local_part     = $2,
+                 custom_email_dkim_tokens    = $3,
+                 custom_email_status         = $4,
+                 custom_email_verified_at    = CASE WHEN $4 = 'verified' THEN NOW() ELSE custom_email_verified_at END,
+                 custom_email_last_checked_at= NOW()
+           WHERE id = 1""",
+        domain, local_part, state["dkim_tokens"], app_status,
+    )
+    return await get_email_settings()
+
+
+@router.post("/email-settings/custom-domain/refresh")
+async def refresh_custom_email_status(user_id: str = Depends(require_admin)):
+    """Force-refresh the verification status from SES. Used by the UI's
+    'Check now' button when the customer says they've finished adding the
+    CNAME records and doesn't want to wait for the hourly sweep."""
+    from src.email import identity as identity_module
+    from src.email.health import _ses_status_to_app_status
+
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        """SELECT custom_email_enabled, custom_email_domain, custom_email_status
+             FROM tenant_settings WHERE id = 1"""
+    )
+    if not row or not row["custom_email_enabled"]:
+        raise HTTPException(status_code=403, detail="Custom email domain is not enabled.")
+    if not row["custom_email_domain"]:
+        raise HTTPException(status_code=400, detail="No custom domain configured.")
+
+    try:
+        state = identity_module.get_identity_status(row["custom_email_domain"])
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"SES check failed: {e!r}")
+
+    new_status = _ses_status_to_app_status(state["dkim_status"], state["verified_for_sending"])
+    previous = row["custom_email_status"]
+
+    if new_status == "verified" and previous != "verified":
+        await pool.execute(
+            """UPDATE tenant_settings
+                 SET custom_email_status          = $1,
+                     custom_email_verified_at     = NOW(),
+                     custom_email_last_checked_at = NOW(),
+                     custom_email_dkim_tokens     = $2
+               WHERE id = 1""",
+            new_status, state["dkim_tokens"],
+        )
+    else:
+        await pool.execute(
+            """UPDATE tenant_settings
+                 SET custom_email_status          = $1,
+                     custom_email_last_checked_at = NOW(),
+                     custom_email_dkim_tokens     = $2
+               WHERE id = 1""",
+            new_status, state["dkim_tokens"],
+        )
+    return await get_email_settings()
+
+
+@router.delete("/email-settings/custom-domain")
+async def remove_custom_email_domain(user_id: str = Depends(require_admin)):
+    """Tear down the custom domain: delete the SES identity and clear
+    the tenant_settings fields. Tenant falls back to the platform sender
+    on the next call to send_tenant_email."""
+    from src.email import identity as identity_module
+
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        """SELECT custom_email_domain FROM tenant_settings WHERE id = 1"""
+    )
+    if row and row["custom_email_domain"]:
+        try:
+            identity_module.delete_email_identity(row["custom_email_domain"])
+        except Exception:
+            pass
+
+    await pool.execute(
+        """UPDATE tenant_settings
+             SET custom_email_domain          = NULL,
+                 custom_email_local_part      = NULL,
+                 custom_email_dkim_tokens     = NULL,
+                 custom_email_status          = NULL,
+                 custom_email_verified_at     = NULL,
+                 custom_email_last_checked_at = NULL
+           WHERE id = 1"""
+    )
+    return await get_email_settings()
+
+
+# ── Password & MFA policy (tenant-wide) ────────────────────────────────────
+
+
+@router.get("/password-policy")
+async def get_password_policy():
+    """Return the tenant-wide password & MFA policy. Used by the
+    Settings UI."""
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        """SELECT password_min_length, password_require_uppercase,
+                  password_require_lowercase, password_require_digit,
+                  password_require_special, password_check_breach,
+                  password_history_count, password_rotation_days,
+                  inactive_user_days, lockout_threshold, lockout_minutes,
+                  mfa_required, mfa_grace_period_days
+             FROM tenant_settings WHERE id = 1"""
+    )
+    s = dict(row) if row else {}
+    return {
+        "password_min_length":         int(s.get("password_min_length") or 12),
+        "password_require_uppercase":  bool(s.get("password_require_uppercase")),
+        "password_require_lowercase":  bool(s.get("password_require_lowercase")),
+        "password_require_digit":      bool(s.get("password_require_digit")),
+        "password_require_special":    bool(s.get("password_require_special")),
+        "password_check_breach":       bool(s.get("password_check_breach", True)),
+        "password_history_count":      int(s.get("password_history_count") or 0),
+        "password_rotation_days":      int(s.get("password_rotation_days") or 0),
+        "inactive_user_days":          int(s.get("inactive_user_days") or 0),
+        "lockout_threshold":           int(s.get("lockout_threshold") or 5),
+        "lockout_minutes":             int(s.get("lockout_minutes") or 15),
+        "mfa_required":                bool(s.get("mfa_required")),
+        "mfa_grace_period_days":       int(s.get("mfa_grace_period_days") or 7),
+    }
+
+
+class UpdatePasswordPolicyRequest(BaseModel):
+    password_min_length:        Optional[int]  = None
+    password_require_uppercase: Optional[bool] = None
+    password_require_lowercase: Optional[bool] = None
+    password_require_digit:     Optional[bool] = None
+    password_require_special:   Optional[bool] = None
+    password_check_breach:      Optional[bool] = None
+    password_history_count:     Optional[int]  = None
+    password_rotation_days:     Optional[int]  = None
+    inactive_user_days:         Optional[int]  = None
+    lockout_threshold:          Optional[int]  = None
+    lockout_minutes:            Optional[int]  = None
+    mfa_required:               Optional[bool] = None
+    mfa_grace_period_days:      Optional[int]  = None
+
+
+@router.put("/password-policy")
+async def update_password_policy(body: UpdatePasswordPolicyRequest):
+    pool = await get_conjure_pool()
+    updates: list[str] = []
+    params: list = []
+    idx = 1
+    for col, val in (
+        ("password_min_length",         body.password_min_length),
+        ("password_require_uppercase",  body.password_require_uppercase),
+        ("password_require_lowercase",  body.password_require_lowercase),
+        ("password_require_digit",      body.password_require_digit),
+        ("password_require_special",    body.password_require_special),
+        ("password_check_breach",       body.password_check_breach),
+        ("password_history_count",      body.password_history_count),
+        ("password_rotation_days",      body.password_rotation_days),
+        ("inactive_user_days",          body.inactive_user_days),
+        ("lockout_threshold",           body.lockout_threshold),
+        ("lockout_minutes",             body.lockout_minutes),
+        ("mfa_required",                body.mfa_required),
+        ("mfa_grace_period_days",       body.mfa_grace_period_days),
+    ):
+        if val is not None:
+            updates.append(f"{col} = ${idx}")
+            params.append(val)
+            idx += 1
+    if updates:
+        await pool.execute(
+            f"UPDATE tenant_settings SET {', '.join(updates)} WHERE id = 1",
+            *params,
+        )
+    return await get_password_policy()
+
+
+# ── Per-user admin actions ─────────────────────────────────────────────────
+
+
+@router.post("/users/{user_id}/send-password-reset")
+async def admin_send_password_reset(
+    user_id: str,
+    admin_user_id: str = Depends(require_admin),
+):
+    """Email the user a single-use link to set/reset their password.
+    Replaces the old "admin generates temp password" flow — admin never
+    sees the password and there's no temp password to leak.
+    Idempotent: invalidates prior outstanding tokens for this user."""
+    from src.email.sender import send_password_reset_email
+    from src.password_reset import create_reset_token
+
+    pool = await get_conjure_pool()
+    user = await pool.fetchrow("SELECT id, email FROM users WHERE id = $1", user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if not user["email"]:
+        raise HTTPException(status_code=400, detail="User has no email address on file.")
+
+    token = await create_reset_token(str(user["id"]), purpose="admin")
+    try:
+        await send_password_reset_email(
+            to=user["email"], reset_token=token, purpose="admin",
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to send email: {e!r}")
+    return {"ok": True, "sent_to": user["email"]}
+
+
+@router.post("/users/{user_id}/send-welcome-email")
+async def admin_send_welcome_email(
+    user_id: str,
+    admin_user_id: str = Depends(require_admin),
+):
+    """Send a new user a single-use link to set their initial password.
+    Same mechanism as admin reset but with welcome-flow copy."""
+    from src.email.sender import send_password_reset_email
+    from src.password_reset import create_reset_token
+
+    pool = await get_conjure_pool()
+    user = await pool.fetchrow("SELECT id, email FROM users WHERE id = $1", user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if not user["email"]:
+        raise HTTPException(status_code=400, detail="User has no email address on file.")
+    token = await create_reset_token(str(user["id"]), purpose="welcome")
+    try:
+        await send_password_reset_email(
+            to=user["email"], reset_token=token, purpose="welcome",
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to send email: {e!r}")
+    return {"ok": True, "sent_to": user["email"]}
+
+
+@router.post("/users/{user_id}/unlock")
+async def admin_unlock_user(
+    user_id: str,
+    admin_user_id: str = Depends(require_admin),
+):
+    """Clear a locked-out user's failure counter + locked_until."""
+    from src.login_security import clear_lockout
+    pool = await get_conjure_pool()
+    exists = await pool.fetchval("SELECT 1 FROM users WHERE id = $1", user_id)
+    if not exists:
+        raise HTTPException(status_code=404, detail="User not found.")
+    await clear_lockout(user_id)
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/force-password-change")
+async def admin_force_password_change(
+    user_id: str,
+    admin_user_id: str = Depends(require_admin),
+):
+    """Flag the user so the next time they log in they're routed straight
+    to the change-password screen. Useful when a credential is suspected
+    compromised but the admin doesn't want to lock the user out."""
+    pool = await get_conjure_pool()
+    res = await pool.execute(
+        "UPDATE users SET force_password_change = TRUE WHERE id = $1", user_id
+    )
+    if res.endswith(" 0"):
+        raise HTTPException(status_code=404, detail="User not found.")
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/disable-mfa")
+async def admin_disable_mfa(
+    user_id: str,
+    admin_user_id: str = Depends(require_admin),
+):
+    """Admin override for MFA removal — used when a user has lost their
+    device and can't provide a code. Bumps token_version so any sessions
+    that previously cleared the MFA gate get kicked."""
+    from src.auth import bump_token_version
+    from src.mfa import delete_secret
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "SELECT mfa_secret_ssm FROM users WHERE id = $1", user_id
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if row["mfa_secret_ssm"]:
+        delete_secret(row["mfa_secret_ssm"])
+    await pool.execute(
+        """UPDATE users
+             SET mfa_enabled             = FALSE,
+                 mfa_secret_ssm          = NULL,
+                 mfa_backup_codes_hashes = NULL,
+                 mfa_enrolled_at         = NULL
+           WHERE id = $1""",
+        user_id,
+    )
+    await bump_token_version(user_id)
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/revoke-sessions")
+async def admin_revoke_sessions(
+    user_id: str,
+    admin_user_id: str = Depends(require_admin),
+):
+    """Force-logout every session for one user by bumping token_version.
+    Existing JWTs immediately stop being accepted."""
+    from src.auth import bump_token_version
+    pool = await get_conjure_pool()
+    exists = await pool.fetchval("SELECT 1 FROM users WHERE id = $1", user_id)
+    if not exists:
+        raise HTTPException(status_code=404, detail="User not found.")
+    await bump_token_version(user_id)
+    return {"ok": True}
+
+
+@router.get("/users/{user_id}/security-state")
+async def admin_get_user_security_state(
+    user_id: str,
+    admin_user_id: str = Depends(require_admin),
+):
+    """Read a user's current security-state for the admin UI: locked?
+    MFA enabled? Last login? force_password_change flag? etc."""
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        """SELECT password_changed_at, last_login_at, failed_login_attempts,
+                  locked_until, force_password_change, mfa_enabled,
+                  mfa_enrolled_at,
+                  COALESCE(array_length(mfa_backup_codes_hashes, 1), 0) AS backup_codes_remaining,
+                  deactivated_at
+             FROM users WHERE id = $1""",
+        user_id,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found.")
+    from datetime import datetime, timezone
+    locked = bool(row["locked_until"] and row["locked_until"] > datetime.now(timezone.utc))
+    return {
+        "password_changed_at":     row["password_changed_at"].isoformat() if row["password_changed_at"] else None,
+        "last_login_at":           row["last_login_at"].isoformat() if row["last_login_at"] else None,
+        "failed_login_attempts":   row["failed_login_attempts"] or 0,
+        "locked":                  locked,
+        "locked_until":            row["locked_until"].isoformat() if row["locked_until"] else None,
+        "force_password_change":   bool(row["force_password_change"]),
+        "mfa_enabled":             bool(row["mfa_enabled"]),
+        "mfa_enrolled_at":         row["mfa_enrolled_at"].isoformat() if row["mfa_enrolled_at"] else None,
+        "backup_codes_remaining":  int(row["backup_codes_remaining"] or 0),
+        "deactivated":             bool(row["deactivated_at"]),
+    }

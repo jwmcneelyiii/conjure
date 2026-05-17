@@ -457,6 +457,48 @@ async def set_tenant_model(tenant_id: str, body: ModelUpdate):
         await pool.close()
 
 
+# ── Per-tenant custom email domain (enterprise feature gate) ────────────────
+
+
+@router.get("/tenants/{tenant_id}/custom-email-enabled")
+async def get_tenant_custom_email_enabled(tenant_id: str):
+    """Return whether the custom-email-domain feature is enabled for this
+    tenant. Read from tenant_settings inside the tenant's own DB."""
+    pool = await _get_tenant_pool(tenant_id)
+    try:
+        row = await pool.fetchrow(
+            "SELECT custom_email_enabled, custom_email_domain FROM tenant_settings WHERE id = 1"
+        )
+        return {
+            "enabled": bool(row["custom_email_enabled"]) if row else False,
+            "current_domain": (row["custom_email_domain"] if row else None) or "",
+        }
+    finally:
+        await pool.close()
+
+
+class CustomEmailEnabledUpdate(BaseModel):
+    enabled: bool
+
+
+@router.put("/tenants/{tenant_id}/custom-email-enabled")
+async def set_tenant_custom_email_enabled(tenant_id: str, body: CustomEmailEnabledUpdate):
+    """Flip the per-tenant custom-email feature flag. When turning OFF an
+    active configuration we leave the tenant_settings fields alone — the
+    tenant can re-enable without re-doing DNS work — but until the flag
+    is back on, send_tenant_email falls back to the platform sender.
+    """
+    pool = await _get_tenant_pool(tenant_id)
+    try:
+        await pool.execute(
+            "UPDATE tenant_settings SET custom_email_enabled = $1 WHERE id = 1",
+            body.enabled,
+        )
+        return {"status": "ok", "enabled": body.enabled}
+    finally:
+        await pool.close()
+
+
 # ── Databases ────────────────────────────────────────────────────────────────
 
 

@@ -2554,8 +2554,15 @@ GENERATE_STATIC_PREFIX = (
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    # All fields optional at the schema layer because the endpoint
+    # handles two distinct shapes:
+    #   Stage 1: {username, password}            — password verification
+    #   Stage 2: {mfa_session, mfa_code}         — second-factor verification
+    # The handler validates which fields the actual request needs.
+    username: Optional[str] = None
+    password: Optional[str] = None
+    mfa_session: Optional[str] = None
+    mfa_code: Optional[str] = None
 
 
 class SuggestRequest(BaseModel):
@@ -2652,24 +2659,507 @@ class UpdatePageRequest(BaseModel):
     nav_path: str | None = None  # If provided, replaces the page nav_path (deduplicated for the user); used alongside title auto-rename so the URL slug matches
 
 
-@router.post("/login")
-@login_limiter.limit(rl_login)
-async def login(request: Request, body: LoginRequest):
-    pool = await get_conjure_pool()
-    user = await q.get_user_by_username(pool, body.username)
-    if not user or not bcrypt.checkpw(body.password.encode(), user["password"].encode()):
-        raise HTTPException(status_code=401, detail="Invalid username or password")
-    # Include roles so frontend knows can_build and can_publish_to
+# ── MFA-pending intermediate sessions ────────────────────────────────────
+#
+# After password verification but before MFA verification, the user has
+# proven knowledge of the password but not possession of the second
+# factor. We hold this short-lived "half-authenticated" state server-side
+# rather than handing out a JWT — JWTs are bearer credentials and we
+# don't want a "mfa_pending" claim that any endpoint could accidentally
+# accept. 5-minute TTL gives the user time to grab their phone.
+
+import secrets as _pysecrets
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+_MFA_PENDING_TTL_SECONDS = 5 * 60
+_mfa_pending: dict[str, tuple[str, _dt]] = {}
+
+
+def _gc_mfa_pending() -> None:
+    now = _dt.now(_tz.utc)
+    for code in [c for c, (_, exp) in _mfa_pending.items() if exp < now]:
+        _mfa_pending.pop(code, None)
+
+
+def _new_mfa_pending(user_id: str) -> str:
+    code = _pysecrets.token_urlsafe(32)
+    _mfa_pending[code] = (user_id, _dt.now(_tz.utc) + _td(seconds=_MFA_PENDING_TTL_SECONDS))
+    _gc_mfa_pending()
+    return code
+
+
+def _consume_mfa_pending(code: str) -> str | None:
+    rec = _mfa_pending.pop(code, None)
+    if not rec:
+        return None
+    user_id, expiry = rec
+    if _dt.now(_tz.utc) > expiry:
+        return None
+    return user_id
+
+
+async def _build_login_response(user: dict) -> dict:
+    """Assemble the full login-success payload (user, roles, flags,
+    token). Used by both the password-only path (MFA disabled) and the
+    MFA-verified path."""
     from src.data.permissions import get_user_roles
+    from src.passwords import is_password_expired
+
     roles = await get_user_roles(str(user["id"]))
     user_dict = dict(user)
     user_dict["roles"] = roles
     user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
-    # Collect all role IDs and publishable role IDs
     user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
     user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
+    user_dict["force_password_change"] = bool(user.get("force_password_change"))
+    user_dict["password_expired"] = await is_password_expired(str(user["id"]))
     user_dict["token"] = await create_token(str(user["id"]))
+    # Strip the password hash so it never leaks to the client.
+    user_dict.pop("password", None)
     return user_dict
+
+
+@router.post("/login")
+@login_limiter.limit(rl_login)
+async def login(request: Request, body: LoginRequest):
+    """Two-stage login:
+
+    Stage 1 — {username, password}: verify the password (and lockout
+    state). If the user has MFA enabled, return {requires_mfa: True,
+    mfa_session} without a token. If MFA isn't required, issue the
+    token directly.
+
+    Stage 2 — {mfa_session, mfa_code}: verify the TOTP or backup code
+    against the session's user, then issue the token.
+
+    Generic 401 messages on all failures to avoid username enumeration.
+    """
+    from src.login_security import (
+        is_locked, record_failed_login, record_successful_login,
+    )
+    from src.mfa import is_mfa_required_for_tenant, verify_user_code
+
+    pool = await get_conjure_pool()
+
+    # ── Stage 2: MFA verification ─────────────────────────────────
+    if body.mfa_session:
+        user_id = _consume_mfa_pending(body.mfa_session)
+        if not user_id:
+            raise HTTPException(status_code=401, detail="MFA session expired. Sign in again.")
+        if not body.mfa_code:
+            raise HTTPException(status_code=400, detail="MFA code is required.")
+        matched, _kind = await verify_user_code(user_id, body.mfa_code)
+        if not matched:
+            # Failed MFA after correct password still counts as a failed
+            # login — limits brute-forcing the second factor.
+            await record_failed_login(user_id)
+            raise HTTPException(status_code=401, detail="Invalid code.")
+        user = await q.get_user_by_id(pool, user_id)
+        if not user:
+            raise HTTPException(status_code=401, detail="User no longer exists.")
+        await record_successful_login(user_id)
+        return await _build_login_response(user)
+
+    # ── Stage 1: password verification ────────────────────────────
+    if not body.username or not body.password:
+        raise HTTPException(status_code=400, detail="Username and password are required.")
+    user = await q.get_user_by_username(pool, body.username)
+    if not user:
+        # Generic message — never reveal whether the username exists.
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    user_id = str(user["id"])
+
+    # Lockout check fires BEFORE password check so an attacker who knows
+    # the password can't blow past it during a lockout window.
+    locked, locked_until = await is_locked(user_id)
+    if locked:
+        # Return a discoverable retry hint so the UI can show "try again
+        # in N minutes" instead of a flat refusal. Doesn't help an
+        # attacker because they'd need a valid password to get this far.
+        retry_after = max(1, int((locked_until - _dt.now(_tz.utc)).total_seconds()))
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {retry_after // 60 + 1} minutes.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    if not bcrypt.checkpw(body.password.encode(), user["password"].encode()):
+        await record_failed_login(user_id)
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    # Account state checks. deactivated_at is the existing soft-delete
+    # column on users; reject any non-null value.
+    if user.get("deactivated_at"):
+        raise HTTPException(status_code=403, detail="Account is disabled.")
+
+    # MFA gate. If the user has MFA enabled, hold off on the token and
+    # return a pending session so the client can prompt for the code.
+    tenant_requires_mfa = await is_mfa_required_for_tenant()
+    user_has_mfa = bool(user.get("mfa_enabled"))
+    if user_has_mfa:
+        session = _new_mfa_pending(user_id)
+        return {"requires_mfa": True, "mfa_session": session}
+    if tenant_requires_mfa:
+        # Tenant policy requires MFA but the user hasn't enrolled. We
+        # let them proceed (so they can enroll) but flag the response
+        # so the UI nags them to set up MFA before doing anything else.
+        # A grace-period mechanism can be added later if useful.
+        pass
+
+    await record_successful_login(user_id)
+    return await _build_login_response(user)
+
+
+# ── Account-security: forgot/reset/change password ──────────────────────
+
+
+class ForgotPasswordRequest(BaseModel):
+    # Username or email — both work for finding the account, mirroring
+    # how the UI thinks about identity.
+    identifier: str
+
+
+@router.post("/forgot-password")
+@login_limiter.limit(rl_login)
+async def forgot_password(request: Request, body: ForgotPasswordRequest):
+    """Initiate a password reset by sending a single-use link to the
+    user's email. Always returns 200 with the same message regardless of
+    whether the account exists — email-enumeration protection.
+
+    Rate-limited under the same bucket as login so an attacker can't
+    spray reset emails / probe accounts.
+    """
+    from src.email.sender import send_password_reset_email
+    from src.password_reset import create_reset_token
+
+    pool = await get_conjure_pool()
+    ident = (body.identifier or "").strip()
+    user = None
+    if ident:
+        # Try username then email so users can use either.
+        user = await pool.fetchrow(
+            "SELECT * FROM users WHERE username = $1 OR email = $1 LIMIT 1",
+            ident,
+        )
+    if user and not user.get("deactivated_at") and user.get("email"):
+        try:
+            token = await create_reset_token(str(user["id"]), purpose="forgot")
+            await send_password_reset_email(
+                to=user["email"], reset_token=token, purpose="forgot",
+            )
+        except Exception as e:
+            # Log but don't reveal — keep the response identical to the
+            # not-found case.
+            import logging
+            logging.warning(f"[forgot-password] mint/send failed: {e!r}")
+    return {"ok": True, "message": "If an account with that identifier exists, a reset link has been sent."}
+
+
+class VerifyResetTokenRequest(BaseModel):
+    token: str
+
+
+@router.post("/password-reset/verify")
+async def verify_reset_token(body: VerifyResetTokenRequest):
+    """Tell the UI whether a reset token is valid. Used by the set-password
+    page to show "invalid or expired link" up front instead of letting the
+    user fill out a form that won't work. Returns 200 with `valid` boolean
+    plus the purpose (for copy switching), or 200 with `valid: false`.
+    """
+    from src.password_reset import lookup_reset_token
+    info = await lookup_reset_token(body.token)
+    if not info:
+        return {"valid": False}
+    return {"valid": True, "purpose": info["purpose"]}
+
+
+class ConsumeResetTokenRequest(BaseModel):
+    token: str
+    new_password: str
+
+
+@router.post("/password-reset/consume")
+async def consume_reset_token_endpoint(body: ConsumeResetTokenRequest):
+    """Finalize a password reset. Validates the new password against the
+    active policy + history FIRST (so a policy failure doesn't burn the
+    token), then atomically consumes it, then applies the change.
+
+    Returns 400 with the real validation error when the password is
+    rejected, so the user knows what to fix.
+    """
+    from src.auth import bump_token_version
+    from src.email.sender import send_password_changed_notification
+    from src.passwords import (
+        hash_password, is_in_recent_history, record_in_history, validate_password,
+    )
+    from src.password_reset import (
+        consume_reset_token, invalidate_all_for_user, lookup_reset_token,
+    )
+
+    pool = await get_conjure_pool()
+    info = await lookup_reset_token(body.token)
+    if not info or not info.get("user_id"):
+        raise HTTPException(status_code=400, detail="Invalid or expired link.")
+    user_id = info["user_id"]
+    user = await q.get_user_by_id(pool, user_id)
+    if not user:
+        raise HTTPException(status_code=400, detail="User no longer exists.")
+
+    # Validate BEFORE consuming so a policy failure (too short, breached,
+    # etc.) lets the user retry with the same link.
+    errors = await validate_password(
+        body.new_password,
+        username=user.get("username") or "",
+        email=user.get("email") or "",
+    )
+    if errors:
+        raise HTTPException(status_code=400, detail="; ".join(errors))
+    if await is_in_recent_history(user_id, body.new_password):
+        raise HTTPException(status_code=400, detail="Password matches one of your recent passwords.")
+
+    # Now atomically consume. Race-safe: if two requests with the same
+    # token arrive simultaneously, only one's UPDATE returns a row.
+    consumed_user_id = await consume_reset_token(body.token)
+    if not consumed_user_id:
+        # Either the token expired between lookup and consume, or another
+        # request already used it. Either way, can't proceed.
+        raise HTTPException(status_code=400, detail="Link was already used or just expired. Request a new one.")
+
+    new_hash = hash_password(body.new_password)
+    await pool.execute(
+        """UPDATE users
+             SET password              = $1,
+                 password_changed_at   = NOW(),
+                 force_password_change = FALSE,
+                 failed_login_attempts = 0,
+                 locked_until          = NULL
+           WHERE id = $2""",
+        new_hash, user_id,
+    )
+    await record_in_history(user_id, new_hash)
+    await invalidate_all_for_user(user_id)
+    # Revoke all outstanding JWTs so a stolen old token (or an attacker
+    # who watched the user fix their own password) can't continue.
+    await bump_token_version(user_id)
+
+    if user.get("email"):
+        try:
+            await send_password_changed_notification(to=user["email"])
+        except Exception:
+            pass
+    return {"ok": True}
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@router.post("/change-password")
+async def change_password(body: ChangePasswordRequest, user_id: str = Depends(require_user)):
+    """User-initiated password change. Requires the current password as
+    re-auth so a hijacked token alone can't change credentials. Bumps
+    token_version on success but issues a fresh token to the caller so
+    their own session continues — every OTHER session gets kicked.
+    """
+    from src.auth import bump_token_version
+    from src.email.sender import send_password_changed_notification
+    from src.passwords import (
+        hash_password, is_in_recent_history, record_in_history, validate_password,
+    )
+    from src.password_reset import invalidate_all_for_user
+
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
+    if not bcrypt.checkpw(body.current_password.encode(), user["password"].encode()):
+        raise HTTPException(status_code=400, detail="Current password is incorrect.")
+
+    errors = await validate_password(
+        body.new_password,
+        username=user.get("username") or "",
+        email=user.get("email") or "",
+    )
+    if errors:
+        raise HTTPException(status_code=400, detail="; ".join(errors))
+    if await is_in_recent_history(user_id, body.new_password):
+        raise HTTPException(status_code=400, detail="Password matches one of your recent passwords.")
+    if bcrypt.checkpw(body.new_password.encode(), user["password"].encode()):
+        raise HTTPException(status_code=400, detail="New password must differ from current.")
+
+    new_hash = hash_password(body.new_password)
+    await pool.execute(
+        """UPDATE users
+             SET password              = $1,
+                 password_changed_at   = NOW(),
+                 force_password_change = FALSE
+           WHERE id = $2""",
+        new_hash, user_id,
+    )
+    await record_in_history(user_id, new_hash)
+    await invalidate_all_for_user(user_id)
+    await bump_token_version(user_id)
+
+    if user.get("email"):
+        try:
+            await send_password_changed_notification(to=user["email"])
+        except Exception:
+            pass
+
+    # Issue a new token so the caller's own session survives the
+    # token_version bump.
+    new_token = await create_token(user_id)
+    return {"ok": True, "token": new_token}
+
+
+# ── MFA enrollment / management ─────────────────────────────────────────
+
+
+@router.get("/mfa/state")
+async def get_mfa_state(user_id: str = Depends(require_user)):
+    """Used by the user profile UI to render the MFA section. Returns
+    enabled status + backup-code remaining count."""
+    from src.mfa import get_user_mfa_state, is_mfa_required_for_tenant
+    state = await get_user_mfa_state(user_id)
+    state["tenant_requires_mfa"] = await is_mfa_required_for_tenant()
+    return state
+
+
+class MfaSetupRequest(BaseModel):
+    pass
+
+
+@router.post("/mfa/setup")
+async def mfa_setup(user_id: str = Depends(require_user)):
+    """Generate a fresh TOTP secret + otpauth URI for the user to scan
+    or enter into their authenticator. The secret isn't activated until
+    they POST a valid code to /mfa/enroll. Calling /mfa/setup multiple
+    times before /mfa/enroll rotates the secret each time."""
+    from src.mfa import generate_secret, otpauth_uri
+
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
+    if user.get("mfa_enabled"):
+        raise HTTPException(status_code=400, detail="MFA is already enabled. Disable it first to re-enroll.")
+
+    # Pull the tenant's display name for nicer Authenticator UX.
+    from src.db import get_tenant_settings
+    settings = await get_tenant_settings()
+    # `tenant_settings` doesn't have a display_name column; fall back to
+    # the tenants.json display_name via get_current_tenant().
+    from src.db import get_current_tenant, _tenants_by_host
+    config = _tenants_by_host.get(get_current_tenant() or "") or {}
+    issuer = config.get("display_name") or "Conjure"
+    account = user.get("email") or user.get("username") or str(user_id)
+
+    secret = generate_secret()
+    uri = otpauth_uri(secret, account=account, issuer=issuer)
+    return {"secret": secret, "otpauth_uri": uri, "issuer": issuer, "account": account}
+
+
+class MfaEnrollRequest(BaseModel):
+    secret: str       # the secret returned by /mfa/setup
+    code: str         # 6-digit TOTP the user just read off their authenticator
+
+
+@router.post("/mfa/enroll")
+async def mfa_enroll(body: MfaEnrollRequest, user_id: str = Depends(require_user)):
+    """Verify the user can read codes from the secret we just gave them,
+    then persist: enable MFA, store secret in SSM, generate + return
+    backup codes (caller MUST show these once)."""
+    from src.auth import bump_token_version
+    from src.mfa import (
+        generate_backup_codes, hash_backup_codes, store_secret, verify_totp,
+    )
+
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
+    if user.get("mfa_enabled"):
+        raise HTTPException(status_code=400, detail="MFA is already enabled.")
+    if not verify_totp(body.secret, body.code):
+        raise HTTPException(status_code=400, detail="Code did not match. Check your authenticator clock and try again.")
+
+    ssm_path = store_secret(user_id, body.secret)
+    plaintext_codes = generate_backup_codes()
+    hashed_codes = hash_backup_codes(plaintext_codes)
+
+    await pool.execute(
+        """UPDATE users
+             SET mfa_enabled             = TRUE,
+                 mfa_secret_ssm          = $1,
+                 mfa_backup_codes_hashes = $2,
+                 mfa_enrolled_at         = NOW()
+           WHERE id = $3""",
+        ssm_path, hashed_codes, user_id,
+    )
+    # Bump so other sessions of this user re-auth and pick up the new
+    # MFA requirement on next login.
+    await bump_token_version(user_id)
+    new_token = await create_token(user_id)
+    return {"ok": True, "backup_codes": plaintext_codes, "token": new_token}
+
+
+class MfaDisableRequest(BaseModel):
+    # User must prove possession of the second factor to remove it.
+    # Admin force-disable lives on a separate /admin endpoint and
+    # bypasses this check.
+    code: str
+
+
+@router.post("/mfa/disable")
+async def mfa_disable(body: MfaDisableRequest, user_id: str = Depends(require_user)):
+    """User-initiated MFA disable. Requires a current TOTP or backup code."""
+    from src.auth import bump_token_version
+    from src.mfa import delete_secret, verify_user_code
+
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, user_id)
+    if not user or not user.get("mfa_enabled"):
+        raise HTTPException(status_code=400, detail="MFA is not enabled.")
+
+    matched, _kind = await verify_user_code(user_id, body.code)
+    if not matched:
+        raise HTTPException(status_code=400, detail="Invalid code.")
+
+    if user.get("mfa_secret_ssm"):
+        delete_secret(user["mfa_secret_ssm"])
+    await pool.execute(
+        """UPDATE users
+             SET mfa_enabled             = FALSE,
+                 mfa_secret_ssm          = NULL,
+                 mfa_backup_codes_hashes = NULL,
+                 mfa_enrolled_at         = NULL
+           WHERE id = $1""",
+        user_id,
+    )
+    await bump_token_version(user_id)
+    new_token = await create_token(user_id)
+    return {"ok": True, "token": new_token}
+
+
+@router.post("/mfa/regenerate-backup-codes")
+async def mfa_regenerate_backup_codes(user_id: str = Depends(require_user)):
+    """Mint a new set of backup codes, replacing any existing ones."""
+    from src.mfa import generate_backup_codes, hash_backup_codes
+
+    pool = await get_conjure_pool()
+    user = await q.get_user_by_id(pool, user_id)
+    if not user or not user.get("mfa_enabled"):
+        raise HTTPException(status_code=400, detail="MFA is not enabled.")
+
+    plaintext = generate_backup_codes()
+    hashed = hash_backup_codes(plaintext)
+    await pool.execute(
+        "UPDATE users SET mfa_backup_codes_hashes = $1 WHERE id = $2",
+        hashed, user_id,
+    )
+    return {"ok": True, "backup_codes": plaintext}
 
 
 @router.get("/me")

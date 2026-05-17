@@ -53,6 +53,11 @@ PUBLIC_ALLOWLIST = {
     ("POST", "/webhooks/{module}/{name}"), # each handler verifies its own provider signature
     ("POST", "/deploy"),                   # GitHub HMAC + DEPLOY_SECRET
     ("GET",  "/health"),
+    # Password-reset flow — exists precisely to serve users who can't log in.
+    # Each endpoint has its own auth substitute:
+    ("POST", "/conjure/forgot-password"),         # rate-limited; identical response for found/not-found (no enumeration)
+    ("POST", "/conjure/password-reset/verify"),   # read-only; reveals only token validity
+    ("POST", "/conjure/password-reset/consume"),  # single-use reset token IS the credential
 }
 
 ROUTE_RE = re.compile(

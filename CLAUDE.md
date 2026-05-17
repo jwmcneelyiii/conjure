@@ -54,6 +54,9 @@ If you're adding a route to this list, justify it in the PR description.
 | `POST /webhooks/{module}/{name}` | Each handler verifies its own provider signature (Stripe HMAC, etc.). |
 | `POST /deploy` | GitHub HMAC + `DEPLOY_SECRET` required; 404 without secret. |
 | `GET  /health` | Health check. |
+| `POST /conjure/forgot-password` | For users who can't log in. Rate-limited; identical response for found/not-found accounts (no enumeration). |
+| `POST /conjure/password-reset/verify` | Read-only check of a single-use token's validity, used by the set-password UI. |
+| `POST /conjure/password-reset/consume` | Single-use reset token IS the credential. Hashed in DB, 1h TTL, invalidated on use + on next reset request. |
 
 ### How to verify before merging
 

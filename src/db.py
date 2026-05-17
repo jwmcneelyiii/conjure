@@ -11,6 +11,14 @@ load_dotenv()
 # Contextvar set by middleware on each request — holds the tenant hostname
 _current_tenant: ContextVar[str] = ContextVar("current_tenant", default="")
 
+# Set by TenantMiddleware on each request. Holds the absolute URL prefix
+# the request came in on — e.g. "http://localhost:8000" in dev or
+# "https://app.acmecorp.com" in prod. Used when generating links inside
+# emails so the URL is something the user can actually click (the bare
+# tenant hostname loses the dev port and the scheme is unknown without
+# the request).
+_current_request_base_url: ContextVar[str] = ContextVar("current_request_base_url", default="")
+
 # Pool cache: hostname -> asyncpg.Pool
 _pools: dict[str, asyncpg.Pool] = {}
 
@@ -203,6 +211,17 @@ def _build_connect_kwargs(tenant_config: dict) -> dict:
 def set_current_tenant(hostname: str):
     """Set the current tenant for this request context."""
     _current_tenant.set(hostname)
+
+
+def set_current_request_base_url(base: str):
+    """Set the request's full scheme+host URL prefix (e.g. http://localhost:8000)."""
+    _current_request_base_url.set(base)
+
+
+def get_current_request_base_url() -> str:
+    """Return the request's full scheme+host URL prefix, or empty string
+    if not in a request context (background tasks, schedulers)."""
+    return _current_request_base_url.get()
 
 
 def get_current_tenant() -> str:

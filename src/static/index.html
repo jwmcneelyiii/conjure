@@ -45,6 +45,7 @@
   <script src="/static/vendor/babel-standalone-7.25.6.min.js"></script>
   <link  rel="stylesheet" href="/static/vendor/quill-2.0.2.snow.css"/>
   <script src="/static/vendor/quill-2.0.2.js"></script>
+  <script src="/static/vendor/qrcode-generator-1.4.4.js"></script>
   <style>
     :root {
       --brand-primary: #2563eb;
@@ -160,6 +161,23 @@
 <script type="text/babel">
 const { useState, useEffect, useRef, useCallback } = React;
 
+// Normalize an error payload into a human-readable string. FastAPI
+// returns `detail` as a string for raised HTTPException, but as an
+// array of {type,loc,msg,input} objects for Pydantic 422s. Rendering
+// the array directly crashes React (#31: "Objects are not valid as a
+// React child"). Always run server errors through this.
+function fmtErr(payload, fallback) {
+  if (!payload) return fallback || '';
+  const d = payload.detail;
+  if (!d) return fallback || '';
+  if (typeof d === 'string') return d;
+  if (Array.isArray(d)) {
+    return d.map(e => (e && (e.msg || e.message)) || JSON.stringify(e)).join('; ');
+  }
+  if (typeof d === 'object') return d.msg || JSON.stringify(d);
+  return String(d);
+}
+
 // ── Branding ────────────────────────────────────────────────────────────────
 const BRANDING_DEFAULTS = {
   app_name: 'Conjure', color_primary: '#2563eb', color_secondary: '#7c3aed',
@@ -261,6 +279,14 @@ function LoginScreen({ onLogin }) {
   const [password, setPassword] = useState('');
   const [error, setError]       = useState('');
   const [loading, setLoading]   = useState(false);
+  // Two-step states: 'password' (default) and 'mfa' (after the password
+  // submit returned requires_mfa). Forgot-password is a separate sibling
+  // view, toggled by the link below the form.
+  const [mode, setMode]         = useState('password');
+  const [mfaSession, setMfaSession] = useState(null);
+  const [mfaCode, setMfaCode]   = useState('');
+  const [forgotMode, setForgotMode] = useState(false);
+  const [forgotMsg, setForgotMsg]   = useState('');
   const branding = useBranding();
 
   async function handleSubmit(e) {
@@ -272,13 +298,68 @@ function LoginScreen({ onLogin }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
       });
+      if (res.status === 429) {
+        const data = await res.json().catch(() => ({}));
+        setError(fmtErr(data, 'Too many failed attempts. Try again later.'));
+        setLoading(false); return;
+      }
       if (!res.ok) { setError('Invalid username or password'); setLoading(false); return; }
-      const user = await res.json();
-      localStorage.setItem('conjure_token', user.token);
-      onLogin(user);
+      const data = await res.json();
+      if (data.requires_mfa) {
+        // Pivot to MFA-code prompt; password is now verified.
+        setMfaSession(data.mfa_session);
+        setMode('mfa');
+        setMfaCode('');
+        setLoading(false);
+        return;
+      }
+      localStorage.setItem('conjure_token', data.token);
+      // If admin forced a change OR the password expired, route the
+      // user to the change-password screen on first action. We pass
+      // the flag through to onLogin so the shell can render the
+      // appropriate first view.
+      onLogin(data);
     } catch {
       setError('Connection error'); setLoading(false);
     }
+  }
+
+  async function handleMfaSubmit(e) {
+    e.preventDefault();
+    setLoading(true); setError('');
+    try {
+      const res = await fetch('/conjure/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mfa_session: mfaSession, mfa_code: mfaCode.trim() })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(fmtErr(data, 'Invalid code.')); setLoading(false); return;
+      }
+      const data = await res.json();
+      localStorage.setItem('conjure_token', data.token);
+      onLogin(data);
+    } catch {
+      setError('Connection error'); setLoading(false);
+    }
+  }
+
+  async function handleForgotSubmit(e) {
+    e.preventDefault();
+    setLoading(true); setError(''); setForgotMsg('');
+    try {
+      const res = await fetch('/conjure/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: username })
+      });
+      const data = await res.json().catch(() => ({}));
+      setForgotMsg(data.message || 'If an account with that identifier exists, a reset link has been sent.');
+    } catch {
+      setError('Connection error');
+    }
+    setLoading(false);
   }
 
   return (
@@ -294,47 +375,112 @@ function LoginScreen({ onLogin }) {
           )}
           <p className="text-slate-400 mt-1 text-sm">Your personal enterprise interface</p>
         </div>
-        <form onSubmit={handleSubmit} className="p-8 shadow-2xl border border-slate-700"
-          style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
-          <div className="mb-4">
-            <label className="block text-sm font-medium text-slate-300 mb-1">Username</label>
-            <input
-              type="text" value={username} onChange={e => setUsername(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
-                         focus:outline-none focus:border-blue-500"
-              autoFocus required
-            />
-          </div>
-          <div className="mb-6">
-            <label className="block text-sm font-medium text-slate-300 mb-1">Password</label>
-            <input
-              type="password" value={password} onChange={e => setPassword(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
-                         focus:outline-none focus:border-blue-500"
-              required
-            />
-          </div>
-          {error && <p className="text-red-400 text-sm mb-4">{error}</p>}
-          <button
-            type="submit" disabled={loading}
-            className="w-full disabled:opacity-50 text-white font-medium
-                       py-2 rounded-lg transition-colors"
-            style={{ background: branding.color_primary, borderRadius: 'var(--brand-radius, 8px)' }}
-          >
-            {loading ? 'Signing in…' : 'Sign in'}
-          </button>
-          <div className="flex items-center gap-3 mt-4">
-            <div className="flex-1 h-px bg-slate-600" />
-            <span className="text-xs text-slate-500">or</span>
-            <div className="flex-1 h-px bg-slate-600" />
-          </div>
-          <a href="/sso/login"
-            className="block w-full text-center bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium
-                       py-2 rounded-lg transition-colors mt-4 text-sm no-underline"
-          >
-            Sign in with SSO
-          </a>
-        </form>
+        {forgotMode ? (
+          <form onSubmit={handleForgotSubmit} className="p-8 shadow-2xl border border-slate-700"
+            style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
+            <div className="mb-4 text-sm text-slate-300">
+              Enter your username or email and we'll send a single-use reset link if an account exists.
+            </div>
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-slate-300 mb-1">Username or email</label>
+              <input
+                type="text" value={username} onChange={e => setUsername(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                           focus:outline-none focus:border-blue-500"
+                autoFocus required
+              />
+            </div>
+            {forgotMsg && <p className="text-green-400 text-sm mb-4">{forgotMsg}</p>}
+            {error && <p className="text-red-400 text-sm mb-4">{error}</p>}
+            <button type="submit" disabled={loading}
+              className="w-full disabled:opacity-50 text-white font-medium py-2 rounded-lg transition-colors"
+              style={{ background: branding.color_primary, borderRadius: 'var(--brand-radius, 8px)' }}>
+              {loading ? 'Sending…' : 'Send reset link'}
+            </button>
+            <div className="text-center mt-4">
+              <a onClick={() => { setForgotMode(false); setForgotMsg(''); setError(''); }}
+                 className="text-sm text-slate-400 cursor-pointer hover:underline">
+                Back to sign in
+              </a>
+            </div>
+          </form>
+        ) : mode === 'mfa' ? (
+          <form onSubmit={handleMfaSubmit} className="p-8 shadow-2xl border border-slate-700"
+            style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
+            <div className="mb-4 text-sm text-slate-300">
+              Enter the 6-digit code from your authenticator app, or one of your single-use backup codes.
+            </div>
+            <div className="mb-6">
+              <label className="block text-sm font-medium text-slate-300 mb-1">Code</label>
+              <input
+                type="text" value={mfaCode} onChange={e => setMfaCode(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                           focus:outline-none focus:border-blue-500 font-mono"
+                autoFocus inputMode="text" autoComplete="one-time-code" required
+              />
+            </div>
+            {error && <p className="text-red-400 text-sm mb-4">{error}</p>}
+            <button type="submit" disabled={loading || !mfaCode.trim()}
+              className="w-full disabled:opacity-50 text-white font-medium py-2 rounded-lg transition-colors"
+              style={{ background: branding.color_primary, borderRadius: 'var(--brand-radius, 8px)' }}>
+              {loading ? 'Verifying…' : 'Verify'}
+            </button>
+            <div className="text-center mt-4">
+              <a onClick={() => { setMode('password'); setMfaSession(null); setMfaCode(''); setError(''); }}
+                 className="text-sm text-slate-400 cursor-pointer hover:underline">
+                Cancel
+              </a>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-8 shadow-2xl border border-slate-700"
+            style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-slate-300 mb-1">Username</label>
+              <input
+                type="text" value={username} onChange={e => setUsername(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                           focus:outline-none focus:border-blue-500"
+                autoFocus required
+              />
+            </div>
+            <div className="mb-2">
+              <label className="block text-sm font-medium text-slate-300 mb-1">Password</label>
+              <input
+                type="password" value={password} onChange={e => setPassword(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white
+                           focus:outline-none focus:border-blue-500"
+                required
+              />
+            </div>
+            <div className="mb-6 text-right">
+              <a onClick={() => { setForgotMode(true); setError(''); setForgotMsg(''); }}
+                 className="text-xs text-slate-400 cursor-pointer hover:underline">
+                Forgot password?
+              </a>
+            </div>
+            {error && <p className="text-red-400 text-sm mb-4">{error}</p>}
+            <button
+              type="submit" disabled={loading}
+              className="w-full disabled:opacity-50 text-white font-medium
+                         py-2 rounded-lg transition-colors"
+              style={{ background: branding.color_primary, borderRadius: 'var(--brand-radius, 8px)' }}
+            >
+              {loading ? 'Signing in…' : 'Sign in'}
+            </button>
+            <div className="flex items-center gap-3 mt-4">
+              <div className="flex-1 h-px bg-slate-600" />
+              <span className="text-xs text-slate-500">or</span>
+              <div className="flex-1 h-px bg-slate-600" />
+            </div>
+            <a href="/sso/login"
+              className="block w-full text-center bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium
+                         py-2 rounded-lg transition-colors mt-4 text-sm no-underline"
+            >
+              Sign in with SSO
+            </a>
+          </form>
+        )}
       </div>
     </div>
   );
@@ -938,6 +1084,335 @@ function PublishModal({ page, publishableRoles, onPublish, onCancel }) {
     </div>
   );
 }
+
+
+// ── Account Security Modal ──────────────────────────────────────────────────
+//
+// Two tabs: Change Password, and Multi-Factor Authentication. Opened
+// from the "Account Security" button in the sidebar footer. Self-service —
+// no admin role required.
+
+// Tiny wrapper around the vendored qrcode-generator. Renders the
+// otpauth URI to a canvas so a phone camera can pick it up. All
+// rendering happens in this browser — the secret embedded in the URI
+// never leaves the page.
+function MfaQrCode({ value, size = 200 }) {
+  const canvasRef = React.useRef(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !window.qrcode || !value) return;
+    // Type 0 = auto-pick smallest QR version that fits the data; level
+    // 'M' = ~15% redundancy, the standard for printed/scanned codes.
+    const qr = window.qrcode(0, 'M');
+    qr.addData(value);
+    qr.make();
+    const count = qr.getModuleCount();
+    const cell = Math.floor(size / count);
+    const px = cell * count;
+    canvas.width = px;
+    canvas.height = px;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, px, px);
+    ctx.fillStyle = '#000000';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c)) ctx.fillRect(c * cell, r * cell, cell, cell);
+      }
+    }
+  }, [value, size]);
+  return <canvas ref={canvasRef} style={{ background: '#fff', padding: 8, borderRadius: 8 }} />;
+}
+
+
+function AccountSecurityModal({ user, onClose, onTokenRefresh }) {
+  const [tab, setTab] = useState('password'); // 'password' | 'mfa'
+
+  // Change-password state
+  const [current, setCurrent] = useState('');
+  const [pw1, setPw1] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
+
+  async function handleChangePassword(e) {
+    e.preventDefault();
+    setPwError(''); setPwSuccess('');
+    if (pw1 !== pw2) { setPwError('Passwords do not match.'); return; }
+    setPwBusy(true);
+    try {
+      const r = await fetch('/conjure/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('conjure_token')}`
+        },
+        body: JSON.stringify({ current_password: current, new_password: pw1 })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { setPwError(fmtErr(data, `Failed (HTTP ${r.status})`)); return; }
+      // Server issued a fresh token (the bumped token_version invalidated
+      // our old one). Swap it in so this session continues.
+      if (data.token) {
+        localStorage.setItem('conjure_token', data.token);
+        if (onTokenRefresh) onTokenRefresh(data.token);
+      }
+      setPwSuccess('Password changed successfully.');
+      setCurrent(''); setPw1(''); setPw2('');
+    } finally { setPwBusy(false); }
+  }
+
+  // ── MFA state ──────────────────────────────────────────────────
+  const [mfaState, setMfaState] = useState(null); // {mfa_enabled, ...}
+  const [enrollment, setEnrollment] = useState(null); // {secret, otpauth_uri, ...}
+  const [enrollCode, setEnrollCode] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaError, setMfaError] = useState('');
+  const [newBackupCodes, setNewBackupCodes] = useState(null); // shown post-enroll/regenerate
+  const [disableCode, setDisableCode] = useState('');
+
+  async function loadMfa() {
+    setMfaError('');
+    try {
+      const r = await fetch('/conjure/mfa/state', {
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('conjure_token')}` }
+      });
+      if (!r.ok) { setMfaError(`Load failed (HTTP ${r.status})`); return; }
+      setMfaState(await r.json());
+    } catch (e) { setMfaError(String(e)); }
+  }
+  useEffect(() => { if (tab === 'mfa') loadMfa(); }, [tab]);
+
+  async function startEnroll() {
+    setMfaError(''); setMfaBusy(true);
+    try {
+      const r = await fetch('/conjure/mfa/setup', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('conjure_token')}` }
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { setMfaError(fmtErr(data, `Setup failed (HTTP ${r.status})`)); return; }
+      setEnrollment(data);
+      setEnrollCode('');
+    } finally { setMfaBusy(false); }
+  }
+
+  async function confirmEnroll() {
+    if (!enrollment || !enrollCode.trim()) return;
+    setMfaError(''); setMfaBusy(true);
+    try {
+      const r = await fetch('/conjure/mfa/enroll', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('conjure_token')}`
+        },
+        body: JSON.stringify({ secret: enrollment.secret, code: enrollCode.trim() })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { setMfaError(fmtErr(data, 'Enrollment failed.')); return; }
+      if (data.token) {
+        localStorage.setItem('conjure_token', data.token);
+        if (onTokenRefresh) onTokenRefresh(data.token);
+      }
+      setNewBackupCodes(data.backup_codes || []);
+      setEnrollment(null);
+      setEnrollCode('');
+      await loadMfa();
+    } finally { setMfaBusy(false); }
+  }
+
+  async function disableMfa() {
+    if (!disableCode.trim()) { setMfaError('Enter your current code or a backup code to confirm.'); return; }
+    if (!confirm('Disable MFA on your account? You will sign in with password only until you re-enroll.')) return;
+    setMfaError(''); setMfaBusy(true);
+    try {
+      const r = await fetch('/conjure/mfa/disable', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('conjure_token')}`
+        },
+        body: JSON.stringify({ code: disableCode.trim() })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { setMfaError(fmtErr(data, 'Disable failed.')); return; }
+      if (data.token) {
+        localStorage.setItem('conjure_token', data.token);
+        if (onTokenRefresh) onTokenRefresh(data.token);
+      }
+      setDisableCode('');
+      setNewBackupCodes(null);
+      await loadMfa();
+    } finally { setMfaBusy(false); }
+  }
+
+  async function regenerateBackupCodes() {
+    if (!confirm('Generate a new set of backup codes? Your old codes will stop working.')) return;
+    setMfaError(''); setMfaBusy(true);
+    try {
+      const r = await fetch('/conjure/mfa/regenerate-backup-codes', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('conjure_token')}` }
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { setMfaError(fmtErr(data, 'Failed.')); return; }
+      setNewBackupCodes(data.backup_codes || []);
+      await loadMfa();
+    } finally { setMfaBusy(false); }
+  }
+
+  const inputCls = "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500 text-sm";
+  const tabStyle = (active) => ({
+    padding: '8px 16px', fontSize: 13, cursor: 'pointer',
+    borderBottom: active ? '2px solid var(--brand-primary)' : '2px solid transparent',
+    color: active ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+    fontWeight: active ? 600 : 400,
+  });
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 12,
+                    padding: 0, width: 520, maxHeight: '90vh', overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
+                    display: 'flex', flexDirection: 'column' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid var(--brand-border)' }}>
+          <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)' }}>Account Security</div>
+          <span onClick={onClose} style={{ cursor: 'pointer', color: 'var(--brand-text-secondary)', fontSize: 20, lineHeight: 1 }}>&times;</span>
+        </div>
+        <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)' }}>
+          <div onClick={() => setTab('password')} style={tabStyle(tab === 'password')}>Change Password</div>
+          <div onClick={() => setTab('mfa')} style={tabStyle(tab === 'mfa')}>Multi-Factor Authentication</div>
+        </div>
+
+        <div style={{ padding: 20, overflowY: 'auto' }}>
+          {tab === 'password' && (
+            <form onSubmit={handleChangePassword}>
+              <div className="mb-3">
+                <label className="block text-xs text-slate-400 mb-1">Current password</label>
+                <input type="password" value={current} onChange={e => setCurrent(e.target.value)} className={inputCls} autoComplete="current-password" required />
+              </div>
+              <div className="mb-3">
+                <label className="block text-xs text-slate-400 mb-1">New password</label>
+                <input type="password" value={pw1} onChange={e => setPw1(e.target.value)} className={inputCls} autoComplete="new-password" required />
+              </div>
+              <div className="mb-4">
+                <label className="block text-xs text-slate-400 mb-1">Confirm new password</label>
+                <input type="password" value={pw2} onChange={e => setPw2(e.target.value)} className={inputCls} autoComplete="new-password" required />
+              </div>
+              {pwError && <p className="text-red-400 text-sm mb-3">{pwError}</p>}
+              {pwSuccess && <p className="text-green-400 text-sm mb-3">{pwSuccess}</p>}
+              <button type="submit" disabled={pwBusy} className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg">
+                {pwBusy ? 'Changing...' : 'Change Password'}
+              </button>
+            </form>
+          )}
+
+          {tab === 'mfa' && (
+            <div>
+              {!mfaState ? (
+                <div className="text-slate-400 italic text-sm">Loading...</div>
+              ) : (
+                <>
+                  {newBackupCodes && newBackupCodes.length > 0 && (
+                    <div style={{ background: 'rgba(245,158,11,0.15)', border: '1px solid #f59e0b', borderRadius: 8, padding: 12, marginBottom: 16 }}>
+                      <div style={{ fontWeight: 600, color: '#f59e0b', marginBottom: 6, fontSize: 13 }}>Save these backup codes</div>
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>
+                        Each is single-use. Store them somewhere safe — they're the only way to sign in if you lose your authenticator.
+                      </div>
+                      <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, color: 'var(--brand-text)', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4 }}>
+                        {newBackupCodes.map((c, i) => <div key={i}>{c}</div>)}
+                      </div>
+                      <button onClick={() => setNewBackupCodes(null)} className="mt-3 text-xs text-slate-400 hover:underline">
+                        I've saved them
+                      </button>
+                    </div>
+                  )}
+
+                  {mfaState.mfa_enabled && !enrollment ? (
+                    <>
+                      <div style={{ padding: '10px 12px', background: 'rgba(34,197,94,0.1)', border: '1px solid #22c55e', borderRadius: 8, marginBottom: 16, fontSize: 13, color: '#22c55e' }}>
+                        Multi-factor authentication is enabled.
+                        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+                          {mfaState.backup_codes_remaining} backup codes remaining.
+                          {mfaState.mfa_enrolled_at && ` Enrolled ${new Date(mfaState.mfa_enrolled_at).toLocaleDateString()}.`}
+                        </div>
+                      </div>
+
+                      <div className="mb-4">
+                        <button onClick={regenerateBackupCodes} disabled={mfaBusy}
+                          className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-2 rounded-lg disabled:opacity-50">
+                          Regenerate backup codes
+                        </button>
+                      </div>
+
+                      <div style={{ borderTop: '1px solid var(--brand-border)', paddingTop: 16 }}>
+                        <div className="text-sm text-slate-300 mb-2">Disable MFA</div>
+                        <div className="text-xs text-slate-400 mb-2">Enter your current TOTP or a backup code to confirm.</div>
+                        <input type="text" value={disableCode} onChange={e => setDisableCode(e.target.value)} placeholder="Code"
+                          className={inputCls + ' font-mono mb-2'} />
+                        <button onClick={disableMfa} disabled={mfaBusy || !disableCode.trim()}
+                          className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-2 rounded-lg disabled:opacity-50">
+                          Disable MFA
+                        </button>
+                      </div>
+                    </>
+                  ) : enrollment ? (
+                    <>
+                      <div className="text-sm text-slate-300 mb-3">
+                        Scan this QR code with your authenticator app (Google Authenticator, 1Password, Authy, etc.):
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+                        <MfaQrCode value={enrollment.otpauth_uri} />
+                      </div>
+                      <details style={{ marginBottom: 12 }}>
+                        <summary className="text-xs text-slate-400 cursor-pointer">Can't scan? Enter this key manually</summary>
+                        <div style={{ padding: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 6, marginTop: 8, wordBreak: 'break-all', fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
+                          {enrollment.secret}
+                        </div>
+                      </details>
+                      <div className="text-sm text-slate-300 mb-2">Enter the 6-digit code your app shows to confirm:</div>
+                      <input type="text" value={enrollCode} onChange={e => setEnrollCode(e.target.value)} placeholder="123456"
+                        className={inputCls + ' font-mono mb-3'} autoFocus />
+                      {mfaError && <p className="text-red-400 text-sm mb-3">{mfaError}</p>}
+                      <div className="flex gap-2">
+                        <button onClick={confirmEnroll} disabled={mfaBusy || !enrollCode.trim()}
+                          className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg">
+                          {mfaBusy ? 'Verifying…' : 'Enable MFA'}
+                        </button>
+                        <button onClick={() => { setEnrollment(null); setEnrollCode(''); setMfaError(''); }}
+                          className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm px-4 py-2 rounded-lg">
+                          Cancel
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-sm text-slate-300 mb-3">
+                        Multi-factor authentication adds a second step at sign-in: a 6-digit code from your phone's authenticator app.
+                        Strongly recommended for any account with sensitive data.
+                        {mfaState.tenant_requires_mfa && (
+                          <div className="mt-2 text-amber-400 text-xs">Your administrator requires MFA on this tenant.</div>
+                        )}
+                      </div>
+                      <button onClick={startEnroll} disabled={mfaBusy}
+                        className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg">
+                        Set up MFA
+                      </button>
+                    </>
+                  )}
+                  {mfaError && <p className="text-red-400 text-sm mt-3">{mfaError}</p>}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 
 // ── Target Audience Picker ────────────────────────────────────────────────────
 function TargetPicker({ roles, targetType, targetRoleId, onChange, disabled }) {
@@ -11229,6 +11704,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
 function App() {
   const branding = useBranding();
   const [user, setUser]           = useState(null);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [pages, setPages]         = useState([]);
   const [activePage, setActive]   = useState(null);
   // welcome state removed — render now keys off `activePage` and `activePage.code`.
@@ -14361,7 +14837,14 @@ RULES FOR THIS REBUILD:
             )}
           </div>
         )}
-        <div style={{ padding: '8px', borderTop: '1px solid var(--brand-surface)' }}>
+        <div style={{ padding: '8px', borderTop: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <button onClick={() => setSecurityOpen(true)}
+            style={{ width: '100%', padding: '6px 0', background: 'transparent', border: 'none',
+                     color: 'var(--brand-text-secondary)', fontSize: 12, cursor: 'pointer', textAlign: 'center' }}
+            onMouseEnter={e => e.currentTarget.style.color = '#f1f5f9'}
+            onMouseLeave={e => e.currentTarget.style.color = '#64748b'}>
+            Account Security
+          </button>
           <button onClick={handleLogout}
             style={{ width: '100%', padding: '6px 0', background: 'transparent', border: 'none',
                      color: 'var(--brand-text-secondary)', fontSize: 12, cursor: 'pointer', textAlign: 'center' }}
@@ -15903,6 +16386,13 @@ RULES FOR THIS REBUILD:
           page={deleteTarget}
           onConfirm={() => handleDelete(deleteTarget)}
           onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+      {securityOpen && (
+        <AccountSecurityModal
+          user={user}
+          onClose={() => setSecurityOpen(false)}
+          onTokenRefresh={(t) => { /* token already swapped into localStorage by the modal */ }}
         />
       )}
       {unpublishTarget && (

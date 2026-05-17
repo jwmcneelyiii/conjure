@@ -3,7 +3,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
 from pathlib import Path
-from src.db import close_pools, load_tenants, set_current_tenant
+from src.db import close_pools, load_tenants, set_current_tenant, set_current_request_base_url
 from src.conjure.router import router as conjure_router
 from src.admin.router import router as admin_router
 from src.admin.superadmin import router as superadmin_router
@@ -97,23 +97,36 @@ async def migrate_connection_secrets():
 async def lifespan(app: FastAPI):
     import asyncio
     from src.secret_rotation import run_scheduler
+    from src.email.health import run_scheduler as run_email_health_scheduler
     load_tenants()
     await ensure_uploads_system()
     await migrate_connection_secrets()
-    # JWT signing-key rotation runs as a long-lived background task. Tied
-    # to lifespan so it shuts down cleanly on SIGTERM. Single-process safe;
-    # multi-process safe because the sweeper takes a Postgres advisory
-    # lock per tenant before rotating.
+    # Background tasks tied to lifespan so they shut down cleanly on
+    # SIGTERM. Each takes its own stop_event.
+    #
+    #   secret_rotation: rotates JWT signing keys + DB passwords on a
+    #     cadence read from platform_settings. Multi-process safe via
+    #     Postgres advisory locks per tenant.
+    #   email_health:    re-checks custom-domain SES verification so we
+    #     notice silently-dropped DKIM CNAMEs and flip status to 'failed'
+    #     for the send-time fallback in src/email/sender.py.
     rotation_stop = asyncio.Event()
     rotation_task = asyncio.create_task(run_scheduler(rotation_stop))
+    email_health_stop = asyncio.Event()
+    email_health_task = asyncio.create_task(run_email_health_scheduler(email_health_stop))
     try:
         yield
     finally:
         rotation_stop.set()
+        email_health_stop.set()
         try:
             await asyncio.wait_for(rotation_task, timeout=5)
         except asyncio.TimeoutError:
             rotation_task.cancel()
+        try:
+            await asyncio.wait_for(email_health_task, timeout=5)
+        except asyncio.TimeoutError:
+            email_health_task.cancel()
         await close_pools()
 
 
@@ -160,10 +173,24 @@ def _origin_host_allowed(origin: str, allowed_hosts: set[str]) -> bool:
 
 
 class TenantMiddleware(BaseHTTPMiddleware):
-    """Set the current tenant based on the incoming Host header."""
+    """Set the current tenant based on the incoming Host header.
+
+    Also captures the request's scheme + host (with port) so background
+    work like email-link generation can build URLs that actually resolve
+    in the user's browser — the tenant hostname alone loses dev ports
+    and ALB-terminated TLS makes scheme inference unreliable otherwise.
+    """
 
     async def dispatch(self, request: Request, call_next):
         set_current_tenant(_resolve_host(request))
+        # Prefer X-Forwarded-* when behind the ALB, fall back to direct
+        # request attributes for local dev.
+        fwd_proto = request.headers.get("x-forwarded-proto")
+        fwd_host = request.headers.get("x-forwarded-host")
+        scheme = fwd_proto or request.url.scheme or "http"
+        host = fwd_host or request.headers.get("host") or ""
+        if host:
+            set_current_request_base_url(f"{scheme}://{host}")
         return await call_next(request)
 
 
@@ -504,6 +531,13 @@ async def root(request: Request):
 @app.get("/admin")
 async def admin():
     return FileResponse(STATIC_DIR / "admin.html")
+
+
+@app.get("/set-password")
+async def set_password_page():
+    """Standalone page for consuming a reset/welcome token. Decoupled
+    from the main app so it works while the user has no session."""
+    return FileResponse(STATIC_DIR / "set-password.html")
 
 
 @app.get("/internal")

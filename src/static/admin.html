@@ -1502,6 +1502,33 @@ function UsersPanel() {
   const [editEmail, setEditEmail] = useState('');
   const [editPassword, setEditPassword] = useState('');
 
+  // ── Per-user security state (lockout, MFA, etc.) ───────────────
+  const [securityState, setSecurityState] = useState(null);
+  const [securityBusy, setSecurityBusy] = useState(false);
+
+  async function loadSecurityState(userId) {
+    if (!userId) { setSecurityState(null); return; }
+    setSecurityState('loading');
+    try {
+      const r = await adminFetch(`${API}/admin/users/${userId}/security-state`);
+      if (!r.ok) { setSecurityState({ _error: `HTTP ${r.status}` }); return; }
+      setSecurityState(await r.json());
+    } catch (e) {
+      setSecurityState({ _error: String(e) });
+    }
+  }
+  async function runSecurityAction(label, path, opts = {}) {
+    if (opts.confirm && !confirm(opts.confirm)) return;
+    setSecurityBusy(true);
+    try {
+      const r = await adminFetch(`${API}/admin/users/${selected.id}/${path}`, { method: 'POST' });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(`${label} failed: ${data.detail || r.statusText}`); return; }
+      if (opts.successMsg) alert(opts.successMsg.replace('{addr}', data.sent_to || ''));
+      await loadSecurityState(selected.id);
+    } finally { setSecurityBusy(false); }
+  }
+
   async function load() {
     const [uRes, rRes] = await Promise.all([
       adminFetch(`${API}/admin/users`),
@@ -1521,6 +1548,7 @@ function UsersPanel() {
     const res = await adminFetch(`${API}/admin/users/${user.id}/roles`);
     setUserRoles(await res.json());
     setAssigning(false);
+    loadSecurityState(user.id);
   }
 
   async function assignRole(roleId) {
@@ -1672,6 +1700,53 @@ function UsersPanel() {
                     className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors mt-2 self-start">
                     Save
                   </button>
+                </div>
+
+                <div style={{ marginTop: 28 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>
+                    Security
+                  </div>
+                  {securityState === 'loading' ? (
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Loading...</div>
+                  ) : securityState && securityState._error ? (
+                    <div style={{ fontSize: 11, color: '#ef4444', padding: '6px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6 }}>
+                      {securityState._error}
+                    </div>
+                  ) : securityState ? (
+                    <>
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6, marginBottom: 10 }}>
+                        <div>Last login: <span style={{ color: 'var(--brand-text)' }}>{securityState.last_login_at ? new Date(securityState.last_login_at).toLocaleString() : 'never'}</span></div>
+                        <div>Password changed: <span style={{ color: 'var(--brand-text)' }}>{securityState.password_changed_at ? new Date(securityState.password_changed_at).toLocaleString() : 'never'}</span></div>
+                        <div>Failed attempts: <span style={{ color: 'var(--brand-text)' }}>{securityState.failed_login_attempts}</span>
+                          {securityState.locked && <span style={{ color: '#ef4444' }}> &mdash; locked until {new Date(securityState.locked_until).toLocaleString()}</span>}
+                        </div>
+                        <div>MFA: <span style={{ color: securityState.mfa_enabled ? '#22c55e' : 'var(--brand-text-secondary)' }}>{securityState.mfa_enabled ? `Enabled (${securityState.backup_codes_remaining} backup codes)` : 'Not enrolled'}</span></div>
+                        {securityState.force_password_change && (
+                          <div style={{ color: '#f59e0b' }}>Must change password on next login.</div>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <button onClick={() => runSecurityAction('Send reset link', 'send-password-reset', { successMsg: 'Password reset link sent to {addr}.' })} disabled={securityBusy}
+                          className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Send password reset link</button>
+                        <button onClick={() => runSecurityAction('Send welcome link', 'send-welcome-email', { successMsg: 'Welcome email sent to {addr}.' })} disabled={securityBusy}
+                          className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Send welcome email (initial setup)</button>
+                        {securityState.locked && (
+                          <button onClick={() => runSecurityAction('Unlock', 'unlock')} disabled={securityBusy}
+                            className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Unlock account</button>
+                        )}
+                        {!securityState.force_password_change && (
+                          <button onClick={() => runSecurityAction('Force change', 'force-password-change')} disabled={securityBusy}
+                            className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Force password change on next login</button>
+                        )}
+                        {securityState.mfa_enabled && (
+                          <button onClick={() => runSecurityAction('Disable MFA', 'disable-mfa', { confirm: 'Disable MFA for this user? They will be able to log in with password alone until they re-enroll.' })} disabled={securityBusy}
+                            className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors self-start">Disable MFA (lost device)</button>
+                        )}
+                        <button onClick={() => runSecurityAction('Revoke sessions', 'revoke-sessions', { confirm: 'Sign out every session for this user immediately?' })} disabled={securityBusy}
+                          className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors self-start">Revoke all sessions</button>
+                      </div>
+                    </>
+                  ) : null}
                 </div>
               </div>
 
@@ -2661,6 +2736,180 @@ function SettingsPanel() {
   const [storeSaving, setStoreSaving] = useState(false);
   const [storeActivating, setStoreActivating] = useState(false);
 
+  // Email Sender — tenant-controlled display name, reply-to, subject prefix,
+  // plus the custom-domain DKIM verification flow (when superadmin enables).
+  const [emailSettings, setEmailSettings] = useState(null);
+  const [emailDirty, setEmailDirty] = useState(false);
+  const [emailSaving, setEmailSaving] = useState(false);
+  const [testAddress, setTestAddress] = useState('');
+  const [testSending, setTestSending] = useState(false);
+  const [domainInput, setDomainInput] = useState('');
+  const [localPartInput, setLocalPartInput] = useState('noreply');
+  const [domainSaving, setDomainSaving] = useState(false);
+  const [domainRefreshing, setDomainRefreshing] = useState(false);
+
+  // ── Password & MFA policy (tenant-wide) ──────────────────────
+  const [policy, setPolicy] = useState(null);
+  const [policyDirty, setPolicyDirty] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
+  async function loadPolicy() {
+    try {
+      const r = await adminFetch(`${API}/admin/password-policy`);
+      if (!r.ok) { setPolicy({ _error: `HTTP ${r.status}` }); return; }
+      const data = await r.json();
+      setPolicy(data);
+      setPolicyDirty(false);
+    } catch (e) {
+      setPolicy({ _error: String(e) });
+    }
+  }
+  function updatePolicyField(key, value) {
+    setPolicy(prev => ({ ...prev, [key]: value }));
+    setPolicyDirty(true);
+  }
+  function applyPolicyPreset(name) {
+    if (name === 'modern') {
+      setPolicy(prev => ({ ...prev,
+        password_min_length: 12,
+        password_require_uppercase: false,
+        password_require_lowercase: false,
+        password_require_digit:     false,
+        password_require_special:   false,
+        password_check_breach:      true,
+        password_history_count:     0,
+        password_rotation_days:     0,
+        lockout_threshold:          5,
+        lockout_minutes:            15,
+      }));
+    } else if (name === 'compliance') {
+      setPolicy(prev => ({ ...prev,
+        password_min_length: 12,
+        password_require_uppercase: true,
+        password_require_lowercase: true,
+        password_require_digit:     true,
+        password_require_special:   true,
+        password_check_breach:      true,
+        password_history_count:     5,
+        password_rotation_days:     90,
+        lockout_threshold:          5,
+        lockout_minutes:            15,
+      }));
+    }
+    setPolicyDirty(true);
+  }
+  async function handleSavePolicy() {
+    if (!policy || policy._error) return;
+    setPolicySaving(true);
+    try {
+      const r = await adminFetch(`${API}/admin/password-policy`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(policy),
+      });
+      if (!r.ok) { alert(`Save failed: HTTP ${r.status}`); return; }
+      const data = await r.json();
+      setPolicy(data);
+      setPolicyDirty(false);
+    } finally { setPolicySaving(false); }
+  }
+
+  async function loadEmailSettings() {
+    try {
+      const r = await adminFetch(`${API}/admin/email-settings`);
+      if (!r.ok) { setEmailSettings({ _error: `HTTP ${r.status}` }); return; }
+      const data = await r.json();
+      setEmailSettings(data);
+      setDomainInput(data.custom_email_domain || '');
+      setLocalPartInput(data.custom_email_local_part || 'noreply');
+      setEmailDirty(false);
+    } catch (e) {
+      setEmailSettings({ _error: String(e) });
+    }
+  }
+
+  function updateEmailField(key, value) {
+    setEmailSettings(prev => ({ ...prev, [key]: value }));
+    setEmailDirty(true);
+  }
+
+  async function handleSaveEmailSettings() {
+    if (!emailSettings) return;
+    setEmailSaving(true);
+    try {
+      const r = await adminFetch(`${API}/admin/email-settings`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email_display_name:       emailSettings.email_display_name || null,
+          email_reply_to:           emailSettings.email_reply_to || null,
+          email_subject_prefix:     emailSettings.email_subject_prefix || null,
+          admin_notification_email: emailSettings.admin_notification_email || null,
+        }),
+      });
+      if (!r.ok) { alert(`Save failed: HTTP ${r.status}`); return; }
+      const data = await r.json();
+      setEmailSettings(data);
+      setEmailDirty(false);
+    } finally { setEmailSaving(false); }
+  }
+
+  async function handleSendTestEmail() {
+    if (!testAddress || testAddress.indexOf('@') < 0) {
+      alert('Enter a valid recipient email address.');
+      return;
+    }
+    setTestSending(true);
+    try {
+      const r = await adminFetch(`${API}/admin/email-settings/test`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: testAddress }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(`Send failed: ${data.detail || r.statusText}`); return; }
+      alert(
+        'Test email sent.\n\n' +
+        `From: ${data.from_address}\n` +
+        (data.used_fallback ? '(Fell back to platform sender — custom domain not verified.)\n' : '') +
+        'Check the inbox (and the spam folder).'
+      );
+    } finally { setTestSending(false); }
+  }
+
+  async function handleSaveCustomDomain() {
+    const domain = (domainInput || '').trim().toLowerCase();
+    const localPart = (localPartInput || 'noreply').trim().toLowerCase();
+    if (!domain) { alert('Enter a domain (e.g. acmecorp.com).'); return; }
+    setDomainSaving(true);
+    try {
+      const r = await adminFetch(`${API}/admin/email-settings/custom-domain`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, local_part: localPart }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(`Provision failed: ${data.detail || r.statusText}`); return; }
+      setEmailSettings(data);
+      alert('Domain provisioned in SES. Add the CNAME records shown below to your DNS to complete verification.');
+    } finally { setDomainSaving(false); }
+  }
+
+  async function handleRefreshDomain() {
+    setDomainRefreshing(true);
+    try {
+      const r = await adminFetch(`${API}/admin/email-settings/custom-domain/refresh`, { method: 'POST' });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(`Refresh failed: ${data.detail || r.statusText}`); return; }
+      setEmailSettings(data);
+    } finally { setDomainRefreshing(false); }
+  }
+
+  async function handleRemoveCustomDomain() {
+    if (!confirm('Remove the custom email domain and revert to the platform sender? Existing DNS records can be left in place.')) return;
+    const r = await adminFetch(`${API}/admin/email-settings/custom-domain`, { method: 'DELETE' });
+    if (!r.ok) { alert(`Remove failed: HTTP ${r.status}`); return; }
+    const data = await r.json();
+    setEmailSettings(data);
+    setDomainInput('');
+    setLocalPartInput('noreply');
+  }
+
   const AI_MODELS = [
     { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
     { value: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', label: 'Claude Sonnet 4.5' },
@@ -2734,7 +2983,23 @@ function SettingsPanel() {
     setStoreActivating(false);
   }
 
-  useEffect(() => { load(); loadSso(); loadStore(); }, []);
+  useEffect(() => { load(); loadSso(); loadStore(); loadEmailSettings(); loadPolicy(); }, []);
+
+  // Refetch email settings when the tab regains focus. The custom-email
+  // feature flag is flipped by superadmin in a different UI surface (and
+  // potentially a different browser tab), so the React state here would
+  // otherwise stay stale until full page reload.
+  useEffect(() => {
+    function onVisibility() {
+      if (!document.hidden) loadEmailSettings();
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onVisibility);
+    };
+  }, []);
 
   function updateSso(key, value) {
     setSso(prev => ({ ...prev, [key]: value }));
@@ -2788,7 +3053,11 @@ function SettingsPanel() {
     borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
   };
   const labelStyle = { fontSize: 12, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 12 };
-  const sectionStyle = { fontSize: 14, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12, marginTop: 24 };
+  const sectionStyle = {
+    fontSize: 17, fontWeight: 700, color: 'var(--brand-text)',
+    marginTop: 32, paddingTop: 16, marginBottom: 16,
+    borderTop: '1px solid var(--brand-border)',
+  };
 
   const currentModel = AI_MODELS.find(m => m.value === settings.ai_model);
 
@@ -2808,6 +3077,298 @@ function SettingsPanel() {
       </div>
 
       {/* AI Model is managed in SuperAdmin panel — per-tenant model selection */}
+
+      <div style={sectionStyle}>Password & MFA Policy</div>
+      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+        Rules applied to every user in this tenant. Modern defaults follow NIST guidance
+        (long passwords + breach screening, no forced rotation). The Compliance preset
+        enables the older rules that SOC 2 / PCI / HIPAA auditors typically require.
+      </div>
+      {!policy ? (
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 16 }}>Loading...</div>
+      ) : policy._error ? (
+        <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 16, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+          Failed to load: {policy._error}
+        </div>
+      ) : (
+        <>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+            <button onClick={() => applyPolicyPreset('modern')}
+              style={{ padding: '4px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)',
+                       border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+              Apply modern preset
+            </button>
+            <button onClick={() => applyPolicyPreset('compliance')}
+              style={{ padding: '4px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)',
+                       border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+              Apply compliance preset
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
+            <label style={labelStyle}>
+              Minimum length
+              <input type="number" min="8" max="128" value={policy.password_min_length}
+                onChange={e => updatePolicyField('password_min_length', parseInt(e.target.value) || 8)}
+                style={{ ...inputStyle, marginTop: 4 }} />
+            </label>
+            <label style={labelStyle}>
+              Reject reuse of last N passwords
+              <input type="number" min="0" max="50" value={policy.password_history_count}
+                onChange={e => updatePolicyField('password_history_count', parseInt(e.target.value) || 0)}
+                style={{ ...inputStyle, marginTop: 4 }} />
+              <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>0 = no history check; users may reuse any previous password.</span>
+            </label>
+            <label style={labelStyle}>
+              Force password change every N days
+              <input type="number" min="0" max="3650" value={policy.password_rotation_days}
+                onChange={e => updatePolicyField('password_rotation_days', parseInt(e.target.value) || 0)}
+                style={{ ...inputStyle, marginTop: 4 }} />
+              <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>0 = passwords never expire.</span>
+            </label>
+            <label style={labelStyle}>
+              Auto-disable users after N days of inactivity
+              <input type="number" min="0" max="3650" value={policy.inactive_user_days}
+                onChange={e => updatePolicyField('inactive_user_days', parseInt(e.target.value) || 0)}
+                style={{ ...inputStyle, marginTop: 4 }} />
+              <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>0 = inactivity doesn't disable accounts.</span>
+            </label>
+            <label style={labelStyle}>
+              Lockout threshold (failed attempts)
+              <input type="number" min="1" max="100" value={policy.lockout_threshold}
+                onChange={e => updatePolicyField('lockout_threshold', parseInt(e.target.value) || 5)}
+                style={{ ...inputStyle, marginTop: 4 }} />
+            </label>
+            <label style={labelStyle}>
+              Lockout duration (minutes)
+              <input type="number" min="1" max="1440" value={policy.lockout_minutes}
+                onChange={e => updatePolicyField('lockout_minutes', parseInt(e.target.value) || 15)}
+                style={{ ...inputStyle, marginTop: 4 }} />
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+            <label style={{ fontSize: 12, color: 'var(--brand-text)' }}>
+              <input type="checkbox" checked={policy.password_check_breach}
+                onChange={e => updatePolicyField('password_check_breach', e.target.checked)} />
+              &nbsp;Reject passwords that appear in known data breaches (HIBP)
+            </label>
+            <label style={{ fontSize: 12, color: 'var(--brand-text)' }}>
+              <input type="checkbox" checked={policy.password_require_uppercase}
+                onChange={e => updatePolicyField('password_require_uppercase', e.target.checked)} />
+              &nbsp;Require an uppercase letter
+            </label>
+            <label style={{ fontSize: 12, color: 'var(--brand-text)' }}>
+              <input type="checkbox" checked={policy.password_require_lowercase}
+                onChange={e => updatePolicyField('password_require_lowercase', e.target.checked)} />
+              &nbsp;Require a lowercase letter
+            </label>
+            <label style={{ fontSize: 12, color: 'var(--brand-text)' }}>
+              <input type="checkbox" checked={policy.password_require_digit}
+                onChange={e => updatePolicyField('password_require_digit', e.target.checked)} />
+              &nbsp;Require a digit
+            </label>
+            <label style={{ fontSize: 12, color: 'var(--brand-text)' }}>
+              <input type="checkbox" checked={policy.password_require_special}
+                onChange={e => updatePolicyField('password_require_special', e.target.checked)} />
+              &nbsp;Require a special character
+            </label>
+            <label style={{ fontSize: 12, color: 'var(--brand-text)', marginTop: 8 }}>
+              <input type="checkbox" checked={policy.mfa_required}
+                onChange={e => updatePolicyField('mfa_required', e.target.checked)} />
+              &nbsp;Require multi-factor authentication for all users
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 24 }}>
+            <button onClick={handleSavePolicy} disabled={!policyDirty || policySaving}
+              style={{ padding: '6px 14px', fontSize: 12, background: policyDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                       color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: policyDirty ? 'pointer' : 'default',
+                       opacity: policyDirty ? 1 : 0.5 }}>
+              {policySaving ? 'Saving...' : 'Save Policy'}
+            </button>
+          </div>
+        </>
+      )}
+
+      <div style={sectionStyle}>Email Sender</div>
+      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+        How outgoing emails (password resets, notifications) appear in recipients’ inboxes.
+        By default we send from the platform address with your display name in the From header.
+      </div>
+      {!emailSettings ? (
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 16 }}>Loading...</div>
+      ) : emailSettings._error ? (
+        <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 16, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+          Failed to load: {emailSettings._error}
+        </div>
+      ) : (
+        <>
+          <label style={labelStyle}>
+            Display Name
+            <input type="text" value={emailSettings.email_display_name || ''}
+              onChange={e => updateEmailField('email_display_name', e.target.value)}
+              placeholder="e.g. AcmeCorp Support"
+              style={{ ...inputStyle, marginTop: 4 }} />
+            <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>Shown as the sender in the recipient’s inbox.</span>
+          </label>
+          <label style={labelStyle}>
+            Reply-To Address
+            <input type="email" value={emailSettings.email_reply_to || ''}
+              onChange={e => updateEmailField('email_reply_to', e.target.value)}
+              placeholder="support@yourcompany.com"
+              style={{ ...inputStyle, marginTop: 4 }} />
+            <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>If a user hits Reply, the message goes here (not to the platform).</span>
+          </label>
+          <label style={labelStyle}>
+            Subject Prefix
+            <input type="text" value={emailSettings.email_subject_prefix || ''}
+              onChange={e => updateEmailField('email_subject_prefix', e.target.value)}
+              placeholder="[AcmeCorp]"
+              style={{ ...inputStyle, marginTop: 4 }} />
+            <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>Prepended to every subject. Helpful when users have accounts in multiple workspaces.</span>
+          </label>
+          <label style={labelStyle}>
+            Admin Notifications To
+            <input type="email" value={emailSettings.admin_notification_email || ''}
+              onChange={e => updateEmailField('admin_notification_email', e.target.value)}
+              placeholder="ops@yourcompany.com"
+              style={{ ...inputStyle, marginTop: 4 }} />
+            <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>System alerts (page errors, threshold warnings, deliverability problems) go here. Separate from Reply-To so support and ops can be different inboxes.</span>
+          </label>
+
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16 }}>
+            <button onClick={handleSaveEmailSettings} disabled={!emailDirty || emailSaving}
+              style={{ padding: '6px 14px', fontSize: 12, background: emailDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                       color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: emailDirty ? 'pointer' : 'default',
+                       opacity: emailDirty ? 1 : 0.5 }}>
+              {emailSaving ? 'Saving...' : 'Save Email Settings'}
+            </button>
+          </div>
+
+          <div style={{ padding: '10px 12px', background: 'var(--brand-surface)', borderRadius: 6, marginBottom: 16 }}>
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.6 }}>
+              <div>Currently sending as: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{emailSettings.effective_from_address}</span>
+                {emailSettings.effective_using_custom ? ' (custom domain)' : ' (platform fallback)'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, marginBottom: 24 }}>
+            <input type="email" value={testAddress}
+              onChange={e => setTestAddress(e.target.value)}
+              placeholder="Send a test email to..."
+              style={{ ...inputStyle, flex: 1 }} />
+            <button onClick={handleSendTestEmail} disabled={testSending}
+              style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)',
+                       border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+              {testSending ? 'Sending...' : 'Send Test Email'}
+            </button>
+          </div>
+
+          {!emailSettings.custom_email_enabled && (
+            <div style={{ padding: '12px 14px', background: 'var(--brand-surface)', border: '1px dashed var(--brand-border)', borderRadius: 8, marginBottom: 16 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Want to send from your own domain?</div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.5 }}>
+                Enterprise customers can send emails from their own domain (e.g. <code style={{fontFamily:'ui-monospace,monospace',fontSize:11}}>noreply@yourcompany.com</code>) for full brand control and isolated sending reputation.{' '}
+                <a href="https://envisiondata.com/contact-us" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--brand-primary)', textDecoration: 'underline' }}>Contact EnvisionData to upgrade</a>.
+              </div>
+            </div>
+          )}
+
+          {emailSettings.custom_email_enabled && (
+            <div style={{ padding: 16, background: 'var(--brand-surface)', borderRadius: 8, marginBottom: 16 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Custom Sender Domain</div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12, lineHeight: 1.5 }}>
+                Send emails from your own domain. After entering a domain we’ll show 3 DNS CNAME records — add them to your DNS provider to verify ownership and authorize signing.
+                You never share email credentials; verification is by DNS only.
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
+                <label style={labelStyle}>
+                  Domain
+                  <input type="text" value={domainInput} onChange={e => setDomainInput(e.target.value)}
+                    placeholder="yourcompany.com"
+                    style={{ ...inputStyle, marginTop: 4 }} />
+                </label>
+                <label style={labelStyle}>
+                  Mailbox (local part)
+                  <input type="text" value={localPartInput} onChange={e => setLocalPartInput(e.target.value)}
+                    placeholder="noreply"
+                    style={{ ...inputStyle, marginTop: 4 }} />
+                </label>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' }}>
+                <button onClick={handleSaveCustomDomain} disabled={domainSaving}
+                  style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
+                           border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+                  {domainSaving ? 'Provisioning...' : (emailSettings.custom_email_domain ? 'Update Domain' : 'Set Up Custom Domain')}
+                </button>
+                {emailSettings.custom_email_domain && (
+                  <>
+                    <button onClick={handleRefreshDomain} disabled={domainRefreshing}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)',
+                               border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+                      {domainRefreshing ? 'Checking...' : 'Check Verification'}
+                    </button>
+                    <button onClick={handleRemoveCustomDomain}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: '#ef4444',
+                               border: '1px solid #ef4444', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+                      Remove
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {emailSettings.custom_email_domain && (
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+                  <span>Status: </span>
+                  <span style={{
+                    display: 'inline-block', padding: '2px 8px', borderRadius: 6, fontWeight: 600,
+                    background: emailSettings.custom_email_status === 'verified' ? 'rgba(34,197,94,0.15)' :
+                                emailSettings.custom_email_status === 'failed'   ? 'rgba(239,68,68,0.15)' :
+                                                                                    'rgba(245,158,11,0.15)',
+                    color:      emailSettings.custom_email_status === 'verified' ? '#22c55e' :
+                                emailSettings.custom_email_status === 'failed'   ? '#ef4444' : '#f59e0b',
+                  }}>{emailSettings.custom_email_status || 'pending'}</span>
+                  {emailSettings.custom_email_last_checked_at && (
+                    <span style={{ marginLeft: 8 }}>(last checked {new Date(emailSettings.custom_email_last_checked_at).toLocaleString()})</span>
+                  )}
+                </div>
+              )}
+
+              {emailSettings.custom_email_cname_records && emailSettings.custom_email_cname_records.length > 0 && emailSettings.custom_email_status !== 'verified' && (
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>Add these CNAME records to your DNS:</div>
+                  <table style={{ width: '100%', fontSize: 11, fontFamily: 'ui-monospace, monospace', borderCollapse: 'collapse' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--brand-border)' }}>
+                        <th style={{ textAlign: 'left', padding: '6px 8px', color: 'var(--brand-text-secondary)' }}>Host</th>
+                        <th style={{ textAlign: 'left', padding: '6px 8px', color: 'var(--brand-text-secondary)' }}>Type</th>
+                        <th style={{ textAlign: 'left', padding: '6px 8px', color: 'var(--brand-text-secondary)' }}>Points to</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {emailSettings.custom_email_cname_records.map((rec, i) => (
+                        <tr key={i} style={{ borderBottom: '1px solid var(--brand-border)' }}>
+                          <td style={{ padding: '6px 8px', color: 'var(--brand-text)', wordBreak: 'break-all' }}>{rec.host}</td>
+                          <td style={{ padding: '6px 8px', color: 'var(--brand-text)' }}>{rec.type}</td>
+                          <td style={{ padding: '6px 8px', color: 'var(--brand-text)', wordBreak: 'break-all' }}>{rec.points_to}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8 }}>
+                    Verification typically takes a few minutes but can take up to 72 hours depending on your DNS provider.
+                    Click <strong>Check Verification</strong> after adding the records.
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
 
       <div style={sectionStyle}>
         Single Sign-On (SAML)
@@ -3442,6 +4003,45 @@ function SuperAdminPanel() {
     }
   }
 
+  const [customEmail, setCustomEmail] = useState(null);
+  const [customEmailSaving, setCustomEmailSaving] = useState(false);
+  async function loadCustomEmail() {
+    if (!selectedTenant) { setCustomEmail(null); return; }
+    setCustomEmail('loading');
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/custom-email-enabled`);
+      if (!r.ok) { setCustomEmail({ _error: `HTTP ${r.status}` }); return; }
+      setCustomEmail(await r.json());
+    } catch (e) {
+      setCustomEmail({ _error: String(e) });
+    }
+  }
+  useEffect(() => { loadCustomEmail(); }, [selectedTenant?.id]);
+
+  async function handleToggleCustomEmail(nextEnabled) {
+    if (!selectedTenant) return;
+    if (!nextEnabled && customEmail && !customEmail._error && customEmail.current_domain) {
+      if (!confirm(
+        `Disable custom email domain for tenant "${selectedTenant.id}"?\n\n` +
+        `Their existing domain configuration ("${customEmail.current_domain}") is preserved, ` +
+        `but until you re-enable, all emails fall back to the platform sender.`
+      )) return;
+    }
+    setCustomEmailSaving(true);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/custom-email-enabled`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      if (!r.ok) {
+        const body = await r.text();
+        alert(`Toggle failed: ${body}`);
+        return;
+      }
+      await loadCustomEmail();
+    } finally { setCustomEmailSaving(false); }
+  }
+
   const [installMsg, setInstallMsg] = useState(null);
   async function handleInstallModule(modName) {
     if (!selectedDb && !selectedTenant) return;
@@ -3815,6 +4415,42 @@ function SuperAdminPanel() {
                         ? '→ Migrate to Dedicated Role'
                         : '↻ Reset DB Credentials')}
                     </button>
+                  </div>
+
+                  {/* Email Sender (Enterprise) */}
+                  <div style={{ ...sectionBox, flex: '1 1 320px', minWidth: 300 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>Email Sender (Enterprise)</div>
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+                      Allow this tenant to send password resets and account emails from their own domain
+                      (e.g. <code style={{fontFamily:'ui-monospace,monospace',fontSize:11}}>noreply@acmecorp.com</code>).
+                      DNS verification is self-service by the tenant admin once enabled.
+                    </div>
+                    {customEmail === 'loading' ? (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading...</div>
+                    ) : customEmail && customEmail._error ? (
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                        Failed to load: {customEmail._error}
+                      </div>
+                    ) : customEmail ? (
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                        <div>Status: <span style={{ color: customEmail.enabled ? '#22c55e' : 'var(--brand-text-secondary)', fontWeight: 600 }}>{customEmail.enabled ? 'Enabled' : 'Disabled'}</span></div>
+                        {customEmail.current_domain ? (
+                          <div>Tenant’s domain: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{customEmail.current_domain}</span></div>
+                        ) : (
+                          <div>No domain configured yet by the tenant admin.</div>
+                        )}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>No tenant selected.</div>
+                    )}
+                    {customEmail && !customEmail._error && customEmail !== 'loading' && (
+                      <button onClick={() => handleToggleCustomEmail(!customEmail.enabled)} disabled={customEmailSaving}
+                        title="Flip the feature flag. Tenant admin then configures their domain in their own Settings page."
+                        style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
+                                 borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                        {customEmailSaving ? 'Saving...' : (customEmail.enabled ? 'Disable Custom Email Domain' : 'Enable Custom Email Domain')}
+                      </button>
+                    )}
                   </div>
 
                   {/* DNS */}

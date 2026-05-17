@@ -29,6 +29,7 @@ shouldn't), this lets us notice.
 | `quill-2.0.2.js` | 2.0.2 | `cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.js` | `e6aeee50e3a5afcf08a39621424de581872807f3f7fb9030ab595fd2b45aefe6` |
 | `quill-2.0.2.snow.css` | 2.0.2 | `cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.snow.css` | `6005ac521f488a6adec4f1ac36e8ee8bd4985aa9ebd14ad7084270f1b64282d7` |
 | `babel-standalone-7.25.6.min.js` | 7.25.6 | `unpkg.com/@babel/standalone@7.25.6/babel.min.js` | `692d01d309ec6830722df135ea1e0c0c23f57d015c732b1dd5858e715fa06c1a` |
+| `qrcode-generator-1.4.4.js` | 1.4.4 | `unpkg.com/qrcode-generator@1.4.4/qrcode.js` | `18ae399f81182bc9de916e9c77b195df20cc58d6f2d55a62b085a299f1bf1780` |
 
 ## What's NOT vendored
 
