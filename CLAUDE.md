@@ -106,12 +106,13 @@ again.
 
 ### Tenant database passwords
 
-- Manual rotation only today: `POST /admin/superadmin/tenants/{tenant_id}/rotate-password`,
+- Each tenant has its own Postgres role (`cj_<tenant_id>`) — rotation is
+  per-tenant and never touches another tenant's credentials.
+- Manual rotation today: `POST /admin/superadmin/tenants/{tenant_id}/rotate-password`,
   also reachable via the "Rotate Password" button under Superadmin →
-  Tenants in `admin.html`.
-- The button is hidden when the tenant's Postgres role is `conjure_app`
-  (shared across tenants). Per-tenant Postgres roles are a planned
-  follow-up that will let this rotate per-tenant cleanly.
+  Tenants in `admin.html`. The action is idempotent — it converges a
+  tenant onto its canonical per-tenant role, even if the tenant was still
+  on the older shared `conjure_app` role.
 
 ### What's NOT rotated automatically
 
