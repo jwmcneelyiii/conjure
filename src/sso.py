@@ -20,7 +20,9 @@ from fastapi.responses import RedirectResponse, Response
 from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from onelogin.saml2.settings import OneLogin_Saml2_Settings
 from pydantic import BaseModel
-from src.auth import consume_auth_code, create_auth_code, create_token
+from src.auth import (
+    consume_auth_code, create_auth_code, create_token, set_auth_cookie,
+)
 from src.db import get_conjure_pool, get_tenant_settings
 
 router = APIRouter(prefix="/sso", tags=["sso"])
@@ -172,13 +174,14 @@ class ExchangeRequest(BaseModel):
 
 
 @router.post("/exchange")
-async def sso_exchange(body: ExchangeRequest):
+async def sso_exchange(body: ExchangeRequest, request: Request, response: Response):
     """Trade a single-use auth code for the JWT it was minted for.
 
     Called by the frontend immediately after an SSO landing. The token is
-    returned in the response body (not a URL or a redirect), so it never
-    appears in any log, history, or Referer header. Returns the full user
-    record so the frontend has roles/permissions ready to render.
+    written to the HttpOnly session cookie; we also keep it in the JSON
+    response so any leftover legacy client paths still find it. Returns
+    the full user record so the frontend has roles/permissions ready to
+    render.
     """
     user_id = consume_auth_code(body.auth_code)
 
@@ -194,7 +197,9 @@ async def sso_exchange(body: ExchangeRequest):
     user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
     user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
     user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
-    user_dict["token"] = await create_token(user_id)
+    token = await create_token(user_id)
+    user_dict["token"] = token
+    set_auth_cookie(response, request, token)
     return user_dict
 
 

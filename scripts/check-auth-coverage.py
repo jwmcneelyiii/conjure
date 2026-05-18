@@ -58,6 +58,10 @@ PUBLIC_ALLOWLIST = {
     ("POST", "/conjure/forgot-password"),         # rate-limited; identical response for found/not-found (no enumeration)
     ("POST", "/conjure/password-reset/verify"),   # read-only; reveals only token validity
     ("POST", "/conjure/password-reset/consume"),  # single-use reset token IS the credential
+    # Logout just clears the session cookie. SameSite=Lax + the Origin
+    # check in PerTenantCORSMiddleware block cross-site logout-CSRF; the
+    # worst a successful call can do is end the caller's own session.
+    ("POST", "/conjure/logout"),
 }
 
 ROUTE_RE = re.compile(

@@ -10,7 +10,7 @@
   </style>
 </head>
 <body>
-  <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-popups-to-escape-sandbox"></iframe>
+  <iframe id="frame" sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox"></iframe>
   <script>
     (async function() {
       // 1. Fetch branding
@@ -274,8 +274,34 @@ window.Conjure = window.Conjure || {};
         'window.__CONJURE_USER_ID__="__public__";\n' +
         'window.__CONJURE_GROUP_ANNOTATIONS__=false;\n' +
         'window.__CONJURE_INITIAL_HASH__="' + initialHash.replace(/"/g, '\\"') + '";\n' +
+        // postMessage fetch bridge — the iframe runs sandboxed without
+        // allow-same-origin, so direct fetch to /data/* is cross-origin
+        // (Origin: null) and gets CORS-blocked. The parent shell has the
+        // real (same-)origin and performs the fetch; for public pages
+        // there's no session cookie, but the parent's Origin is what the
+        // server CORS-checks against.
         'const _origFetch=window.fetch;\n' +
-        'window.fetch=async function(...args){if(typeof args[0]==="string"&&args[0].startsWith("/"))args[0]=_parentOrigin+args[0];return _origFetch(...args);};\n' +
+        '(function(){\n' +
+        '  var pending=new Map(); var nextId=1;\n' +
+        '  window.addEventListener("message", function(e){\n' +
+        '    var m=e.data; if(!m||m.type!=="conjure-fetch-res"||!pending.has(m.id))return;\n' +
+        '    var p=pending.get(m.id); pending.delete(m.id);\n' +
+        '    if(m.error){p.reject(new TypeError(m.error));return;}\n' +
+        '    p.resolve(new Response(m.body,{status:m.status,statusText:m.statusText,headers:m.headers||{}}));\n' +
+        '  });\n' +
+        '  window.fetch=function(input,init){\n' +
+        '    var url=typeof input==="string"?input:(input&&input.url)||"";\n' +
+        '    if(!url.startsWith("/")&&!url.startsWith(_parentOrigin))return _origFetch(input,init);\n' +
+        '    if(url.startsWith(_parentOrigin))url=url.substring(_parentOrigin.length);\n' +
+        '    var initIn=init||{}; var headersOut;\n' +
+        '    if(initIn.headers){var h=new Headers(initIn.headers); h.delete("Authorization"); headersOut={}; h.forEach(function(v,k){headersOut[k]=v;});}\n' +
+        '    var id=nextId++;\n' +
+        '    return new Promise(function(resolve,reject){\n' +
+        '      pending.set(id,{resolve,reject});\n' +
+        '      window.parent.postMessage({type:"conjure-fetch-req",id:id,url:url,init:{method:initIn.method||"GET",headers:headersOut,body:initIn.body}}, "*");\n' +
+        '    });\n' +
+        '  };\n' +
+        '})();\n' +
         '\n' +
         '// URL sync: notify parent of hash/route changes\n' +
         'window.__conjureNavigate = function(hash) {\n' +
@@ -315,14 +341,53 @@ window.Conjure = window.Conjure || {};
       const blob = new Blob([html], { type: 'text/html' });
       document.getElementById('frame').src = URL.createObjectURL(blob);
 
-      // 6. Listen for hashchange messages from iframe → update parent URL
-      // Use clean sub-path URLs: /blog/my-post (not /blog#my-post)
+      // 6. postMessage fetch bridge + hashchange listener.
+      const frameEl = document.getElementById('frame');
       window.addEventListener('message', function(e) {
-        if (!e.data || e.data.type !== 'conjure:hashchange') return;
-        const hash = e.data.hash || '';
-        const newUrl = '/' + [pagePath, hash].filter(Boolean).join('/');
-        if (window.location.pathname !== newUrl) {
-          history.pushState({ pagePath: pagePath, hash: hash }, '', newUrl);
+        if (!e.data) return;
+
+        // Proxy iframe fetches through the parent so the iframe's null
+        // origin (sandbox without allow-same-origin) doesn't get CORS-
+        // blocked. Only same-origin paths the public page legitimately
+        // needs are allowed.
+        if (e.data.type === 'conjure-fetch-req') {
+          if (e.source !== frameEl.contentWindow) return;
+          const { id, url, init } = e.data;
+          const ok = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && (
+            url.startsWith('/conjure/') || url.startsWith('/data/') ||
+            url.startsWith('/media/') || url.startsWith('/branding')
+          );
+          if (!ok) {
+            e.source.postMessage({ type: 'conjure-fetch-res', id, error: 'Path not allowed' }, '*');
+            return;
+          }
+          const init2 = init ? { ...init } : {};
+          if (init2.headers && typeof init2.headers === 'object') {
+            const h = { ...init2.headers };
+            delete h.Authorization; delete h.authorization;
+            init2.headers = h;
+          }
+          fetch(url, init2).then(async (res) => {
+            const body = await res.arrayBuffer();
+            const headers = {};
+            res.headers.forEach((v, k) => { headers[k] = v; });
+            e.source.postMessage({
+              type: 'conjure-fetch-res', id,
+              status: res.status, statusText: res.statusText, headers, body,
+            }, '*', [body]);
+          }).catch((err) => {
+            e.source.postMessage({ type: 'conjure-fetch-res', id, error: String(err) }, '*');
+          });
+          return;
+        }
+
+        // Use clean sub-path URLs: /blog/my-post (not /blog#my-post)
+        if (e.data.type === 'conjure:hashchange') {
+          const hash = e.data.hash || '';
+          const newUrl = '/' + [pagePath, hash].filter(Boolean).join('/');
+          if (window.location.pathname !== newUrl) {
+            history.pushState({ pagePath: pagePath, hash: hash }, '', newUrl);
+          }
         }
       });
 

@@ -1,5 +1,5 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request, Response
 from src.rate_limit import limiter, login_limiter, rl_ai_generate, rl_ai_chat, rl_ai_panel, rl_ai_debug, rl_login
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -7,7 +7,10 @@ import base64
 from src.db import get_conjure_pool, get_current_tenant
 import src.conjure.queries as q
 import bcrypt
-from src.auth import create_token, require_user, require_user_or_public
+from src.auth import (
+    clear_auth_cookie, create_token, require_user, require_user_or_public,
+    set_auth_cookie,
+)
 from src.data.capability import build_capability_context
 import anthropic
 import os
@@ -2727,7 +2730,7 @@ async def _build_login_response(user: dict) -> dict:
 
 @router.post("/login")
 @login_limiter.limit(rl_login)
-async def login(request: Request, body: LoginRequest):
+async def login(request: Request, response: Response, body: LoginRequest):
     """Two-stage login:
 
     Stage 1 — {username, password}: verify the password (and lockout
@@ -2764,7 +2767,9 @@ async def login(request: Request, body: LoginRequest):
         if not user:
             raise HTTPException(status_code=401, detail="User no longer exists.")
         await record_successful_login(user_id)
-        return await _build_login_response(user)
+        payload = await _build_login_response(user)
+        set_auth_cookie(response, request, payload["token"])
+        return payload
 
     # ── Stage 1: password verification ────────────────────────────
     if not body.username or not body.password:
@@ -2822,7 +2827,18 @@ async def login(request: Request, body: LoginRequest):
         pass
 
     await record_successful_login(user_id)
-    return await _build_login_response(user)
+    payload = await _build_login_response(user)
+    set_auth_cookie(response, request, payload["token"])
+    return payload
+
+
+@router.post("/logout")
+async def logout(response: Response):
+    """Clear the session cookie. No auth required — the worst a caller can
+    do is sign themselves out. SameSite=Lax + the Origin check in the CORS
+    middleware already block cross-site logout-CSRF."""
+    clear_auth_cookie(response)
+    return {"ok": True}
 
 
 # ── Account-security: forgot/reset/change password ──────────────────────
@@ -2971,7 +2987,12 @@ class ChangePasswordRequest(BaseModel):
 
 
 @router.post("/change-password")
-async def change_password(body: ChangePasswordRequest, user_id: str = Depends(require_user)):
+async def change_password(
+    body: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    user_id: str = Depends(require_user),
+):
     """User-initiated password change. Requires the current password as
     re-auth so a hijacked token alone can't change credentials. Bumps
     token_version on success but issues a fresh token to the caller so
@@ -3025,6 +3046,7 @@ async def change_password(body: ChangePasswordRequest, user_id: str = Depends(re
     # Issue a new token so the caller's own session survives the
     # token_version bump.
     new_token = await create_token(user_id)
+    set_auth_cookie(response, request, new_token)
     return {"ok": True, "token": new_token}
 
 
@@ -3081,7 +3103,12 @@ class MfaEnrollRequest(BaseModel):
 
 
 @router.post("/mfa/enroll")
-async def mfa_enroll(body: MfaEnrollRequest, user_id: str = Depends(require_user)):
+async def mfa_enroll(
+    body: MfaEnrollRequest,
+    request: Request,
+    response: Response,
+    user_id: str = Depends(require_user),
+):
     """Verify the user can read codes from the secret we just gave them,
     then persist: enable MFA, store secret in SSM, generate + return
     backup codes (caller MUST show these once)."""
@@ -3117,6 +3144,7 @@ async def mfa_enroll(body: MfaEnrollRequest, user_id: str = Depends(require_user
     # MFA requirement on next login.
     await bump_token_version(user_id)
     new_token = await create_token(user_id)
+    set_auth_cookie(response, request, new_token)
     return {"ok": True, "backup_codes": plaintext_codes, "token": new_token}
 
 
@@ -3128,7 +3156,12 @@ class MfaDisableRequest(BaseModel):
 
 
 @router.post("/mfa/disable")
-async def mfa_disable(body: MfaDisableRequest, user_id: str = Depends(require_user)):
+async def mfa_disable(
+    body: MfaDisableRequest,
+    request: Request,
+    response: Response,
+    user_id: str = Depends(require_user),
+):
     """User-initiated MFA disable. Requires a current TOTP or backup code."""
     from src.auth import bump_token_version
     from src.mfa import delete_secret, verify_user_code
@@ -3155,6 +3188,7 @@ async def mfa_disable(body: MfaDisableRequest, user_id: str = Depends(require_us
     )
     await bump_token_version(user_id)
     new_token = await create_token(user_id)
+    set_auth_cookie(response, request, new_token)
     return {"ok": True, "token": new_token}
 
 

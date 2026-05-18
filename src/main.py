@@ -195,17 +195,23 @@ class TenantMiddleware(BaseHTTPMiddleware):
 
 
 class PerTenantCORSMiddleware(BaseHTTPMiddleware):
-    """Per-tenant CORS.
+    """Per-tenant CORS + Origin-header CSRF defense.
 
-    Replaces a wildcard `Access-Control-Allow-Origin: *` with a per-request
-    decision: the Origin is allowed only if its hostname is one of the
-    hostnames mapped to the requesting tenant in tenants.json. Each
-    response echoes back exactly the one Origin that asked, never a list,
-    never `*` — so tenant A is never told about tenant B's domains, and
-    credentialed CORS (cookies, future migrations) is forward-compatible.
+    CORS: replaces a wildcard `Access-Control-Allow-Origin: *` with a
+    per-request decision: the Origin is allowed only if its hostname is
+    one of the hostnames mapped to the requesting tenant in tenants.json.
+    Each response echoes back exactly the one Origin that asked, never a
+    list, never `*` — so tenant A is never told about tenant B's domains,
+    and credentialed CORS (cookies) works.
 
-    Requests with no Origin header pass through unchanged (same-origin
-    browser fetches, curl, webhooks).
+    CSRF: state-changing requests (POST/PUT/PATCH/DELETE) carrying an
+    Origin header from a host that isn't one of this tenant's hosts are
+    rejected outright. Without this, neither SameSite=Lax cookies nor the
+    missing CORS headers would actually stop the side effect — only the
+    JS read of the response. Requests with no Origin pass through
+    (server-to-server, webhooks). A short allowlist exempts paths that
+    legitimately receive cross-origin POSTs (SAML ACS form post from the
+    IdP, webhook handlers that verify their own caller signatures).
     """
 
     ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
@@ -214,6 +220,7 @@ class PerTenantCORSMiddleware(BaseHTTPMiddleware):
     # list once all old pages have been rebuilt.
     ALLOW_HEADERS = "Authorization, Content-Type, x-group-annotations, x-user-id"
     MAX_AGE = "600"
+    CSRF_EXEMPT_PATHS = ("/sso/acs", "/webhooks/", "/email/webhooks/", "/deploy")
 
     async def dispatch(self, request: Request, call_next):
         origin = request.headers.get("origin", "")
@@ -235,6 +242,14 @@ class PerTenantCORSMiddleware(BaseHTTPMiddleware):
                     "Vary": "Origin",
                 },
             )
+
+        if (
+            request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and origin
+            and not origin_ok
+            and not any(request.url.path.startswith(p) for p in self.CSRF_EXEMPT_PATHS)
+        ):
+            return Response(status_code=403, content="Cross-origin request blocked")
 
         response = await call_next(request)
 

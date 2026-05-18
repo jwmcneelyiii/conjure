@@ -12,15 +12,14 @@
       _origWarn.apply(console, args);
     };
 
-    // Auto-inject Authorization on every same-origin /conjure/* and /data/* fetch.
-    // Lets us secure the server without editing every fetch call in this file or
-    // in any AI-generated iframe (the iframe pre-script repeats this wrapper).
-    //
-    // Also intercepts 401 responses on protected endpoints when a token was
-    // attached — that means the token was rejected (revoked via password
-    // change on another tab, admin force-logout, expiry). We clear it and
-    // fire `conjure:session-revoked` so the App routes back to the login
-    // screen instead of letting React sit with stale data.
+    // Detect session-revocation 401s. The JWT now lives in the HttpOnly
+    // `conjure_token` cookie (set by the server on login/SSO-exchange/
+    // password-change/MFA-enroll), so JS never sees it — but we still
+    // want to notice when a protected endpoint rejects us mid-session
+    // (admin force-logout, password change on another tab, expiry) and
+    // route back to the login screen instead of letting React sit with
+    // stale data. We use a non-credential session flag in sessionStorage
+    // as the "did we think we were logged in" signal.
     (function() {
       const _origFetch = window.fetch;
       window.fetch = function(input, init) {
@@ -28,23 +27,12 @@
         const isProtected = url.startsWith('/conjure/') || url.startsWith('/data/') ||
                             url.startsWith('/admin/') || url.startsWith('/superadmin/') ||
                             url.startsWith('/uploads/');
-        const isLogin = url === '/conjure/login';
-        let attachedToken = null;
-        if (isProtected && !isLogin) {
-          attachedToken = localStorage.getItem('conjure_token') || localStorage.getItem('conjure_admin_token');
-          if (attachedToken) {
-            init = init || {};
-            const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
-            if (!headers.has('Authorization')) {
-              headers.set('Authorization', 'Bearer ' + attachedToken);
-              init.headers = headers;
-            }
-          }
-        }
+        const isLogin = url === '/conjure/login' || url === '/conjure/logout';
+        const sessionActive = sessionStorage.getItem('conjure_session_active') === '1';
         return _origFetch(input, init).then(response => {
-          if (response.status === 401 && attachedToken && isProtected && !isLogin && !window._conjureSessionRevoking) {
+          if (response.status === 401 && sessionActive && isProtected && !isLogin && !window._conjureSessionRevoking) {
             window._conjureSessionRevoking = true;
-            localStorage.removeItem('conjure_token');
+            sessionStorage.removeItem('conjure_session_active');
             sessionStorage.setItem('conjure_session_revoked', '1');
             window.dispatchEvent(new CustomEvent('conjure:session-revoked'));
             // Allow future 401s to retrigger once the user signs back in.
@@ -340,7 +328,9 @@ function LoginScreen({ onLogin }) {
         setLoading(false);
         return;
       }
-      localStorage.setItem('conjure_token', data.token);
+      // Server set the HttpOnly cookie on the response; we just flag
+      // "we think we're signed in" for the 401 detector.
+      sessionStorage.setItem('conjure_session_active', '1');
       // If admin forced a change OR the password expired, route the
       // user to the change-password screen on first action. We pass
       // the flag through to onLogin so the shell can render the
@@ -365,7 +355,7 @@ function LoginScreen({ onLogin }) {
         setError(fmtErr(data, 'Invalid code.')); setLoading(false); return;
       }
       const data = await res.json();
-      localStorage.setItem('conjure_token', data.token);
+      sessionStorage.setItem('conjure_session_active', '1');
       onLogin(data);
     } catch {
       setError('Connection error'); setLoading(false);
@@ -583,10 +573,8 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     setUploadFile(file);
     const formData = new FormData();
     formData.append('file', file);
-    const token = localStorage.getItem('conjure_token');
     const res = await fetch('/uploads/preview', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` },
       body: formData,
     });
     if (!res.ok) {
@@ -605,10 +593,8 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     formData.append('file', uploadFile);
     formData.append('table_name', uploadTableName);
     formData.append('columns_json', JSON.stringify(uploadPreview.columns));
-    const token = localStorage.getItem('conjure_token');
     const res = await fetch('/uploads/confirm', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` },
       body: formData,
     });
     setUploading(false);
@@ -1177,20 +1163,16 @@ function AccountSecurityModal({ user, onClose, onTokenRefresh, onUserRefresh, de
     try {
       const r = await fetch('/conjure/change-password', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('conjure_token')}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ current_password: current, new_password: pw1 })
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { setPwError(fmtErr(data, `Failed (HTTP ${r.status})`)); return; }
-      // Server issued a fresh token (the bumped token_version invalidated
-      // our old one). Swap it in so this session continues.
-      if (data.token) {
-        localStorage.setItem('conjure_token', data.token);
-        if (onTokenRefresh) onTokenRefresh(data.token);
-      }
+      // Server bumped token_version, minted a fresh JWT, and rewrote the
+      // session cookie on this response so we stay signed in. Nothing
+      // for us to swap into localStorage — but keep the callback so
+      // legacy callers don't error.
+      if (data.token && onTokenRefresh) onTokenRefresh(data.token);
       setPwSuccess('Password changed successfully.');
       setCurrent(''); setPw1(''); setPw2('');
     } finally { setPwBusy(false); }
@@ -1208,9 +1190,7 @@ function AccountSecurityModal({ user, onClose, onTokenRefresh, onUserRefresh, de
   async function loadMfa() {
     setMfaError('');
     try {
-      const r = await fetch('/conjure/mfa/state', {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('conjure_token')}` }
-      });
+      const r = await fetch('/conjure/mfa/state');
       if (!r.ok) { setMfaError(`Load failed (HTTP ${r.status})`); return; }
       setMfaState(await r.json());
     } catch (e) { setMfaError(String(e)); }
@@ -1220,10 +1200,7 @@ function AccountSecurityModal({ user, onClose, onTokenRefresh, onUserRefresh, de
   async function startEnroll() {
     setMfaError(''); setMfaBusy(true);
     try {
-      const r = await fetch('/conjure/mfa/setup', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('conjure_token')}` }
-      });
+      const r = await fetch('/conjure/mfa/setup', { method: 'POST' });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { setMfaError(fmtErr(data, `Setup failed (HTTP ${r.status})`)); return; }
       setEnrollment(data);
@@ -1237,18 +1214,13 @@ function AccountSecurityModal({ user, onClose, onTokenRefresh, onUserRefresh, de
     try {
       const r = await fetch('/conjure/mfa/enroll', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('conjure_token')}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ secret: enrollment.secret, code: enrollCode.trim() })
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { setMfaError(fmtErr(data, 'Enrollment failed.')); return; }
-      if (data.token) {
-        localStorage.setItem('conjure_token', data.token);
-        if (onTokenRefresh) onTokenRefresh(data.token);
-      }
+      // Server rewrote the session cookie after bumping token_version.
+      if (data.token && onTokenRefresh) onTokenRefresh(data.token);
       setNewBackupCodes(data.backup_codes || []);
       setEnrollment(null);
       setEnrollCode('');
@@ -1266,18 +1238,13 @@ function AccountSecurityModal({ user, onClose, onTokenRefresh, onUserRefresh, de
     try {
       const r = await fetch('/conjure/mfa/disable', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('conjure_token')}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: disableCode.trim() })
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { setMfaError(fmtErr(data, 'Disable failed.')); return; }
-      if (data.token) {
-        localStorage.setItem('conjure_token', data.token);
-        if (onTokenRefresh) onTokenRefresh(data.token);
-      }
+      // Server rewrote the session cookie after bumping token_version.
+      if (data.token && onTokenRefresh) onTokenRefresh(data.token);
       setDisableCode('');
       setNewBackupCodes(null);
       await loadMfa();
@@ -1289,8 +1256,7 @@ function AccountSecurityModal({ user, onClose, onTokenRefresh, onUserRefresh, de
     setMfaError(''); setMfaBusy(true);
     try {
       const r = await fetch('/conjure/mfa/regenerate-backup-codes', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('conjure_token')}` }
+        method: 'POST'
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { setMfaError(fmtErr(data, 'Failed.')); return; }
@@ -4245,12 +4211,9 @@ function _parsePageMediaSet(activePage) {
 // the new media item including its id and stable /media/<id> URL form. Then
 // attach to the page so the model's prompt context lists it as available.
 async function _uploadAndAttachMedia(file, pageId) {
-  const token = localStorage.getItem('conjure_token');
   const fd = new FormData();
   fd.append('file', file);
-  const upRes = await fetch('/conjure/media', {
-    method: 'POST', headers: { 'Authorization': 'Bearer ' + token }, body: fd,
-  });
+  const upRes = await fetch('/conjure/media', { method: 'POST', body: fd });
   if (!upRes.ok) {
     let msg = 'Upload failed (' + upRes.status + ')';
     try { msg = (await upRes.json()).detail || msg; } catch {}
@@ -4260,7 +4223,7 @@ async function _uploadAndAttachMedia(file, pageId) {
   if (pageId) {
     try {
       const atRes = await fetch('/conjure/pages/' + pageId + '/available-media/' + item.id, {
-        method: 'POST', headers: { 'Authorization': 'Bearer ' + token },
+        method: 'POST',
       });
       if (atRes.ok) {
         const r = await atRes.json();
@@ -4287,8 +4250,7 @@ function ImagePickerBody({ activePage, currentSrc, onPick, onClear, onPageMediaC
   const refreshItems = async () => {
     setLoading(true);
     try {
-      const token = localStorage.getItem('conjure_token');
-      const r = await fetch('/conjure/media', { headers: { 'Authorization': 'Bearer ' + token } });
+      const r = await fetch('/conjure/media');
       if (r.ok) setItems(await r.json());
       else setItems([]);
     } finally {
@@ -11976,19 +11938,19 @@ function App() {
       })
         .then(r => { if (!r.ok) throw new Error(); return r.json(); })
         .then(user => {
-          localStorage.setItem('conjure_token', user.token);
+          sessionStorage.setItem('conjure_session_active', '1');
           handleLogin(user);
         })
-        .catch(() => { /* fall through to localStorage / login */ })
+        .catch(() => { /* fall through to cookie / login */ })
         .finally(() => setRestoring(false));
       return;
     }
-    const token = localStorage.getItem('conjure_token');
-    if (!token) { setRestoring(false); return; }
-    fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
+    // Try the cookie. /conjure/me succeeds iff the cookie is valid; we
+    // never see the token from JS.
+    fetch('/conjure/me')
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
-      .then(u => handleLogin(u))
-      .catch(() => localStorage.removeItem('conjure_token'))
+      .then(u => { sessionStorage.setItem('conjure_session_active', '1'); handleLogin(u); })
+      .catch(() => { sessionStorage.removeItem('conjure_session_active'); })
       .finally(() => setRestoring(false));
   }, []);
 
@@ -12035,7 +11997,11 @@ function App() {
   }, [pages]);
 
   function handleLogout() {
-    localStorage.removeItem('conjure_token');
+    // Fire-and-forget — even if the network call fails, we want the UI
+    // to drop session state immediately. Server-side, /conjure/logout
+    // just clears the cookie.
+    fetch('/conjure/logout', { method: 'POST' }).catch(() => {});
+    sessionStorage.removeItem('conjure_session_active');
     setUser(null);
     setPages([]);
     setActive(null);
@@ -12289,12 +12255,8 @@ function App() {
       }
     }
     if (folder && folder.children) collectPageIds(folder.children);
-    const token = localStorage.getItem('conjure_token');
     for (const pid of pageIds) {
-      await fetch(`/conjure/pages/${pid}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await fetch(`/conjure/pages/${pid}`, { method: 'DELETE' });
     }
     const [t] = removeAtPath(navTree, path, idx);
     setDeleteGroupTarget(null);
@@ -12336,11 +12298,7 @@ function App() {
       );
     }
     const tree = removePageFromTree(navTree);
-    const token = localStorage.getItem('conjure_token');
-    const delRes = await fetch(`/conjure/pages/${page.id}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const delRes = await fetch(`/conjure/pages/${page.id}`, { method: 'DELETE' });
     if (!delRes.ok) {
       let msg = `Delete failed (${delRes.status})`;
       try { const b = await delRes.json(); msg = b.detail || msg; } catch {}
@@ -12358,19 +12316,17 @@ function App() {
 
   async function loadMedia() {
     try {
-      const token = localStorage.getItem('conjure_token');
-      const res = await fetch('/conjure/media', { headers: { Authorization: 'Bearer ' + token } });
+      const res = await fetch('/conjure/media');
       if (res.ok) setMediaItems(await res.json());
     } catch {}
   }
 
   async function handleMediaUpload(files) {
     setMediaUploading(true);
-    const token = localStorage.getItem('conjure_token');
     for (const file of files) {
       const fd = new FormData();
       fd.append('file', file);
-      await fetch('/conjure/media', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd });
+      await fetch('/conjure/media', { method: 'POST', body: fd });
     }
     setMediaUploading(false);
     await loadMedia();
@@ -12378,8 +12334,7 @@ function App() {
 
   async function handleMediaDelete(item) {
     if (!confirm('Permanently delete "' + item.name + '"?\n\nThis cannot be undone from the UI.')) return;
-    const token = localStorage.getItem('conjure_token');
-    const res = await fetch('/conjure/media/' + item.id, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+    const res = await fetch('/conjure/media/' + item.id, { method: 'DELETE' });
     if (res.ok) {
       setMediaItems(prev => prev.filter(m => m.id !== item.id));
     } else {
@@ -12389,9 +12344,8 @@ function App() {
 
   async function handleMediaAttach(item) {
     if (!activePage) return;
-    const token = localStorage.getItem('conjure_token');
     const res = await fetch('/conjure/pages/' + activePage.id + '/available-media/' + item.id, {
-      method: 'POST', headers: { Authorization: 'Bearer ' + token }
+      method: 'POST'
     });
     if (res.ok) {
       const data = await res.json();
@@ -12401,9 +12355,8 @@ function App() {
 
   async function handleMediaDetach(item) {
     if (!activePage) return;
-    const token = localStorage.getItem('conjure_token');
     const res = await fetch('/conjure/pages/' + activePage.id + '/available-media/' + item.id, {
-      method: 'DELETE', headers: { Authorization: 'Bearer ' + token }
+      method: 'DELETE'
     });
     if (res.ok) {
       const data = await res.json();
@@ -13007,34 +12960,44 @@ function App() {
       }, '*');
     });
 
-    // Resolve relative URLs against the parent origin (blob: URLs have no base)
-    // and auto-inject Authorization on /conjure/* and /data/* calls so old
-    // AI-generated pages keep working after the server stopped trusting x-user-id.
+    // postMessage fetch bridge. The iframe is sandboxed without
+    // allow-same-origin, so its origin is "null" — direct fetch() to
+    // /conjure/*, /data/*, /uploads/* can't carry the session cookie and
+    // is blocked by CORS. We override window.fetch to forward same-origin
+    // calls to the parent shell, which performs the real fetch (cookie
+    // attaches automatically) and posts the response back. The native
+    // fetch is still available for absolute cross-origin URLs (CDNs,
+    // public images, etc.).
     const _parentOrigin = "${window.location.origin}";
-    const _conjureToken = "${(localStorage.getItem('conjure_token') || '').replace(/[^A-Za-z0-9._\\-]/g, '')}";
     const _origFetch = window.fetch;
-    window.fetch = async function(...args) {
-      if (typeof args[0] === 'string' && args[0].startsWith('/')) {
-        const path = args[0];
-        const needsAuth = path.startsWith('/conjure/') || path.startsWith('/data/') ||
-                          path.startsWith('/admin/') || path.startsWith('/uploads/');
-        args[0] = _parentOrigin + path;
-        if (needsAuth && _conjureToken) {
-          args[1] = args[1] || {};
-          const h = new Headers(args[1].headers || {});
-          if (!h.has('Authorization')) {
-            h.set('Authorization', 'Bearer ' + _conjureToken);
-            args[1].headers = h;
-          }
+    (function() {
+      const pending = new Map();
+      let nextId = 1;
+      window.addEventListener('message', function(e) {
+        const m = e.data;
+        if (!m || m.type !== 'conjure-fetch-res' || !pending.has(m.id)) return;
+        const { resolve, reject, url } = pending.get(m.id);
+        pending.delete(m.id);
+        if (m.error) {
+          window.parent.postMessage({
+            type: 'conjure-page-err-794523br0',
+            errorType: 'fetch',
+            message: 'Network error: ' + m.error,
+            url: url, status: 0, responseBody: '',
+            consoleLogs: (window.__conjure_console_log || []).slice(-20)
+          }, '*');
+          reject(new TypeError(m.error));
+          return;
         }
-      }
-      try {
-        const res = await _origFetch(...args);
+        const res = new Response(m.body, {
+          status: m.status, statusText: m.statusText, headers: m.headers || {},
+        });
         if (!res.ok) {
-          let body = '';
-          try { body = await res.clone().text(); } catch {}
-          var isAdminIssue = res.status === 403 || res.status === 404;
-          var friendlyMsg = res.status === 403
+          const body = typeof m.body === 'string'
+            ? m.body
+            : (m.body ? new TextDecoder().decode(new Uint8Array(m.body)) : '');
+          const isAdminIssue = res.status === 403 || res.status === 404;
+          const friendlyMsg = res.status === 403
             ? 'Access denied — your role does not have permission to access this data. An administrator needs to update your permissions.'
             : res.status === 404
             ? 'Data source not found — the requested table or resource is not available. An administrator may need to check the connection configuration.'
@@ -13043,32 +13006,51 @@ function App() {
             type: 'conjure-page-err-794523br0',
             errorType: isAdminIssue ? 'admin' : 'fetch',
             message: friendlyMsg,
-            url: typeof args[0] === 'string' ? args[0] : args[0]?.url || '',
-            status: res.status,
-            responseBody: body.slice(0, 2000),
+            url: url, status: res.status,
+            responseBody: (body || '').slice(0, 2000),
             consoleLogs: (window.__conjure_console_log || []).slice(-20)
           }, '*');
         } else {
-          // Tell parent that a fetch succeeded so it can cancel any pending
-          // error dialog (handles transient initial-load race conditions
-          // where a fetch fires with bad/empty state and then re-fires
-          // correctly once state populates).
           window.parent.postMessage({ type: 'conjure-page-ok-794523br0' }, '*');
         }
-        return res;
-      } catch (err) {
-        window.parent.postMessage({
-          type: 'conjure-page-err-794523br0',
-          errorType: 'fetch',
-          message: 'Network error: ' + String(err),
-          url: typeof args[0] === 'string' ? args[0] : args[0]?.url || '',
-          status: 0,
-          responseBody: '',
-          consoleLogs: (window.__conjure_console_log || []).slice(-20)
-        }, '*');
-        throw err;
-      }
-    };
+        resolve(res);
+      });
+      window.fetch = function(input, init) {
+        let url = typeof input === 'string' ? input : (input && input.url) || '';
+        // Absolute cross-origin URLs (CDN scripts, external APIs): pass
+        // through to native fetch. We can't route those via the parent
+        // because the parent would also fetch cross-origin.
+        if (!url.startsWith('/') && !url.startsWith(_parentOrigin)) {
+          return _origFetch(input, init);
+        }
+        if (url.startsWith(_parentOrigin)) url = url.substring(_parentOrigin.length);
+        // Strip any Authorization header — legacy AI-generated pages
+        // sometimes inject "Bearer null" which the server would 401 on
+        // even though the cookie is good.
+        let headersOut = undefined;
+        const initIn = init || {};
+        if (initIn.headers) {
+          const h = new Headers(initIn.headers);
+          h.delete('Authorization');
+          headersOut = {};
+          h.forEach(function(v, k) { headersOut[k] = v; });
+        }
+        const id = nextId++;
+        return new Promise(function(resolve, reject) {
+          pending.set(id, { resolve, reject, url });
+          window.parent.postMessage({
+            type: 'conjure-fetch-req',
+            id: id,
+            url: url,
+            init: {
+              method: initIn.method || 'GET',
+              headers: headersOut,
+              body: initIn.body,
+            },
+          }, '*');
+        });
+      };
+    })();
 
     window.__CONJURE_USER_ID__ = '${user.id}';
     window.__CONJURE_GROUP_ANNOTATIONS__ = ${activePage?.group_annotations ? 'true' : 'false'};
@@ -13440,8 +13422,7 @@ function App() {
 
         var refresh = function() {
           setLoading(true);
-          var token = localStorage.getItem('conjure_token');
-          fetch('/conjure/media', { headers: { 'Authorization': 'Bearer ' + token } })
+          fetch('/conjure/media')
             .then(function(r) { return r.ok ? r.json() : []; })
             .then(function(list) { setItems(list); })
             .catch(function() { setItems([]); })
@@ -13452,7 +13433,6 @@ function App() {
         var upload = function(files) {
           if (!files || files.length === 0) return;
           setUploading(true); setErr(null);
-          var token = localStorage.getItem('conjure_token');
           var lastItem = null;
           var chain = Promise.resolve();
           for (var i = 0; i < files.length; i++) {
@@ -13462,7 +13442,6 @@ function App() {
                 fd.append('file', f);
                 return fetch('/conjure/media', {
                   method: 'POST',
-                  headers: { 'Authorization': 'Bearer ' + token },
                   body: fd,
                 }).then(function(r) {
                   if (!r.ok) throw new Error('Upload failed (' + r.status + ')');
@@ -13762,6 +13741,45 @@ function App() {
 
     function handleIframeMessage(e) {
       if (!e.data) return;
+
+      // postMessage fetch bridge — proxy iframe fetches through the
+      // parent (which has cookies; the sandboxed iframe doesn't). Only
+      // accept from the current iframe so a hostile popup or future
+      // third-party embed can't drive us. Restrict to same-origin paths
+      // the page code legitimately needs; admin/superadmin are NEVER
+      // reachable from inside an iframe, even one whose code has been
+      // tampered with.
+      if (e.data.type === 'conjure-fetch-req') {
+        if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return;
+        const { id, url, init } = e.data;
+        const ok = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && (
+          url.startsWith('/conjure/') || url.startsWith('/data/') ||
+          url.startsWith('/uploads/') || url.startsWith('/media/') ||
+          url.startsWith('/branding')
+        );
+        if (!ok) {
+          e.source.postMessage({ type: 'conjure-fetch-res', id, error: 'Path not allowed' }, '*');
+          return;
+        }
+        const init2 = init ? { ...init } : {};
+        if (init2.headers && typeof init2.headers === 'object') {
+          const h = { ...init2.headers };
+          delete h.Authorization; delete h.authorization;
+          init2.headers = h;
+        }
+        fetch(url, init2).then(async (res) => {
+          const body = await res.arrayBuffer();
+          const headers = {};
+          res.headers.forEach((v, k) => { headers[k] = v; });
+          e.source.postMessage({
+            type: 'conjure-fetch-res', id,
+            status: res.status, statusText: res.statusText, headers, body,
+          }, '*', [body]);
+        }).catch((err) => {
+          e.source.postMessage({ type: 'conjure-fetch-res', id, error: String(err) }, '*');
+        });
+        return;
+      }
 
       // Hash routing — iframe page changed route, update address bar
       if (e.data.type === 'conjure:hashchange') {
@@ -15065,7 +15083,7 @@ RULES FOR THIS REBUILD:
               <iframe ref={iframeRef}
                 style={{ width: '100%', flex: 1, border: 'none', background: 'white',
                          display: designMode ? 'none' : 'block' }}
-                sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-popups-to-escape-sandbox"
+                sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox"
               />
               {designMode && (
                 <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', zIndex: 5 }}>
@@ -16288,9 +16306,8 @@ RULES FOR THIS REBUILD:
                                   <td style={{ padding: '4px 6px', textAlign: 'center' }}>
                                     <span onClick={() => {
                                       if (confirm('Delete annotation field "' + f.name + '" from ' + f.table + '?')) {
-                                        const token = localStorage.getItem('conjure_token');
                                         fetch('/conjure/annotation-fields/delete', {
-                                          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                                          method: 'POST', headers: { 'Content-Type': 'application/json' },
                                           body: JSON.stringify({ connection_id: f.connection_id, schema: f.schema, table: f.table, name: f.name })
                                         }).then(() => loadAvailTables());
                                       }
@@ -16353,10 +16370,9 @@ RULES FOR THIS REBUILD:
                 <button onClick={async () => {
                     const tbl = availTables.find(t => `${t.connection_id}|${t.schema}|${t.table}` === addFieldForm.table);
                     if (!tbl || !addFieldForm.name.trim()) return;
-                    const token = localStorage.getItem('conjure_token');
                     await fetch('/conjure/annotation-fields', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                      headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         connection_id: tbl.connection_id, schema: tbl.schema, table: tbl.table,
                         name: addFieldForm.name.trim().toLowerCase().replace(/\s+/g, '_'),

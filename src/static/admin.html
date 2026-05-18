@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Conjure Admin</title>
   <script>
-    // Auto-inject Authorization on every same-origin /conjure/* /data/* /admin/* fetch.
-    // Intercepts 401 responses on protected endpoints when a token was
-    // attached (admin revocation, password change in another tab, expiry)
-    // and fires `conjure:session-revoked` so the App routes back to the
-    // login screen instead of letting React sit with stale data.
+    // Detect session-revocation 401s. The JWT now lives in the HttpOnly
+    // `conjure_token` cookie (set by the server on login/SSO-exchange/
+    // password-change/MFA-enroll), so JS never sees it — we use a non-
+    // credential flag in sessionStorage as the "did we think we were
+    // signed in" signal.
     (function() {
       const _origFetch = window.fetch;
       window.fetch = function(input, init) {
@@ -17,24 +17,12 @@
         const isProtected = url.startsWith('/conjure/') || url.startsWith('/data/') ||
                             url.startsWith('/admin/') || url.startsWith('/superadmin/') ||
                             url.startsWith('/uploads/');
-        const isLogin = url === '/conjure/login';
-        let attachedToken = null;
-        if (isProtected && !isLogin) {
-          attachedToken = localStorage.getItem('conjure_admin_token') || localStorage.getItem('conjure_token');
-          if (attachedToken) {
-            init = init || {};
-            const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
-            if (!headers.has('Authorization')) {
-              headers.set('Authorization', 'Bearer ' + attachedToken);
-              init.headers = headers;
-            }
-          }
-        }
+        const isLogin = url === '/conjure/login' || url === '/conjure/logout';
+        const sessionActive = sessionStorage.getItem('conjure_session_active') === '1';
         return _origFetch(input, init).then(response => {
-          if (response.status === 401 && attachedToken && isProtected && !isLogin && !window._conjureSessionRevoking) {
+          if (response.status === 401 && sessionActive && isProtected && !isLogin && !window._conjureSessionRevoking) {
             window._conjureSessionRevoking = true;
-            localStorage.removeItem('conjure_admin_token');
-            localStorage.removeItem('conjure_token');
+            sessionStorage.removeItem('conjure_session_active');
             sessionStorage.setItem('conjure_session_revoked', '1');
             window.dispatchEvent(new CustomEvent('conjure:session-revoked'));
             setTimeout(() => { window._conjureSessionRevoking = false; }, 1500);
@@ -126,10 +114,10 @@ function ToastContainer() {
   }, t.message)));
 }
 
-// Authenticated fetch — injects Authorization header on all admin API calls
+// Authenticated fetch — the HttpOnly session cookie carries auth, so this
+// is really just a thin wrapper kept for symmetry with the rest of the
+// file's call sites.
 function adminFetch(url, opts = {}) {
-  const token = localStorage.getItem('conjure_admin_token');
-  if (token) opts.headers = { ...opts.headers, Authorization: `Bearer ${token}` };
   return fetch(url, opts);
 }
 
@@ -234,7 +222,8 @@ function LoginScreen({ onLogin }) {
         setLoading(false);
         return;
       }
-      localStorage.setItem('conjure_admin_token', user.token);
+      // Server set the HttpOnly session cookie on the response.
+      sessionStorage.setItem('conjure_session_active', '1');
       onLogin(user);
     } catch {
       setError('Login failed');
@@ -4851,16 +4840,17 @@ function App() {
     const params = new URLSearchParams(window.location.search);
     const authCode = params.get('auth_code');
 
-    function finishWithToken(token) {
-      fetch('/conjure/me', { headers: { Authorization: `Bearer ${token}` } })
+    function finishWithCookie() {
+      fetch('/conjure/me')
         .then(r => { if (!r.ok) throw new Error(); return r.json(); })
         .then(u => {
           const isAdmin = (u.roles || []).some(r => r.name === 'Administrator');
           if (!isAdmin) throw new Error();
+          sessionStorage.setItem('conjure_session_active', '1');
           setUser(u);
           adminFetch(`${API}/admin/ensure-system-roles`, { method: 'POST' }).catch(() => {});
         })
-        .catch(() => localStorage.removeItem('conjure_admin_token'))
+        .catch(() => sessionStorage.removeItem('conjure_session_active'))
         .finally(() => setRestoring(false));
     }
 
@@ -4872,15 +4862,11 @@ function App() {
         body: JSON.stringify({ auth_code: authCode }),
       })
         .then(r => { if (!r.ok) throw new Error(); return r.json(); })
-        .then(user => {
-          localStorage.setItem('conjure_admin_token', user.token);
-          finishWithToken(user.token);
-        })
+        .then(() => finishWithCookie())
         .catch(() => setRestoring(false));
     } else {
-      const token = localStorage.getItem('conjure_admin_token');
-      if (!token) { setRestoring(false); return; }
-      finishWithToken(token);
+      // Try the cookie. /conjure/me succeeds iff the cookie is valid.
+      finishWithCookie();
     }
     // Fetch unresolved error count
     adminFetch(`${API}/admin/page-errors/count`)
@@ -4894,7 +4880,8 @@ function App() {
   }
 
   function handleLogout() {
-    localStorage.removeItem('conjure_admin_token');
+    fetch('/conjure/logout', { method: 'POST' }).catch(() => {});
+    sessionStorage.removeItem('conjure_session_active');
     setUser(null);
   }
 

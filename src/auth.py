@@ -2,11 +2,18 @@ import jwt
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from fastapi import Header, HTTPException
+from fastapi import Cookie, Header, HTTPException, Request, Response
 from src.db import get_tenant_settings, get_tenant_secret
 
 ALGORITHM = "HS256"
 EXPIRE_HOURS = 24
+
+# Session cookie carrying the JWT. HttpOnly so JS can't read it (no
+# localStorage exfiltration via XSS or compromised iframe), SameSite=Lax so
+# SSO redirects from the IdP carry it back but third-party form POSTs
+# don't, Secure on HTTPS. See set_auth_cookie / clear_auth_cookie.
+COOKIE_NAME = "conjure_token"
+COOKIE_MAX_AGE_SECONDS = EXPIRE_HOURS * 3600
 
 # Sentinel returned when a route is reached without an Authorization header.
 # Used by routes that serve both authenticated users and unauthenticated
@@ -156,23 +163,62 @@ async def bump_token_version(user_id: str) -> None:
         return
 
 
-async def require_user(authorization: str = Header(...)) -> str:
-    """FastAPI dependency — extracts user_id from Bearer token."""
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing Bearer token")
-    return await decode_token(authorization[7:])
+def _is_https_request(request: Request) -> bool:
+    """True for HTTPS requests. Honors X-Forwarded-Proto so we detect TLS
+    even though the ALB terminates it."""
+    if request.headers.get("x-forwarded-proto", "").lower() == "https":
+        return True
+    return request.url.scheme == "https"
+
+
+def set_auth_cookie(response: Response, request: Request, token: str) -> None:
+    """Attach the HttpOnly session cookie. Use on every endpoint that mints
+    or refreshes a token (login, sso/exchange, password change, MFA enroll/
+    disable). `secure` is conditional so local-dev HTTP still works."""
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        max_age=COOKIE_MAX_AGE_SECONDS,
+        httponly=True,
+        secure=_is_https_request(request),
+        samesite="lax",
+        path="/",
+    )
+
+
+def clear_auth_cookie(response: Response) -> None:
+    """Drop the session cookie. Use on logout."""
+    response.delete_cookie(COOKIE_NAME, path="/")
+
+
+async def require_user(
+    authorization: Optional[str] = Header(default=None),
+    conjure_token: Optional[str] = Cookie(default=None),
+) -> str:
+    """FastAPI dependency — resolves user_id from the session cookie or a
+    Bearer header. Cookie wins when both are present (the SPA uses cookies
+    after the cutover; the header path stays so any future API client and
+    inflight tabs from before the cutover continue to work)."""
+    if conjure_token:
+        return await decode_token(conjure_token)
+    if authorization and authorization.startswith("Bearer "):
+        return await decode_token(authorization[7:])
+    raise HTTPException(status_code=401, detail="Missing credentials")
 
 
 async def require_user_or_public(
     authorization: Optional[str] = Header(default=None),
+    conjure_token: Optional[str] = Cookie(default=None),
 ) -> str:
     """FastAPI dependency — returns the JWT user_id, or PUBLIC_USER when no
-    Authorization header is present. Use only on routes intentionally
-    reachable by unauthenticated visitors (data API for public web pages).
-    A malformed or expired token raises 401 — the route doesn't silently
-    downgrade to public, because that would let an attacker forge a bad
-    token and still get public-role access (which they could get anyway
-    without the header)."""
+    credential is present. Use only on routes intentionally reachable by
+    unauthenticated visitors (data API for public web pages). A malformed
+    or expired token raises 401 — the route doesn't silently downgrade to
+    public, because that would let an attacker forge a bad token and still
+    get public-role access (which they could get anyway without the
+    header)."""
+    if conjure_token:
+        return await decode_token(conjure_token)
     if not authorization:
         return PUBLIC_USER
     if not authorization.startswith("Bearer "):

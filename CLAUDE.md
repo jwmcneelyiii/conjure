@@ -25,15 +25,18 @@ Available dependencies in [`src/auth.py`](src/auth.py):
 | `require_user` | Standard authenticated route. Most cases. |
 | `require_admin` | Already applied to the whole `/admin` router. |
 | `require_superadmin` | Already applied to `/superadmin`. |
-| `require_user_or_public` | A route a public web visitor can hit (returns `__public__` if no Authorization header) — currently `/data/*` and `/conjure/page-errors`. |
+| `require_user_or_public` | A route a public web visitor can hit (returns `__public__` if neither the `conjure_token` cookie nor an `Authorization` header is present) — currently `/data/*` and `/conjure/page-errors`. |
 
 ### Hard rules
 
 - **Never read `user_id` from a request body, query param, or path
   segment.** It must come from `Depends(require_user)`. URL/body
   identity is forgeable.
-- **Never pass the JWT in a URL.** Use `Authorization: Bearer` headers
-  (or a single-use exchange code → POST body → JWT, as in `/sso/exchange`).
+- **Never pass the JWT in a URL.** The browser SPA carries the JWT in an
+  HttpOnly `conjure_token` cookie set by login / SSO-exchange / MFA-
+  enrollment / password-change. The `Authorization: Bearer` header is
+  still accepted as a fallback (for any non-browser API caller and for
+  inflight tabs from before the cookie cutover).
 - **Page-mutating routes call `_assert_page_access(pool, page_id, user_id)`**
   before mutating, to enforce ownership.
 
@@ -57,6 +60,7 @@ If you're adding a route to this list, justify it in the PR description.
 | `POST /conjure/forgot-password` | For users who can't log in. Rate-limited; identical response for found/not-found accounts (no enumeration). |
 | `POST /conjure/password-reset/verify` | Read-only check of a single-use token's validity, used by the set-password UI. |
 | `POST /conjure/password-reset/consume` | Single-use reset token IS the credential. Hashed in DB, 1h TTL, invalidated on use + on next reset request. |
+| `POST /conjure/logout` | Clears the session cookie. Worst case: caller signs themselves out. SameSite=Lax + Origin check in `PerTenantCORSMiddleware` block cross-site logout-CSRF. |
 
 ### How to verify before merging
 
