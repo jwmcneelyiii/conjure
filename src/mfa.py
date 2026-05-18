@@ -199,6 +199,96 @@ async def is_mfa_required_for_tenant() -> bool:
     return bool(val)
 
 
+async def compute_mfa_enrollment_gate(user_id: str) -> dict:
+    """Determine the MFA-enrollment gate state for this user under the
+    current tenant policy. Returns one of:
+
+      {}                                          → no gate; user is enrolled
+                                                    or tenant doesn't require MFA.
+      {"mfa_enrollment_required": True,
+       "mfa_grace_days_remaining": N}             → in grace; nag the user.
+      {"mfa_enrollment_blocked":  True}           → past grace; force enrollment.
+
+    Side effect: starts the per-user grace clock the first time we see
+    "tenant requires MFA + user unenrolled" by writing
+    `users.mfa_required_since = NOW()`. Cleared when the user enrolls
+    or the tenant turns the policy off.
+
+    Graceful: if migration 021 hasn't been applied (`mfa_required_since`
+    missing), behaves as if the gate doesn't exist — returns {}.
+    """
+    import asyncpg
+    from datetime import datetime, timezone
+
+    pool = await get_conjure_pool()
+    try:
+        settings = await pool.fetchrow(
+            "SELECT mfa_required, mfa_grace_period_days FROM tenant_settings WHERE id = 1"
+        )
+    except asyncpg.exceptions.UndefinedColumnError:
+        return {}
+    if not settings or not settings["mfa_required"]:
+        # Policy not requiring MFA. Clear any stale clock from a previous
+        # policy-enabled period so the user doesn't get the bad
+        # experience of "policy off but I still see the grace timer."
+        try:
+            await pool.execute(
+                "UPDATE users SET mfa_required_since = NULL WHERE id = $1 AND mfa_required_since IS NOT NULL",
+                user_id,
+            )
+        except asyncpg.exceptions.UndefinedColumnError:
+            pass
+        return {}
+
+    try:
+        user_row = await pool.fetchrow(
+            "SELECT mfa_enabled, mfa_required_since FROM users WHERE id = $1",
+            user_id,
+        )
+    except asyncpg.exceptions.UndefinedColumnError:
+        return {}
+    if not user_row:
+        return {}
+
+    # User is enrolled — no gate. Tidy up the clock so it can restart
+    # fresh if they ever disable MFA and policy is still on.
+    if user_row["mfa_enabled"]:
+        if user_row["mfa_required_since"]:
+            try:
+                await pool.execute(
+                    "UPDATE users SET mfa_required_since = NULL WHERE id = $1",
+                    user_id,
+                )
+            except asyncpg.exceptions.UndefinedColumnError:
+                pass
+        return {}
+
+    grace_days = int(settings["mfa_grace_period_days"] or 7)
+    required_since = user_row["mfa_required_since"]
+    if required_since is None:
+        # First touch under this policy — start the clock now.
+        required_since = datetime.now(timezone.utc)
+        try:
+            await pool.execute(
+                "UPDATE users SET mfa_required_since = $1 WHERE id = $2",
+                required_since, user_id,
+            )
+        except asyncpg.exceptions.UndefinedColumnError:
+            # Column missing — degrade to no gate (don't accidentally
+            # block users on a partially-migrated DB).
+            return {}
+
+    elapsed_seconds = (datetime.now(timezone.utc) - required_since).total_seconds()
+    grace_seconds = grace_days * 86400
+    if elapsed_seconds >= grace_seconds:
+        return {"mfa_enrollment_blocked": True}
+    remaining_days = max(0, int((grace_seconds - elapsed_seconds) / 86400))
+    return {
+        "mfa_enrollment_required": True,
+        "mfa_grace_days_remaining": remaining_days,
+    }
+
+
 async def verify_user_code(user_id: str, code: str) -> tuple[bool, str]:
     """Verify a code against the user's TOTP secret OR a backup code.
     Returns (matched, kind) where kind is 'totp' or 'backup'. On a

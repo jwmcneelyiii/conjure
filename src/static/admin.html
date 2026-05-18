@@ -6,6 +6,10 @@
   <title>Conjure Admin</title>
   <script>
     // Auto-inject Authorization on every same-origin /conjure/* /data/* /admin/* fetch.
+    // Intercepts 401 responses on protected endpoints when a token was
+    // attached (admin revocation, password change in another tab, expiry)
+    // and fires `conjure:session-revoked` so the App routes back to the
+    // login screen instead of letting React sit with stale data.
     (function() {
       const _origFetch = window.fetch;
       window.fetch = function(input, init) {
@@ -14,18 +18,29 @@
                             url.startsWith('/admin/') || url.startsWith('/superadmin/') ||
                             url.startsWith('/uploads/');
         const isLogin = url === '/conjure/login';
+        let attachedToken = null;
         if (isProtected && !isLogin) {
-          const token = localStorage.getItem('conjure_admin_token') || localStorage.getItem('conjure_token');
-          if (token) {
+          attachedToken = localStorage.getItem('conjure_admin_token') || localStorage.getItem('conjure_token');
+          if (attachedToken) {
             init = init || {};
             const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
             if (!headers.has('Authorization')) {
-              headers.set('Authorization', 'Bearer ' + token);
+              headers.set('Authorization', 'Bearer ' + attachedToken);
               init.headers = headers;
             }
           }
         }
-        return _origFetch(input, init);
+        return _origFetch(input, init).then(response => {
+          if (response.status === 401 && attachedToken && isProtected && !isLogin && !window._conjureSessionRevoking) {
+            window._conjureSessionRevoking = true;
+            localStorage.removeItem('conjure_admin_token');
+            localStorage.removeItem('conjure_token');
+            sessionStorage.setItem('conjure_session_revoked', '1');
+            window.dispatchEvent(new CustomEvent('conjure:session-revoked'));
+            setTimeout(() => { window._conjureSessionRevoking = false; }, 1500);
+          }
+          return response;
+        });
       };
     })();
   </script>
@@ -189,6 +204,13 @@ function LoginScreen({ onLogin }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [revokedNotice, setRevokedNotice] = useState(() => {
+    if (sessionStorage.getItem('conjure_session_revoked') === '1') {
+      sessionStorage.removeItem('conjure_session_revoked');
+      return 'Your session ended. Please sign in again.';
+    }
+    return '';
+  });
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -229,6 +251,9 @@ function LoginScreen({ onLogin }) {
         <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)', marginBottom: 4,
                       fontFamily: 'var(--brand-font-heading)' }}>{_adminBranding.app_name || 'Conjure'} Admin</div>
         <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 24 }}>Sign in to continue</div>
+        {revokedNotice && <div style={{ background: 'rgba(245,158,11,0.15)', color: '#f59e0b',
+                                        padding: '8px 12px', borderRadius: 8, fontSize: 13, marginBottom: 16,
+                                        border: '1px solid #f59e0b' }}>{revokedNotice}</div>}
         {error && <div style={{ background: '#7f1d1d', color: '#fca5a5', padding: '8px 12px',
                                 borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
         <label style={{ display: 'block', marginBottom: 16 }}>
@@ -1521,7 +1546,12 @@ function UsersPanel() {
     if (opts.confirm && !confirm(opts.confirm)) return;
     setSecurityBusy(true);
     try {
-      const r = await adminFetch(`${API}/admin/users/${selected.id}/${path}`, { method: 'POST' });
+      const init = { method: 'POST' };
+      if (opts.body !== undefined) {
+        init.headers = { 'Content-Type': 'application/json' };
+        init.body = JSON.stringify(opts.body);
+      }
+      const r = await adminFetch(`${API}/admin/users/${selected.id}/${path}`, init);
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { alert(`${label} failed: ${data.detail || r.statusText}`); return; }
       if (opts.successMsg) alert(opts.successMsg.replace('{addr}', data.sent_to || ''));
@@ -1730,18 +1760,26 @@ function UsersPanel() {
                           className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Send password reset link</button>
                         <button onClick={() => runSecurityAction('Send welcome link', 'send-welcome-email', { successMsg: 'Welcome email sent to {addr}.' })} disabled={securityBusy}
                           className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Send welcome email (initial setup)</button>
-                        {securityState.locked && (
-                          <button onClick={() => runSecurityAction('Unlock', 'unlock')} disabled={securityBusy}
-                            className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Unlock account</button>
-                        )}
-                        {!securityState.force_password_change && (
-                          <button onClick={() => runSecurityAction('Force change', 'force-password-change')} disabled={securityBusy}
-                            className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">Force password change on next login</button>
-                        )}
-                        {securityState.mfa_enabled && (
-                          <button onClick={() => runSecurityAction('Disable MFA', 'disable-mfa', { confirm: 'Disable MFA for this user? They will be able to log in with password alone until they re-enroll.' })} disabled={securityBusy}
-                            className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors self-start">Disable MFA (lost device)</button>
-                        )}
+                        <button onClick={() => runSecurityAction('Unlock', 'unlock')} disabled={securityBusy}
+                          title="Clears any active lockout and resets the failed-attempt counter. Safe to click any time."
+                          className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">
+                          {securityState.locked ? 'Unlock account' : 'Reset lockout counter'}
+                        </button>
+                        <button onClick={() => runSecurityAction(
+                            securityState.force_password_change ? 'Cancel forced change' : 'Force change',
+                            'force-password-change',
+                            { body: { force: !securityState.force_password_change } }
+                          )} disabled={securityBusy}
+                          title="Toggle whether the user is routed to the change-password screen on their next login."
+                          className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors self-start">
+                          {securityState.force_password_change ? 'Cancel pending forced password change' : 'Force password change on next login'}
+                        </button>
+                        <button onClick={() => runSecurityAction('Disable MFA', 'disable-mfa', { confirm: 'Disable MFA for this user? They will be able to log in with password alone until they re-enroll.' })}
+                          disabled={securityBusy || !securityState.mfa_enabled}
+                          title={securityState.mfa_enabled ? "Remove MFA for this user (used when they've lost their device)." : "User has no MFA enrolled — nothing to disable."}
+                          className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors self-start disabled:opacity-40 disabled:cursor-not-allowed">
+                          Disable MFA (lost device)
+                        </button>
                         <button onClick={() => runSecurityAction('Revoke sessions', 'revoke-sessions', { confirm: 'Sign out every session for this user immediately?' })} disabled={securityBusy}
                           className="text-xs bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors self-start">Revoke all sessions</button>
                       </div>
@@ -4859,6 +4897,13 @@ function App() {
     localStorage.removeItem('conjure_admin_token');
     setUser(null);
   }
+
+  // Global session-revocation handler — fired by the fetch wrapper.
+  useEffect(() => {
+    function onRevoked() { setUser(null); }
+    window.addEventListener('conjure:session-revoked', onRevoked);
+    return () => window.removeEventListener('conjure:session-revoked', onRevoked);
+  }, []);
 
   if (restoring) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
     height: '100vh', color: 'var(--brand-text-secondary)' }}>Loading...</div>;

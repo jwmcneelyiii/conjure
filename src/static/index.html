@@ -15,6 +15,12 @@
     // Auto-inject Authorization on every same-origin /conjure/* and /data/* fetch.
     // Lets us secure the server without editing every fetch call in this file or
     // in any AI-generated iframe (the iframe pre-script repeats this wrapper).
+    //
+    // Also intercepts 401 responses on protected endpoints when a token was
+    // attached — that means the token was rejected (revoked via password
+    // change on another tab, admin force-logout, expiry). We clear it and
+    // fire `conjure:session-revoked` so the App routes back to the login
+    // screen instead of letting React sit with stale data.
     (function() {
       const _origFetch = window.fetch;
       window.fetch = function(input, init) {
@@ -22,20 +28,30 @@
         const isProtected = url.startsWith('/conjure/') || url.startsWith('/data/') ||
                             url.startsWith('/admin/') || url.startsWith('/superadmin/') ||
                             url.startsWith('/uploads/');
-        // /conjure/login issues the token, so it must not require one.
         const isLogin = url === '/conjure/login';
+        let attachedToken = null;
         if (isProtected && !isLogin) {
-          const token = localStorage.getItem('conjure_token') || localStorage.getItem('conjure_admin_token');
-          if (token) {
+          attachedToken = localStorage.getItem('conjure_token') || localStorage.getItem('conjure_admin_token');
+          if (attachedToken) {
             init = init || {};
             const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
             if (!headers.has('Authorization')) {
-              headers.set('Authorization', 'Bearer ' + token);
+              headers.set('Authorization', 'Bearer ' + attachedToken);
               init.headers = headers;
             }
           }
         }
-        return _origFetch(input, init);
+        return _origFetch(input, init).then(response => {
+          if (response.status === 401 && attachedToken && isProtected && !isLogin && !window._conjureSessionRevoking) {
+            window._conjureSessionRevoking = true;
+            localStorage.removeItem('conjure_token');
+            sessionStorage.setItem('conjure_session_revoked', '1');
+            window.dispatchEvent(new CustomEvent('conjure:session-revoked'));
+            // Allow future 401s to retrigger once the user signs back in.
+            setTimeout(() => { window._conjureSessionRevoking = false; }, 1500);
+          }
+          return response;
+        });
       };
     })();
   </script>
@@ -287,6 +303,17 @@ function LoginScreen({ onLogin }) {
   const [mfaCode, setMfaCode]   = useState('');
   const [forgotMode, setForgotMode] = useState(false);
   const [forgotMsg, setForgotMsg]   = useState('');
+  // Show a banner when the user lands here because their session was
+  // revoked (password changed on another tab, admin force-logout,
+  // token expired, etc.). Read once on mount and clear so a manual
+  // logout-and-back-to-login doesn't keep showing the message.
+  const [revokedNotice, setRevokedNotice] = useState(() => {
+    if (sessionStorage.getItem('conjure_session_revoked') === '1') {
+      sessionStorage.removeItem('conjure_session_revoked');
+      return 'Your session ended. Please sign in again.';
+    }
+    return '';
+  });
   const branding = useBranding();
 
   async function handleSubmit(e) {
@@ -435,6 +462,12 @@ function LoginScreen({ onLogin }) {
         ) : (
           <form onSubmit={handleSubmit} className="p-8 shadow-2xl border border-slate-700"
             style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
+            {revokedNotice && (
+              <div style={{
+                marginBottom: 16, padding: '10px 12px', borderRadius: 6, fontSize: 13,
+                background: 'rgba(245,158,11,0.15)', color: '#f59e0b', border: '1px solid #f59e0b',
+              }}>{revokedNotice}</div>
+            )}
             <div className="mb-4">
               <label className="block text-sm font-medium text-slate-300 mb-1">Username</label>
               <input
@@ -1125,8 +1158,8 @@ function MfaQrCode({ value, size = 200 }) {
 }
 
 
-function AccountSecurityModal({ user, onClose, onTokenRefresh }) {
-  const [tab, setTab] = useState('password'); // 'password' | 'mfa'
+function AccountSecurityModal({ user, onClose, onTokenRefresh, onUserRefresh, defaultTab }) {
+  const [tab, setTab] = useState(defaultTab || 'password'); // 'password' | 'mfa'
 
   // Change-password state
   const [current, setCurrent] = useState('');
@@ -1220,6 +1253,9 @@ function AccountSecurityModal({ user, onClose, onTokenRefresh }) {
       setEnrollment(null);
       setEnrollCode('');
       await loadMfa();
+      // Tell the App to refetch /me so the MFA-enrollment gate flags
+      // clear immediately (banner disappears, blocker dismisses).
+      if (onUserRefresh) onUserRefresh();
     } finally { setMfaBusy(false); }
   }
 
@@ -11705,7 +11741,20 @@ function App() {
   const branding = useBranding();
   const [user, setUser]           = useState(null);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [securityInitialTab, setSecurityInitialTab] = useState('password');
+  const [mfaBannerDismissed, setMfaBannerDismissed] = useState(false);
   const [pages, setPages]         = useState([]);
+
+  // Re-fetch /me and update user state. Called after MFA enrollment so
+  // the gate flags clear without forcing the user to re-login.
+  const refreshMe = useCallback(async () => {
+    try {
+      const r = await fetch('/conjure/me');
+      if (!r.ok) return;
+      const data = await r.json();
+      setUser(prev => prev ? { ...prev, ...data } : data);
+    } catch { /* offline / 401 already handled by global wrapper */ }
+  }, []);
   const [activePage, setActive]   = useState(null);
   // welcome state removed — render now keys off `activePage` and `activePage.code`.
   // The WelcomeScreen content renders for an active draft with no code.
@@ -11941,6 +11990,15 @@ function App() {
       .then(u => handleLogin(u))
       .catch(() => localStorage.removeItem('conjure_token'))
       .finally(() => setRestoring(false));
+  }, []);
+
+  // Global session-revocation handler. Fired by the fetch wrapper when
+  // any protected request returns 401 with a token attached (admin
+  // force-logout, password change on another tab, token expiry).
+  useEffect(() => {
+    function onRevoked() { setUser(null); }
+    window.addEventListener('conjure:session-revoked', onRevoked);
+    return () => window.removeEventListener('conjure:session-revoked', onRevoked);
   }, []);
 
   // Sync URL with active page (preserve hash for in-page routing)
@@ -14524,6 +14582,61 @@ RULES FOR THIS REBUILD:
   if (restoring) return <div className="flex items-center justify-center h-screen text-slate-400">Loading...</div>;
   if (!user) return <LoginScreen onLogin={handleLogin} />;
 
+  // ── MFA-enrollment forced gate ───────────────────────────────────
+  // Tenant policy requires MFA AND this user is past their per-user
+  // grace period. They get a token (so the session is real and they
+  // can navigate to enrollment) but everything else is blocked behind
+  // this overlay until they enroll. Modal still renders on top so the
+  // user can run the enrollment flow.
+  if (user.mfa_enrollment_blocked) {
+    return (
+      <>
+        <div style={{
+          position: 'fixed', inset: 0, background: 'var(--brand-bg)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 950,
+        }}>
+          <div style={{
+            background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+            borderRadius: 12, padding: 32, maxWidth: 480, textAlign: 'center',
+            boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
+          }}>
+            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--brand-text)', marginBottom: 12 }}>
+              Multi-factor authentication required
+            </div>
+            <div style={{ fontSize: 14, color: 'var(--brand-text-secondary)', lineHeight: 1.6, marginBottom: 24 }}>
+              Your administrator requires MFA on this workspace. The grace period for
+              enrollment has ended. To continue using your account, please set up MFA now.
+            </div>
+            <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
+              <button onClick={() => { setSecurityInitialTab('mfa'); setSecurityOpen(true); }}
+                style={{ padding: '10px 20px', fontSize: 14, fontWeight: 600,
+                         background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
+                         border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+                Set up MFA
+              </button>
+              <button onClick={handleLogout}
+                style={{ padding: '10px 20px', fontSize: 14, fontWeight: 600,
+                         background: 'transparent', color: 'var(--brand-text-secondary)',
+                         border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
+        {securityOpen && (
+          <AccountSecurityModal
+            user={user}
+            defaultTab={securityInitialTab}
+            onClose={() => setSecurityOpen(false)}
+            onTokenRefresh={() => {}}
+            onUserRefresh={refreshMe}
+          />
+        )}
+      </>
+    );
+  }
+
   const orphanPages = getOrphans(pages);
   const pageMap = {};
   for (const p of pages) pageMap[p.id] = p;
@@ -14716,7 +14829,30 @@ RULES FOR THIS REBUILD:
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden' }}>
+      {user.mfa_enrollment_required && !mfaBannerDismissed && (
+        <div style={{
+          padding: '8px 16px', fontSize: 13, background: 'rgba(245,158,11,0.18)',
+          color: '#f59e0b', borderBottom: '1px solid #f59e0b',
+          display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0,
+        }}>
+          <span style={{ flex: 1 }}>
+            Your administrator requires multi-factor authentication.
+            Please set it up{user.mfa_grace_days_remaining > 0 ? ` within ${user.mfa_grace_days_remaining} day${user.mfa_grace_days_remaining === 1 ? '' : 's'}` : ''} —
+            after that, you won't be able to access the app until you enroll.
+          </span>
+          <button onClick={() => { setSecurityInitialTab('mfa'); setSecurityOpen(true); }}
+            style={{ padding: '4px 10px', fontSize: 12, fontWeight: 600,
+                     background: '#f59e0b', color: '#0f172a', border: 'none',
+                     borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+            Set up now
+          </button>
+          <span onClick={() => setMfaBannerDismissed(true)}
+            title="Dismiss for this session"
+            style={{ cursor: 'pointer', fontSize: 16, lineHeight: 1, opacity: 0.7 }}>{'✕'}</span>
+        </div>
+      )}
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Paste-failed flash — floats above everything when Cmd+V can't find
           a valid drop spot under the cursor (off-canvas, out of bounds, or
           collides). Auto-clears via the pasteFailedAt useEffect. */}
@@ -16391,8 +16527,10 @@ RULES FOR THIS REBUILD:
       {securityOpen && (
         <AccountSecurityModal
           user={user}
+          defaultTab={securityInitialTab}
           onClose={() => setSecurityOpen(false)}
           onTokenRefresh={(t) => { /* token already swapped into localStorage by the modal */ }}
+          onUserRefresh={refreshMe}
         />
       )}
       {unpublishTarget && (
@@ -16622,6 +16760,7 @@ RULES FOR THIS REBUILD:
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

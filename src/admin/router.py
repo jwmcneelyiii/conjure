@@ -1483,21 +1483,27 @@ async def admin_unlock_user(
     return {"ok": True}
 
 
+class ForcePasswordChangeRequest(BaseModel):
+    force: bool = True
+
+
 @router.post("/users/{user_id}/force-password-change")
 async def admin_force_password_change(
     user_id: str,
+    body: ForcePasswordChangeRequest = ForcePasswordChangeRequest(),
     admin_user_id: str = Depends(require_admin),
 ):
-    """Flag the user so the next time they log in they're routed straight
-    to the change-password screen. Useful when a credential is suspected
-    compromised but the admin doesn't want to lock the user out."""
+    """Toggle the force-change flag. `force=true` makes the user pivot
+    to the change-password screen on next login; `force=false` cancels
+    a pending forced change. Idempotent in both directions."""
     pool = await get_conjure_pool()
     res = await pool.execute(
-        "UPDATE users SET force_password_change = TRUE WHERE id = $1", user_id
+        "UPDATE users SET force_password_change = $1 WHERE id = $2",
+        bool(body.force), user_id,
     )
     if res.endswith(" 0"):
         raise HTTPException(status_code=404, detail="User not found.")
-    return {"ok": True}
+    return {"ok": True, "force_password_change": bool(body.force)}
 
 
 @router.post("/users/{user_id}/disable-mfa")

@@ -2703,6 +2703,7 @@ async def _build_login_response(user: dict) -> dict:
     token). Used by both the password-only path (MFA disabled) and the
     MFA-verified path."""
     from src.data.permissions import get_user_roles
+    from src.mfa import compute_mfa_enrollment_gate
     from src.passwords import is_password_expired
 
     roles = await get_user_roles(str(user["id"]))
@@ -2713,6 +2714,11 @@ async def _build_login_response(user: dict) -> dict:
     user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
     user_dict["force_password_change"] = bool(user.get("force_password_change"))
     user_dict["password_expired"] = await is_password_expired(str(user["id"]))
+    # MFA-enrollment gate. Empty dict means no gate; otherwise the
+    # frontend sees mfa_enrollment_required (nag banner) or
+    # mfa_enrollment_blocked (forced-enrollment modal).
+    gate = await compute_mfa_enrollment_gate(str(user["id"]))
+    user_dict.update(gate)
     user_dict["token"] = await create_token(str(user["id"]))
     # Strip the password hash so it never leaks to the client.
     user_dict.pop("password", None)
@@ -2735,7 +2741,7 @@ async def login(request: Request, body: LoginRequest):
     Generic 401 messages on all failures to avoid username enumeration.
     """
     from src.login_security import (
-        is_locked, record_failed_login, record_successful_login,
+        clear_lockout, is_locked, record_failed_login, record_successful_login,
     )
     from src.mfa import is_mfa_required_for_tenant, verify_user_code
 
@@ -2774,13 +2780,15 @@ async def login(request: Request, body: LoginRequest):
     # the password can't blow past it during a lockout window.
     locked, locked_until = await is_locked(user_id)
     if locked:
-        # Return a discoverable retry hint so the UI can show "try again
-        # in N minutes" instead of a flat refusal. Doesn't help an
-        # attacker because they'd need a valid password to get this far.
+        # Do NOT reveal the exact wait time in the human message — that
+        # makes "spray and wait" attacks trivial to script. The
+        # `Retry-After` header is still set (industry standard for
+        # machine clients), but humans see only a vague hint plus an
+        # actionable next step (reset password).
         retry_after = max(1, int((locked_until - _dt.now(_tz.utc)).total_seconds()))
         raise HTTPException(
             status_code=429,
-            detail=f"Too many failed attempts. Try again in {retry_after // 60 + 1} minutes.",
+            detail="Too many failed attempts. Please try again later, or reset your password.",
             headers={"Retry-After": str(retry_after)},
         )
 
@@ -2792,6 +2800,12 @@ async def login(request: Request, body: LoginRequest):
     # column on users; reject any non-null value.
     if user.get("deactivated_at"):
         raise HTTPException(status_code=403, detail="Account is disabled.")
+
+    # Password verified — reset the brute-force counter now so failed
+    # password attempts don't bleed into the MFA stage and lock the user
+    # out on the first MFA typo. last_login_at is updated only on full
+    # success (after MFA if enabled), via record_successful_login below.
+    await clear_lockout(user_id)
 
     # MFA gate. If the user has MFA enabled, hold off on the token and
     # return a pending session so the client can prompt for the code.
@@ -3094,7 +3108,8 @@ async def mfa_enroll(body: MfaEnrollRequest, user_id: str = Depends(require_user
              SET mfa_enabled             = TRUE,
                  mfa_secret_ssm          = $1,
                  mfa_backup_codes_hashes = $2,
-                 mfa_enrolled_at         = NOW()
+                 mfa_enrolled_at         = NOW(),
+                 mfa_required_since      = NULL
            WHERE id = $3""",
         ssm_path, hashed_codes, user_id,
     )
@@ -3169,12 +3184,22 @@ async def me(user_id: str = Depends(require_user)):
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     from src.data.permissions import get_user_roles
+    from src.mfa import compute_mfa_enrollment_gate
+    from src.passwords import is_password_expired
     roles = await get_user_roles(user_id)
     user_dict = dict(user)
     user_dict["roles"] = roles
     user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
     user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
     user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
+    user_dict["force_password_change"] = bool(user.get("force_password_change"))
+    user_dict["password_expired"] = await is_password_expired(user_id)
+    # Recompute the gate on every /me so a policy change mid-session is
+    # picked up without requiring re-login. (Cheap: one short SQL read.)
+    gate = await compute_mfa_enrollment_gate(user_id)
+    user_dict.update(gate)
+    # Don't leak the password hash to the client.
+    user_dict.pop("password", None)
     return user_dict
 
 
