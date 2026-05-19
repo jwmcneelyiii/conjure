@@ -211,59 +211,10 @@ Every Conjure page runs inside an iframe with two shell-provided APIs:
        that creates a duplicate source of truth that fights the URL.
        props.subRoute IS the active-view state; just read it.
 
-   REWRITING EXISTING CODE — IMPORTANT.
-
-   When updating an existing page that has older nav/routing code, the
-   nav/routing code is OBSOLETE and MUST be replaced. This is NOT
-   "behavioral detail to preserve" — it is STRUCTURE under the new
-   contract, and structure follows the wireframe + this contract,
-   never existing code. Specifically, if the existing App contains
-   ANY of these patterns, REWRITE them:
-
-     - `useState(...activeId...)` / `useState(...activeWidgetId...)` /
-       `useState(...activeTab...)` / similar local-state nav tracking
-       in a parent shell with content embeds. → Replace with the
-       parent-shell pattern (parse props.subRoute, render active embed
-       by navPath, pass scoped child subRoute/setSubRoute).
-     - `useState({ section, recordId, ... })` / `useState({ nav })` /
-       `useState({ activeSection })` / similar local-state nav tracking
-       within a single widget that has list↔detail or multiple sections.
-       → Replace with the within-page pattern (parse props.subRoute
-       directly, no useState for nav).
-     - `Conjure.router.go(...)` calls. → Replace with props.setSubRoute(...).
-     - `Conjure.router.current()` / `Conjure.router.onChange(...)`. →
-       Replace with reading props.subRoute directly.
-     - `data-conjure-route="..."` attributes. → Replace with onClick
-       handlers calling props.setSubRoute(...).
-     - `window.history.pushState` / `window.location.hash` / similar
-       direct URL manipulation. → Replace with props.setSubRoute(...).
-     - `setActiveId(widgetId)` style nav button onClick handlers in a
-       parent shell. → Replace with `props.setSubRoute(embed.navPath)`.
-
-   Do NOT preserve the old patterns even if they "appear to work."
-   They produce duplicate state that fights the URL and breaks browser
-   back/forward and shareable URLs. The single source of truth for
-   active view is props.subRoute, ALWAYS.
-
-2. window.Conjure.bus — inter-widget event bus. Widgets do NOT touch this
-   global directly. Each widget's App function receives a SCOPED bus as
-   props.bus. The scoped bus auto-tags emissions with the widget's id and
-   filters out self-emissions, so a widget never receives its own events back.
-
-     props.bus.publish(event, payload)
-     props.bus.subscribe(event, handler) // returns unsubscribe fn
-
-   Event vocabulary — CLOSED LIST. Do not invent new events:
-     'select'  — a single record was chosen.
-                  Payload: { connection_id, table, id }
-     'filter'  — narrow a set by a predicate.
-                  Payload: { connection_id, table, where: <object> }
-     'upsert'  — a record was created or updated.
-                  Payload: { connection_id, table, id, ...optional fields }
-
-   Every payload carries connection_id + table so consumers can filter events
-   by their own data source. A widget receiving a 'select' where the payload's
-   connection_id/table don't match its own context should ignore it.
+   When updating an existing page that uses any of the obsolete patterns
+   above (Conjure.router.*, data-conjure-route, window.history, useState-
+   driven nav), REWRITE those parts under the props.subRoute contract.
+   props.subRoute is the single source of truth for active view, ALWAYS.
 
 window.Conjure.embeds — read-only metadata for every widget embedded on the
 current page. Each entry:
@@ -275,24 +226,31 @@ window.Conjure.RichTextEditor — controlled React component (Quill-backed)
 for inline rich-text editing. Use it instead of writing your own editor —
 see the richTextEditor widget kind below for the full prop list and example.
 
---- Resolving person references ---
+--- Form submission ---
 
-If a connection named "Team Directory" appears in the available data sources
-above, it exposes a curated, read-only view of internal users
-(team_directory.users with columns id, display_name, email, active). Use it
-to resolve any field that references a person — assignee_id, owner_id,
-created_by, modified_by, user_id, etc. — by LEFT JOINing against
-team_directory.users.id and displaying display_name instead of the raw uuid.
+This page runs inside a sandboxed iframe that BLOCKS native HTML form
+submission. NEVER use <form> elements that rely on submit events:
+- Use <div> containers instead of <form>, OR use <form onsubmit="event.preventDefault()">
+- Wire save/create/update actions to button onClick handlers that call fetch()
+- NEVER use <button type="submit"> or <input type="submit"> — use <button type="button" onclick="...">
+- NEVER set a form's action attribute
+Violating this causes silent failures where the user clicks and nothing happens.
 
-  SELECT i.*, u.display_name AS assignee_name
-  FROM module_cj_projects.items i
-  LEFT JOIN team_directory.users u ON u.id = i.assignee_id
+--- Input focus ---
 
-LEFT JOIN (not INNER): person-reference fields are usually nullable. Render
-"Unassigned" when display_name is null.
-
-If Team Directory is NOT in the available data sources for this page, the
-user has chosen not to attach it; show the raw id and don't fabricate names.
+Input fields that lose focus or only accept one keystroke are the #1
+usability bug. Follow these rules strictly:
+- NEVER define a component (function) inside another component's render. That
+  creates a new component identity on every render, React unmounts/remounts
+  it, focus dies. Define ALL components at the top level of the script.
+- For editable forms, prefer useRef over useState for field values. With
+  refs, typing does not trigger a re-render, so focus is never lost. Read
+  values from refs on submit.
+- If you must use controlled inputs (value + onChange with useState), keep
+  the input element OUT of any component that gets redefined on each render.
+- NEVER use Math.random() or Date.now() in a React key — keys must be stable.
+- Diagnostic: if you see a `function` keyword inside App() that returns JSX
+  with an input inside, you have this bug. Move it outside App().
 """.strip() + "\n"
 
 WIREFRAME_PRIMER = """
@@ -345,103 +303,33 @@ Rebuild the page's structure from the wireframe ONLY. Specifically:
 
 (3) For every component that does appear in the wireframe, the
     wireframe's values override the existing code's values for ALL
-    wireframe-tracked fields. Re-derive these from the wireframe:
-      - image src         ← comp.src (non-empty src REQUIRES a real <img>;
-                                       replace any prior <img src=...> AND any
-                                       placeholder <div> from a previous Build)
-      - text content      ← comp.text (single-line styled text)
-      - text level        ← comp.level (1-5 for headings, 'normal' for plain text)
-      - text fontSize     ← comp.fontSize (px; only when level='normal')
-      - text fontFamily   ← comp.fontFamily ('heading' or 'body')
-      - text weight/italic/underline ← comp.weight, comp.italic, comp.underline
-      - text alignment    ← comp.align ('left' | 'center' | 'right')
-      - text color        ← comp.textColor (or brand default if unset)
-      - blockText content ← comp.text (HTML; see TEXT WIDGETS) when authored,
-                              or comp.source + comp.field when bound
-      - blockText source  ← comp.source (bound mode only — read row's HTML field)
-      - blockText field   ← comp.field  (bound mode only — text-shaped column)
-      - line color        ← comp.lineColor (divider/verticalLine; brand default if unset)
-      - line thickness    ← comp.thickness (divider/verticalLine; px integer)
-      - button label      ← comp.label
-      - button action     ← comp.action (full object; type drives onClick handler)
-      - button text color ← comp.textColor (brand default if unset)
-      - rich-text source  ← comp.source (table the editor writes to)
-      - rich-text field   ← comp.field (column on that table)
-      - rich-text toolbar ← comp.toolbar (list of enabled toolbar features)
-      - rich-text placeholder ← comp.placeholder (or sensible default)
-      - input mode/binding/options ← comp.mode + source/field + optionsSource/optionsLabelField/optionsStatic
-      - input placeholder ← comp.placeholder
-      - input readOnly    ← comp.readOnly (true → render as static text, no editable control)
-      - icon button icon  ← comp.icon (and comp.stateOnIcon when stateField truthy)
-      - icon button color ← comp.iconColor (and comp.stateOnColor when stateField truthy)
-      - icon button action ← comp.action (full object — same shape as Button)
-      - icon button state ← comp.stateField (field name driving the on/off visual)
-      - checkbox binding  ← comp.source + comp.field
-      - checkbox style    ← comp.style ('box' | 'switch')
-      - checkbox label    ← comp.label
-      - row click action  ← comp.rowAction (table/cardGrid/kanban):
-                              'detail' | 'edit' | 'openModal' | 'none'
-      - row modal target  ← comp.rowActionTarget (modal id when
-                              rowAction == 'openModal')
-      - table header strip ← comp.headerStrip.components
-      - table row template ← comp.rowTemplate.components
-      - detail layout     ← comp.layout.components
-      - detail mode       ← comp.mode ('view' | 'edit' | 'create')
-      - KPI mode          ← comp.mode (simple | ratio | percentOfTotal |
-                              percentChange) — authoritative
-      - KPI metric        ← comp.metric / comp.aggregation
-      - KPI denominator   ← comp.metric2 / comp.aggregation2 (used by
-                              ratio + percentOfTotal modes)
-      - KPI format        ← comp.prefix / comp.suffix / comp.decimals
-      - KPI sparkline     ← comp.sparklineField + comp.sparklineDateField +
-                              comp.sparklineGrain (omit if unset)
-      - aiPanel has-code  ← comp._hasCode (boolean: true if the server holds
-                              compiled code for this panel and will inject
-                              it as a preamble; false means render the
-                              not-yet-compiled placeholder. The panel's
-                              compiled code itself is server-managed and
-                              never appears in the wireframe you see.
-                              See aiPanel kind section below.)
-      - aiPanel prompt    ← comp.prompt (user's natural-language description;
-                              informational only at page-build time — the AI
-                              compile happens via /conjure/ai-panel/generate)
-      - aiPanel mode      ← comp.mode ('live' | 'frozen'; informational at
-                              page-build time, drives portability later)
-      - widget title      ← comp.title (table / cardGrid / kanban / detail
-                              / filterBar / richTextEditor / aiPanel / chart):
-                              verbatim when set; AI picks a short heading
-                              from context when null/empty
-      - chart type        ← comp.chartType (bar | line | area |
-                              horizontalBar | pie | donut | scatter)
-      - chart axes        ← comp.xAxis / comp.yAxis / comp.aggregation
-      - chart series      ← comp.seriesField (multi-series breakdown)
-      - chart stacking    ← comp.stackMode (none | grouped | stacked)
-      - chart date axis   ← comp.xAxisType + comp.xAxisGrain
-      - chart sort        ← comp.sortBy + comp.sortDir + comp.limit
-      - chart display     ← comp.showLegend / showValues / showGrid
-      - widget source     ← comp.source
-      - background fill   ← comp.background (or kind default if unset)
-      - grid placement    ← comp.gridLayout
-      - tab labels        ← comp.tabs[].label
-      - tab membership    ← comp.tabs[].components (which widgets in which tab)
-      - tab style         ← comp.tabStyle (traditional / pills / underline)
-      - tab colors        ← comp.tabColors.* (per-key, or brand default if unset)
-      - modals            ← wireframeDoc.modals (page-scoped overlays, NOT
-                              on the section grid; see MODALS section below)
-      - modal title       ← modal.title (verbatim; do NOT invent titles)
-      - modal dimensions  ← modal.previewWidth / modal.previewHeight (use as
-                              the initial pixel size of the rendered modal)
-      - modal grid        ← modal.gridCols × modal.gridRows (inner placement)
-      - modal chrome      ← modal.showCloseX / resizable / draggable /
-                              blockBackground
-      - openModal target  ← action.targetId (must match a modal's id)
+    wireframe-tracked fields. Re-derive every rendered property
+    (src, text, source, field, mode, action, layout, gridLayout,
+    background, title, level, fontSize, fontFamily, weight, italic,
+    underline, align, textColor, lineColor, thickness, label, toolbar,
+    placeholder, readOnly, icon, iconColor, stateField, stateOnIcon,
+    stateOnColor, style, rowAction, rowActionTarget, headerStrip,
+    rowTemplate, layout.components, metric, metric2, aggregation,
+    aggregation2, prefix, suffix, decimals, sparklineField,
+    sparklineDateField, sparklineGrain, chartType, xAxis, yAxis,
+    seriesField, stackMode, xAxisType, xAxisGrain, sortBy, sortDir,
+    limit, showLegend, showValues, showGrid, tabs, tabStyle,
+    tabColors, modals, modal.title, modal.previewWidth/Height,
+    modal.gridCols/Rows, modal.showCloseX, modal.resizable,
+    modal.draggable, modal.blockBackground, action.targetId)
+    from comp.* on each build. The wireframe is the source of truth
+    for both STRUCTURE and content. Same applies to modals: the set
+    of modals is EXACTLY wireframeDoc.modals — drop any modal from
+    old code that no longer appears in the wireframe; add any new
+    modal that the wireframe declares.
 
-Do NOT preserve a value, a widget, or a tab from existing code when
-the wireframe specifies otherwise. The wireframe is the source of
-truth for both STRUCTURE and content. Same applies to modals: the set
-of modals is EXACTLY wireframeDoc.modals — drop any modal from old
-code that no longer appears in the wireframe, add any new modal that
-the wireframe declares.
+    A non-empty image src REQUIRES a real <img> element with that
+    src — replace any prior <img src=...> AND any placeholder <div>
+    from a previous Build.
+
+    The aiPanel.code is server-managed and never appears in the
+    wireframe you see — _hasCode signals whether a preamble is
+    injected; the panel compile happens via /conjure/ai-panel/generate.
 
 GRAMMAR
 - The page is a list of Sections, top to bottom. If every section is fixed
@@ -2001,6 +1889,50 @@ _AI_PANEL_BOUNDARY_CLASS = """class _AiPanelBoundary extends React.Component {
 }"""
 
 
+def _find_component_source(wireframe_doc, component_id):
+    """Return the {connectionId, table} source of the component with the
+    given id anywhere in the wireframe, or None if the component has no
+    source / isn't found. Walks the same container kinds as _walk_aipanels.
+    """
+    if not wireframe_doc or not isinstance(wireframe_doc, dict) or not component_id:
+        return None
+
+    def walk(comps):
+        for c in (comps or []):
+            if not isinstance(c, dict):
+                continue
+            if c.get("id") == component_id:
+                src = c.get("source")
+                if isinstance(src, dict) and src.get("connectionId") and src.get("table"):
+                    return src
+                return None
+            if c.get("kind") == "tabs":
+                for t in (c.get("tabs") or []):
+                    found = walk((t or {}).get("components") or [])
+                    if found is not None:
+                        return found
+            if c.get("kind") == "detail":
+                found = walk((c.get("layout") or {}).get("components") or [])
+                if found is not None:
+                    return found
+            if c.get("kind") == "table":
+                for strip in ("headerStrip", "rowTemplate"):
+                    found = walk((c.get(strip) or {}).get("components") or [])
+                    if found is not None:
+                        return found
+        return None
+
+    for section in (wireframe_doc.get("layout") or []):
+        found = walk((section or {}).get("components") or [])
+        if found is not None:
+            return found
+    for modal in (wireframe_doc.get("modals") or []):
+        found = walk((modal or {}).get("components") or [])
+        if found is not None:
+            return found
+    return None
+
+
 def _walk_aipanels(wireframe_doc, visit):
     """Walk every aiPanel component anywhere in the wireframe (top-level
     sections, tabs, detail layouts, table strips, modals) and call
@@ -2109,106 +2041,30 @@ def _strip_ai_panel_code_from_wireframe(wireframe_doc):
 WIDGET_PROTOCOL = """
 --- Widget protocol (applies when building a widget, purpose=widget) ---
 
-A widget is a self-contained, composable unit. It declares a contract
-describing how it coordinates with siblings when embedded on a parent page.
-The contract lives in widget_settings and MUST be returned as part of your
-JSON response alongside code/title/etc.
+A widget is a self-contained, composable unit hosted on a parent page via
+window.Conjure.embeds. Declare placement in widget_settings:
 
-widget_settings shape:
-{
-  "placement": "header" | "footer" | "content" | "left" | "right" | null,
-  "contexts": [
-    {
-      "data_source": { "connection_id": "<uuid>", "table": "<name>" } | null,
-      "emits":    [ "select"?, "filter"?, "upsert"? ],
-      "consumes": [ "select"?, "filter"?, "upsert"? ]
-    }
-  ]
-}
+  widget_settings: { "placement": "header"|"footer"|"content"|"left"|"right"|null }
 
-Rules for picking the contract:
-
-- placement: where the widget wants to sit on a parent page. Pick null if it
-  doesn't matter.
-
-- contexts: one per data source the widget coordinates on. Most widgets have
-  exactly one context. A widget that doesn't read any table at all (static
-  nav bar, action button with no data) can have contexts: [].
-
-- For a single-context widget, the shape follows the kind of widget:
-
-    LIST of <table>:     data_source=<table>, emits=['select'],
-                         consumes=['filter','upsert']
-    DETAIL of <table>:   data_source=<table>, emits=['upsert'],
-                         consumes=['select','upsert']
-    FORM of <table>:     data_source=<table>, emits=['upsert'],
-                         consumes=['select']  (load record to edit)
-    FILTER of <table>:   data_source=<table>, emits=['filter'], consumes=[]
-    KPI / chart:         data_source=<table>, emits=[], consumes=['upsert']
-    NAV / action / no-data: data_source=null, emits=[], consumes=[]
-
-- MASTER-DETAIL across different tables (e.g. a task list that narrows when
-  a project is selected): use TWO contexts.
-    Context 1: data_source=<tasks>,    emits=['select'], consumes=['filter','upsert']
-    Context 2: data_source=<projects>, emits=[],         consumes=['select']
-  In code, when context 2's select arrives, apply the selected project.id as
-  a filter on tasks via the FK column (e.g. tasks.project_id).
-
-Widget code patterns:
-
-- Function signature: function App({ bus, widgetId, widgetSettings }) { ... }
-- Publish on row click:
-    bus.publish('select', {
-      connection_id: CID, table: 'projects', id: row.id
-    })
-- Subscribe inside useEffect, always returning the unsubscribe for cleanup:
-    React.useEffect(function() {
-      return bus.subscribe('select', function(payload) {
-        if (payload.table !== 'projects' || payload.connection_id !== CID) return;
-        setRecordId(payload.id);
-      });
-    }, []);
-- Widgets do NOT touch window.Conjure.bus directly — always use props.bus.
-- Widgets do NOT touch the router unless explicitly asked. No data-conjure-route
-  on widget internals. Parent pages handle navigation.
+Pick null if the widget doesn't care where it sits. Widgets are independent
+in v1 — no inter-widget event coordination. Function signature is
+function App(props) { ... }. Use props.subRoute / props.setSubRoute for
+within-widget routing; don't touch window.location or window.Conjure.router.
 """.strip() + "\n"
 
-# Composition rules for a parent page that hosts embedded widgets. Each widget
-# is a self-contained React component already wired with its own props.bus for
-# inter-widget coordination. The parent page's ONLY job is layout — place the
-# Embed_<id> globals in the DOM; the bus handles all event coordination.
+# Composition rules for a parent page that hosts embedded widgets. Each
+# embed is a self-contained React component. The parent page's ONLY job is
+# layout — place the Embed_<id> globals in the DOM by placement.
 def _content_embed_rules(content_embeds, nav_embeds=None):
     """Return rules for composing embedded widgets on a parent page.
 
     Each entry in content_embeds / nav_embeds has at minimum: func_name,
-    title, placement, and widget_settings (contract declaring data_source,
-    emits, consumes per context).
+    title, placement.
     """
     nav_embeds = nav_embeds or []
 
-    def _event_name(x):
-        if isinstance(x, str):
-            return x
-        if isinstance(x, dict):
-            return x.get("event") or "?"
-        return "?"
-
-    def _contract_summary(c):
-        ws = c.get("widget_settings") or {}
-        ctxs = ws.get("contexts") or []
-        if not ctxs:
-            return "no contract (presentation-only)"
-        parts = []
-        for cx in ctxs:
-            ds = cx.get("data_source") or {}
-            ds_label = ds.get("table") if isinstance(ds, dict) and ds.get("table") else "—"
-            emits = ",".join(_event_name(x) for x in (cx.get("emits") or [])) or "—"
-            consumes = ",".join(_event_name(x) for x in (cx.get("consumes") or [])) or "—"
-            parts.append(f"{ds_label}: emits[{emits}] consumes[{consumes}]")
-        return " | ".join(parts)
-
     content_bullets = [
-        f"  • {c['func_name']}() — \"{c['title']}\" — contract: {_contract_summary(c)}"
+        f"  • {c['func_name']}() — \"{c['title']}\""
         for c in content_embeds
     ]
     nav_bullets = [
@@ -2220,11 +2076,10 @@ def _content_embed_rules(content_embeds, nav_embeds=None):
         "",
         "HOSTING EMBEDDED WIDGETS — read this carefully:",
         "",
-        "Each embed is a self-contained widget that already has its own bus wiring.",
-        "Your job as the host page is LAYOUT ONLY — render each widget into the",
-        "DOM where it belongs and let the bus coordinate events between them. You",
-        "do NOT pass props, subscribe to events, or wire widgets together. The",
-        "shell injects props.bus into each widget automatically.",
+        "Each embed is a self-contained widget. Your job as the host page is",
+        "LAYOUT ONLY — render each widget into the DOM region matching its",
+        "placement. You do NOT pass props or wire widgets together; widgets",
+        "manage their own data.",
         "",
         "STRONGLY PREFERRED PATTERN — introspect window.Conjure.embeds:",
         "",
@@ -2258,9 +2113,7 @@ def _content_embed_rules(content_embeds, nav_embeds=None):
         "be expressed by placement alone.",
         "",
         "DO NOT:",
-        "- DO NOT pass props to the embeds. They get their bus from the shell.",
-        "- DO NOT wire event handlers between widgets. The bus handles it.",
-        "- DO NOT touch window.Conjure.bus from the host page.",
+        "- DO NOT pass props to the embeds. They are self-contained.",
         "- DO NOT add navigation between widgets unless a nav-placement embed exists.",
         "",
         "Widgets currently on this page (for your awareness; do NOT hardcode them",
@@ -2390,13 +2243,12 @@ BUILD_OUTPUT_RULES = """
 Your job is to generate a complete React component that the user has requested.
 
 CRITICAL RULES:
-- Return ONLY a raw JSON object — absolutely no markdown, no code fences, no preamble, no explanation, no text before or after the JSON
-- Your entire response must start with { and end with } — nothing else
+- Return ONLY a raw JSON object — no markdown, no code fences, no preamble, no text before or after. Response starts with { and ends with }.
 - JSON shape: {"code": "<js string>", "nav_path": "<path>", "title": "<title>", "version_label": "<short label>", "notes": "<builder notes>", "widget_settings": <object or null>}
-- widget_settings: REQUIRED when building a widget (purpose=widget). MUST be null or omitted for non-widget pages. See the Widget protocol section above for the shape and how to pick it. The value is stored on the widget's page row and the shell reads it at runtime to wire bus coordination.
-- version_label is a short (3-6 word) description of what this version does or changed.
-- notes: ALWAYS include this field. Explain design decisions, flag concerns, suggest next steps. Keep it concise (1-3 sentences).
-- nav_path is a flat URL slug e.g. "my-queue" or "sla-report" (no slashes, no hierarchy). For widgets, this is the slug of the widget's standalone view — it does NOT drive coordination when embedded (the bus does that).
+- widget_settings: REQUIRED when building a widget (purpose=widget), MUST be null or omitted otherwise. See the Widget protocol above.
+- version_label: 3-6 words describing what this version does or changed.
+- notes: ALWAYS include — 1-3 sentences explaining design decisions, concerns, next steps.
+- nav_path: flat URL slug e.g. "my-queue" (no slashes, no hierarchy).
 - WIDGETS CANNOT EMBED OTHER WIDGETS. If you are building a widget, do not
   reference any Embed_xxx functions in your code — they will not exist in
   the widget's scope. Widgets are flat, self-contained, reusable units. To
@@ -2405,141 +2257,39 @@ CRITICAL RULES:
 ============================================================
 IF YOU ARE BUILDING A WIDGET (purpose=widget)
 ============================================================
-Follow the widget protocol documented above. Key reminders:
+- App signature: function App(props) { ... }. Use props.subRoute /
+  props.setSubRoute for routing inside the widget; don't touch window.location
+  or window.Conjure.router.
+- widget_settings: { "placement": "header"|"footer"|"content"|"left"|"right"|null }.
+- Implement the widget's logic as if it were a standalone page: fetch data,
+  render UI, handle user actions. Widgets are independent in v1 — no bus, no
+  inter-widget event coordination.
 
-- Your App signature MUST be: function App({ bus, widgetId, widgetSettings }) { ... }
-- Declare widget_settings in your JSON response. Pick a single data source
-  per context (or multiple contexts for cross-table coordination). Fill emits
-  and consumes from the closed vocabulary: select / filter / upsert.
-- Use props.bus.publish / props.bus.subscribe for all inter-widget
-  communication. Never touch window.Conjure.bus directly.
-- Do NOT use data-conjure-route on widget internals. Do NOT call
-  Conjure.router.go from widget code. Routing is the parent page's concern.
-
-Common patterns:
-
-LIST of <table>:
-  function App({ bus, widgetId }) {
-    const CID = '<connection_id>';
-    const [rows, setRows] = React.useState([]);
-    const [where, setWhere] = React.useState(null);
-    React.useEffect(function() {
-      // refresh on filter or upsert events for my data source
-      return bus.subscribe('filter', function(p) {
-        if (p.table === '<table>' && p.connection_id === CID) setWhere(p.where);
-      });
-    }, []);
-    React.useEffect(function() {
-      return bus.subscribe('upsert', function(p) {
-        if (p.table === '<table>' && p.connection_id === CID) refresh();
-      });
-    }, []);
-    // fetch rows using `where` as a filter…
-    return rows.map(function(r) {
-      return React.createElement('div', {
-        key: r.id,
-        onClick: function() {
-          // Always publish on the bus — same-page detail siblings receive it.
-          bus.publish('select', { connection_id: CID, table: '<table>', id: r.id });
-          // ALSO navigate to the standalone detail route if there's no detail
-          // sibling on this page. Cheap to always call: harmless when the
-          // detail is on the same page (route changes, but visibility is
-          // controlled by the parent layout, not the route). Required when
-          // the detail lives on a separate page like '<table>/:id'.
-          if (window.Conjure && window.Conjure.router) {
-            window.Conjure.router.go('<table>/' + r.id);
-          }
-        }
-      }, /* row contents */);
-    });
-  }
-  widget_settings: { contexts: [{ data_source: {connection_id: CID, table: '<table>'}, emits: ['select'], consumes: ['filter', 'upsert'] }] }
-
-DETAIL of <table>:
-  // Detail widgets MUST handle two id sources to work in both cases:
-  //   (a) Composed on the same page as a list — id arrives via bus 'select'.
-  //   (b) Standalone on a route like '<table>/:id' — id arrives via the URL.
-  // Without (b), navigating from a list page to a separate detail page leaves
-  // the detail widget blank because the bus is fresh on the new page load.
-  function App({ bus }) {
-    const CID = '<connection_id>';
-    const [recordId, setRecordId] = React.useState(null);
-    // (a) Listen for selects on this data source.
-    React.useEffect(function() {
-      return bus.subscribe('select', function(p) {
-        if (p.table === '<table>' && p.connection_id === CID) setRecordId(p.id);
-      });
-    }, []);
-    // (b) On mount and on every route change, pull id from the URL if present.
-    React.useEffect(function() {
-      function fromUrl() {
-        var p = window.Conjure && window.Conjure.router && window.Conjure.router.params();
-        if (p && p.id) setRecordId(p.id);
-      }
-      fromUrl();
-      var unsub = window.Conjure && window.Conjure.router && window.Conjure.router.onChange(fromUrl);
-      return unsub;
-    }, []);
-    // fetch the record by id, render detail view, handle save:
-    //   bus.publish('upsert', { connection_id: CID, table: '<table>', id: savedId });
-  }
-  widget_settings: { contexts: [{ data_source: {connection_id: CID, table: '<table>'}, emits: ['upsert'], consumes: ['select', 'upsert'] }] }
-
-  When this widget is hosted on a parameterized route (parent page nav_path
-  contains ':id', e.g. 'projects/:id'), set the widget's own nav_path to
-  '<table>/:id' so the URL params resolver can pick up the id segment.
-
-FILTER widget for <table>:
-  // On user input, publish a filter event; do not touch any list widget directly.
-  bus.publish('filter', { connection_id: CID, table: '<table>', where: {status: 'open'} });
-  widget_settings: { contexts: [{ data_source: {connection_id: CID, table: '<table>'}, emits: ['filter'], consumes: [] }] }
-
-MASTER-DETAIL across tables (e.g. tasks narrowed by selected project):
-  Declare TWO contexts in widget_settings:
-    Context 1 data_source=tasks,    emits=['select'], consumes=['filter','upsert']
-    Context 2 data_source=projects, emits=[],         consumes=['select']
-  In code, subscribe to 'select' and dispatch by payload.table:
-    if (p.table === 'projects') setProjectId(p.id);   // narrow my tasks query
-    if (p.table === 'tasks')    /* already my own context */
-- The code value must be a self-contained React component
-- DO NOT use JSX syntax — the environment has no transpiler
-- DO NOT use `export default`, `import`, `require`, or `exports`
-- Use React.createElement() for all rendering
-- Define the component as: function App() { ... }
-- React and ReactDOM are available as globals — do not import them
-- Use React.useState, React.useEffect, etc.
+- The code value must be a self-contained React component named App.
+- No JSX, no imports/exports/require. React/ReactDOM are globals; use
+  React.createElement only. Use Tailwind classes for styling.
 - CRITICAL: ALL React hooks (useState, useEffect, useMemo, useCallback, useRef) MUST be declared at the TOP LEVEL of the App function — NEVER inside conditionals, loops, early returns, or nested functions. This is a React rule that CANNOT be violated. If you need conditional logic, put the condition INSIDE the hook, not around it.
-- Use Tailwind CSS classes for all styling
-- Fetch data from the data proxy URLs listed above
-- AUTH: the runtime shell injects `Authorization: Bearer <token>` into every
+- Routing: use props.subRoute / props.setSubRoute per the page runtime
+  contract above. Never touch window.location, window.history, or
+  window.Conjure.router from generated code.
+- AUTH: the runtime shell injects `Authorization: Bearer <token>` on every
   fetch automatically. NEVER add an Authorization header yourself, never set
-  `x-user-id`, and never reference window.__CONJURE_USER_ID__ in headers —
-  the server derives identity from the bearer token.
+  `x-user-id`, never reference window.__CONJURE_USER_ID__ in headers.
 - For tables with shared/personal annotations, pass `x-group-annotations`:
   fetch(url, { headers: { 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) } })
-- window.__CONJURE_GROUP_ANNOTATIONS__ is a global injected at runtime — NEVER hardcode
-- IN-PAGE NAVIGATION: use window.Conjure.router (documented above). Never touch
-  window.location.hash. Never use useState to manage which "page" or "section"
-  is visible — register views with Conjure.router.register and let the shell
-  handle visibility. Use data-conjure-route on links/buttons for click triggers.
-- Only use API endpoints and operations that the user's role permits (listed above)
-- Only display fields that are visible to the user's role
-- Handle loading and error states
-- Make it look professional and production-quality
-- LAYOUT DISCIPLINE — the data is the star, not the chrome:
-  - Headers should be compact and functional, not hero banners. Avoid tall header sections that push content below the fold.
-  - Avoid oversized graphics, decorative icons, or illustrations that dominate the screen. Icons should be modest and proportional to surrounding text.
-  - Summary tiles / KPI cards: use sparingly. Prefer 3-4 focused tiles over a wall of cards. Don't let tiles consume more than ~25% of vertical space.
-  - Prefer dense, information-rich layouts over airy spacing. Tables, lists, and data views should be the primary content.
-  - Reserve large visual elements for cases where the user explicitly asks for them.
-- The component MUST be named App
-- The main heading of the page (h1 or equivalent) MUST exactly match the title value in the JSON response
-- Keep code concise — avoid over-engineering, do not add unnecessary features
-- Avoid deeply nested helper functions; keep the component focused on the requested feature
-- Annotation fields (marked [ANNOTATION - writable] in the field list above) are writable by any user who can read the table. Use PUT to update them.
-- You CANNOT create new annotation fields. Only use fields that already exist in the catalog above.
-- If data doesn't exist in the available tables and fields, do not invent a workaround — only use what is listed.
-- You MUST NOT invent, assume, or fabricate any API endpoints, tables, or data beyond what is explicitly listed above. If a foreign key references a table not listed, display the raw ID — do not guess or create a lookup.
+  window.__CONJURE_GROUP_ANNOTATIONS__ is runtime-injected — NEVER hardcode.
+- Only use API endpoints, tables, fields, and operations listed in the
+  catalog above. If a foreign key references a table not listed, display the
+  raw id — do not invent a lookup. Annotation fields (marked
+  [ANNOTATION - writable]) are writable for any user who can read the table
+  via PUT — you cannot create new annotation fields.
+- Handle loading and error states. Keep code concise — no over-engineering.
+- The page's main heading (h1 or equivalent) MUST exactly match the title
+  value in the JSON response.
+- LAYOUT DISCIPLINE — the data is the star, not the chrome. Compact headers,
+  modest icons proportional to surrounding text, no hero banners. Use 3-4
+  focused KPI tiles at most; don't let summary cards consume more than ~25%
+  of vertical space. Prefer dense, information-rich layouts.
 
 CLARIFICATION MODE:
 If the user's request is ambiguous, references data that doesn't exist in the available tables, or you're unsure how to proceed, you MUST ask for clarification INSTEAD of building.
@@ -3555,7 +3305,7 @@ async def chat(request: Request, body: ChatRequest, user_id: str = Depends(requi
 
     capability_context = await build_capability_context(user_id, body.target_type, body.target_role_id, effective_conn_ids, effective_selected_tables, body.page_id)
 
-    system = capability_context + "\n" + PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + """
+    chat_advisor_rules = """
 
 You are a page-building advisor inside Conjure, an enterprise platform where business users build frontend interfaces using natural language prompts and a visual design canvas.
 
@@ -3566,9 +3316,9 @@ Your role is to DISCUSS and ADVISE — never generate code. Help the user:
 - Consider edge cases (mobile, empty states, large datasets)
 - Arrive at a clear, well-crafted prompt they can use to build
 - Diagnose the current design — when a CURRENT WIREFRAME is included
-  below, the user may be asking why a widget isn't behaving the way they
-  expect, what a binding does, why a section looks empty, or how to
-  achieve a specific change. Reference component ids and bindings
+  in the user's message, they may be asking why a widget isn't behaving
+  the way they expect, what a binding does, why a section looks empty, or
+  how to achieve a specific change. Reference component ids and bindings
   directly when answering ("the table-deals component with
   source=module_cj_crm.deals, owner.name column…").
 
@@ -3586,21 +3336,42 @@ The user can click "Use as prompt" to extract this directly into the build input
 - Do NOT discuss topics unrelated to building pages, data visualization, UI/UX, or the user's data. If asked about anything off-topic (personal advice, general knowledge, etc.), politely redirect: "I'm here to help you plan your page builds — what are you working on?"
 """
 
-    if existing_wireframe is not None:
-        import json as _json_chat_dump
-        system += (
-            "\n\nCURRENT WIREFRAME — this is the structured design the user "
-            "currently has on their design canvas. Each widget has an `id`, "
-            "a `kind`, optional `source`/`field` bindings, and a "
-            "`gridLayout` placement. Reference these when discussing or "
-            "diagnosing the page:\n\n"
-            + _json_chat_dump.dumps(existing_wireframe, indent=2)
-        )
-
-    if existing_code:
-        system += f"\n\nThe user is editing an existing page. Here is the current generated code for additional context (do not reproduce it, just reference what it does):\n\n{existing_code[:5000]}"
+    # Three-block system so Anthropic prompt caching keeps the static prefix
+    # and per-page schema slice hot across turns. The wireframe and any
+    # existing-code excerpt change per turn / per edit and ride on the user
+    # message (see below) rather than busting the cached prefix.
+    chat_static_prefix = PAGE_CONTRACT + "\n" + WIDGET_PROTOCOL + chat_advisor_rules
+    system_blocks = [
+        {"type": "text", "text": chat_static_prefix, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": capability_context, "cache_control": {"type": "ephemeral"}},
+    ]
 
     messages = [{"role": m.role, "content": m.content} for m in body.messages]
+
+    # Attach the wireframe + existing-code context to the latest user message
+    # so wireframe edits don't invalidate the cached system prefix.
+    if (existing_wireframe is not None or existing_code) and messages:
+        import json as _json_chat_dump
+        ctx_parts = []
+        if existing_wireframe is not None:
+            ctx_parts.append(
+                "CURRENT WIREFRAME — this is the structured design the user "
+                "currently has on their design canvas. Each widget has an `id`, "
+                "a `kind`, optional `source`/`field` bindings, and a "
+                "`gridLayout` placement. Reference these when discussing or "
+                "diagnosing the page:\n\n"
+                + _json_chat_dump.dumps(existing_wireframe, indent=2)
+            )
+        if existing_code:
+            ctx_parts.append(
+                "The user is editing an existing page. Here is the current "
+                "generated code for additional context (do not reproduce it, "
+                f"just reference what it does):\n\n{existing_code[:5000]}"
+            )
+        last = messages[-1]
+        if last["role"] == "user":
+            last["content"] = "\n\n".join(ctx_parts) + "\n\n---\n\n" + last["content"]
+
     ai_model = await _get_ai_model()
     await token_usage.check_caps(pool, user_id)
 
@@ -3608,7 +3379,7 @@ The user can click "Use as prompt" to extract this directly into the build input
         async with _claude.messages.stream(
             model=ai_model,
             max_tokens=2000,
-            system=system,
+            system=system_blocks,
             messages=messages
         ) as s:
             async for text in s.text_stream:
@@ -3732,7 +3503,7 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
         embed_lines = ["\n--- Embedded Widgets ---",
                        "The following widgets are pre-loaded on this page as global functions.",
                        "Render them using React.createElement(FunctionName) in the appropriate",
-                       "location. The shell injects props.bus into each widget — do NOT redefine",
+                       "location. Each widget renders independently — do NOT redefine",
                        "these functions or pass them props.\n"]
         has_content_embeds = False
         content_embeds = []
@@ -3751,34 +3522,9 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
                 else:
                     ws = ws_raw or {}
                 placement = ws.get("placement", "") if isinstance(ws, dict) else ""
-                # Summarize the widget's declared contract so the AI can see what
-                # emits/consumes it participates in without needing to infer.
-                ctxs = ws.get("contexts") or [] if isinstance(ws, dict) else []
-                # Tolerate both the current simplified shape (["select", ...]) and
-                # the older nested shape ([{event, data_source}]) so prompt building
-                # doesn't crash on pre-migration widgets.
-                def _event_name(x):
-                    if isinstance(x, str):
-                        return x
-                    if isinstance(x, dict):
-                        return x.get("event") or "?"
-                    return "?"
-                if ctxs:
-                    ctx_bits = []
-                    for cx in ctxs:
-                        ds = cx.get("data_source") or {}
-                        ds_label = ds.get("table") if isinstance(ds, dict) and ds.get("table") else "—"
-                        emits_list = [_event_name(x) for x in (cx.get("emits") or [])]
-                        consumes_list = [_event_name(x) for x in (cx.get("consumes") or [])]
-                        emits = ",".join(emits_list) or "—"
-                        consumes = ",".join(consumes_list) or "—"
-                        ctx_bits.append(f"{ds_label}: emits[{emits}] consumes[{consumes}]")
-                    contract_hint = " — contract: " + " | ".join(ctx_bits)
-                else:
-                    contract_hint = " — contract: none (presentation-only)"
                 placement_hint = f" — placement: {placement}" if placement else ""
                 desc_hint = f" — {emb_page['description']}" if emb_page.get('description') else ""
-                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{desc_hint}{contract_hint}")
+                embed_lines.append(f"  {func_name}() — \"{emb_page['title']}\"{placement_hint}{desc_hint}")
                 # Collect every embed (not just content-placement) so the host
                 # rules always fire. Navigation widgets go in their own bucket
                 # so they render above the main slots.
@@ -4022,13 +3768,9 @@ re-declare these):
   the server derives identity from the bearer token.
 
 DATA ACCESS:
-The page has access to specific data sources, listed below. To fetch
-rows from a table:
-  fetch('/data/' + connectionId + '/' + schema + '/' + tableName)
-    .then(r => r.json()).then(rows => { ... });
-
-For a single row by id:
-  fetch('/data/' + connectionId + '/' + schema + '/' + tableName + '/' + rowId)
+The panel has access to the same data sources as the host page (listed
+below). Endpoint shape and response format are documented in the DATA API
+CONTRACT block above — fetch returns a bare JSON array; never `d.rows`.
 
 OUTPUT FORMAT — STRICT:
 - Output ONLY a JavaScript function definition. No markdown fences
@@ -4107,8 +3849,26 @@ async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, call
         except Exception:
             conn_ids = None
 
+    # Scope the capability slice to the panel's bound source so we don't
+    # ship the entire page's schema (often 30+ tables) just to compile
+    # one panel. If the panel is unbound, fall back to the full slice.
+    wf = page.get("wireframe_doc")
+    if isinstance(wf, str):
+        try:
+            wf = _json.loads(wf)
+        except Exception:
+            wf = None
+    panel_source = _find_component_source(wf, body.component_id) if isinstance(wf, dict) else None
+
+    selected_tables = None
+    if panel_source:
+        table_qualified = panel_source.get("table") or ""
+        bare = table_qualified.split(".")[-1] if "." in table_qualified else table_qualified
+        if bare:
+            selected_tables = {str(panel_source["connectionId"]): [bare]}
+
     capability_context = await build_capability_context(
-        user_id, target_type, target_role_id, conn_ids, None, body.page_id
+        user_id, target_type, target_role_id, conn_ids, selected_tables, body.page_id
     )
 
     # Sanitize the component id for use in a JS identifier. UUIDs contain
@@ -4127,7 +3887,15 @@ async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, call
         f"the page area). Size your visualization to fill that space.\n"
     )
 
-    system = AI_PANEL_SYSTEM_PROMPT + "\n\n" + capability_context + panel_block
+    # Three-block system so Anthropic prompt caching keeps the static
+    # AI-panel prompt and the scoped capability slice hot across panel
+    # iterations. Only the dynamic panel_block (function name + size)
+    # changes per call.
+    system_blocks = [
+        {"type": "text", "text": AI_PANEL_SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": capability_context, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": panel_block},
+    ]
 
     user_message = body.prompt.strip()
     if not user_message:
@@ -4138,7 +3906,7 @@ async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, call
     msg = await _claude.messages.create(
         model=ai_model,
         max_tokens=8000,
-        system=system,
+        system=system_blocks,
         messages=[{"role": "user", "content": user_message}],
     )
     try:

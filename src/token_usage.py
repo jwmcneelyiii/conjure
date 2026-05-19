@@ -18,6 +18,17 @@ from fastapi import HTTPException
 # tenant as uncapped (don't accidentally block their AI).
 NO_CAP = None
 
+# Cache reads cost ~10% of normal input tokens at Anthropic. Counting them
+# at full weight against the cap makes the cap behave 3-5× stricter than
+# the actual dollar spend. Weight them at 0.1× so the cap tracks cost,
+# not raw token count. SQL and Python must agree on this weight.
+CACHE_READ_WEIGHT = 0.1
+
+
+def _weighted_total(inp: int, out: int, cr: int, cw: int) -> int:
+    """Mirror the SQL weighting so back-calculated 'before' totals line up."""
+    return int(round(inp + out + cr * CACHE_READ_WEIGHT + cw))
+
 
 def _usage_tuple(usage_obj):
     """Pull the four counts out of an Anthropic usage object.
@@ -58,10 +69,10 @@ async def record(pool, user_id, model, usage_obj, page_id=None) -> None:
     per-user cap, and dispatches one email per crossing.
     """
     inp, out, cr, cw = _usage_tuple(usage_obj)
-    delta = inp + out + cr + cw
-    if delta == 0:
+    if (inp + out + cr + cw) == 0:
         # Nothing to record (e.g. failed mid-stream, no usage data).
         return
+    delta = _weighted_total(inp, out, cr, cw)
     # Prefer the schema with page_id (migration 025); fall back to the
     # 024-only schema if page_id column is missing so partial-upgrade
     # tenants keep working.
@@ -244,7 +255,8 @@ async def _period_total_tenant(pool) -> int:
     try:
         val = await pool.fetchval(
             "SELECT COALESCE(SUM(input_tokens + output_tokens "
-            "                 + cache_read_tokens + cache_write_tokens), 0) "
+            "                 + cache_read_tokens * 0.1 "
+            "                 + cache_write_tokens), 0) "
             "FROM token_usage WHERE created_at >= date_trunc('month', now())"
         )
     except asyncpg.exceptions.UndefinedTableError:
@@ -256,7 +268,8 @@ async def _period_total_user(pool, user_id) -> int:
     try:
         val = await pool.fetchval(
             "SELECT COALESCE(SUM(input_tokens + output_tokens "
-            "                 + cache_read_tokens + cache_write_tokens), 0) "
+            "                 + cache_read_tokens * 0.1 "
+            "                 + cache_write_tokens), 0) "
             "FROM token_usage "
             "WHERE created_at >= date_trunc('month', now()) AND user_id = $1",
             user_id,
@@ -319,7 +332,8 @@ async def get_usage_snapshot(pool, user_id) -> dict:
         rows = await pool.fetch(
             "SELECT t.user_id, COALESCE(u.username, '(deleted user)') AS username, "
             "       SUM(t.input_tokens + t.output_tokens "
-            "         + t.cache_read_tokens + t.cache_write_tokens) AS total "
+            "         + t.cache_read_tokens * 0.1 "
+            "         + t.cache_write_tokens) AS total "
             "FROM token_usage t "
             "LEFT JOIN users u ON u.id = t.user_id "
             "WHERE t.created_at >= date_trunc('month', now()) "

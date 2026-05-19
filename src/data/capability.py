@@ -102,6 +102,10 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         "POST returns the created row. PUT returns the updated row. DELETE returns "
         "{ok: true}.\n"
         "\n"
+        "List endpoints accept query params: ?limit=&offset=&order_by=&order_dir=&fields=. "
+        "Each table below lists the verbs allowed on it under `Allowed:` — only request "
+        "operations that appear there.\n"
+        "\n"
         "AUTHENTICATION: The host shell already handles auth via an HttpOnly session "
         "cookie that JavaScript cannot see. Do NOT add `Authorization` headers and do "
         "NOT add `x-user-id` headers — they are either stripped or ignored, and "
@@ -212,19 +216,10 @@ async def build_capability_context(user_id: str, target_type: str = "self",
 
                 conn_section.append(table_line)
 
-                # API endpoints for this table
+                # Per-table base URL — used below for the join-usage example.
+                # No longer emitted per-table; endpoint shape is documented
+                # once in the DATA API CONTRACT block at the top.
                 base = f"{_data_base_url()}/data/{conn['id']}/{schema['name']}/{table['name']}"
-                endpoint_lines = []
-                if effective_can["read"]:
-                    endpoint_lines.append(f"    GET {base}  (list, supports ?limit=&offset=&order_by=&order_dir=)")
-                    endpoint_lines.append(f"    GET {base}/{{id}}  (single row)")
-                if effective_can["create"]:
-                    endpoint_lines.append(f"    POST {base}  (create, JSON body)")
-                if effective_can["update"]:
-                    endpoint_lines.append(f"    PUT {base}/{{id}}  (update, JSON body)")
-                if effective_can["delete"]:
-                    endpoint_lines.append(f"    DELETE {base}/{{id}}")
-                conn_section.append("\n".join(endpoint_lines))
 
                 # Visible fields — intersection: must be visible to BOTH creator and target
                 fields = table.get("fields", [])
@@ -302,29 +297,33 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         if has_any_access:
             sections.append("\n".join(conn_section))
 
-    sections.append("\nIMPORTANT: All data API requests MUST include the header: x-user-id: <user_id>")
-    sections.append("The server enforces permissions — only request operations the user's role allows.")
+    sections.append("\nThe server enforces permissions — only request operations the user's role allows.")
 
-    sections.append("\nFORM SUBMISSION RULE: This page runs inside a sandboxed iframe that BLOCKS native HTML form "
-                     "submission. NEVER use <form> elements that rely on submit events. Instead:"
-                     "\n- Use <div> containers instead of <form> tags, OR use <form onsubmit=\"event.preventDefault()\">"
-                     "\n- Wire all save/create/update actions to button onClick handlers that call fetch()"
-                     "\n- NEVER use <button type=\"submit\"> or <input type=\"submit\"> — use <button type=\"button\" onclick=\"...\"> instead"
-                     "\n- NEVER set a form's action attribute"
-                     "\nViolating this rule causes silent failures where the user clicks a button and nothing happens.")
-
-    sections.append("\nINPUT FOCUS RULE — CRITICAL: Input fields that lose focus or only accept one keystroke "
-                     "are the #1 usability bug. Follow these rules strictly:"
-                     "\n- NEVER define a component (function) inside another component's render. This creates a "
-                     "new component identity on every render, causing React to unmount and remount it, which "
-                     "destroys input focus. Define ALL components at the top level of the script."
-                     "\n- For editable forms, prefer useRef over useState for field values. With refs, typing "
-                     "does not trigger a re-render, so focus is never lost. Read values from refs on submit."
-                     "\n- If you must use controlled inputs (value + onChange with useState), make sure the "
-                     "input element is NOT inside a component that gets redefined on each render."
-                     "\n- NEVER use Math.random() or Date.now() in a React key — keys must be stable."
-                     "\n- Test pattern: if you have a function keyword inside App() that returns JSX, you "
-                     "almost certainly have this bug. Move it outside App().")
+    # ── Person-reference resolution ─────────────────────────────────────────
+    # Only emit this guidance when a Team Directory connection is actually
+    # attached to the page. For tenants without it, this block is dead
+    # weight on every prompt.
+    has_team_directory = any(
+        (c["name"] or "").strip().lower() == "team directory"
+        for c in connections
+    )
+    if has_team_directory:
+        sections.append(
+            "\n--- Resolving person references ---\n"
+            "The Team Directory connection exposes a curated, read-only view of "
+            "internal users (team_directory.users with columns id, display_name, "
+            "email, active). Use it to resolve any field that references a person — "
+            "assignee_id, owner_id, created_by, modified_by, user_id, etc. — by "
+            "LEFT JOINing against team_directory.users.id and displaying "
+            "display_name instead of the raw uuid.\n"
+            "\n"
+            "  SELECT i.*, u.display_name AS assignee_name\n"
+            "  FROM module_cj_projects.items i\n"
+            "  LEFT JOIN team_directory.users u ON u.id = i.assignee_id\n"
+            "\n"
+            "LEFT JOIN (not INNER): person-reference fields are usually nullable. "
+            "Render \"Unassigned\" when display_name is null."
+        )
 
     # ── Branding context ────────────────────────────────────────────────────
     branding = await pool.fetchrow("SELECT * FROM branding ORDER BY created_at LIMIT 1")
@@ -346,19 +345,10 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         if branding['font_body']:
             brand_lines.append(f"  --brand-font-body: \"{branding['font_body']}\", system-ui, sans-serif")
         brand_lines.append("\nUSAGE RULES:")
-        brand_lines.append("- Use var(--brand-primary) for primary buttons, links, active nav items, and key accents")
-        brand_lines.append("- Use var(--brand-secondary) for secondary badges, tags, or alternate accents")
-        brand_lines.append("- Use var(--brand-bg) for the main page background")
-        brand_lines.append("- Use var(--brand-surface) for cards, panels, table headers, and input backgrounds")
-        brand_lines.append("- Use var(--brand-border) for borders and dividers")
-        brand_lines.append("- Use var(--brand-radius) for border-radius on buttons, cards, and inputs")
-        brand_lines.append("- Use var(--brand-text) for primary text (headings, body, labels)")
-        brand_lines.append("- Use var(--brand-text-secondary) for muted text (captions, timestamps, placeholders)")
-        brand_lines.append("- Use var(--brand-text-on-primary) for text on primary-colored buttons and backgrounds")
-        brand_lines.append("- Use var(--brand-font-heading) for headings and var(--brand-font-body) for body text")
-        brand_lines.append("- You may still use Tailwind utilities for layout, spacing, and non-color styling")
-        brand_lines.append("- For hover states, use color-mix: color-mix(in srgb, var(--brand-primary) 80%, white 20%)")
-        brand_lines.append("- For text on brand-colored backgrounds, use white")
+        brand_lines.append("- Use the var(--brand-*) tokens above for all color, radius, and font choices — never hardcode.")
+        brand_lines.append("- var(--brand-primary) for primaries; var(--brand-text-on-primary) for text on primary-colored surfaces.")
+        brand_lines.append("- Tailwind utilities are fine for layout/spacing; only colors/radius/fonts need the brand vars.")
+        brand_lines.append("- Hover states: color-mix(in srgb, var(--brand-primary) 80%, white 20%).")
         if branding['app_name']:
             brand_lines.append(f"- The application is branded as \"{branding['app_name']}\"")
         if branding['logo_url']:
