@@ -499,6 +499,111 @@ async def set_tenant_custom_email_enabled(tenant_id: str, body: CustomEmailEnabl
         await pool.close()
 
 
+# ── Per-tenant upload caps ──────────────────────────────────────────────────
+
+
+@router.get("/tenants/{tenant_id}/upload-limits")
+async def get_tenant_upload_limits(tenant_id: str):
+    """Read this tenant's plan limits: upload caps, storage cap, token caps,
+    plus current S3 footprint and current-period token usage.
+
+    Endpoint URL kept as `upload-limits` for backwards compatibility with the
+    earlier scope; the UI labels this card "Plan Limits".
+
+    Returns `needs_migration: True` when expected columns are missing so the
+    UI can point the operator at Upgrade Platform.
+    """
+    pool = await _get_tenant_pool(tenant_id)
+    try:
+        try:
+            row = await pool.fetchrow(
+                "SELECT max_upload_bytes, max_upload_rows, max_storage_bytes, "
+                "       max_tokens_per_period, max_tokens_per_user_per_period "
+                "FROM tenant_settings WHERE id = 1"
+            )
+        except asyncpg.exceptions.UndefinedColumnError:
+            return {
+                "max_upload_bytes":     None,
+                "max_upload_rows":      None,
+                "max_storage_bytes":    None,
+                "current_storage_bytes": None,
+                "max_tokens_per_period":          None,
+                "max_tokens_per_user_per_period": None,
+                "current_period_tokens":         None,
+                "needs_migration":      True,
+            }
+        current = await pool.fetchval(
+            "SELECT COALESCE(SUM(size_bytes), 0) FROM media WHERE deleted_at IS NULL"
+        )
+        try:
+            current_tokens = await pool.fetchval(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens "
+                "                  + cache_read_tokens + cache_write_tokens), 0) "
+                "FROM token_usage WHERE created_at >= date_trunc('month', now())"
+            )
+        except asyncpg.exceptions.UndefinedTableError:
+            current_tokens = None
+    finally:
+        await pool.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="No tenant_settings row")
+    return {
+        "max_upload_bytes":     int(row["max_upload_bytes"])  if row["max_upload_bytes"]  is not None else None,
+        "max_upload_rows":      int(row["max_upload_rows"])   if row["max_upload_rows"]   is not None else None,
+        "max_storage_bytes":    int(row["max_storage_bytes"]) if row["max_storage_bytes"] is not None else None,
+        "current_storage_bytes": int(current or 0),
+        "max_tokens_per_period":          int(row["max_tokens_per_period"])          if row["max_tokens_per_period"]          is not None else None,
+        "max_tokens_per_user_per_period": int(row["max_tokens_per_user_per_period"]) if row["max_tokens_per_user_per_period"] is not None else None,
+        "current_period_tokens":          int(current_tokens) if current_tokens is not None else None,
+        "needs_migration":      False,
+    }
+
+
+class UploadLimitsUpdate(BaseModel):
+    max_upload_bytes: int
+    max_upload_rows: int
+    max_storage_bytes: int
+    # NULL on either token field means "no cap" for that scope. Cleared by
+    # passing null explicitly; superadmin uses 0 in the input box → null here.
+    max_tokens_per_period: Optional[int] = None
+    max_tokens_per_user_per_period: Optional[int] = None
+
+
+@router.put("/tenants/{tenant_id}/upload-limits")
+async def set_tenant_upload_limits(tenant_id: str, body: UploadLimitsUpdate):
+    """Set all plan-limit columns on this tenant's tenant_settings row.
+
+    Treats `0` or negative on token fields as "clear the cap" (NULL = uncapped).
+    Upload/storage caps must remain positive.
+    """
+    if body.max_upload_bytes < 1 or body.max_upload_rows < 1 or body.max_storage_bytes < 1:
+        raise HTTPException(status_code=400, detail="Upload/storage caps must be positive integers")
+
+    tenant_tokens = body.max_tokens_per_period if (body.max_tokens_per_period and body.max_tokens_per_period > 0) else None
+    user_tokens   = body.max_tokens_per_user_per_period if (body.max_tokens_per_user_per_period and body.max_tokens_per_user_per_period > 0) else None
+
+    pool = await _get_tenant_pool(tenant_id)
+    try:
+        await pool.execute(
+            "UPDATE tenant_settings SET "
+            "max_upload_bytes = $1, max_upload_rows = $2, max_storage_bytes = $3, "
+            "max_tokens_per_period = $4, max_tokens_per_user_per_period = $5 "
+            "WHERE id = 1",
+            body.max_upload_bytes, body.max_upload_rows, body.max_storage_bytes,
+            tenant_tokens, user_tokens,
+        )
+        return {
+            "status": "ok",
+            "max_upload_bytes":  body.max_upload_bytes,
+            "max_upload_rows":   body.max_upload_rows,
+            "max_storage_bytes": body.max_storage_bytes,
+            "max_tokens_per_period":          tenant_tokens,
+            "max_tokens_per_user_per_period": user_tokens,
+        }
+    finally:
+        await pool.close()
+
+
 # ── Databases ────────────────────────────────────────────────────────────────
 
 

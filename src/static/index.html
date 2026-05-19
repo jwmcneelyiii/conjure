@@ -38,6 +38,15 @@
             // Allow future 401s to retrigger once the user signs back in.
             setTimeout(() => { window._conjureSessionRevoking = false; }, 1500);
           }
+          // 403 on a protected route while we think we have a session means
+          // the server authed us as *someone* but that identity doesn't match
+          // what we expect (multi-tab cookie collision, page belongs to a
+          // different owner, role lost permission, etc.). Surface it as a
+          // visible banner so the shell stops silently rendering empty data.
+          if (response.status === 403 && sessionActive && isProtected && !isLogin) {
+            window.dispatchEvent(new CustomEvent('conjure:permission-denied',
+              { detail: { url: url } }));
+          }
           return response;
         });
       };
@@ -180,6 +189,164 @@ function fmtErr(payload, fallback) {
   }
   if (typeof d === 'object') return d.msg || JSON.stringify(d);
   return String(d);
+}
+
+// ── Upload limits (per-tenant caps, cached after first fetch) ───────────────
+let _uploadLimits = { max_upload_bytes: 10000000, max_upload_rows: 100000 };
+let _uploadLimitsLoaded = false;
+async function ensureUploadLimits() {
+  if (_uploadLimitsLoaded) return _uploadLimits;
+  try {
+    const r = await fetch('/conjure/upload-limits');
+    if (r.ok) _uploadLimits = await r.json();
+  } catch {}
+  _uploadLimitsLoaded = true;
+  return _uploadLimits;
+}
+function _fmtMB(bytes) {
+  return (bytes / 1000000).toFixed(1).replace(/\.0$/, '');
+}
+// Client-side preflight. Returns an error message string, or null if the file
+// is under the cap. Caller should `await ensureUploadLimits()` first.
+function checkUploadFile(file) {
+  if (!file) return null;
+  const max = _uploadLimits.max_upload_bytes;
+  if (file.size > max) {
+    return `"${file.name}" is ${_fmtMB(file.size)} MB. Uploads on your plan are limited to ${_fmtMB(max)} MB. Contact your admin if you need more.`;
+  }
+  return null;
+}
+function _fmtGB(bytes) {
+  return (bytes / 1000000000).toFixed(2).replace(/\.?0+$/, '');
+}
+// Format a 413 detail object (or any upload-error payload) into a sentence.
+function formatUploadError(detail, fallback) {
+  if (!detail) return fallback || 'Upload failed';
+  if (typeof detail === 'string') return detail;
+  if (detail.code === 'upload_too_large') {
+    return `File is ${_fmtMB(detail.actual_bytes)} MB. Uploads on your plan are limited to ${_fmtMB(detail.max_bytes)} MB. Contact your admin if you need more.`;
+  }
+  if (detail.code === 'upload_too_many_rows') {
+    return `Spreadsheet has ${Number(detail.actual_rows).toLocaleString()} rows. Uploads on your plan are limited to ${Number(detail.max_rows).toLocaleString()} rows. Contact your admin if you need more.`;
+  }
+  if (detail.code === 'storage_quota_exceeded') {
+    return `Your tenant is using ${_fmtGB(detail.current_bytes)} GB of ${_fmtGB(detail.max_bytes)} GB. This ${_fmtMB(detail.incoming_bytes)} MB upload would push you over the cap. Delete files or contact your admin to raise the limit.`;
+  }
+  return detail.msg || fallback || 'Upload failed';
+}
+
+// ── AI token caps: threshold warning + blocking modal ─────────────────────
+//
+// Intercepts fetch() for the known AI endpoints. On a 402 with
+// code=token_cap_exceeded, fires the blocking modal. After a successful
+// AI call we re-check usage and fire the one-per-period warning at >= 80%.
+//
+// Streaming subtlety: for streamed AI responses (suggest/chat/generate)
+// the server records tokens only AFTER the stream completes server-side.
+// We can't refetch usage when fetch() returns headers — the row isn't
+// in the table yet. So we wrap the response body to detect when the
+// CLIENT finishes reading, then refetch with a small buffer for the
+// server INSERT to flush. Non-streamed responses (record() awaited
+// before the response is returned) work either way.
+//
+// Race-safety: if a modal event fires before <TokenLimitModal/> has
+// mounted its useEffect, we queue it on _pendingModal and replay when
+// the handlers register. Otherwise the very first AI call after login
+// could lose its 80% warning or 402 block.
+window.__tokenModalHandlers = window.__tokenModalHandlers || {};
+window.__pendingTokenModal  = window.__pendingTokenModal  || null;
+
+function _dispatchModal(kind, detail) {
+  const h = window.__tokenModalHandlers[kind === 'block' ? 'showBlocking' : 'showWarning'];
+  if (h) h(detail);
+  else window.__pendingTokenModal = { kind, detail };
+}
+
+const _aiUrlPatterns = [
+  /\/conjure\/suggest(\?|$)/,
+  /\/conjure\/chat(\?|$)/,
+  /\/conjure\/generate(\?|$)/,
+  /\/conjure\/ai-panel\/generate(\?|$)/,
+  /\/conjure\/pages\/[^/]+\/wireframe-from-prose(\?|$)/,
+];
+function _isAIUrl(url) {
+  const u = typeof url === 'string' ? url : (url && url.url) || '';
+  return _aiUrlPatterns.some(re => re.test(u));
+}
+
+async function _maybeFireTokenWarning() {
+  try {
+    const r = await window.__origFetch('/conjure/token-usage');
+    if (!r.ok) return;
+    const u = await r.json();
+    const period = new Date().toISOString().slice(0, 7); // YYYY-MM
+    if (localStorage.getItem(`aiWarningDismissed:${period}`)) return;
+    // Whichever cap is closer wins.
+    let worst = null;
+    for (const scope of ['user', 'tenant']) {
+      const s = u[scope];
+      if (s && typeof s.max_tokens === 'number' && s.max_tokens > 0) {
+        const pct = ((s.current_tokens || 0) / s.max_tokens) * 100;
+        if (pct >= 80 && (!worst || pct > worst.pct)) {
+          worst = { scope, current_tokens: s.current_tokens || 0,
+                    max_tokens: s.max_tokens, pct, period };
+        }
+      }
+    }
+    if (worst) _dispatchModal('warn', worst);
+  } catch {}
+}
+
+// Patch fetch exactly once.
+if (!window.__origFetch) {
+  window.__origFetch = window.fetch.bind(window);
+  window.fetch = async function patchedFetch(url, opts) {
+    const res = await window.__origFetch(url, opts);
+    if (!_isAIUrl(url)) return res;
+
+    if (res.status === 402) {
+      try {
+        const body = await res.clone().json();
+        if (body && body.detail && body.detail.code === 'token_cap_exceeded') {
+          _dispatchModal('block', body.detail);
+        }
+      } catch {}
+      return res;
+    }
+
+    if (!res.ok || !res.body) {
+      // Non-streamed AI call that succeeded: record() awaited server-side
+      // before the response returned, so the next refetch is safe.
+      if (res.ok) setTimeout(_maybeFireTokenWarning, 0);
+      return res;
+    }
+
+    // Streamed AI call: wrap the body so we detect when the client has
+    // finished reading. Server's post-stream record() runs ~instantly
+    // after the last chunk is yielded; 500ms buffer for the INSERT to land.
+    const reader = res.body.getReader();
+    const wrapped = new ReadableStream({
+      async start(controller) {
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            controller.enqueue(value);
+          }
+        } catch (e) {
+          controller.error(e);
+          return;
+        }
+        controller.close();
+        setTimeout(_maybeFireTokenWarning, 500);
+      }
+    });
+    return new Response(wrapped, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    });
+  };
 }
 
 // ── Branding ────────────────────────────────────────────────────────────────
@@ -518,6 +685,8 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
   const [uploadFile, setUploadFile] = useState(null);
   const [uploadTableName, setUploadTableName] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState(null);
+  useEffect(() => { ensureUploadLimits(); }, []);
   const [availConns, setAvailConns] = useState([]);
   const fileInputRef = React.useRef(null);
   const designImageRef = React.useRef(null);
@@ -570,6 +739,10 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
   async function handleFileSelect(e) {
     const file = e.target.files[0];
     if (!file) return;
+    setUploadError(null);
+    await ensureUploadLimits();
+    const preflight = checkUploadFile(file);
+    if (preflight) { setUploadError(preflight); e.target.value = ''; return; }
     setUploadFile(file);
     const formData = new FormData();
     formData.append('file', file);
@@ -578,8 +751,10 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
       body: formData,
     });
     if (!res.ok) {
-      const err = await res.json();
-      alert(err.detail || 'Upload failed');
+      let detail = null;
+      try { detail = (await res.json()).detail; } catch {}
+      setUploadError(formatUploadError(detail, `Upload failed (${res.status})`));
+      setUploadFile(null);
       return;
     }
     const preview = await res.json();
@@ -589,6 +764,7 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
 
   async function handleConfirmUpload() {
     setUploading(true);
+    setUploadError(null);
     const formData = new FormData();
     formData.append('file', uploadFile);
     formData.append('table_name', uploadTableName);
@@ -599,13 +775,13 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     });
     setUploading(false);
     if (!res.ok) {
-      let msg = 'Upload failed';
-      try { const err = await res.json(); msg = err.detail || msg; } catch(e) {}
-      alert(msg);
+      let detail = null;
+      try { detail = (await res.json()).detail; } catch {}
+      setUploadError(formatUploadError(detail, `Upload failed (${res.status})`));
       return;
     }
     let result;
-    try { result = await res.json(); } catch(e) { alert('Failed to parse response'); return; }
+    try { result = await res.json(); } catch(e) { setUploadError('Failed to parse response'); return; }
     const colNames = uploadPreview.columns.map(c => c.original || c.name).join(', ');
     const uploadName = uploadTableName;
     setUploadPreview(null);
@@ -750,7 +926,12 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
             onChange={e => {
               const file = e.target.files[0];
               if (!file) return;
-              if (file.size > 5_000_000) { alert('File too large (max 5MB)'); return; }
+              setUploadError(null);
+              if (file.size > 5_000_000) {
+                setUploadError(`"${file.name}" is ${(file.size / 1000000).toFixed(1)} MB. Design images must be 5 MB or smaller.`);
+                e.target.value = '';
+                return;
+              }
               const reader = new FileReader();
               reader.onload = () => onDesignImage(reader.result);
               reader.readAsDataURL(file);
@@ -782,6 +963,18 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
               React.createElement('line', { x1: 12, y1: 3, x2: 12, y2: 15 })
             )} Upload a Spreadsheet
           </button>
+          {uploadError && (
+            <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                       background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                       borderRadius: 'var(--brand-radius)', display: 'flex',
+                                       alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
+              <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
+              <span style={{ flex: 1 }}>{uploadError}</span>
+              <button onClick={() => setUploadError(null)} aria-label="Dismiss"
+                style={{ background: 'transparent', border: 'none', color: '#ef4444',
+                         cursor: 'pointer', padding: 0, fontSize: 14, lineHeight: 1 }}>×</button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -915,6 +1108,109 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ── Token-cap modals ──────────────────────────────────────────────────────
+//
+// Two modes:
+//   - "warning": fired by _maybeFireTokenWarning when usage crosses 80%.
+//     Dismissible; dismissal is remembered for the rest of the calendar month.
+//   - "blocking": fired by the fetch interceptor on a 402 from any AI endpoint.
+//     No dismiss button; the user has to refresh / change tenant / wait.
+function _fmtTokensQty(n) {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(2).replace(/\.?0+$/, '') + 'M';
+  if (n >= 1_000)     return (n / 1_000).toFixed(1).replace(/\.0$/, '') + 'k';
+  return String(n);
+}
+function TokenLimitModal() {
+  const [warning, setWarning] = useState(null);
+  const [blocking, setBlocking] = useState(null);
+  useEffect(() => {
+    window.__tokenModalHandlers.showWarning  = setWarning;
+    window.__tokenModalHandlers.showBlocking = setBlocking;
+    // Drain any event that fired before we mounted.
+    const queued = window.__pendingTokenModal;
+    if (queued) {
+      window.__pendingTokenModal = null;
+      if (queued.kind === 'block') setBlocking(queued.detail);
+      else setWarning(queued.detail);
+    }
+    return () => {
+      // Don't actually clear — we want global handlers to outlive remounts.
+    };
+  }, []);
+
+  if (!warning && !blocking) return null;
+
+  // Blocking takes precedence — fires on a 402, user can't proceed.
+  if (blocking) {
+    const scopeLabel = blocking.scope === 'user' ? 'your personal' : "your tenant's";
+    return (
+      <div role="alertdialog" aria-modal="true" aria-labelledby="tcm-block-title"
+           style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
+        <div style={{ background: 'var(--brand-surface)', border: '2px solid #ef4444',
+                      borderRadius: 12, padding: 28, maxWidth: 480,
+                      boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+            <span aria-hidden="true" style={{ fontSize: 24 }}>⛔</span>
+            <div id="tcm-block-title" style={{ fontSize: 18, fontWeight: 700, color: '#ef4444' }}>
+              AI paused — token cap reached
+            </div>
+          </div>
+          <div style={{ fontSize: 14, color: 'var(--brand-text-secondary)', lineHeight: 1.6, marginBottom: 20 }}>
+            You've used <strong style={{ color: 'var(--brand-text)' }}>{_fmtTokensQty(blocking.current_tokens)}</strong>
+            {' of '}<strong style={{ color: 'var(--brand-text)' }}>{_fmtTokensQty(blocking.max_tokens)}</strong>
+            {' '}{scopeLabel} AI tokens this month.
+            New AI requests are paused for the rest of the calendar month.
+            Contact your admin to raise your plan limits.
+          </div>
+          <button onClick={() => setBlocking(null)}
+            style={{ padding: '8px 16px', fontSize: 13, fontWeight: 600,
+                     background: 'var(--brand-text-secondary)', color: 'var(--brand-bg)',
+                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+            OK
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Warning — dismissible, one-per-period.
+  const scopeLabel = warning.scope === 'user' ? 'your personal' : "your tenant's";
+  return (
+    <div role="alertdialog" aria-modal="true" aria-labelledby="tcm-warn-title"
+         style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
+      <div style={{ background: 'var(--brand-surface)', border: '2px solid #f59e0b',
+                    borderRadius: 12, padding: 24, maxWidth: 440,
+                    boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+          <span aria-hidden="true" style={{ fontSize: 22 }}>⚠</span>
+          <div id="tcm-warn-title" style={{ fontSize: 16, fontWeight: 700, color: '#f59e0b' }}>
+            Approaching AI token limit
+          </div>
+        </div>
+        <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', lineHeight: 1.6, marginBottom: 18 }}>
+          You're at <strong style={{ color: 'var(--brand-text)' }}>{warning.pct.toFixed(0)}%</strong>
+          {' '}of {scopeLabel} AI token budget this month
+          ({_fmtTokensQty(warning.current_tokens)} of {_fmtTokensQty(warning.max_tokens)}).
+          Talk to your admin if you'll need more.
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={() => {
+                    localStorage.setItem(`aiWarningDismissed:${warning.period}`, '1');
+                    setWarning(null);
+                  }}
+            style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600,
+                     background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
+                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+            Got it
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -4211,13 +4507,16 @@ function _parsePageMediaSet(activePage) {
 // the new media item including its id and stable /media/<id> URL form. Then
 // attach to the page so the model's prompt context lists it as available.
 async function _uploadAndAttachMedia(file, pageId) {
+  await ensureUploadLimits();
+  const preflight = checkUploadFile(file);
+  if (preflight) throw new Error(preflight);
   const fd = new FormData();
   fd.append('file', file);
   const upRes = await fetch('/conjure/media', { method: 'POST', body: fd });
   if (!upRes.ok) {
-    let msg = 'Upload failed (' + upRes.status + ')';
-    try { msg = (await upRes.json()).detail || msg; } catch {}
-    throw new Error(msg);
+    let detail = null;
+    try { detail = (await upRes.json()).detail; } catch {}
+    throw new Error(formatUploadError(detail, `Upload failed (${upRes.status})`));
   }
   const item = await upRes.json();
   if (pageId) {
@@ -11758,6 +12057,7 @@ function App() {
   const [infoResponseOpen, setInfoResponseOpen] = useState(false);
   const [mediaItems, setMediaItems]     = useState([]);
   const [mediaUploading, setMediaUploading] = useState(false);
+  const [mediaUploadError, setMediaUploadError] = useState(null);
   const mediaInputRef = useRef(null);
   const [pageError, setPageError]       = useState(null);   // { message, detail }
   const [retryCount, setRetryCount]     = useState(0);
@@ -11961,6 +12261,29 @@ function App() {
     function onRevoked() { setUser(null); }
     window.addEventListener('conjure:session-revoked', onRevoked);
     return () => window.removeEventListener('conjure:session-revoked', onRevoked);
+  }, []);
+
+  // Mid-session 403 banner. The fetch wrapper fires this when a
+  // protected route returns 403 while we still think we're signed in —
+  // i.e. the request reached the server but the server treated us as
+  // someone we don't expect to be (cookie collision across tabs of the
+  // same origin, a page that belongs to another user, etc.). Without
+  // this, the iframe/sidebar just silently render empty data and the
+  // user has no idea why.
+  const [authBanner, setAuthBanner] = useState(null);
+  useEffect(() => {
+    let lastFired = 0;
+    function onDenied() {
+      const now = Date.now();
+      if (now - lastFired < 3000) return;
+      lastFired = now;
+      setAuthBanner({
+        kind: 'permission',
+        message: "We got a permission-denied (HTTP 403) from the server on a request that should have worked. Your session may be out of sync — if you're logged into another tab on the same site, log out everywhere and sign back in.",
+      });
+    }
+    window.addEventListener('conjure:permission-denied', onDenied);
+    return () => window.removeEventListener('conjure:permission-denied', onDenied);
   }, []);
 
   // Sync URL with active page (preserve hash for in-page routing)
@@ -12323,10 +12646,19 @@ function App() {
 
   async function handleMediaUpload(files) {
     setMediaUploading(true);
+    setMediaUploadError(null);
+    await ensureUploadLimits();
     for (const file of files) {
+      const preflight = checkUploadFile(file);
+      if (preflight) { setMediaUploadError(preflight); continue; }
       const fd = new FormData();
       fd.append('file', file);
-      await fetch('/conjure/media', { method: 'POST', body: fd });
+      const res = await fetch('/conjure/media', { method: 'POST', body: fd });
+      if (!res.ok) {
+        let detail = null;
+        try { detail = (await res.json()).detail; } catch {}
+        setMediaUploadError(formatUploadError(detail, `Upload failed (${res.status})`));
+      }
     }
     setMediaUploading(false);
     await loadMedia();
@@ -12636,6 +12968,22 @@ function App() {
                              image: imageToSend || undefined,
                              ...(!pageId && activeBO ? { build_options: activeBO } : {}) })
     });
+
+    // Bail before touching res.body if the server rejected the call. The
+    // fetch interceptor already surfaces the token-cap modal on 402, and
+    // any other non-2xx means we have an error body, not a page payload —
+    // reading it as a stream and PUTing the parsed garbage to the page is
+    // the silent-fail bug we're avoiding.
+    if (!res.ok) {
+      setPrompt(text);
+      setGen(false);
+      if (res.status !== 402) {
+        let msg = `Build failed (HTTP ${res.status})`;
+        try { msg = (await res.json()).detail?.message || (await res.clone().text()).slice(0, 200) || msg; } catch {}
+        setBuilderNotes(msg);
+      }
+      return;
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -13434,17 +13782,23 @@ function App() {
           if (!files || files.length === 0) return;
           setUploading(true); setErr(null);
           var lastItem = null;
-          var chain = Promise.resolve();
+          var chain = ensureUploadLimits();
           for (var i = 0; i < files.length; i++) {
             (function(f) {
               chain = chain.then(function() {
+                var pre = checkUploadFile(f);
+                if (pre) throw new Error(pre);
                 var fd = new FormData();
                 fd.append('file', f);
                 return fetch('/conjure/media', {
                   method: 'POST',
                   body: fd,
                 }).then(function(r) {
-                  if (!r.ok) throw new Error('Upload failed (' + r.status + ')');
+                  if (!r.ok) {
+                    return r.json().catch(function() { return {}; }).then(function(j) {
+                      throw new Error(formatUploadError(j.detail, 'Upload failed (' + r.status + ')'));
+                    });
+                  }
                   return r.json();
                 }).then(function(item) { lastItem = item; });
               });
@@ -13888,6 +14242,14 @@ RULES FOR THIS REBUILD:
           target_role_id: activePage.target_role_id || null
         })
       });
+
+      if (!res.ok) {
+        clearTimeout(timeout);
+        setRetrying(false);
+        // Token-cap modal already surfaced by the interceptor on 402;
+        // other non-2xx just aborts the auto-fix attempt quietly.
+        return;
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -14848,6 +15210,26 @@ RULES FOR THIS REBUILD:
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden' }}>
+      <TokenLimitModal />
+      {authBanner && (
+        <div style={{
+          padding: '8px 16px', fontSize: 13, background: 'rgba(239,68,68,0.18)',
+          color: '#ef4444', borderBottom: '1px solid #ef4444',
+          display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0,
+        }}>
+          <span aria-hidden="true" style={{ fontSize: 14 }}>⛔</span>
+          <span style={{ flex: 1 }}>{authBanner.message}</span>
+          <button onClick={handleLogout}
+            style={{ padding: '4px 10px', fontSize: 12, fontWeight: 600,
+                     background: '#ef4444', color: '#0f172a', border: 'none',
+                     borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+            Sign out
+          </button>
+          <span onClick={() => setAuthBanner(null)}
+            title="Dismiss"
+            style={{ cursor: 'pointer', fontSize: 16, lineHeight: 1, opacity: 0.7 }}>{'✕'}</span>
+        </div>
+      )}
       {user.mfa_enrollment_required && !mfaBannerDismissed && (
         <div style={{
           padding: '8px 16px', fontSize: 13, background: 'rgba(245,158,11,0.18)',
@@ -16062,8 +16444,22 @@ RULES FOR THIS REBUILD:
                   <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
                     {mediaUploading ? 'Uploading...' : 'Drop images here or click to upload'}
                   </div>
-                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', opacity: 0.6, marginTop: 2 }}>Max 2MB per file</div>
+                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', opacity: 0.6, marginTop: 2 }}>
+                    Max {(_uploadLimits.max_upload_bytes / 1000000).toFixed(0)} MB per file
+                  </div>
                 </div>
+                {mediaUploadError && (
+                  <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                             background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                             borderRadius: 'var(--brand-radius)', marginBottom: 12, display: 'flex',
+                                             alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
+                    <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
+                    <span style={{ flex: 1 }}>{mediaUploadError}</span>
+                    <button onClick={() => setMediaUploadError(null)} aria-label="Dismiss"
+                      style={{ background: 'transparent', border: 'none', color: '#ef4444',
+                               cursor: 'pointer', padding: 0, fontSize: 14, lineHeight: 1 }}>×</button>
+                  </div>
+                )}
 
                 {/* Placed on this page */}
                 {placed.length > 0 && (
@@ -16143,6 +16539,21 @@ RULES FOR THIS REBUILD:
                                            transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
                             <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontWeight: 600 }}>v{v.version_num}</span>
                             <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>{v.label || 'No label'}</span>
+                            {typeof v.build_tokens === 'number' && v.build_tokens > 0 && (() => {
+                              const t = v.build_tokens;
+                              const display = t >= 1_000_000 ? (t / 1_000_000).toFixed(2).replace(/\.?0+$/, '') + 'M'
+                                            : t >= 1_000     ? (t / 1_000).toFixed(1).replace(/\.0$/, '') + 'k'
+                                            :                  String(t);
+                              return (
+                                <span title={`${t.toLocaleString()} AI tokens spent between this version and the prior one (design + code)`}
+                                  style={{ fontSize: 9, color: 'var(--brand-text-secondary)',
+                                           background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                                           padding: '1px 5px', borderRadius: 3, flexShrink: 0,
+                                           fontFamily: 'ui-monospace, monospace' }}>
+                                  {display} tok
+                                </span>
+                              );
+                            })()}
                             {isPublished && <span style={{ fontSize: 9, color: '#fff', background: '#22c55e', padding: '1px 5px', borderRadius: 3, flexShrink: 0, fontWeight: 600 }}>LIVE</span>}
                             {i === 0 && <span style={{ fontSize: 9, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '1px 5px', borderRadius: 3, flexShrink: 0 }}>current</span>}
                           </div>

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel
 from src.db import get_conjure_pool
 from src.auth import require_user
+from src.upload_limits import get_upload_limits, enforce_bytes, enforce_rows
 
 router = APIRouter(prefix="/uploads", tags=["uploads"], dependencies=[Depends(require_user)])
 
@@ -107,9 +108,11 @@ def _cast_value(val: str, col_type: str):
 @router.post("/preview")
 async def preview_upload(file: UploadFile = File(...), user_id: str = Depends(require_user)):
     """Parse a spreadsheet and return column names, inferred types, and sample rows."""
+    pool = await get_conjure_pool()
+    limits = await get_upload_limits(pool)
+
     content = await file.read()
-    if len(content) > 10_000_000:
-        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
+    enforce_bytes(len(content), limits["max_upload_bytes"])
 
     filename = file.filename or "upload"
     if filename.lower().endswith('.xlsx'):
@@ -119,8 +122,9 @@ async def preview_upload(file: UploadFile = File(...), user_id: str = Depends(re
     else:
         raise HTTPException(status_code=400, detail="Unsupported file type. Use .csv or .xlsx")
 
+    enforce_rows(len(rows), limits["max_upload_rows"])
+
     # Get username for table name prefix
-    pool = await get_conjure_pool()
     user = await pool.fetchrow("SELECT username FROM users WHERE id = $1", user_id)
     prefix = _sanitize_name(user["username"]) if user else "unknown"
 
@@ -168,7 +172,12 @@ async def confirm_upload(
     user_id: str = Depends(require_user)
 ):
     """Create the table and insert all rows."""
+    pool = await get_conjure_pool()
+    limits = await get_upload_limits(pool)
+
     content = await file.read()
+    enforce_bytes(len(content), limits["max_upload_bytes"])
+
     filename = file.filename or "upload"
     if filename.lower().endswith('.xlsx'):
         headers, rows = _parse_xlsx(content)
@@ -177,9 +186,10 @@ async def confirm_upload(
     else:
         raise HTTPException(status_code=400, detail="Unsupported file type")
 
+    enforce_rows(len(rows), limits["max_upload_rows"])
+
     columns = json.loads(columns_json)
 
-    pool = await get_conjure_pool()
     user = await pool.fetchrow("SELECT username FROM users WHERE id = $1", user_id)
     prefix = _sanitize_name(user["username"]) if user else "unknown"
     safe_table = _sanitize_name(table_name)

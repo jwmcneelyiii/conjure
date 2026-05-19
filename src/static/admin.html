@@ -54,6 +54,8 @@
     #root { height: 100vh; display: flex; }
     @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes usagePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
     ::placeholder { color: var(--brand-text-secondary) !important; opacity: 0.7; }
     /* Tailwind overrides */
     .bg-slate-900  { background-color: var(--brand-bg) !important; }
@@ -119,6 +121,186 @@ function ToastContainer() {
 // file's call sites.
 function adminFetch(url, opts = {}) {
   return fetch(url, opts);
+}
+
+// ── Upload limits (per-tenant caps, cached after first fetch) ───────────────
+let _uploadLimits = { max_upload_bytes: 10000000, max_upload_rows: 100000 };
+let _uploadLimitsLoaded = false;
+async function ensureUploadLimits() {
+  if (_uploadLimitsLoaded) return _uploadLimits;
+  try {
+    const r = await adminFetch('/conjure/upload-limits');
+    if (r.ok) _uploadLimits = await r.json();
+  } catch {}
+  _uploadLimitsLoaded = true;
+  return _uploadLimits;
+}
+function _fmtMB(bytes) {
+  return (bytes / 1000000).toFixed(1).replace(/\.0$/, '');
+}
+function checkUploadFile(file) {
+  if (!file) return null;
+  const max = _uploadLimits.max_upload_bytes;
+  if (file.size > max) {
+    return `"${file.name}" is ${_fmtMB(file.size)} MB. Uploads on this tenant are limited to ${_fmtMB(max)} MB.`;
+  }
+  return null;
+}
+function _fmtGB(bytes) {
+  return (bytes / 1000000000).toFixed(2).replace(/\.?0+$/, '');
+}
+// ── AI token caps: blocking modal on 402 from any AI call (brand scrape) ─
+window.__tokenModalHandlers = window.__tokenModalHandlers || {};
+window.__pendingTokenModal  = window.__pendingTokenModal  || null;
+function _dispatchModal(kind, detail) {
+  const h = window.__tokenModalHandlers[kind === 'block' ? 'showBlocking' : 'showWarning'];
+  if (h) h(detail);
+  else window.__pendingTokenModal = { kind, detail };
+}
+const _aiUrlPatternsAdmin = [
+  /\/admin\/branding\/scrape(\?|$)/,
+];
+function _isAIUrlAdmin(url) {
+  const u = typeof url === 'string' ? url : (url && url.url) || '';
+  return _aiUrlPatternsAdmin.some(re => re.test(u));
+}
+async function _maybeFireTokenWarningAdmin() {
+  try {
+    const r = await window.__origFetch('/conjure/token-usage');
+    if (!r.ok) return;
+    const u = await r.json();
+    const period = new Date().toISOString().slice(0, 7);
+    if (localStorage.getItem(`aiWarningDismissed:${period}`)) return;
+    let worst = null;
+    for (const scope of ['user', 'tenant']) {
+      const s = u[scope];
+      if (s && typeof s.max_tokens === 'number' && s.max_tokens > 0) {
+        const pct = ((s.current_tokens || 0) / s.max_tokens) * 100;
+        if (pct >= 80 && (!worst || pct > worst.pct)) {
+          worst = { scope, current_tokens: s.current_tokens || 0,
+                    max_tokens: s.max_tokens, pct, period };
+        }
+      }
+    }
+    if (worst) _dispatchModal('warn', worst);
+  } catch {}
+}
+if (!window.__origFetch) {
+  window.__origFetch = window.fetch.bind(window);
+  window.fetch = async function patchedFetch(url, opts) {
+    const res = await window.__origFetch(url, opts);
+    if (_isAIUrlAdmin(url)) {
+      if (res.status === 402) {
+        try {
+          const body = await res.clone().json();
+          if (body && body.detail && body.detail.code === 'token_cap_exceeded') {
+            _dispatchModal('block', body.detail);
+          }
+        } catch {}
+      } else if (res.ok) {
+        // brand-scrape is non-streamed; record() awaited before response returns.
+        setTimeout(_maybeFireTokenWarningAdmin, 0);
+      }
+    }
+    return res;
+  };
+}
+function _fmtTokensQty(n) {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(2).replace(/\.?0+$/, '') + 'M';
+  if (n >= 1_000)     return (n / 1_000).toFixed(1).replace(/\.0$/, '') + 'k';
+  return String(n);
+}
+function TokenLimitModal() {
+  const [warning, setWarning] = useState(null);
+  const [blocking, setBlocking] = useState(null);
+  useEffect(() => {
+    window.__tokenModalHandlers.showWarning  = setWarning;
+    window.__tokenModalHandlers.showBlocking = setBlocking;
+    const queued = window.__pendingTokenModal;
+    if (queued) {
+      window.__pendingTokenModal = null;
+      if (queued.kind === 'block') setBlocking(queued.detail);
+      else setWarning(queued.detail);
+    }
+  }, []);
+  if (!warning && !blocking) return null;
+  if (blocking) {
+    const scopeLabel = blocking.scope === 'user' ? 'your personal' : "your tenant's";
+    return (
+      <div role="alertdialog" aria-modal="true"
+           style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
+        <div style={{ background: 'var(--brand-surface)', border: '2px solid #ef4444',
+                      borderRadius: 12, padding: 28, maxWidth: 480 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+            <span aria-hidden="true" style={{ fontSize: 24 }}>⛔</span>
+            <div style={{ fontSize: 18, fontWeight: 700, color: '#ef4444' }}>
+              AI paused — token cap reached
+            </div>
+          </div>
+          <div style={{ fontSize: 14, color: 'var(--brand-text-secondary)', lineHeight: 1.6, marginBottom: 20 }}>
+            You've used <strong style={{ color: 'var(--brand-text)' }}>{_fmtTokensQty(blocking.current_tokens)}</strong>
+            {' of '}<strong style={{ color: 'var(--brand-text)' }}>{_fmtTokensQty(blocking.max_tokens)}</strong>
+            {' '}{scopeLabel} AI tokens this month.
+            New AI requests are paused for the rest of the calendar month.
+          </div>
+          <button onClick={() => setBlocking(null)}
+            style={{ padding: '8px 16px', fontSize: 13, fontWeight: 600,
+                     background: 'var(--brand-text-secondary)', color: 'var(--brand-bg)',
+                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+            OK
+          </button>
+        </div>
+      </div>
+    );
+  }
+  const scopeLabel = warning.scope === 'user' ? 'your personal' : "your tenant's";
+  return (
+    <div role="alertdialog" aria-modal="true"
+         style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
+      <div style={{ background: 'var(--brand-surface)', border: '2px solid #f59e0b',
+                    borderRadius: 12, padding: 24, maxWidth: 440 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+          <span aria-hidden="true" style={{ fontSize: 22 }}>⚠</span>
+          <div style={{ fontSize: 16, fontWeight: 700, color: '#f59e0b' }}>
+            Approaching AI token limit
+          </div>
+        </div>
+        <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', lineHeight: 1.6, marginBottom: 18 }}>
+          You're at <strong style={{ color: 'var(--brand-text)' }}>{warning.pct.toFixed(0)}%</strong>
+          {' '}of {scopeLabel} AI token budget this month
+          ({_fmtTokensQty(warning.current_tokens)} of {_fmtTokensQty(warning.max_tokens)}).
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={() => {
+                    localStorage.setItem(`aiWarningDismissed:${warning.period}`, '1');
+                    setWarning(null);
+                  }}
+            style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600,
+                     background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
+                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+            Got it
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatUploadError(detail, fallback) {
+  if (!detail) return fallback || 'Upload failed';
+  if (typeof detail === 'string') return detail;
+  if (detail.code === 'upload_too_large') {
+    return `File is ${_fmtMB(detail.actual_bytes)} MB. Uploads on this tenant are limited to ${_fmtMB(detail.max_bytes)} MB.`;
+  }
+  if (detail.code === 'upload_too_many_rows') {
+    return `Spreadsheet has ${Number(detail.actual_rows).toLocaleString()} rows. Uploads on this tenant are limited to ${Number(detail.max_rows).toLocaleString()} rows.`;
+  }
+  if (detail.code === 'storage_quota_exceeded') {
+    return `Tenant is using ${_fmtGB(detail.current_bytes)} GB of ${_fmtGB(detail.max_bytes)} GB. This ${_fmtMB(detail.incoming_bytes)} MB upload would exceed the cap.`;
+  }
+  return detail.msg || fallback || 'Upload failed';
 }
 
 // ── Branding ────────��─────────────────────────────��─────────────────────────
@@ -282,7 +464,7 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Sidebar ──────────────────────────────────────────────────────────────────
-function Sidebar({ active, onNavigate, onLogout, errorCount, isSuperAdmin }) {
+function Sidebar({ active, onNavigate, onLogout, errorCount, usageStatus, isSuperAdmin }) {
   const items = [
     { key: 'connections', label: 'Connections' },
     { key: 'roles', label: 'Roles' },
@@ -290,6 +472,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount, isSuperAdmin }) {
     { key: 'websites', label: 'Websites' },
     { key: 'media', label: 'Media Library' },
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
+    { key: 'usage', label: 'Usage', status: usageStatus },
     { key: 'branding', label: 'Branding' },
     { key: 'settings', label: 'Settings' },
     ...(isSuperAdmin ? [{ key: 'superadmin', label: 'SuperAdmin', separator: true }] : []),
@@ -318,29 +501,44 @@ function Sidebar({ active, onNavigate, onLogout, errorCount, isSuperAdmin }) {
         <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 2 }}>Admin</div>
       </div>
       <div style={{ flex: 1, padding: '8px 0' }}>
-        {items.map(({ key, label, badge, separator }) => (
-          <React.Fragment key={key}>
-            {separator && <div style={{ borderTop: '1px solid var(--brand-surface)', margin: '8px 12px' }} />}
-            <div
-              onClick={() => onNavigate(key)}
-              style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
-                       cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                       background: active === key ? 'var(--brand-primary)' : 'transparent',
-                       color: active === key ? 'var(--brand-text-on-primary)' : 'var(--brand-text)',
-                       fontWeight: separator ? 600 : 400 }}
-              onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = 'var(--brand-surface)'; }}
-              onMouseLeave={e => { if (active !== key) e.currentTarget.style.background = 'transparent'; }}
-            >
-              <span>{label}</span>
-              {badge > 0 && (
-                <span style={{ background: '#ef4444', color: 'white', fontSize: 10, fontWeight: 700,
-                               padding: '1px 6px', borderRadius: 10, minWidth: 18, textAlign: 'center' }}>
-                  {badge}
+        {items.map(({ key, label, badge, status, separator }) => {
+          const statusGlyph = status === 'over' ? '⛔' : status === 'warn' ? '⚠' : null;
+          const statusColor = status === 'over' ? '#ef4444' : status === 'warn' ? '#f59e0b' : null;
+          const statusText  = status === 'over' ? 'Over limit' : status === 'warn' ? 'Approaching limit' : null;
+          return (
+            <React.Fragment key={key}>
+              {separator && <div style={{ borderTop: '1px solid var(--brand-surface)', margin: '8px 12px' }} />}
+              <div
+                onClick={() => onNavigate(key)}
+                title={statusText || undefined}
+                style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
+                         cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                         background: active === key ? 'var(--brand-primary)' : 'transparent',
+                         color: active === key ? 'var(--brand-text-on-primary)' : 'var(--brand-text)',
+                         fontWeight: separator ? 600 : 400 }}
+                onMouseEnter={e => { if (active !== key) e.currentTarget.style.background = 'var(--brand-surface)'; }}
+                onMouseLeave={e => { if (active !== key) e.currentTarget.style.background = 'transparent'; }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>{label}</span>
+                  {statusGlyph && (
+                    <span aria-label={statusText} title={statusText}
+                          style={{ color: statusColor, fontSize: 14, lineHeight: 1,
+                                   animation: status === 'over' ? 'usagePulse 1.6s ease-in-out infinite' : 'none' }}>
+                      {statusGlyph}
+                    </span>
+                  )}
                 </span>
-              )}
-            </div>
-          </React.Fragment>
-        ))}
+                {badge > 0 && (
+                  <span style={{ background: '#ef4444', color: 'white', fontSize: 10, fontWeight: 700,
+                                 padding: '1px 6px', borderRadius: 10, minWidth: 18, textAlign: 'center' }}>
+                    {badge}
+                  </span>
+                )}
+              </div>
+            </React.Fragment>
+          );
+        })}
       </div>
       <div style={{ padding: '12px', borderTop: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <a href="/internal" style={{ fontSize: 12, color: 'var(--brand-text-secondary)', textDecoration: 'none' }}>
@@ -2056,6 +2254,7 @@ function PageErrorsPanel({ onCountChange }) {
 function MediaPanel() {
   const [media, setMedia] = useState([]);
   const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState(null);
   const [selected, setSelected] = useState(null);
   const [copied, setCopied] = useState(null);
   const fileInputRef = useRef(null);
@@ -2065,14 +2264,23 @@ function MediaPanel() {
     setMedia(await res.json());
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); ensureUploadLimits(); }, []);
 
   async function handleUpload(files) {
     setUploading(true);
+    setUploadError(null);
+    await ensureUploadLimits();
     for (const file of files) {
+      const preflight = checkUploadFile(file);
+      if (preflight) { setUploadError(preflight); continue; }
       const fd = new FormData();
       fd.append('file', file);
-      await adminFetch(`${API}/admin/media`, { method: 'POST', body: fd });
+      const res = await adminFetch(`${API}/admin/media`, { method: 'POST', body: fd });
+      if (!res.ok) {
+        let detail = null;
+        try { detail = (await res.json()).detail; } catch {}
+        setUploadError(formatUploadError(detail, `Upload failed (${res.status})`));
+      }
     }
     setUploading(false);
     await load();
@@ -2128,12 +2336,24 @@ function MediaPanel() {
             e.currentTarget.style.background = '';
             if (e.dataTransfer.files.length) handleUpload(Array.from(e.dataTransfer.files));
           }}>
+          {uploadError && (
+            <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                       background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                       borderRadius: 6, marginBottom: 16, display: 'flex',
+                                       alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
+              <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
+              <span style={{ flex: 1 }}>{uploadError}</span>
+              <button onClick={() => setUploadError(null)} aria-label="Dismiss"
+                style={{ background: 'transparent', border: 'none', color: '#ef4444',
+                         cursor: 'pointer', padding: 0, fontSize: 14, lineHeight: 1 }}>×</button>
+            </div>
+          )}
           {media.length === 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
                           height: '100%', color: 'var(--brand-text-secondary)', gap: 8 }}>
               <div style={{ fontSize: 48, opacity: 0.3 }}>&#128247;</div>
               <div style={{ fontSize: 14 }}>Drop images here or click Upload</div>
-              <div style={{ fontSize: 12, opacity: 0.6 }}>Max 2MB per file</div>
+              <div style={{ fontSize: 12, opacity: 0.6 }}>Max {(_uploadLimits.max_upload_bytes / 1000000).toFixed(0)} MB per file</div>
             </div>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 12 }}>
@@ -2370,6 +2590,231 @@ function WebsitesPanel() {
 }
 
 
+// ── Usage Panel ────────────────────────────────────────────────────────────
+//
+// Cumulative usage against per-tenant caps. The gauge is built for
+// accessibility: status text + warning glyph + progress bar + threshold tick,
+// with color as a fourth (not first) cue so colorblind users get full meaning.
+//
+// Per-file ceilings (max_upload_bytes, max_upload_rows) are shown as plain
+// text limits, not gauges — they're per-shot caps, not budgets.
+//
+// Tokens are stubbed pending the counter pipeline.
+
+function _fmtBytes(n) {
+  if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '') + ' GB';
+  if (n >= 1_000_000)     return (n / 1_000_000).toFixed(1).replace(/\.0$/, '') + ' MB';
+  if (n >= 1_000)         return (n / 1_000).toFixed(0) + ' KB';
+  return n + ' B';
+}
+
+// Reusable gauge — used here for storage, will be reused for tokens later.
+function UsageGauge({ label, current, max, format, thresholdPct = 80 }) {
+  const pct = max > 0 ? (current / max) * 100 : 0;
+  const clamped = Math.min(100, pct);
+  const over   = current > max;
+  const warn   = pct >= thresholdPct && !over;
+  const color  = over ? '#ef4444' : warn ? '#f59e0b' : '#22c55e';
+  const status = over ? 'Over limit' : warn ? 'Approaching limit' : 'OK';
+  const glyph  = over ? '⛔' : warn ? '⚠' : '';   // ⛔ / ⚠ / none
+
+  const fmt = format || _fmtBytes;
+
+  return (
+    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                  borderRadius: 8, padding: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{label}</div>
+        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
+                                    color, fontWeight: 600 }}>
+          {glyph && <span aria-hidden="true" style={{ fontSize: 14 }}>{glyph}</span>}
+          <span>{status}</span>
+        </div>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 8 }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>
+          {fmt(current)} <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--brand-text-secondary)' }}>
+            of {fmt(max)}
+          </span>
+        </div>
+        <div style={{ fontSize: 12, color, fontWeight: 600 }}>{pct.toFixed(0)}%</div>
+      </div>
+      {/* Progress bar with threshold tick. The bar is the analog signal that
+         carries meaning without color. Tick at thresholdPct. */}
+      <div style={{ position: 'relative', height: 10, background: 'var(--brand-surface)',
+                    borderRadius: 5, overflow: 'visible' }}>
+        <div role="progressbar"
+             aria-valuenow={Math.round(clamped)} aria-valuemin="0" aria-valuemax="100"
+             aria-label={`${label}: ${pct.toFixed(0)} percent used`}
+             style={{ height: '100%', width: clamped + '%', background: color,
+                      borderRadius: 5,
+                      backgroundImage: over
+                        ? 'repeating-linear-gradient(45deg, rgba(255,255,255,0.18) 0 6px, transparent 6px 12px)'
+                        : 'none',
+                      transition: 'width 0.2s, background 0.2s' }} />
+        <div aria-hidden="true"
+             title={`Warning threshold: ${thresholdPct}%`}
+             style={{ position: 'absolute', top: -2, bottom: -2, left: thresholdPct + '%',
+                      width: 2, background: 'var(--brand-text-secondary)', opacity: 0.5 }} />
+      </div>
+    </div>
+  );
+}
+
+function _fmtTokens(n) {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(2).replace(/\.?0+$/, '') + 'M';
+  if (n >= 1_000)     return (n / 1_000).toFixed(1).replace(/\.0$/, '') + 'k';
+  return String(n);
+}
+
+function UsagePanel() {
+  const [data, setData] = useState(null);
+  const [tokens, setTokens] = useState(null);
+  const [err, setErr] = useState(null);
+
+  async function load() {
+    setErr(null);
+    try {
+      const [uR, tR] = await Promise.all([
+        adminFetch('/conjure/upload-limits'),
+        adminFetch('/conjure/token-usage'),
+      ]);
+      if (!uR.ok) { setErr(`Failed to load upload limits (HTTP ${uR.status})`); return; }
+      setData(await uR.json());
+      if (tR.ok) setTokens(await tR.json());
+    } catch (e) {
+      setErr(String(e));
+    }
+  }
+  useEffect(() => { load(); }, []);
+
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div>
+        <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)' }}>Usage</div>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+          How much of your tenant's plan you're currently using. Limits are raised by upgrading your plan.
+        </div>
+      </div>
+
+      {err && (
+        <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                   background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                   borderRadius: 6 }}>
+          {err}
+        </div>
+      )}
+
+      {/* Storage gauge — cumulative, real data */}
+      {data && typeof data.current_storage_bytes === 'number' && typeof data.max_storage_bytes === 'number' && (
+        <UsageGauge
+          label="S3 storage"
+          current={data.current_storage_bytes}
+          max={data.max_storage_bytes}
+        />
+      )}
+
+      {/* Per-file ceilings — text, not gauges */}
+      {data && (
+        <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                      borderRadius: 8, padding: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
+            Per-file upload limits
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+            Single-file ceilings, not cumulative budgets — they apply to each upload independently.
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24 }}>
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Max file size</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)', marginTop: 2 }}>
+                {_fmtBytes(data.max_upload_bytes)}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Max rows per CSV/XLSX</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)', marginTop: 2 }}>
+                {Number(data.max_upload_rows).toLocaleString()}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tokens — tenant aggregate gauge + per-user breakdown */}
+      {tokens && (
+        <>
+          {typeof tokens.tenant?.max_tokens === 'number' ? (
+            <UsageGauge
+              label="AI tokens (this month)"
+              current={tokens.tenant.current_tokens || 0}
+              max={tokens.tenant.max_tokens}
+              format={_fmtTokens}
+            />
+          ) : (
+            <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                          borderRadius: 8, padding: 16 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>
+                AI tokens (this month)
+              </div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)', marginTop: 8 }}>
+                {_fmtTokens(tokens.tenant?.current_tokens || 0)}
+                <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--brand-text-secondary)', marginLeft: 8 }}>
+                  used (no cap configured)
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Per-user breakdown table */}
+          {Array.isArray(tokens.by_user) && tokens.by_user.length > 0 && (
+            <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                          borderRadius: 8, padding: 16 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>
+                AI tokens by user (this month)
+              </div>
+              {typeof tokens.user?.max_tokens === 'number' && (
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>
+                  Per-user cap: {_fmtTokens(tokens.user.max_tokens)} tokens
+                </div>
+              )}
+              <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--brand-border)' }}>
+                    <th style={{ textAlign: 'left',  padding: '6px 4px', color: 'var(--brand-text-secondary)', fontWeight: 600 }}>User</th>
+                    <th style={{ textAlign: 'right', padding: '6px 4px', color: 'var(--brand-text-secondary)', fontWeight: 600 }}>Tokens</th>
+                    <th style={{ textAlign: 'right', padding: '6px 4px', color: 'var(--brand-text-secondary)', fontWeight: 600 }}>% of tenant</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tokens.by_user.map(u => {
+                    const tenantTotal = tokens.tenant?.current_tokens || 0;
+                    const pct = tenantTotal > 0 ? (u.tokens / tenantTotal) * 100 : 0;
+                    return (
+                      <tr key={u.user_id || u.username} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                        <td style={{ padding: '6px 4px', color: 'var(--brand-text)' }}>{u.username}</td>
+                        <td style={{ padding: '6px 4px', textAlign: 'right', color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{Number(u.tokens).toLocaleString()}</td>
+                        <td style={{ padding: '6px 4px', textAlign: 'right', color: 'var(--brand-text-secondary)' }}>{pct.toFixed(1)}%</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+      {!tokens && !err && (
+        <div style={{ background: 'var(--brand-bg)', border: '1px dashed var(--brand-border)',
+                      borderRadius: 8, padding: 16, opacity: 0.7, fontSize: 12, color: 'var(--brand-text-secondary)' }}>
+          Token usage unavailable. If migration 024 hasn't been applied to this tenant, run it from
+          Superadmin → Databases → Upgrade Platform.
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Branding Panel ──────────────────────────────────────────────────────────
 function BrandingPanel() {
   const [branding, setBranding] = useState(null);
@@ -2378,6 +2823,27 @@ function BrandingPanel() {
   const [scrapeUrl, setScrapeUrl] = useState('');
   const [scraping, setScraping] = useState(false);
   const [scrapeError, setScrapeError] = useState(null);
+  const [imageUploadError, setImageUploadError] = useState(null);
+  const BRANDING_IMG_CAP_BYTES = 500000;
+  async function uploadBrandingImage(file, field) {
+    setImageUploadError(null);
+    if (!file) return;
+    if (file.size > BRANDING_IMG_CAP_BYTES) {
+      setImageUploadError(`"${file.name}" is ${(file.size / 1000).toFixed(0)} KB. Logos/icons are limited to ${BRANDING_IMG_CAP_BYTES / 1000} KB.`);
+      return;
+    }
+    const form = new FormData();
+    form.append('file', file);
+    const res = await adminFetch(`${API}/admin/branding/upload/${field}`, { method: 'POST', body: form });
+    if (!res.ok) {
+      let detail = null;
+      try { detail = (await res.json()).detail; } catch {}
+      setImageUploadError(typeof detail === 'string' ? detail : (detail?.msg || `Upload failed (${res.status})`));
+      return;
+    }
+    const d = await res.json();
+    update(field, d.url);
+  }
 
   const defaults = {
     app_name: '', logo_url: '', icon_url: '',
@@ -2547,6 +3013,18 @@ function BrandingPanel() {
 
       {/* Identity */}
       <div style={sectionStyle}>Identity</div>
+      {imageUploadError && (
+        <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                   background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                   borderRadius: 6, marginBottom: 12, display: 'flex',
+                                   alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
+          <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
+          <span style={{ flex: 1 }}>{imageUploadError}</span>
+          <button onClick={() => setImageUploadError(null)} aria-label="Dismiss"
+            style={{ background: 'transparent', border: 'none', color: '#ef4444',
+                     cursor: 'pointer', padding: 0, fontSize: 14, lineHeight: 1 }}>×</button>
+        </div>
+      )}
       <label style={labelStyle}>App Name
         <input value={branding.app_name || ''} onChange={e => update('app_name', e.target.value)}
           placeholder="Conjure" style={{ ...inputStyle, marginTop: 4 }} />
@@ -2561,11 +3039,7 @@ function BrandingPanel() {
             <input type="file" accept="image/*" style={{ display: 'none' }}
               onChange={async e => {
                 const file = e.target.files?.[0];
-                if (!file) return;
-                const form = new FormData();
-                form.append('file', file);
-                const res = await adminFetch(`${API}/admin/branding/upload/logo_url`, { method: 'POST', body: form });
-                if (res.ok) { const d = await res.json(); update('logo_url', d.url); }
+                await uploadBrandingImage(file, 'logo_url');
                 e.target.value = '';
               }} />
           </label>
@@ -2592,11 +3066,7 @@ function BrandingPanel() {
             <input type="file" accept="image/*" style={{ display: 'none' }}
               onChange={async e => {
                 const file = e.target.files?.[0];
-                if (!file) return;
-                const form = new FormData();
-                form.append('file', file);
-                const res = await adminFetch(`${API}/admin/branding/upload/icon_url`, { method: 'POST', body: form });
-                if (res.ok) { const d = await res.json(); update('icon_url', d.url); }
+                await uploadBrandingImage(file, 'icon_url');
                 e.target.value = '';
               }} />
           </label>
@@ -4069,6 +4539,60 @@ function SuperAdminPanel() {
     } finally { setCustomEmailSaving(false); }
   }
 
+  const [uploadLimits, setUploadLimits] = useState(null);
+  const [uploadLimitsDirty, setUploadLimitsDirty] = useState(false);
+  const [uploadLimitsSaving, setUploadLimitsSaving] = useState(false);
+  async function loadUploadLimits() {
+    if (!selectedTenant) { setUploadLimits(null); return; }
+    setUploadLimits('loading');
+    setUploadLimitsDirty(false);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/upload-limits`);
+      if (!r.ok) { setUploadLimits({ _error: `HTTP ${r.status}` }); return; }
+      setUploadLimits(await r.json());
+    } catch (e) {
+      setUploadLimits({ _error: String(e) });
+    }
+  }
+  useEffect(() => { loadUploadLimits(); }, [selectedTenant?.id]);
+  function updateUploadLimit(key, raw) {
+    const n = parseInt(raw, 10);
+    if (!Number.isFinite(n) || n < 1) return;
+    setUploadLimits(prev => ({ ...prev, [key]: n }));
+    setUploadLimitsDirty(true);
+  }
+  // Token caps are entered in millions (with one decimal) and stored as
+  // raw token counts. 0 is allowed and means "uncapped" (saved as NULL).
+  function updateTokenCapMillions(key, rawMillions) {
+    const m = parseFloat(rawMillions);
+    if (!Number.isFinite(m) || m < 0) return;
+    const tokens = Math.round(m * 1_000_000);
+    setUploadLimits(prev => ({ ...prev, [key]: tokens }));
+    setUploadLimitsDirty(true);
+  }
+  async function handleSaveUploadLimits() {
+    if (!selectedTenant || !uploadLimits || uploadLimits._error || uploadLimits === 'loading') return;
+    setUploadLimitsSaving(true);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/tenants/${selectedTenant.id}/upload-limits`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          max_upload_bytes:  uploadLimits.max_upload_bytes,
+          max_upload_rows:   uploadLimits.max_upload_rows,
+          max_storage_bytes: uploadLimits.max_storage_bytes,
+          max_tokens_per_period:          uploadLimits.max_tokens_per_period          || null,
+          max_tokens_per_user_per_period: uploadLimits.max_tokens_per_user_per_period || null,
+        }),
+      });
+      if (!r.ok) {
+        const body = await r.text();
+        alert(`Save failed: ${body}`);
+        return;
+      }
+      setUploadLimitsDirty(false);
+    } finally { setUploadLimitsSaving(false); }
+  }
+
   const [installMsg, setInstallMsg] = useState(null);
   async function handleInstallModule(modName) {
     if (!selectedDb && !selectedTenant) return;
@@ -4333,12 +4857,17 @@ function SuperAdminPanel() {
                         ? 'Haiku is the fastest and cheapest model — good for simple pages and rapid iteration.'
                         : 'Sonnet is the recommended balanced model — excellent code generation at a moderate cost.'}
                     </div>
-                    {modelDirty && (
-                      <button onClick={handleSaveModel} disabled={modelSaving}
-                        style={{ marginTop: 10, padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
-                        {modelSaving ? 'Saving...' : 'Save Model'}
-                      </button>
-                    )}
+                    <button onClick={handleSaveModel}
+                      disabled={modelSaving || !modelDirty}
+                      title={modelDirty ? 'Save model selection' : 'No changes to save'}
+                      style={{ marginTop: 10, padding: '6px 14px', fontSize: 12,
+                               background: modelDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                               color: modelDirty ? 'var(--brand-text-on-primary)' : 'var(--brand-text-secondary)',
+                               border: 'none', borderRadius: 6,
+                               cursor: modelDirty && !modelSaving ? 'pointer' : 'not-allowed',
+                               opacity: modelSaving ? 0.6 : 1 }}>
+                      {modelSaving ? 'Saving...' : (modelDirty ? 'Save Model' : 'No changes')}
+                    </button>
                   </div>
 
                   {/* JWT Token */}
@@ -4477,6 +5006,133 @@ function SuperAdminPanel() {
                                  borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
                         {customEmailSaving ? 'Saving...' : (customEmail.enabled ? 'Disable Custom Email Domain' : 'Enable Custom Email Domain')}
                       </button>
+                    )}
+                  </div>
+
+                  {/* Plan Limits */}
+                  <div style={{ ...sectionBox, flex: '1 1 360px', minWidth: 320 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>Plan Limits</div>
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+                      All per-tenant ceilings: per-file upload caps, total S3 storage cap, and monthly
+                      AI token budgets. Token caps set to 0 = uncapped. Raise these as part of a plan upgrade.
+                    </div>
+                    {uploadLimits === 'loading' ? (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading...</div>
+                    ) : uploadLimits && uploadLimits._error ? (
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                        Failed to load: {uploadLimits._error}
+                      </div>
+                    ) : uploadLimits && uploadLimits.needs_migration ? (
+                      <div style={{ fontSize: 11, color: '#f59e0b', marginBottom: 12, padding: '8px 10px', background: 'rgba(245,158,11,0.1)', borderRadius: 6, border: '1px solid #f59e0b' }}>
+                        This tenant database is missing migration 022 or 023 (upload-limit / storage-quota columns). Apply pending platform migrations via the Databases tab → Upgrade Platform button on this tenant's database.
+                      </div>
+                    ) : uploadLimits ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          Max file size (MB)
+                          <input type="number" min="1"
+                            value={Math.round((uploadLimits.max_upload_bytes || 0) / 1000000)}
+                            onChange={e => updateUploadLimit('max_upload_bytes', String((parseInt(e.target.value, 10) || 0) * 1000000))}
+                            style={{ ...inputStyle, marginTop: 4 }} />
+                        </label>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          Max rows per CSV/XLSX
+                          <input type="number" min="1"
+                            value={uploadLimits.max_upload_rows || 0}
+                            onChange={e => updateUploadLimit('max_upload_rows', e.target.value)}
+                            style={{ ...inputStyle, marginTop: 4 }} />
+                        </label>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          Max S3 storage (GB)
+                          <input type="number" min="1"
+                            value={Math.round((uploadLimits.max_storage_bytes || 0) / 1000000000)}
+                            onChange={e => updateUploadLimit('max_storage_bytes', String((parseInt(e.target.value, 10) || 0) * 1000000000))}
+                            style={{ ...inputStyle, marginTop: 4 }} />
+                        </label>
+                        {typeof uploadLimits.current_storage_bytes === 'number' && uploadLimits.max_storage_bytes ? (() => {
+                          const cur = uploadLimits.current_storage_bytes;
+                          const max = uploadLimits.max_storage_bytes;
+                          const pct = max > 0 ? Math.min(100, (cur / max) * 100) : 0;
+                          const overage = cur > max;
+                          const warn = pct >= 80 && !overage;
+                          const barColor = overage ? '#ef4444' : warn ? '#f59e0b' : '#22c55e';
+                          return (
+                            <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>
+                                <span>Storage currently using</span>
+                                <span style={{ color: barColor, fontWeight: 600 }}>
+                                  {(cur / 1000000000).toFixed(2)} GB of {(max / 1000000000).toFixed(0)} GB ({pct.toFixed(0)}%)
+                                </span>
+                              </div>
+                              <div role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin="0" aria-valuemax="100"
+                                style={{ height: 6, background: 'var(--brand-border)', borderRadius: 3, overflow: 'hidden' }}>
+                                <div style={{ height: '100%', width: pct + '%', background: barColor, transition: 'width 0.2s' }} />
+                              </div>
+                            </div>
+                          );
+                        })() : null}
+
+                        <div style={{ borderTop: '1px solid var(--brand-border)', margin: '4px 0', paddingTop: 8, fontSize: 11, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                          AI Tokens (per calendar month)
+                        </div>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          Max tokens per month — tenant total (millions, 0 = uncapped)
+                          <input type="number" min="0" step="0.1"
+                            value={(uploadLimits.max_tokens_per_period || 0) / 1000000}
+                            onChange={e => updateTokenCapMillions('max_tokens_per_period', e.target.value)}
+                            style={{ ...inputStyle, marginTop: 4 }} />
+                        </label>
+                        <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                          Max tokens per month — per user (millions, 0 = no per-user cap)
+                          <input type="number" min="0" step="0.1"
+                            value={(uploadLimits.max_tokens_per_user_per_period || 0) / 1000000}
+                            onChange={e => updateTokenCapMillions('max_tokens_per_user_per_period', e.target.value)}
+                            style={{ ...inputStyle, marginTop: 4 }} />
+                        </label>
+                        {typeof uploadLimits.current_period_tokens === 'number' && uploadLimits.max_tokens_per_period ? (() => {
+                          const cur = uploadLimits.current_period_tokens;
+                          const max = uploadLimits.max_tokens_per_period;
+                          const pct = max > 0 ? Math.min(100, (cur / max) * 100) : 0;
+                          const overage = cur > max;
+                          const warn = pct >= 80 && !overage;
+                          const barColor = overage ? '#ef4444' : warn ? '#f59e0b' : '#22c55e';
+                          return (
+                            <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>
+                                <span>Tokens this month</span>
+                                <span style={{ color: barColor, fontWeight: 600 }}>
+                                  {_fmtTokens(cur)} of {_fmtTokens(max)} ({pct.toFixed(0)}%)
+                                </span>
+                              </div>
+                              <div role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin="0" aria-valuemax="100"
+                                style={{ height: 6, background: 'var(--brand-border)', borderRadius: 3, overflow: 'hidden' }}>
+                                <div style={{ height: '100%', width: pct + '%', background: barColor, transition: 'width 0.2s' }} />
+                              </div>
+                            </div>
+                          );
+                        })() : (typeof uploadLimits.current_period_tokens === 'number' ? (
+                          <div style={{ padding: '6px 10px', fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                            Tokens this month: <span style={{ color: 'var(--brand-text)', fontWeight: 600 }}>
+                              {_fmtTokens(uploadLimits.current_period_tokens || 0)}
+                            </span> (uncapped)
+                          </div>
+                        ) : null)}
+
+                        <button onClick={handleSaveUploadLimits}
+                          disabled={uploadLimitsSaving || !uploadLimitsDirty}
+                          title={uploadLimitsDirty ? 'Save plan limit changes' : 'No changes to save'}
+                          style={{ padding: '6px 14px', fontSize: 12,
+                                   background: uploadLimitsDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                                   color: uploadLimitsDirty ? 'var(--brand-text-on-primary)' : 'var(--brand-text-secondary)',
+                                   border: 'none', borderRadius: 6,
+                                   cursor: uploadLimitsDirty && !uploadLimitsSaving ? 'pointer' : 'not-allowed',
+                                   alignSelf: 'flex-start',
+                                   opacity: uploadLimitsSaving ? 0.6 : 1 }}>
+                          {uploadLimitsSaving ? 'Saving...' : (uploadLimitsDirty ? 'Save Limits' : 'No changes')}
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No tenant selected.</div>
                     )}
                   </div>
 
@@ -4833,6 +5489,42 @@ function App() {
   const [page, setPage] = useState('connections');
   const [restoring, setRestoring] = useState(true);
   const [errorCount, setErrorCount] = useState(0);
+  const [usageStatus, setUsageStatus] = useState(null);  // null | 'ok' | 'warn' | 'over'
+
+  // Sidebar Usage indicator: refreshes on mount, every 60s, and whenever the
+  // admin opens the Usage tab (which fetches its own data — we piggyback).
+  // Picks the worst status across storage + tenant tokens + per-user tokens.
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    async function refreshUsageStatus() {
+      try {
+        const [uR, tR] = await Promise.all([
+          fetch('/conjure/upload-limits'),
+          fetch('/conjure/token-usage'),
+        ]);
+        const u = uR.ok ? await uR.json() : null;
+        const t = tR.ok ? await tR.json() : null;
+        if (cancelled) return;
+        const ratios = [];
+        if (u && u.max_storage_bytes && typeof u.current_storage_bytes === 'number') {
+          ratios.push(u.current_storage_bytes / u.max_storage_bytes);
+        }
+        if (t && t.tenant && t.tenant.max_tokens) {
+          ratios.push((t.tenant.current_tokens || 0) / t.tenant.max_tokens);
+        }
+        if (t && t.user && t.user.max_tokens) {
+          ratios.push((t.user.current_tokens || 0) / t.user.max_tokens);
+        }
+        if (ratios.length === 0) { setUsageStatus(null); return; }
+        const worst = Math.max(...ratios);
+        setUsageStatus(worst >= 1 ? 'over' : worst >= 0.8 ? 'warn' : 'ok');
+      } catch {}
+    }
+    refreshUsageStatus();
+    const id = setInterval(refreshUsageStatus, 60000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [user, page]);  // re-fetch on user load and on tab change (cheap, ~2 requests)
 
   useEffect(() => {
     // SSO lands with ?auth_code — exchange for a JWT via POST so the token
@@ -4899,7 +5591,10 @@ function App() {
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
       <ToastContainer />
-      <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout} errorCount={errorCount} isSuperAdmin={user && user.is_superadmin} />
+      <TokenLimitModal />
+      <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout}
+               errorCount={errorCount} usageStatus={usageStatus}
+               isSuperAdmin={user && user.is_superadmin} />
       <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         {page === 'connections' && <ConnectionsPanel />}
         {page === 'roles' && <RolesPanel />}
@@ -4907,6 +5602,7 @@ function App() {
         {page === 'websites' && <WebsitesPanel />}
         {page === 'media' && <MediaPanel />}
         {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
+        {page === 'usage' && <UsagePanel />}
         {page === 'branding' && <BrandingPanel />}
         {page === 'settings' && <SettingsPanel />}
         {page === 'superadmin' && <SuperAdminPanel />}

@@ -1,3 +1,4 @@
+import asyncpg
 from asyncpg import Pool, Connection
 
 
@@ -297,10 +298,46 @@ async def delete_page(pool: Pool, page_id: str):
 
 
 async def get_page_versions(pool: Pool, page_id: str):
-    return await pool.fetch(
-        "SELECT * FROM page_versions WHERE page_id = $1 ORDER BY version_num DESC",
-        page_id
-    )
+    """Return all versions of a page, newest first.
+
+    Includes `build_tokens` per version: the sum of tokens recorded for
+    this page in the time window between the prior version's created_at
+    (exclusive) and this version's created_at (inclusive). The very first
+    version's window has no lower bound, so it captures every page-scoped
+    token spent before the first save.
+
+    If migration 025 hasn't run (no page_id column on token_usage) the
+    query falls back to the plain version list with build_tokens omitted.
+    """
+    try:
+        return await pool.fetch(
+            """
+            WITH bounded AS (
+                SELECT pv.*,
+                       LAG(pv.created_at) OVER (PARTITION BY pv.page_id ORDER BY pv.version_num) AS _prev_at
+                FROM page_versions pv
+                WHERE pv.page_id = $1
+            )
+            SELECT b.*,
+                   COALESCE((
+                       SELECT SUM(t.input_tokens + t.output_tokens
+                                + t.cache_read_tokens + t.cache_write_tokens)
+                       FROM token_usage t
+                       WHERE t.page_id    = b.page_id
+                         AND t.created_at <= b.created_at
+                         AND (b._prev_at IS NULL OR t.created_at > b._prev_at)
+                   ), 0) AS build_tokens
+            FROM bounded b
+            ORDER BY b.version_num DESC
+            """,
+            page_id,
+        )
+    except (asyncpg.exceptions.UndefinedColumnError,
+            asyncpg.exceptions.UndefinedTableError):
+        return await pool.fetch(
+            "SELECT * FROM page_versions WHERE page_id = $1 ORDER BY version_num DESC",
+            page_id,
+        )
 
 
 async def restore_version(pool: Pool, page_id: str, version_id: str, user_id: str = None):

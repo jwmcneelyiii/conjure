@@ -78,6 +78,37 @@ async def build_capability_context(user_id: str, target_type: str = "self",
     sections.append("You are the AI engine inside Conjure, an enterprise platform that lets business users build "
                      "their own frontend interfaces using natural language prompts.")
 
+    # Hard contract for the data API — every page that fetches data needs to
+    # use the correct response shape and auth model. Without this, the model
+    # has historically generated `d.rows || []` envelope guesses and bogus
+    # `x-user-id` / `Authorization` headers, both of which silently produce
+    # empty pages. Stated up front so it's anchored before any per-table
+    # endpoint listing below.
+    sections.append(
+        "\n=== DATA API CONTRACT — READ CAREFULLY ===\n"
+        "GET /data/{connection_id}/{schema}/{table} returns a BARE JSON ARRAY of row "
+        "objects: [{...}, {...}, ...]\n"
+        "There is NO wrapper object. There is no `rows`, `data`, `items`, or `results` "
+        "key. If you write `d.rows`, `d.data`, `d.items`, or `d.results` you will get "
+        "`undefined` and your page will silently show zero records.\n"
+        "\n"
+        "Correct pattern:\n"
+        "  fetch(url).then(r => r.json()).then(rows => setRows(rows))\n"
+        "Wrong pattern (DO NOT WRITE THIS):\n"
+        "  fetch(url).then(r => r.json()).then(d => setRows(d.rows || []))\n"
+        "\n"
+        "GET /data/{connection_id}/{schema}/{table}/{id} returns a single row object "
+        "(or 404).\n"
+        "POST returns the created row. PUT returns the updated row. DELETE returns "
+        "{ok: true}.\n"
+        "\n"
+        "AUTHENTICATION: The host shell already handles auth via an HttpOnly session "
+        "cookie that JavaScript cannot see. Do NOT add `Authorization` headers and do "
+        "NOT add `x-user-id` headers — they are either stripped or ignored, and "
+        "trying to attach them often references variables that aren't defined, which "
+        "silently breaks the request."
+    )
+
     if target_role_names:
         # When building for a target audience, frame everything around the audience — not the creator
         sections.append(f"\nTARGET AUDIENCE: This page is being built for the '{target_label}' role.")

@@ -30,6 +30,10 @@ async def require_superadmin(user_id: str = Depends(require_admin)):
 
 from src.admin.introspect import introspect_connection
 from src.admin.conn_templates import TEMPLATES
+from src.upload_limits import (
+    get_upload_limits, get_current_storage_bytes,
+    enforce_bytes, enforce_storage_quota,
+)
 
 SYSTEM_ROLES = [
     {"name": "Administrator", "description": "Full system access"},
@@ -838,12 +842,15 @@ class ScrapeRequest(BaseModel):
 
 
 @router.post("/branding/scrape")
-async def scrape_branding_from_url(body: ScrapeRequest):
+async def scrape_branding_from_url(body: ScrapeRequest, user_id: str = Depends(require_admin)):
     """Fetch a website and use Claude to extract its branding/design system."""
     from src.admin.scrape import scrape_branding
+    pool = await get_conjure_pool()
     try:
-        result = await scrape_branding(body.url)
+        result = await scrape_branding(body.url, pool=pool, user_id=user_id)
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -972,17 +979,19 @@ async def upload_media(file: UploadFile = File(...)):
     from src.db import get_current_tenant_id
     from src import media_store
 
+    pool = await get_conjure_pool()
+    limits = await get_upload_limits(pool)
+
     content = await file.read()
-    if len(content) > media_store._MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
+    enforce_bytes(len(content), limits["max_upload_bytes"])
+    current_storage = await get_current_storage_bytes(pool)
+    enforce_storage_quota(current_storage, len(content), limits["max_storage_bytes"])
     mime = file.content_type or "image/png"
     name = file.filename or "upload"
 
     tenant_id = get_current_tenant_id()
     s3_key = media_store.make_s3_key(tenant_id, name)
     media_store.upload_object(s3_key, content, mime)
-
-    pool = await get_conjure_pool()
     row = await pool.fetchrow(
         "INSERT INTO media (name, mime_type, s3_key, size_bytes) "
         "VALUES ($1, $2, $3, $4) "

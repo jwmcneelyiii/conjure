@@ -73,8 +73,12 @@ async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> st
         return None
 
 
-async def scrape_branding(url: str) -> dict:
-    """Fetch a URL, extract HTML + key CSS, and ask Claude to identify branding elements."""
+async def scrape_branding(url: str, *, pool=None, user_id: str | None = None) -> dict:
+    """Fetch a URL, extract HTML + key CSS, and ask Claude to identify branding elements.
+
+    If `pool` and `user_id` are provided, the Anthropic call's token usage is
+    recorded against the caller for plan-cap accounting.
+    """
 
     headers = {"User-Agent": "Mozilla/5.0 (compatible; ConjureBrandScraper/1.0)"}
 
@@ -190,11 +194,20 @@ Extract the following and return as a JSON object. Use hex color codes. If you c
 Return ONLY the JSON object, no markdown, no explanation."""
 
     ai_model = await _get_ai_model()
+    if pool is not None and user_id is not None:
+        from src import token_usage as _tu
+        await _tu.check_caps(pool, user_id)
     response = await _claude.messages.create(
         model=ai_model,
         max_tokens=1000,
         messages=[{"role": "user", "content": prompt}],
     )
+    if pool is not None and user_id is not None:
+        try:
+            from src import token_usage as _tu
+            await _tu.record(pool, user_id, ai_model, response.usage)
+        except Exception as _e:
+            print(f"[token_usage] scrape record failed: {_e}")
 
     # Parse Claude's response
     text = response.content[0].text.strip()

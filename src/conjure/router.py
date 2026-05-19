@@ -12,6 +12,11 @@ from src.auth import (
     set_auth_cookie,
 )
 from src.data.capability import build_capability_context
+from src.upload_limits import (
+    get_upload_limits, get_current_storage_bytes,
+    enforce_bytes, enforce_storage_quota,
+)
+import src.token_usage as token_usage
 import anthropic
 import os
 
@@ -3324,6 +3329,7 @@ async def suggest(request: Request, body: SuggestRequest, user_id: str = Depends
     ])
 
     ai_model = await _get_ai_model()
+    await token_usage.check_caps(pool, user_id)
 
     async def stream():
         async with _claude.messages.stream(
@@ -3350,9 +3356,14 @@ async def suggest(request: Request, body: SuggestRequest, user_id: str = Depends
                     + media_summary
                 )
             }]
-        ) as stream:
-            async for text in stream.text_stream:
+        ) as s:
+            async for text in s.text_stream:
                 yield text
+            try:
+                final = await s.get_final_message()
+                await token_usage.record(pool, user_id, ai_model, final.usage)
+            except Exception as _e:
+                print(f"[token_usage] suggest record failed: {_e}")
 
     return StreamingResponse(stream(), media_type="text/plain")
 
@@ -3591,6 +3602,7 @@ The user can click "Use as prompt" to extract this directly into the build input
 
     messages = [{"role": m.role, "content": m.content} for m in body.messages]
     ai_model = await _get_ai_model()
+    await token_usage.check_caps(pool, user_id)
 
     async def stream():
         async with _claude.messages.stream(
@@ -3601,6 +3613,11 @@ The user can click "Use as prompt" to extract this directly into the build input
         ) as s:
             async for text in s.text_stream:
                 yield text
+            try:
+                final = await s.get_final_message()
+                await token_usage.record(pool, user_id, ai_model, final.usage, page_id=body.page_id)
+            except Exception as _e:
+                print(f"[token_usage] chat record failed: {_e}")
 
     return StreamingResponse(stream(), media_type="text/plain")
 
@@ -3917,6 +3934,7 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
     # Empty preamble (no aiPanels with code) → pass Claude's stream through
     # unmodified, identical to pre-splice behavior.
     ai_panel_preamble = _build_ai_panel_preamble(existing_wireframe)
+    await token_usage.check_caps(pool, user_id)
 
     async def stream():
         chunks = []
@@ -3928,6 +3946,11 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
         ) as s:
             async for text in s.text_stream:
                 chunks.append(text)
+            try:
+                final = await s.get_final_message()
+                await token_usage.record(pool, user_id, ai_model, final.usage, page_id=body.page_id)
+            except Exception as _e:
+                print(f"[token_usage] generate record failed: {_e}")
         full_text = "".join(chunks)
 
         if not ai_panel_preamble:
@@ -4111,12 +4134,17 @@ async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, call
         raise HTTPException(status_code=400, detail="Prompt is empty")
 
     ai_model = await _get_ai_model()
+    await token_usage.check_caps(pool, caller_id)
     msg = await _claude.messages.create(
         model=ai_model,
         max_tokens=8000,
         system=system,
         messages=[{"role": "user", "content": user_message}],
     )
+    try:
+        await token_usage.record(pool, caller_id, ai_model, msg.usage, page_id=body.page_id)
+    except Exception as _e:
+        print(f"[token_usage] ai_panel_generate record failed: {_e}")
 
     # Extract the text body. AnthropicBedrock returns a list of content
     # blocks; the first text block is what we want.
@@ -4869,6 +4897,7 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
                 existing_wireframe = wf
 
     ai_model = await _get_ai_model()
+    await token_usage.check_caps(pool, user_id)
     return await generate_wireframe_from_prose(
         claude_client=_claude,
         model=ai_model,
@@ -4876,6 +4905,9 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
         prompt=body.prompt,
         existing_wireframe=existing_wireframe,
         image=body.image,
+        pool=pool,
+        user_id=user_id,
+        page_id=page_id,
     )
 
 
@@ -5330,22 +5362,46 @@ async def list_media(user_id: str = Depends(require_user)):
     return result
 
 
+@router.get("/upload-limits")
+async def read_upload_limits(user_id: str = Depends(require_user)):
+    """Per-tenant upload caps + current S3 footprint, for client-side preflight
+    and for the Usage tab gauge.
+    """
+    pool = await get_conjure_pool()
+    limits = await get_upload_limits(pool)
+    current = await get_current_storage_bytes(pool)
+    return {**limits, "current_storage_bytes": current}
+
+
+@router.get("/token-usage")
+async def read_token_usage(user_id: str = Depends(require_user)):
+    """Current-period token usage for the Usage tab + any chip/modal.
+
+    Returns tenant aggregate, this caller's own total, and a per-user
+    breakdown sorted desc. NULL caps mean uncapped.
+    """
+    pool = await get_conjure_pool()
+    return await token_usage.get_usage_snapshot(pool, user_id)
+
+
 @router.post("/media")
 async def upload_media(user_id: str = Depends(require_user), file: UploadFile = File(...)):
     from src.db import get_current_tenant_id
     from src import media_store
 
+    pool = await get_conjure_pool()
+    limits = await get_upload_limits(pool)
+
     content = await file.read()
-    if len(content) > media_store._MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
+    enforce_bytes(len(content), limits["max_upload_bytes"])
+    current_storage = await get_current_storage_bytes(pool)
+    enforce_storage_quota(current_storage, len(content), limits["max_storage_bytes"])
     mime = file.content_type or "image/png"
     name = file.filename or "upload"
 
     tenant_id = get_current_tenant_id()
     s3_key = media_store.make_s3_key(tenant_id, name)
     media_store.upload_object(s3_key, content, mime)
-
-    pool = await get_conjure_pool()
     row = await pool.fetchrow(
         "INSERT INTO media (name, mime_type, s3_key, size_bytes) "
         "VALUES ($1, $2, $3, $4) "

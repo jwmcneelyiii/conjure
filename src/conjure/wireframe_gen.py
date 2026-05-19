@@ -362,6 +362,9 @@ async def generate_wireframe_from_prose(
     prompt: str,
     existing_wireframe: Optional[dict] = None,
     image: Optional[str] = None,
+    pool=None,
+    user_id: Optional[str] = None,
+    page_id: Optional[str] = None,
 ) -> dict:
     """Generate (or amend) a WireframeDoc from prose.
 
@@ -400,6 +403,12 @@ async def generate_wireframe_from_prose(
         tool_choice={"type": "tool", "name": "emit_wireframe"},
         messages=[{"role": "user", "content": user_content}],
     )
+    if pool is not None and user_id is not None:
+        try:
+            from src import token_usage as _tu
+            await _tu.record(pool, user_id, model, msg.usage, page_id=page_id)
+        except Exception as _e:
+            print(f"[token_usage] wireframe_gen primary record failed: {_e}")
 
     wireframe = _extract_tool_use(msg)
     if not wireframe:
@@ -432,6 +441,12 @@ async def generate_wireframe_from_prose(
             tool_choice={"type": "tool", "name": "emit_wireframe"},
             messages=[{"role": "user", "content": retry_content}],
         )
+        if pool is not None and user_id is not None:
+            try:
+                from src import token_usage as _tu
+                await _tu.record(pool, user_id, model, msg2.usage, page_id=page_id)
+            except Exception as _e:
+                print(f"[token_usage] wireframe_gen retry record failed: {_e}")
         wireframe2 = _extract_tool_use(msg2)
         if wireframe2:
             wireframe = wireframe2
