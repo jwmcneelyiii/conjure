@@ -585,12 +585,15 @@ async def delete_branding(branding_id: str):
 @router.post("/branding/upload/{field}")
 async def upload_branding_image(field: str, file: UploadFile = File(...)):
     """Upload a logo or icon image, store as base64 data URL in the branding row."""
+    from src import media_validate
     if field not in ("logo_url", "icon_url"):
         raise HTTPException(status_code=400, detail="Field must be logo_url or icon_url")
-    content = await file.read()
-    if len(content) > 500_000:
+    raw = await file.read()
+    if len(raw) > 500_000:
         raise HTTPException(status_code=400, detail="File too large (max 500KB)")
-    mime = file.content_type or "image/png"
+    content, mime, _name = media_validate.validate_and_sanitize(
+        raw, file.content_type, file.filename or field
+    )
     data_url = f"data:{mime};base64,{base64.b64encode(content).decode()}"
     pool = await get_conjure_pool()
     existing = await q.get_branding(pool)
@@ -977,17 +980,20 @@ async def get_media(media_id: str):
 @router.post("/media")
 async def upload_media(file: UploadFile = File(...)):
     from src.db import get_current_tenant_id
-    from src import media_store
+    from src import media_store, media_validate
 
     pool = await get_conjure_pool()
     limits = await get_upload_limits(pool)
 
-    content = await file.read()
-    enforce_bytes(len(content), limits["max_upload_bytes"])
+    raw = await file.read()
+    enforce_bytes(len(raw), limits["max_upload_bytes"])
+
+    content, mime, name = media_validate.validate_and_sanitize(
+        raw, file.content_type, file.filename or "upload"
+    )
+
     current_storage = await get_current_storage_bytes(pool)
     enforce_storage_quota(current_storage, len(content), limits["max_storage_bytes"])
-    mime = file.content_type or "image/png"
-    name = file.filename or "upload"
 
     tenant_id = get_current_tenant_id()
     s3_key = media_store.make_s3_key(tenant_id, name)

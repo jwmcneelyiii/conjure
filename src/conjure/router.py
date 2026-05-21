@@ -5162,17 +5162,20 @@ async def read_token_usage(user_id: str = Depends(require_user)):
 @router.post("/media")
 async def upload_media(user_id: str = Depends(require_user), file: UploadFile = File(...)):
     from src.db import get_current_tenant_id
-    from src import media_store
+    from src import media_store, media_validate
 
     pool = await get_conjure_pool()
     limits = await get_upload_limits(pool)
 
-    content = await file.read()
-    enforce_bytes(len(content), limits["max_upload_bytes"])
+    raw = await file.read()
+    enforce_bytes(len(raw), limits["max_upload_bytes"])
+
+    content, mime, name = media_validate.validate_and_sanitize(
+        raw, file.content_type, file.filename or "upload"
+    )
+
     current_storage = await get_current_storage_bytes(pool)
     enforce_storage_quota(current_storage, len(content), limits["max_storage_bytes"])
-    mime = file.content_type or "image/png"
-    name = file.filename or "upload"
 
     tenant_id = get_current_tenant_id()
     s3_key = media_store.make_s3_key(tenant_id, name)
