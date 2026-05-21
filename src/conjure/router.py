@@ -2268,6 +2268,10 @@ IF YOU ARE BUILDING A WIDGET (purpose=widget)
 - The code value must be a self-contained React component named App.
 - No JSX, no imports/exports/require. React/ReactDOM are globals; use
   React.createElement only. Use Tailwind classes for styling.
+- Tailwind is shipped as a prebuilt utility CSS. Use ONLY standard tokens
+  (e.g. `w-64`, `p-4`, `bg-blue-500`). NEVER use arbitrary-value classes
+  like `w-[273px]`, `bg-[#f3a]`, `text-[14px]` — they will not render
+  (no JIT runtime). For one-off pixel values, use inline `style={{...}}`.
 - CRITICAL: ALL React hooks (useState, useEffect, useMemo, useCallback, useRef) MUST be declared at the TOP LEVEL of the App function — NEVER inside conditionals, loops, early returns, or nested functions. This is a React rule that CANNOT be violated. If you need conditional logic, put the condition INSIDE the hook, not around it.
 - Routing: use props.subRoute / props.setSubRoute per the page runtime
   contract above. Never touch window.location, window.history, or
@@ -3758,7 +3762,10 @@ re-declare these):
 - React 18: use React.useState, React.useEffect, React.useRef, etc.
   Bare-name destructured hooks (useState, useEffect) are ALSO available.
 - ReactDOM 18.
-- Tailwind CSS — utility classes are available.
+- Tailwind CSS — standard utility classes are available (e.g. `w-64`,
+  `p-4`, `bg-blue-500`). NO arbitrary-value classes like `w-[273px]` or
+  `bg-[#f3a]` — they will not render. Use inline `style={{...}}` for
+  one-off pixel/color values.
 - Recharts 2 — `window.Recharts`. Destructure what you need:
   const { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } = window.Recharts;
 - Quill 2 — `window.Quill`. Rarely needed for a panel.

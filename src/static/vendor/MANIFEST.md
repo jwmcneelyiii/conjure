@@ -30,9 +30,25 @@ shouldn't), this lets us notice.
 | `quill-2.0.2.snow.css` | 2.0.2 | `cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.snow.css` | `6005ac521f488a6adec4f1ac36e8ee8bd4985aa9ebd14ad7084270f1b64282d7` |
 | `babel-standalone-7.25.6.min.js` | 7.25.6 | `unpkg.com/@babel/standalone@7.25.6/babel.min.js` | `692d01d309ec6830722df135ea1e0c0c23f57d015c732b1dd5858e715fa06c1a` |
 | `qrcode-generator-1.4.4.js` | 1.4.4 | `unpkg.com/qrcode-generator@1.4.4/qrcode.js` | `18ae399f81182bc9de916e9c77b195df20cc58d6f2d55a62b085a299f1bf1780` |
+| `tailwind-3.4.19.css` | 3.4.19 (kitchen-sink build) | `tools/tailwind/` — see below | `c5dd96531f7228fcd4e776aa7e26b9e60d5ee575308ce800dd98a131884b109f` |
 
-## What's NOT vendored
+## Tailwind kitchen-sink build
 
-- **Tailwind CSS** — currently loaded from `cdn.tailwindcss.com`, which is
-  the Tailwind JIT (a runtime CSS compiler). Can't be vendored as a
-  single static file. Open question — see kanban "Tailwind decision."
+Tailwind is the one library that can't be downloaded prebuilt — its
+output depends on which utility classes you intend to use. Because
+AI-generated page code can use any utility class at runtime, we build a
+superset CSS containing the full Tailwind v3 utility surface (with
+common responsive/state variants) and ship that as a static file.
+
+The build inputs (config + class-name enumerator) live in
+`tools/tailwind/`. To rebuild:
+
+```
+cd tools/tailwind
+./build.sh
+```
+
+This swap replaced a runtime dependency on `cdn.tailwindcss.com`, closing
+the supply-chain risk. (`'unsafe-eval'` is still required in the iframe
+CSP because the page runtime instantiates AI-generated code via
+`new Function`. That's separate from Tailwind.)

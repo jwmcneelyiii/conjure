@@ -10,7 +10,7 @@
   </style>
 </head>
 <body>
-  <iframe id="frame" sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox"></iframe>
+  <iframe id="frame" sandbox="allow-scripts allow-downloads"></iframe>
   <script>
     (async function() {
       // 1. Fetch branding
@@ -255,10 +255,16 @@ window.Conjure = window.Conjure || {};
 <\/script>
 `;
 
+      // CSP on the iframe document. 'unsafe-eval' is required because the
+      // runtime instantiates AI-generated page code via `new Function`.
+      // The directives that block exfiltration — connect-src, form-action,
+      // img-src (no https:), frame-ancestors — are tight. See the matching
+      // comment in index.html for the long version.
       const html = '<!DOCTYPE html>\n<html>\n<head>\n' +
         '<meta charset="UTF-8"/>\n' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\' \'unsafe-inline\' \'unsafe-eval\'; style-src \'self\' https://fonts.googleapis.com \'unsafe-inline\'; font-src \'self\' https://fonts.gstatic.com data:; img-src \'self\' data: blob:; connect-src \'self\'; form-action \'none\'; frame-ancestors \'self\'; base-uri \'self\';"/>\n' +
         '<base href="' + origin + '/" />\n' +
-        '<script src="https://cdn.tailwindcss.com"><\/script>\n' +
+        '<link rel="stylesheet" href="/static/vendor/tailwind-3.4.19.css"/>\n' +
         '<script src="/static/vendor/react-18.3.1.min.js"><\/script>\n' +
         '<script src="/static/vendor/react-dom-18.3.1.min.js"><\/script>\n' +
         // Recharts UMD — exposes a global `Recharts` namespace with BarChart,

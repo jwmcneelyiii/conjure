@@ -4,14 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Conjure</title>
+  <link rel="stylesheet" href="/static/vendor/tailwind-3.4.19.css" />
   <script>
-    // Suppress Tailwind CDN production warning — CDN is intentional for dynamic AI-generated pages
-    const _origWarn = console.warn;
-    console.warn = function(...args) {
-      if (args[0] && typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com')) return;
-      _origWarn.apply(console, args);
-    };
-
     // Detect session-revocation 401s. The JWT now lives in the HttpOnly
     // `conjure_token` cookie (set by the server on login/SSO-exchange/
     // password-change/MFA-enroll), so JS never sees it — but we still
@@ -52,7 +46,6 @@
       };
     })();
   </script>
-  <script src="https://cdn.tailwindcss.com"></script>
   <script src="/static/vendor/react-18.3.1.min.js"></script>
   <script src="/static/vendor/react-dom-18.3.1.min.js"></script>
   <script src="/static/vendor/babel-standalone-7.25.6.min.js"></script>
@@ -13212,12 +13205,20 @@ function App() {
     const fontImport = [b.font_heading, b.font_body].filter(Boolean).length
       ? `@import url('https://fonts.googleapis.com/css2?${[...new Set([b.font_heading, b.font_body].filter(Boolean))].map(f => 'family=' + f.replace(/ /g, '+') + ':wght@400;700').join('&')}&display=swap');`
       : '';
+    // CSP on the iframe document. 'unsafe-eval' is required because the
+    // runtime instantiates AI-generated code via `new Function` (see below
+    // around `var App = new Function(_code)()`). Dropping it means
+    // refactoring the load path to inject <script textContent=...> — not
+    // worth the regression risk against self-healing's error capture.
+    // The directives that actually block exfiltration — connect-src,
+    // form-action, img-src (no https:), frame-ancestors — are tight.
     const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; form-action 'none'; frame-ancestors 'self'; base-uri 'self';"/>
   <base href="${window.location.origin}/" />
-  <script src="https://cdn.tailwindcss.com"><\/script>
+  <link rel="stylesheet" href="/static/vendor/tailwind-3.4.19.css"/>
   <script src="/static/vendor/react-18.3.1.min.js"><\/script>
   <script src="/static/vendor/react-dom-18.3.1.min.js"><\/script>
   <script src="/static/vendor/prop-types-15.8.1.min.js"><\/script>
@@ -13225,13 +13226,13 @@ function App() {
   <link  rel="stylesheet" href="/static/vendor/quill-2.0.2.snow.css"/>
   <script src="/static/vendor/quill-2.0.2.js"><\/script>
   <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}
-  /* Tailwind CDN runtime injects its reset AFTER this style tag, so plain
-     ul/ol/h1-h5 rules lose to Tailwind's font-size:inherit reset. We win by
-     bumping specificity with html body prefixes (specificity 0,0,3 vs
-     Tailwind 0,0,1) which beats the injected reset regardless of source
-     order. Inline styles still win, so the page title's inline-styled h1
-     (set explicitly by the AI) keeps its custom size; heading elements
-     INSIDE rich-text editors and other content areas get sensible defaults. */
+  /* Defensive specificity bump for typography elements. Tailwind's preflight
+     resets font-size:inherit on h1-h6, ul, ol — bumping specificity with
+     html body prefixes (0,0,3 vs Tailwind's 0,0,1) keeps our defaults winning
+     regardless of source order. Inline styles still win, so the page title's
+     inline-styled h1 (set explicitly by the AI) keeps its custom size;
+     heading elements INSIDE rich-text editors and other content areas get
+     sensible defaults. */
   html body h1 { font-size: 1.9em; font-weight: 700; line-height: 1.2; margin: 0.5em 0 0.3em; }
   html body h2 { font-size: 1.5em; font-weight: 700; margin: 0.5em 0 0.3em; }
   html body h3 { font-size: 1.2em; font-weight: 700; margin: 0.4em 0 0.25em; }
@@ -15465,7 +15466,7 @@ RULES FOR THIS REBUILD:
               <iframe ref={iframeRef}
                 style={{ width: '100%', flex: 1, border: 'none', background: 'white',
                          display: designMode ? 'none' : 'block' }}
-                sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox"
+                sandbox="allow-scripts allow-downloads"
               />
               {designMode && (
                 <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', zIndex: 5 }}>
