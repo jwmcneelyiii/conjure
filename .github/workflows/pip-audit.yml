@@ -37,4 +37,9 @@ jobs:
         run: poetry install --no-interaction --no-root
 
       - name: Audit dependencies for known CVEs
-        run: poetry run pip-audit --desc on --strict
+        # PYSEC-2025-183 (pyjwt): publicly disputed by the maintainers —
+        # the advisory flags "weak encryption" but the key length is
+        # chosen by the calling application, not the library. Conjure
+        # generates strong JWT secrets in src/secret_rotation.py, so the
+        # disputed weakness does not apply. No fix version exists.
+        run: poetry run pip-audit --desc on --strict --ignore-vuln PYSEC-2025-183
