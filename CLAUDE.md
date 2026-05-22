@@ -149,7 +149,11 @@ When a CVE shows up:
 
 - **Migrations are append-only.** Never edit a numbered migration that's
   already run; add a new higher-numbered file.
-- **DDL runs in Beekeeper.** Provide SQL for the user to paste.
+- **Claude doesn't run DDL directly.** Write the migration as a new
+  numbered SQL file; the user applies it via the superadmin migration
+  tool. (App-publish module migrations are bundled and run through the
+  same machinery automatically, but that's the app-publish path, not
+  Claude's dev path.)
 - **No ORM.** Raw asyncpg, parameterized queries, numbered SQL migrations.
 - **Minimal DB constraints.** Avoid NOT NULL / FK / CHECK / enums unless
   there's a strong reason; rely on application logic.

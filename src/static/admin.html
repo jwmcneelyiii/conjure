@@ -4202,6 +4202,21 @@ function SuperAdminPanel() {
   const [restoreConfirm, setRestoreConfirm] = useState(false);
   const [snapshotMsg, setSnapshotMsg] = useState(null);
 
+  // ── Apps tab state ──────────────────────────────────────────────────────
+  const [apps, setApps] = useState(null);
+  const [selectedAppSlug, setSelectedAppSlug] = useState(null);
+  const [appDetail, setAppDetail] = useState(null);
+  const [newAppModal, setNewAppModal] = useState(false);
+  const [newApp, setNewApp] = useState({ slug: '', name: '', description: '' });
+  const [creatingApp, setCreatingApp] = useState(false);
+  const [publishModal, setPublishModal] = useState(false);
+  const [publishForm, setPublishForm] = useState({ version: '', folder_root: '', notes: '' });
+  const [publishing, setPublishing] = useState(false);
+  const [addSubTenantId, setAddSubTenantId] = useState('');
+  const [addingSub, setAddingSub] = useState(false);
+  const [fanOutResult, setFanOutResult] = useState(null);
+  const [appsErr, setAppsErr] = useState(null);
+
   const AI_MODELS = [
     { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
     { value: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', label: 'Claude Sonnet 4.5' },
@@ -4393,6 +4408,109 @@ function SuperAdminPanel() {
     }
   }
   useEffect(() => { if (tab === 'settings' && !platformSettings) loadPlatformSettings(); }, [tab]);
+
+  // ── Apps tab loaders / handlers ─────────────────────────────────────────
+  async function loadApps() {
+    setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps`);
+      if (!r.ok) { setAppsErr(`HTTP ${r.status}`); setApps([]); return; }
+      setApps(await r.json());
+    } catch (e) { setAppsErr(String(e)); setApps([]); }
+  }
+  async function loadAppDetail(slug) {
+    setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${slug}`);
+      if (!r.ok) { setAppsErr(`HTTP ${r.status}`); setAppDetail(null); return; }
+      setAppDetail(await r.json());
+    } catch (e) { setAppsErr(String(e)); setAppDetail(null); }
+  }
+  useEffect(() => {
+    if (tab === 'apps') {
+      if (!apps) loadApps();
+      if (!tenants) loadTenants();
+    }
+  }, [tab]);
+  useEffect(() => {
+    if (selectedAppSlug) loadAppDetail(selectedAppSlug);
+    else setAppDetail(null);
+  }, [selectedAppSlug]);
+
+  async function handleCreateApp() {
+    if (!newApp.slug || !newApp.name) return;
+    setCreatingApp(true); setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newApp),
+      });
+      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
+      setNewApp({ slug: '', name: '', description: '' });
+      setNewAppModal(false);
+      await loadApps();
+    } finally { setCreatingApp(false); }
+  }
+
+  async function handlePublishVersion() {
+    if (!selectedAppSlug || !publishForm.version || !publishForm.folder_root) return;
+    setPublishing(true); setAppsErr(null); setFanOutResult(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/publish`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...publishForm, fan_out: true }),
+      });
+      const j = await r.json();
+      if (!r.ok) { setAppsErr(j.detail || `HTTP ${r.status}`); return; }
+      setFanOutResult(j.fan_out || []);
+      setPublishForm({ version: '', folder_root: publishForm.folder_root, notes: '' });
+      setPublishModal(false);
+      await loadApps();
+      await loadAppDetail(selectedAppSlug);
+    } finally { setPublishing(false); }
+  }
+
+  async function handleRepublish(version) {
+    if (!selectedAppSlug) return;
+    if (!confirm(`Re-publish version ${version} as current? All subscribed tenants will converge to ${version}.`)) return;
+    setPublishing(true); setAppsErr(null); setFanOutResult(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/republish`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version, fan_out: true }),
+      });
+      const j = await r.json();
+      if (!r.ok) { setAppsErr(j.detail || `HTTP ${r.status}`); return; }
+      setFanOutResult(j.fan_out || []);
+      await loadApps();
+      await loadAppDetail(selectedAppSlug);
+    } finally { setPublishing(false); }
+  }
+
+  async function handleAddSubscriber() {
+    if (!selectedAppSlug || !addSubTenantId) return;
+    setAddingSub(true); setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/subscribers`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenant_id: addSubTenantId, install_immediately: true }),
+      });
+      const j = await r.json();
+      if (!r.ok) { setAppsErr(j.detail || `HTTP ${r.status}`); return; }
+      setAddSubTenantId('');
+      await loadAppDetail(selectedAppSlug);
+    } finally { setAddingSub(false); }
+  }
+
+  async function handleRemoveSubscriber(tenantId) {
+    if (!selectedAppSlug) return;
+    if (!confirm(`Remove subscription for tenant ${tenantId}? (App pages already on the tenant are NOT removed by this action.)`)) return;
+    setAppsErr(null);
+    const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/subscribers/${tenantId}`, { method: 'DELETE' });
+    if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
+    await loadAppDetail(selectedAppSlug);
+  }
+
   async function savePlatformSettings() {
     if (!platformSettings || platformSettings._error) return;
     setPlatformSaving(true);
@@ -4726,12 +4844,12 @@ function SuperAdminPanel() {
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Tabs */}
       <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
-        {['tenants', 'databases', 'settings'].map(t => (
+        {['tenants', 'databases', 'apps', 'settings'].map(t => (
           <div key={t} onClick={() => { setTab(t); setSelectedTenant(null); setSelectedDb(null); setModules([]); setPlatformVersion(null); }}
             style={{ padding: '10px 20px', fontSize: 13, cursor: 'pointer', fontWeight: tab === t ? 600 : 400,
                      borderBottom: tab === t ? '2px solid var(--brand-primary)' : '2px solid transparent',
                      color: tab === t ? 'var(--brand-text)' : 'var(--brand-text-secondary)' }}>
-            {t === 'tenants' ? 'Tenants' : t === 'databases' ? 'Databases' : 'Settings'}
+            {t === 'tenants' ? 'Tenants' : t === 'databases' ? 'Databases' : t === 'apps' ? 'Apps' : 'Settings'}
           </div>
         ))}
       </div>
@@ -5303,6 +5421,250 @@ function SuperAdminPanel() {
             ) : (
               <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
                 Select a database to view details
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ═══════════ APPS TAB ═══════════ */}
+        {tab === 'apps' && (
+          <>
+            {/* App list */}
+            <div style={{ width: 240, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              <div style={{ padding: '10px 12px', display: 'flex', gap: 8, borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
+                <button onClick={loadApps} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>{'↻'}</button>
+                <button onClick={() => setNewAppModal(true)} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 6, color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New App +</button>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto' }}>
+                {apps === null ? (
+                  <div style={{ padding: 16, fontSize: 12, color: 'var(--brand-text-secondary)' }}>Loading…</div>
+                ) : apps.length === 0 ? (
+                  <div style={{ padding: 16, fontSize: 12, color: 'var(--brand-text-secondary)' }}>No apps yet. Click <strong>New App</strong>.</div>
+                ) : apps.map(a => (
+                  <div key={a.uuid} onClick={() => setSelectedAppSlug(a.slug)}
+                    style={{ padding: '10px 12px', cursor: 'pointer',
+                             background: selectedAppSlug === a.slug ? 'var(--brand-surface)' : 'transparent',
+                             borderBottom: '1px solid var(--brand-border)' }}
+                    onMouseEnter={e => { if (selectedAppSlug !== a.slug) e.currentTarget.style.background = 'var(--brand-surface)'; }}
+                    onMouseLeave={e => { if (selectedAppSlug !== a.slug) e.currentTarget.style.background = 'transparent'; }}>
+                    <div style={{ fontSize: 13, color: 'var(--brand-text)', fontWeight: selectedAppSlug === a.slug ? 600 : 400 }}>{a.name || a.slug}</div>
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
+                      {a.slug} {a.current_version ? <>· v{a.current_version}</> : <em>· unpublished</em>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* App detail */}
+            {!selectedAppSlug ? (
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
+                Select an app to view details
+              </div>
+            ) : !appDetail ? (
+              <div style={{ flex: 1, padding: 24, fontSize: 12, color: 'var(--brand-text-secondary)' }}>Loading…</div>
+            ) : (
+              <div style={{ flex: 1, overflowY: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
+                {/* Header */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <div>
+                    <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>{appDetail.app.name || appDetail.app.slug}</div>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+                      slug: <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code>
+                      {appDetail.app.current_version && <> · current published: <strong>v{appDetail.app.current_version}</strong></>}
+                      {!appDetail.app.current_version && <em> · no version published yet</em>}
+                    </div>
+                    {appDetail.app.description && (
+                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 6 }}>{appDetail.app.description}</div>
+                    )}
+                  </div>
+                  <button onClick={() => { setPublishForm({ version: '', folder_root: publishForm.folder_root || appDetail.app.slug, notes: '' }); setPublishModal(true); }}
+                    style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                    Publish New Version
+                  </button>
+                </div>
+
+                {appsErr && (
+                  <div style={{ padding: '8px 12px', fontSize: 11, borderRadius: 6, background: 'rgba(239,68,68,0.1)', color: '#ef4444', border: '1px solid #ef4444', whiteSpace: 'pre-wrap', userSelect: 'text' }}>
+                    {appsErr}
+                    <span onClick={() => setAppsErr(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'✕'}</span>
+                  </div>
+                )}
+
+                {/* Master pages — the source of truth for what gets bundled */}
+                <div style={{ ...sectionBox }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
+                    Master Pages in This Tenant
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+                    Pages with <code style={{fontFamily:'ui-monospace,monospace'}}>nav_path</code> starting with <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}/</code> are the source of this app. Edit them in the main <strong>/internal</strong> app like any other page; clicking <strong>Publish New Version</strong> bundles whatever's here now.
+                  </div>
+                  {(!appDetail.master_pages || appDetail.master_pages.length === 0) ? (
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: '8px 0' }}>
+                      No master pages found. Create pages with nav_path like <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}/home</code>, <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}/list</code>, etc. in the main app.
+                    </div>
+                  ) : (
+                    appDetail.master_pages.map(p => (
+                      <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--brand-border)', fontSize: 12 }}>
+                        <div>
+                          <span style={{ color: 'var(--brand-text)' }}>{p.title || '(untitled)'}</span>
+                          <span style={{ marginLeft: 10, fontSize: 10, color: 'var(--brand-text-secondary)', fontFamily: 'ui-monospace,monospace' }}>{p.nav_path}</span>
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                          {p.updated_at ? new Date(p.updated_at).toLocaleString() : ''}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {fanOutResult && (
+                  <div style={{ ...sectionBox }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>Last fan-out result</div>
+                    {fanOutResult.length === 0 ? (
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>No subscribers — nothing to fan out.</div>
+                    ) : fanOutResult.map(r => (
+                      <div key={r.tenant_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 0', fontSize: 11 }}>
+                        <span style={{ color: 'var(--brand-text)' }}>{r.tenant_id}</span>
+                        <span style={{ color: r.status === 'ok' ? '#22c55e' : '#ef4444' }}>
+                          {r.status === 'ok' ? '✓ ok' : '✗ ' + (r.error || 'failed')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Subscribers */}
+                <div style={{ ...sectionBox }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12 }}>Subscribed Tenants</div>
+                  {appDetail.subscriptions.length === 0 ? (
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>No tenants subscribed yet.</div>
+                  ) : (
+                    <div style={{ marginBottom: 12 }}>
+                      {appDetail.subscriptions.map(s => {
+                        const inSync = s.last_installed_version === appDetail.app.current_version;
+                        return (
+                          <div key={s.tenant_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--brand-border)', fontSize: 12 }}>
+                            <div>
+                              <span style={{ color: 'var(--brand-text)' }}>{s.tenant_id}</span>
+                              <span style={{ marginLeft: 12, fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                                {s.last_installed_version ? <>v{s.last_installed_version}</> : <em>not installed</em>}
+                              </span>
+                              {s.last_error && (
+                                <span style={{ marginLeft: 8, fontSize: 10, color: '#ef4444' }} title={s.last_error}>{'✗ error'}</span>
+                              )}
+                              {!s.last_error && s.last_installed_version && (
+                                <span style={{ marginLeft: 8, fontSize: 10, color: inSync ? '#22c55e' : '#f59e0b' }}>
+                                  {inSync ? '✓ in sync' : '⚠ behind'}
+                                </span>
+                              )}
+                            </div>
+                            <button onClick={() => handleRemoveSubscriber(s.tenant_id)}
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text-secondary)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                              Remove
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', borderTop: '1px solid var(--brand-border)', paddingTop: 12 }}>
+                    <select value={addSubTenantId} onChange={e => setAddSubTenantId(e.target.value)}
+                      style={{ ...inputStyle, flex: 1 }}>
+                      <option value="">— select tenant —</option>
+                      {(tenants || []).filter(t => !appDetail.subscriptions.some(s => s.tenant_id === t.id)).map(t => (
+                        <option key={t.id} value={t.id}>{t.display_name || t.id} ({t.hostname})</option>
+                      ))}
+                    </select>
+                    <button onClick={handleAddSubscriber} disabled={!addSubTenantId || addingSub}
+                      style={{ padding: '6px 14px', fontSize: 12, background: addSubTenantId ? 'var(--brand-primary)' : 'var(--brand-border)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: addSubTenantId ? 'pointer' : 'default', opacity: addSubTenantId ? 1 : 0.5 }}>
+                      {addingSub ? 'Installing…' : 'Add'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Versions */}
+                <div style={{ ...sectionBox }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12 }}>Versions</div>
+                  {appDetail.versions.length === 0 ? (
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>No versions published yet.</div>
+                  ) : appDetail.versions.map(v => {
+                    const isCurrent = v.version === appDetail.app.current_version;
+                    return (
+                      <div key={v.version} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderTop: '1px solid var(--brand-border)' }}>
+                        <div>
+                          <span style={{ fontSize: 13, color: 'var(--brand-text)', fontWeight: isCurrent ? 600 : 400 }}>v{v.version}</span>
+                          {isCurrent && <span style={{ marginLeft: 8, fontSize: 10, color: '#22c55e' }}>{'← current published'}</span>}
+                          {v.notes && <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{v.notes}</div>}
+                          <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{new Date(v.published_at).toLocaleString()}</div>
+                        </div>
+                        {!isCurrent && (
+                          <button onClick={() => handleRepublish(v.version)} disabled={publishing}
+                            style={{ padding: '4px 12px', fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: publishing ? 'wait' : 'pointer' }}>
+                            Publish this version
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* New App modal */}
+            {newAppModal && (
+              <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
+                onClick={() => !creatingApp && setNewAppModal(false)}>
+                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 420, maxWidth: '90vw' }}>
+                  <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 16 }}>New App</div>
+                  <label style={labelStyle}>Slug (URL-safe, no spaces)
+                    <input value={newApp.slug} onChange={e => setNewApp({ ...newApp, slug: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder="crm-essentials" />
+                  </label>
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Name
+                    <input value={newApp.name} onChange={e => setNewApp({ ...newApp, name: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder="CRM Essentials" />
+                  </label>
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Description (optional)
+                    <textarea value={newApp.description} onChange={e => setNewApp({ ...newApp, description: e.target.value })} style={{ ...inputStyle, marginTop: 4, minHeight: 60, resize: 'vertical' }} />
+                  </label>
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
+                    <button onClick={() => setNewAppModal(false)} disabled={creatingApp}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
+                    <button onClick={handleCreateApp} disabled={creatingApp || !newApp.slug || !newApp.name}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer', opacity: (newApp.slug && newApp.name) ? 1 : 0.5 }}>
+                      {creatingApp ? 'Creating…' : 'Create'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Publish New Version modal */}
+            {publishModal && (
+              <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
+                onClick={() => !publishing && setPublishModal(false)}>
+                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 480, maxWidth: '90vw' }}>
+                  <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Publish New Version</div>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+                    Bundles every page under <code style={{fontFamily:'ui-monospace,monospace'}}>folder_root/</code> in this tenant, uploads to S3, and installs on every subscribed tenant.
+                  </div>
+                  <label style={labelStyle}>Version label
+                    <input value={publishForm.version} onChange={e => setPublishForm({ ...publishForm, version: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder="1.0.0" />
+                  </label>
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Folder root (nav_path prefix)
+                    <input value={publishForm.folder_root} onChange={e => setPublishForm({ ...publishForm, folder_root: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder={appDetail?.app.slug || ''} />
+                  </label>
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Notes (release notes / changelog)
+                    <textarea value={publishForm.notes} onChange={e => setPublishForm({ ...publishForm, notes: e.target.value })} style={{ ...inputStyle, marginTop: 4, minHeight: 70, resize: 'vertical' }} placeholder="What changed in this version" />
+                  </label>
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
+                    <button onClick={() => setPublishModal(false)} disabled={publishing}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
+                    <button onClick={handlePublishVersion} disabled={publishing || !publishForm.version || !publishForm.folder_root}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer', opacity: (publishForm.version && publishForm.folder_root) ? 1 : 0.5 }}>
+                      {publishing ? 'Publishing…' : 'Publish + Fan Out'}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </>

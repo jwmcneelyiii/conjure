@@ -26,13 +26,20 @@ router = APIRouter(prefix="/conjure", tags=["conjure"])
 async def _assert_page_access(pool, page_id: str, user_id: str) -> dict:
     """Load the page and verify the caller may mutate it.
 
-    Today: the page owner is the only mutator. Returns the page row so the
-    caller can reuse it (saves a second query). 404 if the page doesn't
-    exist, 403 if the caller isn't the owner.
+    App-managed pages (app_uuid IS NOT NULL) are read-only on the tenant
+    — they're updated only by the app-install path. For non-app pages,
+    the page owner is the only mutator. Returns the page row so the
+    caller can reuse it (saves a second query).
     """
     page = await pool.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
+    if page["app_uuid"] is not None:
+        raise HTTPException(
+            status_code=403,
+            detail=f"This page is managed by app '{page['app_slug']}' "
+                   f"and can only be modified by republishing the app."
+        )
     if str(page["user_id"]) != str(user_id):
         raise HTTPException(status_code=403, detail="You don't own this page")
     return page
@@ -4872,9 +4879,15 @@ async def clone_page(page_id: str, user_id: str = Depends(require_user)):
 @router.delete("/pages/{page_id}")
 async def delete_page(page_id: str, user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()
-    row = await pool.fetchrow("SELECT user_id FROM pages WHERE id = $1", page_id)
+    row = await pool.fetchrow("SELECT user_id, app_uuid, app_slug FROM pages WHERE id = $1", page_id)
     if not row:
         return {"deleted": page_id}
+    if row["app_uuid"] is not None:
+        raise HTTPException(
+            status_code=403,
+            detail=f"This page is managed by app '{row['app_slug']}' "
+                   f"and cannot be deleted from the tenant."
+        )
     if str(row["user_id"]) != str(user_id):
         raise HTTPException(status_code=403, detail="Only the page owner can delete this page")
     await q.delete_page(pool, page_id)
