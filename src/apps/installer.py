@@ -32,10 +32,12 @@ from src import media_store
 from src.apps import connection_refs, store
 
 
-# Imported pages need a role to be visible. We auto-create a single
-# system role per tenant as a safe default; the destination admin can
-# move pages to a different role later.
-_IMPORTED_ROLE_NAME = "Imported (Pending Review)"
+# All app installs route through this role. Created on every tenant by
+# platform migration 028; the install path expects it to exist and fails
+# loudly if not. Both page-visibility (pages.role_id) and connection
+# permissions (catalog → permissions matrix) get gated by Sandbox.
+# Admin's single switch is assigning users to Sandbox.
+_SANDBOX_ROLE_NAME = "Sandbox"
 
 
 class InstallError(Exception):
@@ -101,43 +103,161 @@ def _run_module_migrations(database: str, module_schema: str, min_migration: int
         _record_migration(host_args, env, database, psql, short, sql_file.name)
 
 
-async def _module_to_connection(pool: asyncpg.Pool, modules: list[str]) -> dict[str, str]:
-    """Build module → connection-UUID map for the destination tenant.
+# ── Sandbox role lookup ──────────────────────────────────────────────────────
 
-    Raises InstallError if any module has no matching connection.
+async def _get_sandbox_role_id(pool: asyncpg.Pool) -> str:
+    """Look up the Sandbox role. Installed on every tenant by migration
+    028; if it's missing the tenant hasn't been brought up to that
+    platform version yet — fail loudly so the operator notices."""
+    row = await pool.fetchrow(
+        "SELECT id FROM public.roles WHERE name = $1", _SANDBOX_ROLE_NAME
+    )
+    if not row:
+        raise InstallError(
+            f"Destination tenant is missing the '{_SANDBOX_ROLE_NAME}' role. "
+            f"Apply platform migration 028_sandbox_role.sql via the superadmin "
+            f"migration tool, then retry."
+        )
+    return str(row["id"])
+
+
+# ── Module connection: auto-create or verify-match ──────────────────────────
+
+def _explicit_connect_config(tenant_cfg: dict) -> dict:
+    """Build a non-`_system` config dict for introspect_postgres, with
+    explicit credentials resolved from SSM. This lets us introspect a
+    destination tenant's DB without messing with the request-scoped
+    tenant context variable."""
+    from src.db import _get_ssm_parameter
+    return {
+        "host":     tenant_cfg["host"],
+        "port":     tenant_cfg.get("port", 5432),
+        "database": tenant_cfg["database"],
+        "username": tenant_cfg["username"],
+        "password": _get_ssm_parameter(tenant_cfg["password_ssm"]),
+    }
+
+
+async def _introspect_module_schema(tenant_cfg: dict, module_schema: str) -> dict:
+    """Introspect the destination tenant's DB, filter to just the
+    requested module schema. Returns a catalog dict with a `schemas`
+    list containing one schema (or zero if the schema doesn't exist —
+    indicates the migration failed silently, caller should treat as
+    an error)."""
+    from src.admin.introspect import introspect_postgres
+    config = _explicit_connect_config(tenant_cfg)
+    config["schema"] = module_schema  # introspect_postgres filters when set
+    raw = await introspect_postgres(config)
+    raw["schemas"] = [
+        s for s in raw.get("schemas", []) if s.get("name") == module_schema
+    ]
+    return raw
+
+
+def _table_signature(schema: dict) -> set[tuple]:
+    """Reduce a schema dict to a comparable set of (table_name, frozenset(column_name)) tuples.
+    Used for catalog-vs-actual structural comparison. Permissions,
+    descriptions, row_key, ai_hints, etc. are deliberately ignored —
+    we only compare the schema shape."""
+    sig = set()
+    for t in schema.get("tables", []) or []:
+        cols = frozenset(
+            f.get("name") for f in (t.get("fields") or []) if f.get("source") != "annotation"
+        )
+        sig.add((t.get("name"), cols))
+    return sig
+
+
+def _grant_sandbox_only(catalog: dict, sandbox_role_name: str) -> dict:
+    """Stamp the catalog's tables with permissions = {Sandbox: full CRUD},
+    and leave every other role (and the Public column) empty. Mutates
+    and returns the catalog."""
+    full = {sandbox_role_name: {"read": True, "create": True, "update": True, "delete": True}}
+    for s in catalog.get("schemas", []) or []:
+        for t in s.get("tables", []) or []:
+            t["permissions"] = dict(full)  # fresh dict per table
+            if not t.get("row_key"):
+                # row_key default — most module tables have `id` as PK
+                for f in t.get("fields", []) or []:
+                    if f.get("name") == "id":
+                        t["row_key"] = "id"
+                        break
+    return catalog
+
+
+async def _install_or_verify_connection(pool: asyncpg.Pool, tenant_cfg: dict,
+                                        module_schema: str) -> str:
+    """For one required module:
+      - If a connection already exposes this module on destination,
+        verify its catalog structurally matches the real schema; if it
+        does, return its UUID untouched. If it doesn't, raise InstallError
+        with a clear message.
+      - If no connection exposes this module, introspect the schema,
+        create a new connection row with Sandbox-only permissions, and
+        return its UUID.
     """
-    rows = await pool.fetch("SELECT id, catalog FROM public.connections")
-    out: dict[str, str] = {}
+    rows = await pool.fetch("SELECT id, name, catalog FROM public.connections")
+    existing_id = None
+    existing_catalog = None
     for r in rows:
         m = connection_refs.module_for_connection(r["catalog"])
-        if m and m in modules and m not in out:
-            out[m] = str(r["id"])
-    missing = [m for m in modules if m not in out]
-    if missing:
+        if m == module_schema:
+            existing_id = str(r["id"])
+            cat = r["catalog"]
+            if isinstance(cat, str):
+                cat = json.loads(cat)
+            existing_catalog = cat
+            break
+
+    fresh = await _introspect_module_schema(tenant_cfg, module_schema)
+    fresh_schemas = fresh.get("schemas", [])
+    if not fresh_schemas:
         raise InstallError(
-            f"Destination tenant has no connection for required module(s): {missing}"
+            f"Module '{module_schema}' is not present on destination tenant "
+            f"after migrations ran. Check the migration files in "
+            f"migrations/{module_schema.removeprefix('module_')}/ for errors."
         )
-    return out
+    fresh_schema = fresh_schemas[0]
 
+    if existing_id is not None:
+        # Verify the existing catalog matches the real schema.
+        existing_schemas = (existing_catalog or {}).get("schemas", [])
+        existing_match = next(
+            (s for s in existing_schemas if s.get("name") == module_schema), None
+        )
+        if existing_match is None:
+            raise InstallError(
+                f"Connection for '{module_schema}' exists but its catalog has "
+                f"no entry for that schema. Re-introspect the connection in the "
+                f"admin UI, then retry."
+            )
+        if _table_signature(existing_match) != _table_signature(fresh_schema):
+            raise InstallError(
+                f"Connection for '{module_schema}' exists but its catalog is "
+                f"out of sync with the underlying schema. Re-introspect the "
+                f"connection in the admin UI, then retry."
+            )
+        # Match — leave it alone (do not touch permissions or any other field).
+        return existing_id
 
-# ── Imported role bootstrap ──────────────────────────────────────────────────
-
-async def _ensure_imported_role(pool: asyncpg.Pool) -> str:
-    """Make sure the 'Imported (Pending Review)' role exists; return its id."""
+    # No existing connection — create one with Sandbox-only permissions.
+    _grant_sandbox_only(fresh, _SANDBOX_ROLE_NAME)
+    name = _human_name_for_module(module_schema)
     row = await pool.fetchrow(
-        "SELECT id FROM public.roles WHERE name = $1", _IMPORTED_ROLE_NAME
-    )
-    if row:
-        return str(row["id"])
-    row = await pool.fetchrow(
-        """INSERT INTO public.roles (name, description, is_system, can_build)
-           VALUES ($1, $2, true, false)
+        """INSERT INTO public.connections (name, conn_type, config, catalog, is_system)
+           VALUES ($1, 'postgres', '{"_system": true}'::jsonb, $2::jsonb, false)
            RETURNING id""",
-        _IMPORTED_ROLE_NAME,
-        "Default role for newly-installed app pages. Admin should review "
-        "and either assign users to this role or republish under a different role.",
+        name, json.dumps(fresh),
     )
     return str(row["id"])
+
+
+def _human_name_for_module(module_schema: str) -> str:
+    """`module_cj_crm` → `CRM`; `module_cj_project_manager` → `Project Manager`."""
+    short = module_schema.removeprefix("module_cj_")
+    parts = short.split("_")
+    # Heuristic: if a part is short (≤3 chars), uppercase it as an acronym.
+    return " ".join(p.upper() if len(p) <= 3 else p.capitalize() for p in parts)
 
 
 # ── Media upsert ─────────────────────────────────────────────────────────────
@@ -309,12 +429,18 @@ async def install(tenant_id: str, bundle: dict) -> dict:
 
     pool = await _get_tenant_pool(tenant_id)
     try:
-        # 2. Verify modules and build module → connection map.
-        modules = [r["name"] for r in (bundle.get("required_modules") or [])]
-        module_to_conn = await _module_to_connection(pool, modules) if modules else {}
+        # 2. Sandbox role must already exist (migration 028).
+        role_id = await _get_sandbox_role_id(pool)
 
-        # 3. Make sure the default Imported role exists.
-        role_id = await _ensure_imported_role(pool)
+        # 3. For each required module: either verify an existing connection
+        # matches the real schema, or create a new connection with Sandbox-
+        # only permissions. Returns module → connection_uuid map for
+        # placeholder substitution in page code.
+        module_to_conn: dict[str, str] = {}
+        for req in bundle.get("required_modules") or []:
+            module_to_conn[req["name"]] = await _install_or_verify_connection(
+                pool, tenant_cfg, req["name"]
+            )
 
         # 4. Media upsert.
         await _upsert_media(
@@ -322,13 +448,13 @@ async def install(tenant_id: str, bundle: dict) -> dict:
             bundle.get("media") or [],
         )
 
-        # 5. Page upsert.
+        # 5. Page upsert (with connection-placeholder substitution).
         kept = await _upsert_pages(
             pool, bundle["app_uuid"], bundle["app_slug"], bundle["version"],
             role_id, module_to_conn, bundle.get("pages") or [],
         )
 
-        # 6. Prune removed pages.
+        # 6. Prune pages removed in this version.
         removed = await _prune_removed_pages(pool, bundle["app_uuid"], kept)
 
         return {

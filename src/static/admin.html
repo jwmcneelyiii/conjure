@@ -4204,11 +4204,15 @@ function SuperAdminPanel() {
 
   // ── Apps tab state ──────────────────────────────────────────────────────
   const [apps, setApps] = useState(null);
+  const [availableModules, setAvailableModules] = useState([]);
   const [selectedAppSlug, setSelectedAppSlug] = useState(null);
   const [appDetail, setAppDetail] = useState(null);
   const [newAppModal, setNewAppModal] = useState(false);
-  const [newApp, setNewApp] = useState({ slug: '', name: '', description: '' });
+  const [newApp, setNewApp] = useState({ slug: '', name: '', description: '', required_modules: [] });
   const [creatingApp, setCreatingApp] = useState(false);
+  const [editAppModal, setEditAppModal] = useState(false);
+  const [editApp, setEditApp] = useState({ name: '', description: '', required_modules: [] });
+  const [savingApp, setSavingApp] = useState(false);
   const [publishModal, setPublishModal] = useState(false);
   const [publishForm, setPublishForm] = useState({ version: '', folder_root: '', notes: '' });
   const [publishing, setPublishing] = useState(false);
@@ -4418,6 +4422,14 @@ function SuperAdminPanel() {
       setApps(await r.json());
     } catch (e) { setAppsErr(String(e)); setApps([]); }
   }
+  async function loadAvailableModules() {
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/_modules`);
+      if (!r.ok) return;
+      const j = await r.json();
+      setAvailableModules(j.modules || []);
+    } catch {}
+  }
   async function loadAppDetail(slug) {
     setAppsErr(null);
     try {
@@ -4430,6 +4442,7 @@ function SuperAdminPanel() {
     if (tab === 'apps') {
       if (!apps) loadApps();
       if (!tenants) loadTenants();
+      if (availableModules.length === 0) loadAvailableModules();
     }
   }, [tab]);
   useEffect(() => {
@@ -4446,10 +4459,25 @@ function SuperAdminPanel() {
         body: JSON.stringify(newApp),
       });
       if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      setNewApp({ slug: '', name: '', description: '' });
+      setNewApp({ slug: '', name: '', description: '', required_modules: [] });
       setNewAppModal(false);
       await loadApps();
     } finally { setCreatingApp(false); }
+  }
+
+  async function handleSaveEditApp() {
+    if (!selectedAppSlug) return;
+    setSavingApp(true); setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(editApp),
+      });
+      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
+      setEditAppModal(false);
+      await loadApps();
+      await loadAppDetail(selectedAppSlug);
+    } finally { setSavingApp(false); }
   }
 
   async function handlePublishVersion() {
@@ -4500,6 +4528,27 @@ function SuperAdminPanel() {
       setAddSubTenantId('');
       await loadAppDetail(selectedAppSlug);
     } finally { setAddingSub(false); }
+  }
+
+  async function handleDeleteApp() {
+    if (!selectedAppSlug || !appDetail) return;
+    const subCount = appDetail.subscriptions?.length || 0;
+    if (subCount > 0) {
+      setAppsErr(`Cannot delete: ${subCount} tenant(s) still subscribed. Remove subscribers first.`);
+      return;
+    }
+    if (!confirm(`Delete app '${appDetail.app.slug}' from the registry?\n\nThis removes the app and all its version metadata. S3 bundles and any already-installed pages on tenant DBs stay in place (manual cleanup if you want them gone). This cannot be undone via the UI.`)) return;
+    setAppsErr(null);
+    const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}`, { method: 'DELETE' });
+    if (!r.ok) {
+      let detail;
+      try { detail = (await r.json()).detail; } catch { detail = `HTTP ${r.status}`; }
+      setAppsErr(detail);
+      return;
+    }
+    setSelectedAppSlug(null);
+    setAppDetail(null);
+    await loadApps();
   }
 
   async function handleRemoveSubscriber(tenantId) {
@@ -5477,11 +5526,34 @@ function SuperAdminPanel() {
                     {appDetail.app.description && (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 6 }}>{appDetail.app.description}</div>
                     )}
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8 }}>
+                      Required modules:{' '}
+                      {(appDetail.app.required_modules || []).length === 0 ? (
+                        <em>none</em>
+                      ) : (appDetail.app.required_modules || []).map((m, i) => (
+                        <span key={m}>
+                          {i > 0 && ', '}
+                          <code style={{fontFamily:'ui-monospace,monospace', color: 'var(--brand-text)'}}>{m}</code>
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                  <button onClick={() => { setPublishForm({ version: '', folder_root: publishForm.folder_root || appDetail.app.slug, notes: '' }); setPublishModal(true); }}
-                    style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
-                    Publish New Version
-                  </button>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button onClick={handleDeleteApp}
+                      disabled={(appDetail.subscriptions?.length || 0) > 0}
+                      title={(appDetail.subscriptions?.length || 0) > 0 ? 'Remove all subscribers first' : 'Delete this app from the registry'}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: (appDetail.subscriptions?.length || 0) > 0 ? 'var(--brand-text-secondary)' : '#ef4444', border: `1px solid ${(appDetail.subscriptions?.length || 0) > 0 ? 'var(--brand-border)' : '#ef4444'}`, borderRadius: 6, cursor: (appDetail.subscriptions?.length || 0) > 0 ? 'not-allowed' : 'pointer', opacity: (appDetail.subscriptions?.length || 0) > 0 ? 0.5 : 1 }}>
+                      Delete
+                    </button>
+                    <button onClick={() => { setEditApp({ name: appDetail.app.name || '', description: appDetail.app.description || '', required_modules: appDetail.app.required_modules || [] }); setEditAppModal(true); }}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                      Edit
+                    </button>
+                    <button onClick={() => { setPublishForm({ version: '', folder_root: publishForm.folder_root || appDetail.app.slug, notes: '' }); setPublishModal(true); }}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                      Publish New Version
+                    </button>
+                  </div>
                 </div>
 
                 {appsErr && (
@@ -5615,7 +5687,7 @@ function SuperAdminPanel() {
             {newAppModal && (
               <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
                 onClick={() => !creatingApp && setNewAppModal(false)}>
-                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 420, maxWidth: '90vw' }}>
+                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 480, maxWidth: '90vw', maxHeight: '90vh', overflowY: 'auto' }}>
                   <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 16 }}>New App</div>
                   <label style={labelStyle}>Slug (URL-safe, no spaces)
                     <input value={newApp.slug} onChange={e => setNewApp({ ...newApp, slug: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder="crm-essentials" />
@@ -5626,12 +5698,76 @@ function SuperAdminPanel() {
                   <label style={{ ...labelStyle, marginTop: 12 }}>Description (optional)
                     <textarea value={newApp.description} onChange={e => setNewApp({ ...newApp, description: e.target.value })} style={{ ...inputStyle, marginTop: 4, minHeight: 60, resize: 'vertical' }} />
                   </label>
+                  <div style={{ ...labelStyle, marginTop: 12 }}>Required Modules
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 6 }}>
+                      The module schemas this app depends on. When a tenant subscribes, these modules will be installed on their DB and a connection auto-created (Sandbox role only).
+                    </div>
+                    <div style={{ border: '1px solid var(--brand-border)', borderRadius: 6, padding: 8, maxHeight: 160, overflowY: 'auto' }}>
+                      {availableModules.length === 0 ? (
+                        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No modules available.</div>
+                      ) : availableModules.map(m => (
+                        <label key={m} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', fontSize: 12, cursor: 'pointer' }}>
+                          <input type="checkbox" checked={newApp.required_modules.includes(m)}
+                            onChange={e => setNewApp({
+                              ...newApp,
+                              required_modules: e.target.checked
+                                ? [...newApp.required_modules, m]
+                                : newApp.required_modules.filter(x => x !== m),
+                            })} />
+                          <code style={{ fontFamily: 'ui-monospace,monospace', color: 'var(--brand-text)' }}>{m}</code>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
                     <button onClick={() => setNewAppModal(false)} disabled={creatingApp}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
                     <button onClick={handleCreateApp} disabled={creatingApp || !newApp.slug || !newApp.name}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer', opacity: (newApp.slug && newApp.name) ? 1 : 0.5 }}>
                       {creatingApp ? 'Creating…' : 'Create'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Edit App modal */}
+            {editAppModal && appDetail && (
+              <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
+                onClick={() => !savingApp && setEditAppModal(false)}>
+                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 480, maxWidth: '90vw', maxHeight: '90vh', overflowY: 'auto' }}>
+                  <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Edit App</div>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+                    slug <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code> is immutable. Changes here affect future publishes only — existing versions keep their original module list.
+                  </div>
+                  <label style={labelStyle}>Name
+                    <input value={editApp.name} onChange={e => setEditApp({ ...editApp, name: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} />
+                  </label>
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Description
+                    <textarea value={editApp.description || ''} onChange={e => setEditApp({ ...editApp, description: e.target.value })} style={{ ...inputStyle, marginTop: 4, minHeight: 60, resize: 'vertical' }} />
+                  </label>
+                  <div style={{ ...labelStyle, marginTop: 12 }}>Required Modules
+                    <div style={{ border: '1px solid var(--brand-border)', borderRadius: 6, padding: 8, maxHeight: 160, overflowY: 'auto', marginTop: 4 }}>
+                      {availableModules.map(m => (
+                        <label key={m} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', fontSize: 12, cursor: 'pointer' }}>
+                          <input type="checkbox" checked={(editApp.required_modules || []).includes(m)}
+                            onChange={e => setEditApp({
+                              ...editApp,
+                              required_modules: e.target.checked
+                                ? [...(editApp.required_modules || []), m]
+                                : (editApp.required_modules || []).filter(x => x !== m),
+                            })} />
+                          <code style={{ fontFamily: 'ui-monospace,monospace', color: 'var(--brand-text)' }}>{m}</code>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
+                    <button onClick={() => setEditAppModal(false)} disabled={savingApp}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
+                    <button onClick={handleSaveEditApp} disabled={savingApp}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                      {savingApp ? 'Saving…' : 'Save'}
                     </button>
                   </div>
                 </div>

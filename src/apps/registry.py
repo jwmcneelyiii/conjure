@@ -15,45 +15,92 @@ import asyncpg
 # ── Apps ─────────────────────────────────────────────────────────────────────
 
 async def create_app(pool: asyncpg.Pool, slug: str, name: str,
-                     description: Optional[str] = None) -> dict:
+                     description: Optional[str] = None,
+                     required_modules: Optional[list[str]] = None) -> dict:
     row = await pool.fetchrow(
-        """INSERT INTO module_cj_apps.apps (slug, name, description)
-           VALUES ($1, $2, $3)
-           RETURNING uuid, slug, name, description, current_version,
-                     publishing_lock_at, created_at, updated_at""",
-        slug, name, description,
+        """INSERT INTO module_cj_apps.apps (slug, name, description, required_modules)
+           VALUES ($1, $2, $3, $4::jsonb)
+           RETURNING uuid, slug, name, description, required_modules,
+                     current_version, publishing_lock_at, created_at, updated_at""",
+        slug, name, description, json.dumps(required_modules or []),
     )
-    return dict(row)
+    return _decode_modules(dict(row))
+
+
+async def update_app(pool: asyncpg.Pool, slug: str, *,
+                     name: Optional[str] = None,
+                     description: Optional[str] = None,
+                     required_modules: Optional[list[str]] = None) -> dict:
+    """Update mutable fields on an app. slug + uuid are immutable."""
+    sets = []
+    params: list = []
+    if name is not None:
+        sets.append(f"name = ${len(params)+1}")
+        params.append(name)
+    if description is not None:
+        sets.append(f"description = ${len(params)+1}")
+        params.append(description)
+    if required_modules is not None:
+        sets.append(f"required_modules = ${len(params)+1}::jsonb")
+        params.append(json.dumps(required_modules))
+    if not sets:
+        existing = await get_app_by_slug(pool, slug)
+        if not existing:
+            raise ValueError(f"No app with slug '{slug}'")
+        return existing
+    sets.append("updated_at = now()")
+    params.append(slug)
+    row = await pool.fetchrow(
+        f"""UPDATE module_cj_apps.apps
+              SET {', '.join(sets)}
+            WHERE slug = ${len(params)}
+            RETURNING uuid, slug, name, description, required_modules,
+                      current_version, publishing_lock_at, created_at, updated_at""",
+        *params,
+    )
+    if not row:
+        raise ValueError(f"No app with slug '{slug}'")
+    return _decode_modules(dict(row))
 
 
 async def list_apps(pool: asyncpg.Pool) -> list[dict]:
     rows = await pool.fetch(
-        """SELECT uuid, slug, name, description, current_version,
-                  publishing_lock_at, created_at, updated_at
+        """SELECT uuid, slug, name, description, required_modules,
+                  current_version, publishing_lock_at, created_at, updated_at
              FROM module_cj_apps.apps
              ORDER BY slug"""
     )
-    return [dict(r) for r in rows]
+    return [_decode_modules(dict(r)) for r in rows]
 
 
 async def get_app_by_slug(pool: asyncpg.Pool, slug: str) -> Optional[dict]:
     row = await pool.fetchrow(
-        """SELECT uuid, slug, name, description, current_version,
-                  publishing_lock_at, created_at, updated_at
+        """SELECT uuid, slug, name, description, required_modules,
+                  current_version, publishing_lock_at, created_at, updated_at
              FROM module_cj_apps.apps WHERE slug = $1""",
         slug,
     )
-    return dict(row) if row else None
+    return _decode_modules(dict(row)) if row else None
 
 
 async def get_app_by_uuid(pool: asyncpg.Pool, uuid: str) -> Optional[dict]:
     row = await pool.fetchrow(
-        """SELECT uuid, slug, name, description, current_version,
-                  publishing_lock_at, created_at, updated_at
+        """SELECT uuid, slug, name, description, required_modules,
+                  current_version, publishing_lock_at, created_at, updated_at
              FROM module_cj_apps.apps WHERE uuid = $1""",
         uuid,
     )
-    return dict(row) if row else None
+    return _decode_modules(dict(row)) if row else None
+
+
+def _decode_modules(row: dict) -> dict:
+    """asyncpg may return jsonb as str on some drivers; normalize to list."""
+    rm = row.get("required_modules")
+    if isinstance(rm, str):
+        row["required_modules"] = json.loads(rm)
+    elif rm is None:
+        row["required_modules"] = []
+    return row
 
 
 async def set_current_version(pool: asyncpg.Pool, app_uuid: str, version: str) -> None:
@@ -164,6 +211,27 @@ async def list_subscribed_tenant_ids(pool: asyncpg.Pool, app_uuid: str) -> list[
         app_uuid,
     )
     return [r["tenant_id"] for r in rows]
+
+
+async def count_subscriptions(pool: asyncpg.Pool, app_uuid: str) -> int:
+    return await pool.fetchval(
+        "SELECT count(*) FROM module_cj_apps.app_subscriptions WHERE app_uuid = $1",
+        app_uuid,
+    )
+
+
+async def delete_app(pool: asyncpg.Pool, app_uuid: str) -> None:
+    """Hard-delete an app's registry rows. Caller must verify no
+    subscriptions exist before calling — this function does not check.
+    Drops the app row and all its app_versions rows. Does NOT touch
+    S3 bundles or any tenant-side pages; those are left for manual
+    cleanup."""
+    await pool.execute(
+        "DELETE FROM module_cj_apps.app_versions WHERE app_uuid = $1", app_uuid,
+    )
+    await pool.execute(
+        "DELETE FROM module_cj_apps.apps WHERE uuid = $1", app_uuid,
+    )
 
 
 async def update_subscription_status(pool: asyncpg.Pool, app_uuid: str,

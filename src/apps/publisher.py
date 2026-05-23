@@ -43,27 +43,60 @@ async def _connection_uuid_to_module(pool: asyncpg.Pool) -> dict[str, str]:
     return out
 
 
-async def _required_modules_for_pages(pool: asyncpg.Pool,
-                                      page_codes: list[str]) -> list[dict]:
-    """Determine which modules an app needs by walking page code for
-    connection UUIDs and looking up each connection's module."""
-    conn_uuid_to_module = await _connection_uuid_to_module(pool)
-    modules: set[str] = set()
-    for code in page_codes:
-        for match in connection_refs.UUID_RE.finditer(code or ""):
-            u = match.group(0).lower()
-            if u in conn_uuid_to_module:
-                modules.add(conn_uuid_to_module[u])
+def list_available_modules() -> list[str]:
+    """Return every `module_cj_*` schema name that has a migrations
+    directory on the platform deployment. This is the catalog the
+    publisher admin picks from when declaring app dependencies."""
+    from pathlib import Path
+    migrations_dir = Path(__file__).resolve().parent.parent.parent / "migrations"
+    out: list[str] = []
+    for d in sorted(migrations_dir.iterdir()):
+        if not d.is_dir():
+            continue
+        if not d.name.startswith("cj_"):
+            continue
+        if not any(d.glob("*.sql")):
+            continue
+        out.append("module_" + d.name)
+    return out
 
-    # min_migration for each module = highest-numbered applied migration
-    # for that module on the publisher. We use the publisher's installed
-    # migration level as the floor for destination tenants — anything
-    # lower and the destination might not have the schema the code uses.
-    min_migrations = await _max_applied_migration_per_module(list(modules))
 
+def _migrations_dir_for(module_schema: str):
+    from pathlib import Path
+    short = module_schema.removeprefix("module_")
+    return Path(__file__).resolve().parent.parent.parent / "migrations" / short
+
+
+async def _build_required_modules(pool: asyncpg.Pool,
+                                  declared: list[str]) -> list[dict]:
+    """Turn the app's declared module list into the bundle's
+    required_modules entries: {name, min_migration}.
+
+    min_migration = highest-numbered applied migration for that module
+    on the publisher right now. Destinations must be at least that level
+    before pages installed from this bundle will function.
+
+    Fails loudly if a declared module has no migrations directory on
+    the platform — the bundle would be broken on every destination."""
+    if not declared:
+        return []
+
+    missing: list[str] = []
+    for m in declared:
+        d = _migrations_dir_for(m)
+        if not d.is_dir() or not any(d.glob("*.sql")):
+            missing.append(m)
+    if missing:
+        raise ValueError(
+            f"App declares required module(s) that don't exist on this "
+            f"platform deployment: {missing}. Either remove from the app's "
+            f"required_modules or deploy the missing module migrations first."
+        )
+
+    mins = await _max_applied_migration_per_module(declared)
     return [
-        {"name": m, "min_migration": min_migrations.get(m, 0)}
-        for m in sorted(modules)
+        {"name": m, "min_migration": mins.get(m, 0)}
+        for m in sorted(declared)
     ]
 
 
@@ -150,6 +183,7 @@ def _ext_for_mime(mime: str) -> str:
 
 async def build_bundle(pool: asyncpg.Pool, *, app_uuid: str, app_slug: str,
                        app_name: str, version: str, folder_root: str,
+                       declared_modules: list[str],
                        notes: Optional[str] = None) -> dict:
     """Build (but don't upload) a bundle dict for the given app folder."""
 
@@ -192,11 +226,11 @@ async def build_bundle(pool: asyncpg.Pool, *, app_uuid: str, app_slug: str,
             page_entry[f] = v
         bundled_pages.append(page_entry)
 
-    # Required modules — derived from which connections the pages touch
-    # and what migration level the publisher is at for each module.
-    required_modules = await _required_modules_for_pages(
-        pool, [p.get("code") or "" for p in raw_pages]
-    )
+    # Required modules — from the app's declared list (authoritative).
+    # This validates that each declared module has migrations on the
+    # platform (else fails loudly) and snapshots the publisher's
+    # current applied-migration level for each module.
+    required_modules = await _build_required_modules(pool, declared_modules)
 
     # Media items referenced by any page.
     media_rows = await _gather_media_for_pages(pool, raw_pages)
@@ -297,6 +331,7 @@ async def publish(pool: asyncpg.Pool, *, slug: str, version: str,
             app_name=app["name"],
             version=version,
             folder_root=folder_root,
+            declared_modules=app.get("required_modules") or [],
             notes=notes,
         )
 
