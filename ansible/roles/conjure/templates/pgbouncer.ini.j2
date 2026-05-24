@@ -1,7 +1,11 @@
 ; Rendered by Ansible — do not edit by hand.
 
 [databases]
-* = host={{ rds_host }} port={{ rds_port }} auth_user=pgbouncer_auth_user
+; auth_dbname=postgres tells pgbouncer to run its auth_query against the
+; postgres system DB, where pgbouncer_get_auth() lives. Without this, pgbouncer
+; tries to run the auth query in the client's requested DB and gets either
+; "function does not exist" or "permission denied for schema public".
+* = host={{ rds_host }} port={{ rds_port }} auth_user=pgbouncer_auth_user auth_dbname=postgres
 
 [pgbouncer]
 listen_addr = 127.0.0.1

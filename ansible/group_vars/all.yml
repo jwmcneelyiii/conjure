@@ -29,6 +29,15 @@ pgbouncer_pool_mode: "transaction"
 pgbouncer_default_pool_size: 20
 pgbouncer_max_client_conn: 1000
 
+# Route the app through pgBouncer. Currently false because pgBouncer's
+# auth_query pattern is incompatible with RDS: the master user can't read
+# pg_shadow / pg_authid (RDS lockdown), and rds_superuser is a protected
+# role we can't assign function ownership to. Until we switch pgBouncer
+# to a static auth_file synced from Conjure's rotation flow, the app
+# talks direct to RDS with asyncpg's per-tenant pool. Service stays
+# installed and running, just unused.
+use_pgbouncer: false
+
 # --- Secrets (fetched from SSM at provision time) ---
 ssm_pgbouncer_auth_user_password: "/conjure/pgbouncer/auth_user_password"
 ssm_deploy_secret: "/conjure/deploy/secret"
