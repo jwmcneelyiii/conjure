@@ -18,7 +18,8 @@ conjure_default_tenant: "dev"
 tenants_s3_bucket: "conjure-config-envisiondata"
 media_s3_bucket: "conjure-media-envisiondata"
 deploy_branch: "production"
-ses_region: "us-west-2"
+aws_region: "us-west-2"
+ses_region: "{{ aws_region }}"
 ses_configuration_set: ""
 
 # --- PostgreSQL / pgBouncer ---
