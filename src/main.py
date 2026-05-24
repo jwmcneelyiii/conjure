@@ -115,11 +115,15 @@ async def lifespan(app: FastAPI):
     rotation_task = asyncio.create_task(run_scheduler(rotation_stop))
     email_health_stop = asyncio.Event()
     email_health_task = asyncio.create_task(run_email_health_scheduler(email_health_stop))
+    from src.tenants_poller import run_scheduler as run_tenants_poller
+    tenants_poll_stop = asyncio.Event()
+    tenants_poll_task = asyncio.create_task(run_tenants_poller(tenants_poll_stop))
     try:
         yield
     finally:
         rotation_stop.set()
         email_health_stop.set()
+        tenants_poll_stop.set()
         try:
             await asyncio.wait_for(rotation_task, timeout=5)
         except asyncio.TimeoutError:
@@ -128,6 +132,10 @@ async def lifespan(app: FastAPI):
             await asyncio.wait_for(email_health_task, timeout=5)
         except asyncio.TimeoutError:
             email_health_task.cancel()
+        try:
+            await asyncio.wait_for(tenants_poll_task, timeout=5)
+        except asyncio.TimeoutError:
+            tenants_poll_task.cancel()
         await close_pools()
 
 

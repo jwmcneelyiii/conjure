@@ -31,6 +31,10 @@ _tenants_by_id: dict = {}
 # Reverse lookup: hostname -> tenant config (built at load time)
 _tenants_by_host: dict = {}
 
+# Last-seen S3 ETag for tenants.json. The background poller compares
+# against this to decide whether to reload.
+_tenants_etag: str | None = None
+
 # SSM parameter cache: parameter_path -> value
 _ssm_cache: dict[str, str] = {}
 
@@ -121,10 +125,11 @@ def mask_connection_secrets(conn_type: str, config: dict) -> dict:
 
 
 def load_tenants():
-    """Load tenants doc from S3 and build hostname lookup."""
-    global _tenants_by_id, _tenants_by_host
-    from src.tenants_store import read_tenants
-    _tenants_by_id = read_tenants()
+    """Load tenants doc from S3 and build hostname lookup. Also captures
+    the S3 ETag so the background poller can detect future changes."""
+    global _tenants_by_id, _tenants_by_host, _tenants_etag
+    from src.tenants_store import read_tenants_with_etag
+    _tenants_by_id, _tenants_etag = read_tenants_with_etag()
     _tenants_by_host = {}
     for tenant_id, config in _tenants_by_id.items():
         config["id"] = tenant_id
