@@ -1,4 +1,19 @@
 ---
+# pgbouncer runs in auth_query mode (see docs/new-rds-host-bootstrap.md).
+# userlist.txt holds only the pgbouncer_auth_user credential; per-tenant
+# auth happens dynamically via pgbouncer_get_auth() on the upstream DB.
+
+- name: Fetch pgbouncer auth_user password from SSM
+  command: >
+    aws ssm get-parameter
+    --name {{ ssm_pgbouncer_auth_user_password }}
+    --with-decryption
+    --query Parameter.Value
+    --output text
+  register: pgbouncer_auth_user_password_result
+  changed_when: false
+  no_log: true
+
 - name: Render pgbouncer.ini
   template:
     src: pgbouncer.ini.j2
@@ -16,7 +31,7 @@
     group: postgres
     mode: "0600"
   vars:
-    conjure_db_password: "{{ conjure_db_password_result.stdout }}"
+    pgbouncer_auth_user_password: "{{ pgbouncer_auth_user_password_result.stdout }}"
   no_log: true
   notify: restart pgbouncer
 

@@ -28,9 +28,8 @@ pgbouncer_listen_port: 6432
 pgbouncer_pool_mode: "transaction"
 pgbouncer_default_pool_size: 20
 pgbouncer_max_client_conn: 1000
-pgbouncer_db_user: "conjure_app"
 
 # --- Secrets (fetched from SSM at provision time) ---
-ssm_conjure_db_password: "/conjure/db/password"
+ssm_pgbouncer_auth_user_password: "/conjure/pgbouncer/auth_user_password"
 ssm_deploy_secret: "/conjure/deploy/secret"
 ssm_github_deploy_key: "/conjure/github/deploy_key"

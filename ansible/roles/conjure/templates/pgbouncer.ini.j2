@@ -1,13 +1,15 @@
 ; Rendered by Ansible — do not edit by hand.
 
 [databases]
-* = host={{ rds_host }} port={{ rds_port }}
+* = host={{ rds_host }} port={{ rds_port }} auth_user=pgbouncer_auth_user
 
 [pgbouncer]
 listen_addr = 127.0.0.1
 listen_port = {{ pgbouncer_listen_port }}
 auth_type = scram-sha-256
 auth_file = /etc/pgbouncer/userlist.txt
+auth_user = pgbouncer_auth_user
+auth_query = SELECT usename, passwd FROM public.pgbouncer_get_auth($1)
 pool_mode = {{ pgbouncer_pool_mode }}
 max_client_conn = {{ pgbouncer_max_client_conn }}
 default_pool_size = {{ pgbouncer_default_pool_size }}
