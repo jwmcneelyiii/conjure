@@ -1064,40 +1064,65 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
 }
 
 // ── Template-driven Config Form ──────────────────────────────────────────────
-function ConfigForm({ templates, connType, config, onChange }) {
+function ConfigForm({ templates, connType, config, onChange, unusedFields, beforeField }) {
   const template = templates[connType];
   if (!template) return <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>No template for type: {connType}</div>;
 
   const inputCls = "w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500";
+  const unused = new Set(unusedFields || []);
+  const slots = beforeField || {};
 
-  return template.fields.map(field => (
-    <label key={field.key} style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
-      {field.label}{field.required && <span style={{ color: '#f87171' }}> *</span>}
-      {field.help && <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{field.help}</div>}
-      {field.type === 'select' ? (
-        <select value={config[field.key] || field.default || ''}
-          onChange={e => onChange({ ...config, [field.key]: e.target.value })}
-          className={inputCls}>
-          <option value="">Select…</option>
-          {(field.options || []).map(opt => (
-            <option key={opt.value || opt} value={opt.value || opt}>
-              {opt.label || opt}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <input
-          type={field.type || 'text'}
-          value={config[field.key] ?? field.default ?? ''}
-          placeholder={field.placeholder || ''}
-          onChange={e => {
-            const val = field.type === 'number' ? (parseInt(e.target.value) || 0) : e.target.value;
-            onChange({ ...config, [field.key]: val });
-          }}
-          className={inputCls} />
-      )}
+  return template.fields.flatMap(field => {
+    const isUnused = unused.has(field.key);
+    const out = [];
+    if (slots[field.key]) {
+      out.push(<React.Fragment key={`before-${field.key}`}>{slots[field.key]}</React.Fragment>);
+    }
+    out.push(
+      <label key={field.key}
+        style={{ fontSize: 12, color: 'var(--brand-text-secondary)', opacity: isUnused ? 0.45 : 1 }}>
+        {field.label}{field.required && !isUnused && <span style={{ color: '#f87171' }}> *</span>}
+        {isUnused && <span style={{ marginLeft: 6, fontStyle: 'italic' }}>— not used with tenant pool</span>}
+        {field.help && <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{field.help}</div>}
+        {field.type === 'select' ? (
+          <select value={config[field.key] || field.default || ''}
+            disabled={isUnused}
+            onChange={e => onChange({ ...config, [field.key]: e.target.value })}
+            className={inputCls}>
+            <option value="">Select…</option>
+            {(field.options || []).map(opt => (
+              <option key={opt.value || opt} value={opt.value || opt}>
+                {opt.label || opt}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            type={field.type || 'text'}
+            value={config[field.key] ?? field.default ?? ''}
+            placeholder={field.placeholder || ''}
+            disabled={isUnused}
+            onChange={e => {
+              const val = field.type === 'number' ? (parseInt(e.target.value) || 0) : e.target.value;
+              onChange({ ...config, [field.key]: val });
+            }}
+            className={inputCls} />
+        )}
+      </label>
+    );
+    return out;
+  });
+}
+
+function SystemCredsCheckbox({ config, onChange }) {
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)', marginTop: 4 }}>
+      <input type="checkbox"
+        checked={config?._system === true}
+        onChange={e => onChange({ ...config, _system: e.target.checked })} />
+      <span>Use system credentials <span style={{ color: 'var(--brand-text-secondary)' }}>(tenant pool — survives rotation)</span></span>
     </label>
-  ));
+  );
 }
 
 // ── Connections Panel ────────────────────────────────────────────────────────
@@ -1112,17 +1137,46 @@ function ConnectionsPanel() {
   const [creating, setCreating] = useState(false);
   const [connTab, setConnTab] = useState('catalog');
   const [newConn, setNewConn] = useState({ name: '', conn_type: 'postgres', config: {} });
+  const [tenantDb, setTenantDb] = useState({ host: null, database: null });
 
   async function load() {
-    const [connRes, roleRes, tplRes] = await Promise.all([
+    const [connRes, roleRes, tplRes, tdbRes] = await Promise.all([
       adminFetch(`${API}/admin/connections`),
       adminFetch(`${API}/admin/roles`),
       adminFetch(`${API}/admin/connection-templates`),
+      adminFetch(`${API}/admin/tenant-db-info`),
     ]);
     setConnections(await connRes.json());
     setRoles(await roleRes.json());
     setTemplates(await tplRes.json());
+    setTenantDb(await tdbRes.json());
   }
+
+  function isTenantPool(config, connType) {
+    return connType === 'postgres' && !!config && config._system === true;
+  }
+
+  function hostAndDbMatchTenant(config, connType) {
+    return connType === 'postgres' && !!config && !!tenantDb.host
+      && config.host === tenantDb.host && config.database === tenantDb.database;
+  }
+
+  // Auto-check "Use System Credentials" when the user's host+database match the tenant DB.
+  // User can manually uncheck; that sticks until they edit host/database into a matching
+  // state again, at which point auto-check re-fires.
+  useEffect(() => {
+    if (editing && hostAndDbMatchTenant(editing.config, editing.conn_type)
+        && editing.config._system !== true) {
+      setEditing(e => ({ ...e, config: { ...e.config, _system: true } }));
+    }
+  }, [editing?.config?.host, editing?.config?.database, editing?.conn_type, tenantDb.host, tenantDb.database]);
+
+  useEffect(() => {
+    if (creating && hostAndDbMatchTenant(newConn.config, newConn.conn_type)
+        && newConn.config._system !== true) {
+      setNewConn(n => ({ ...n, config: { ...n.config, _system: true } }));
+    }
+  }, [newConn.config?.host, newConn.config?.database, newConn.conn_type, tenantDb.host, tenantDb.database, creating]);
 
   useEffect(() => { load(); }, []);
 
@@ -1293,7 +1347,12 @@ function ConnectionsPanel() {
                 </select>
               </label>
               <ConfigForm templates={templates} connType={newConn.conn_type} config={newConn.config}
-                onChange={config => setNewConn({ ...newConn, config })} />
+                onChange={config => setNewConn({ ...newConn, config })}
+                unusedFields={isTenantPool(newConn.config, newConn.conn_type) ? ['username', 'password'] : []}
+                beforeField={newConn.conn_type === 'postgres' ? {
+                  username: <SystemCredsCheckbox config={newConn.config}
+                    onChange={config => setNewConn({ ...newConn, config })} />
+                } : null} />
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                 <button onClick={handleCreate}
                   className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
@@ -1370,7 +1429,12 @@ function ConnectionsPanel() {
                     </select>
                   </label>
                   <ConfigForm templates={templates} connType={editing.conn_type} config={editing.config}
-                    onChange={config => setEditing({ ...editing, config })} />
+                    onChange={config => setEditing({ ...editing, config })}
+                    unusedFields={isTenantPool(editing.config, editing.conn_type) ? ['username', 'password'] : []}
+                    beforeField={editing.conn_type === 'postgres' ? {
+                      username: <SystemCredsCheckbox config={editing.config}
+                        onChange={config => setEditing({ ...editing, config })} />
+                    } : null} />
                   <div style={{ marginTop: 8 }}>
                     <button onClick={handleSave}
                       className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">

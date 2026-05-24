@@ -24,6 +24,15 @@ async def get_pool(connection_id: str, config: dict) -> asyncpg.Pool:
     return _pools[connection_id]
 
 
+def invalidate_pool(connection_id: str) -> None:
+    """Drop the cached pool for a connection_id. Next get_pool call rebuilds
+    it with the current config. Called on connection edits so config changes
+    (host, credentials, flip to/from _system) take effect immediately."""
+    pool = _pools.pop(connection_id, None)
+    if pool is not None:
+        pool.terminate()
+
+
 def _build_select(schema: str, table: str, visible_fields: list[str],
                   joins_by_label: dict | None,
                   order_by: str | None) -> tuple[str, str, str]:

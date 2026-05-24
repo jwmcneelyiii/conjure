@@ -97,6 +97,47 @@ def store_connection_secrets(connection_id: str, conn_type: str, config: dict) -
     return sanitized
 
 
+_TENANT_DB_FIELDS = ("host", "port", "database", "username", "password", "password_ssm")
+
+
+def auto_system_connection(conn_type: str, config: dict) -> dict:
+    """Normalize a connection config around its `_system` flag.
+
+    The UI's "Use System Credentials" checkbox is authoritative — if the
+    request explicitly sets `_system`, that decision wins:
+      * `_system: True`  → strip credential/host fields so the connection
+        rides the tenant pool (rotation handled invisibly).
+      * `_system: False` → drop the falsey flag and keep what the user typed.
+
+    When no explicit `_system` is set (external API callers, legacy data),
+    fall back to auto-detection: if the postgres config's host+database
+    match the current tenant's DB, treat it as a system connection.
+    """
+    if conn_type != "postgres":
+        return config
+    if "_system" in config:
+        if config["_system"]:
+            return {k: v for k, v in config.items() if k not in _TENANT_DB_FIELDS}
+        sanitized = dict(config)
+        sanitized.pop("_system", None)
+        return sanitized
+    hostname = _current_tenant.get()
+    if not hostname:
+        return config
+    tenant_config = _tenants_by_host.get(hostname)
+    if not tenant_config:
+        return config
+    matches = (
+        config.get("host") == tenant_config.get("host")
+        and config.get("database") == tenant_config.get("database")
+    )
+    if matches:
+        sanitized = {k: v for k, v in config.items() if k not in _TENANT_DB_FIELDS}
+        sanitized["_system"] = True
+        return sanitized
+    return config
+
+
 def resolve_connection_secrets(conn_type: str, config: dict) -> dict:
     """Hydrate a config dict by resolving SSM paths back to real values."""
     secret_keys = get_secret_keys(conn_type)

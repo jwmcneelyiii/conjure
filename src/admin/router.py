@@ -69,6 +69,19 @@ async def get_connection_templates():
     return TEMPLATES
 
 
+@router.get("/tenant-db-info")
+async def get_tenant_db_info():
+    """Host + database of the current tenant's DB. Used by the connections UI
+    to live-detect when a connection points at the tenant pool."""
+    from src.db import _current_tenant, _tenants_by_host
+    hostname = _current_tenant.get()
+    tenant_config = _tenants_by_host.get(hostname or "", {})
+    return {
+        "host": tenant_config.get("host"),
+        "database": tenant_config.get("database"),
+    }
+
+
 # ── Request Models ───────────────────────────────────────────────────────────
 
 class CreateRoleRequest(BaseModel):
@@ -332,8 +345,9 @@ async def get_connection(connection_id: str):
 
 @router.post("/connections")
 async def create_connection(body: CreateConnectionRequest):
-    from src.db import store_connection_secrets
+    from src.db import store_connection_secrets, auto_system_connection
     pool = await get_conjure_pool()
+    body.config = auto_system_connection(body.conn_type, body.config)
     # First create the row to get the ID
     conn = await q.create_connection(pool, body.name, body.conn_type, json.dumps(body.config))
     # Now store secrets in SSM and update config with SSM paths
@@ -344,7 +358,7 @@ async def create_connection(body: CreateConnectionRequest):
 
 @router.put("/connections/{connection_id}")
 async def update_connection(connection_id: str, body: UpdateConnectionRequest):
-    from src.db import store_connection_secrets
+    from src.db import store_connection_secrets, auto_system_connection, _delete_ssm_parameter
     pool = await get_conjure_pool()
     # If the user didn't change a secret field, it'll come back as "••••••••" — preserve existing SSM path
     existing = await q.get_connection_by_id(pool, connection_id)
@@ -362,10 +376,20 @@ async def update_connection(connection_id: str, body: UpdateConnectionRequest):
             ssm_key = f"{key}_ssm"
             if ssm_key in old_cfg:
                 body.config[ssm_key] = old_cfg[ssm_key]
+    body.config = auto_system_connection(body.conn_type, body.config)
+    # Flipped to tenant-pool — orphan SSM entries from the prior credentialed config.
+    if body.config.get("_system"):
+        for key in get_secret_keys(body.conn_type):
+            old_ssm = old_cfg.get(f"{key}_ssm")
+            if old_ssm:
+                _delete_ssm_parameter(old_ssm)
     sanitized = store_connection_secrets(connection_id, body.conn_type, body.config)
     conn = await q.update_connection(pool, connection_id, body.name, body.conn_type, json.dumps(sanitized))
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found")
+    if body.conn_type == "postgres":
+        from src.data.handlers.postgres import invalidate_pool
+        invalidate_pool(connection_id)
     return dict(conn)
 
 
