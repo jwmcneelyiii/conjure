@@ -3693,6 +3693,13 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
     ai_panel_preamble = _build_ai_panel_preamble(existing_wireframe)
     await token_usage.check_caps(pool, user_id)
 
+    # Stream tokens straight through to the client when there's no preamble
+    # to splice — this keeps the HTTP connection warm so upstream proxies
+    # (ALB idle timeout, etc.) don't tear it down mid-generation. Only the
+    # splice path needs to buffer, because we have to parse the full JSON
+    # response before we can inject the preamble into its `code` field.
+    needs_splice = bool(ai_panel_preamble)
+
     async def stream():
         chunks = []
         async with _claude.messages.stream(
@@ -3702,17 +3709,19 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
             messages=messages
         ) as s:
             async for text in s.text_stream:
-                chunks.append(text)
+                if needs_splice:
+                    chunks.append(text)
+                else:
+                    yield text
             try:
                 final = await s.get_final_message()
                 await token_usage.record(pool, user_id, ai_model, final.usage, page_id=body.page_id)
             except Exception as _e:
                 print(f"[token_usage] generate record failed: {_e}")
-        full_text = "".join(chunks)
 
-        if not ai_panel_preamble:
-            yield full_text
+        if not needs_splice:
             return
+        full_text = "".join(chunks)
 
         # Splice preamble into the JSON `code` field. If anything about the
         # response shape is unexpected, fall back to yielding the raw text
