@@ -12877,6 +12877,13 @@ function App() {
         throw new Error(errBody.detail || ('Generation failed (' + res.status + ')'));
       }
       const data = await res.json();
+      // The server streams keepalive whitespace before yielding the final
+      // JSON; if Bedrock errored after streaming started, the response body
+      // is { error, wireframe_doc: null } (status is already 200). Surface
+      // it instead of silently overwriting state with null.
+      if (!data.wireframe_doc) {
+        throw new Error(data.error || 'Design generation returned no wireframe');
+      }
 
       // Persist the new wireframe. Fire-and-forget so the canvas updates
       // optimistically; the autosave debouncer also writes wireframe_doc on

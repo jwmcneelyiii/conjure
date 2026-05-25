@@ -4689,17 +4689,40 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
 
     ai_model = await _get_ai_model()
     await token_usage.check_caps(pool, user_id)
-    return await generate_wireframe_from_prose(
-        claude_client=_claude,
-        model=ai_model,
-        schema_data=schema_data,
-        prompt=body.prompt,
-        existing_wireframe=existing_wireframe,
-        image=body.image,
-        pool=pool,
-        user_id=user_id,
-        page_id=page_id,
-    )
+
+    # Stream a single space byte every 15s while Bedrock generates so the
+    # ALB's idle timer never fires on long calls. The final yield is the
+    # complete JSON body. JSON.parse ignores leading whitespace, so the
+    # client parses it identically to a non-streamed response.
+    import asyncio
+    async def stream():
+        task = asyncio.create_task(generate_wireframe_from_prose(
+            claude_client=_claude,
+            model=ai_model,
+            schema_data=schema_data,
+            prompt=body.prompt,
+            existing_wireframe=existing_wireframe,
+            image=body.image,
+            pool=pool,
+            user_id=user_id,
+            page_id=page_id,
+        ))
+        try:
+            while True:
+                try:
+                    result = await asyncio.wait_for(asyncio.shield(task), timeout=15.0)
+                    yield _json.dumps(result)
+                    return
+                except asyncio.TimeoutError:
+                    yield " "
+        except HTTPException as e:
+            # Response status is already committed to 200 — surface the error
+            # in the body. Client handler checks for absence of wireframe_doc.
+            yield _json.dumps({"error": e.detail, "wireframe_doc": None})
+        except Exception as e:
+            yield _json.dumps({"error": str(e), "wireframe_doc": None})
+
+    return StreamingResponse(stream(), media_type="application/json")
 
 
 @router.post("/pages/{page_id}/set-connection-ids")
