@@ -19,7 +19,7 @@ Conjure is an enterprise software platform that lets non-developer business user
   - **AWS Services**: region, profile, service (e.g. Bedrock). Uses boto3.
   - **Python Script**: module path + function name. Any Python function that returns a list of dicts becomes a data source. This opens the entire universe — aggregate from multiple databases, APIs, AWS services, whatever.
 - Connection catalog stored as a single JSON document per connection — the introspected hierarchy of schemas, tables, and fields with admin-authored descriptions and per-role permissions
-- System connections (e.g. the Uploads connection) are flagged with `is_system` and hidden from the admin connection list
+- Built-in connections (e.g. the Uploads connection) are flagged with `is_builtin` and hidden from the admin connection list
 - Conjure Roles define what each group of users can see and do:
   - Table-level CRUD permissions (read, create, update, delete) per role
   - Field-level visibility per role

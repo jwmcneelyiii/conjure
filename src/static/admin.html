@@ -1301,7 +1301,7 @@ function ConnectionsPanel() {
           </button>
         </div>
         <div style={{ flex: 1, overflowY: 'auto' }}>
-          {connections.filter(c => !c.is_system).map(c => (
+          {connections.filter(c => !c.is_builtin).map(c => (
             <div key={c.id}
               onClick={() => handleSelect(c)}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
@@ -1348,7 +1348,7 @@ function ConnectionsPanel() {
               </label>
               <ConfigForm templates={templates} connType={newConn.conn_type} config={newConn.config}
                 onChange={config => setNewConn({ ...newConn, config })}
-                unusedFields={isTenantPool(newConn.config, newConn.conn_type) ? ['username', 'password'] : []}
+                unusedFields={isTenantPool(newConn.config, newConn.conn_type) ? ['host', 'port', 'database', 'username', 'password'] : []}
                 beforeField={newConn.conn_type === 'postgres' ? {
                   username: <SystemCredsCheckbox config={newConn.config}
                     onChange={config => setNewConn({ ...newConn, config })} />
@@ -1430,7 +1430,7 @@ function ConnectionsPanel() {
                   </label>
                   <ConfigForm templates={templates} connType={editing.conn_type} config={editing.config}
                     onChange={config => setEditing({ ...editing, config })}
-                    unusedFields={isTenantPool(editing.config, editing.conn_type) ? ['username', 'password'] : []}
+                    unusedFields={isTenantPool(editing.config, editing.conn_type) ? ['host', 'port', 'database', 'username', 'password'] : []}
                     beforeField={editing.conn_type === 'postgres' ? {
                       username: <SystemCredsCheckbox config={editing.config}
                         onChange={config => setEditing({ ...editing, config })} />
@@ -1442,9 +1442,9 @@ function ConnectionsPanel() {
                     </button>
                   </div>
                   <div style={{ borderTop: '1px solid var(--brand-surface)', marginTop: 24, paddingTop: 24 }}>
-                    {selected.is_system ? (
+                    {selected.is_builtin ? (
                       <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
-                        System connection — cannot be deleted.
+                        Built-in connection — cannot be deleted.
                       </div>
                     ) : (
                       <button onClick={() => setDeleteTarget(selected)}

@@ -244,7 +244,7 @@ async def _install_or_verify_connection(pool: asyncpg.Pool, tenant_cfg: dict,
     _grant_sandbox_only(fresh, _SANDBOX_ROLE_NAME)
     name = _human_name_for_module(module_schema)
     row = await pool.fetchrow(
-        """INSERT INTO public.connections (name, conn_type, config, catalog, is_system)
+        """INSERT INTO public.connections (name, conn_type, config, catalog, is_builtin)
            VALUES ($1, 'postgres', '{"_system": true}'::jsonb, $2::jsonb, false)
            RETURNING id""",
         name, json.dumps(fresh),

@@ -3176,7 +3176,7 @@ async def debug_prompt(request: Request, body: DebugPromptRequest, user_id: str 
 
     # Auto-detect selected_tables for upload connections from existing code
     if not effective_selected_tables and existing_code:
-        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_builtin = true AND name = 'Uploads'")
         if upload_conn:
             import json as _json_st2
             uc_catalog = upload_conn["catalog"]
@@ -3299,7 +3299,7 @@ async def chat(request: Request, body: ChatRequest, user_id: str = Depends(requi
     # Auto-detect selected_tables for upload connections from existing code
     effective_selected_tables = body.selected_tables
     if not effective_selected_tables and existing_code:
-        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_builtin = true AND name = 'Uploads'")
         if upload_conn:
             import json as _json_st2
             catalog = upload_conn["catalog"]
@@ -3476,7 +3476,7 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
     # Auto-detect selected_tables for upload connections from existing code
     effective_selected_tables = body.selected_tables
     if not effective_selected_tables and existing_code:
-        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+        upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_builtin = true AND name = 'Uploads'")
         if upload_conn:
             import json as _json_st
             catalog = upload_conn["catalog"]
@@ -4089,7 +4089,7 @@ async def available_connections(user_id: str, caller_id: str = Depends(require_u
     # Ensure the Uploads catalog matches what's actually in the database
     await _sync_uploads_catalog(pool)
 
-    connections = await pool.fetch("SELECT id, name, conn_type, catalog, is_system FROM connections")
+    connections = await pool.fetch("SELECT id, name, conn_type, catalog, is_builtin FROM connections")
     result = []
     for conn in connections:
         catalog = conn["catalog"]
@@ -4122,7 +4122,7 @@ async def available_connections(user_id: str, caller_id: str = Depends(require_u
                 "id": str(conn["id"]),
                 "name": conn["name"],
                 "conn_type": conn["conn_type"],
-                "is_upload_store": bool(conn["is_system"]) and conn["name"] == "Uploads",
+                "is_upload_store": bool(conn["is_builtin"]) and conn["name"] == "Uploads",
                 "table_count": len(table_names),
                 "tables": table_names,
                 "table_descriptions": table_descriptions,
@@ -4301,7 +4301,7 @@ async def _sync_uploads_catalog(pool):
     """Ensure the Uploads connection catalog reflects what actually exists in the uploads schema."""
     import json as _json
 
-    conn_row = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_system = true AND name = 'Uploads'")
+    conn_row = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_builtin = true AND name = 'Uploads'")
     if not conn_row:
         return
 

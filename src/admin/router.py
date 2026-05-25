@@ -413,7 +413,12 @@ async def test_connection(connection_id: str):
     config = conn["config"]
     if isinstance(config, str):
         config = json.loads(config)
-    if conn["is_system"]:
+    # `is_builtin` is the DB-row flag (set only on platform-shipped built-ins
+    # like Uploads); `config._system` is the per-config flag set by the
+    # "Use System Credentials" UI toggle and `auto_system_connection`. Either
+    # means the connection rides the tenant pool and has no own host/credentials
+    # to test against.
+    if conn["is_builtin"] or config.get("_system"):
         return {"ok": True, "message": "System connection is healthy"}
     config = resolve_connection_secrets(conn["conn_type"], config)
     conn_type = conn["conn_type"]
@@ -449,7 +454,7 @@ async def introspect(connection_id: str):
     config = conn["config"]
     if isinstance(config, str):
         config = json.loads(config)
-    if conn["is_system"]:
+    if conn["is_builtin"]:
         config["_system"] = True
     else:
         config = resolve_connection_secrets(conn["conn_type"], config)
@@ -473,9 +478,9 @@ async def introspect(connection_id: str):
         for t in s.get("tables", []):
             old_tables[(s["name"], t["name"])] = t
 
-    # For system connections (Uploads), auto-grant new tables to all roles
+    # For built-in connections (Uploads), auto-grant new tables to all roles
     full_crud = None
-    if conn["is_system"]:
+    if conn["is_builtin"]:
         all_roles = await pool.fetch("SELECT name FROM roles")
         all_role_names = [r["name"] for r in all_roles]
         full_crud = {rn: {"read": True, "create": True, "update": True, "delete": True} for rn in all_role_names}
@@ -531,9 +536,9 @@ async def introspect(connection_id: str):
 @router.delete("/connections/{connection_id}")
 async def delete_connection(connection_id: str):
     pool = await get_conjure_pool()
-    is_sys = await pool.fetchval("SELECT is_system FROM connections WHERE id = $1", connection_id)
-    if is_sys:
-        raise HTTPException(status_code=400, detail="System connections cannot be deleted.")
+    is_builtin = await pool.fetchval("SELECT is_builtin FROM connections WHERE id = $1", connection_id)
+    if is_builtin:
+        raise HTTPException(status_code=400, detail="Built-in connections cannot be deleted.")
     deleted = await q.delete_connection(pool, connection_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Connection not found")

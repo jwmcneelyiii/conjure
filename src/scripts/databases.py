@@ -361,7 +361,7 @@ def _fix_cloned_connections(conn, host_args, env, new_db, template_db):
     # Get all postgres connections from the new database
     result = subprocess.run(
         [psql] + host_args + ["-d", new_db, "-t", "-A", "-F", "\t", "-c",
-         "SELECT id::text, is_system, config::text FROM connections WHERE conn_type = 'postgres'"],
+         "SELECT id::text, is_builtin, config::text FROM connections WHERE conn_type = 'postgres'"],
         capture_output=True, text=True, env=env,
     )
     if result.returncode != 0:
@@ -373,10 +373,10 @@ def _fix_cloned_connections(conn, host_args, env, new_db, template_db):
         parts = line.split("\t", 2)
         if len(parts) < 3:
             continue
-        conn_id, is_system, config_str = parts
+        conn_id, is_builtin, config_str = parts
 
-        if is_system == "t":
-            # System connection — strip credentials, use minimal config
+        if is_builtin == "t":
+            # Built-in connection — strip credentials, use minimal config
             config = json.loads(config_str)
             new_config = {"schema": config.get("schema", "uploads")}
         else:

@@ -238,7 +238,7 @@ async def confirm_upload(
     except Exception as e:
         print(f"[uploads] Warning: catalog refresh failed: {e}")
     # Return the Uploads connection ID so the frontend can select it immediately
-    conn_row = await pool.fetchrow("SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'")
+    conn_row = await pool.fetchrow("SELECT id FROM connections WHERE is_builtin = true AND name = 'Uploads'")
     if conn_row:
         connection_id = str(conn_row["id"])
 
@@ -255,14 +255,14 @@ async def _refresh_uploads_catalog(pool):
     """Re-introspect the uploads schema and update the system connection's catalog."""
     from src.admin.introspect import introspect_connection
 
-    conn_row = await pool.fetchrow("SELECT * FROM connections WHERE is_system = true AND name = 'Uploads'")
+    conn_row = await pool.fetchrow("SELECT * FROM connections WHERE is_builtin = true AND name = 'Uploads'")
     if not conn_row:
         # Auto-create the Uploads system connection on first upload
         await pool.execute(
-            """INSERT INTO connections (name, conn_type, config, is_system, catalog)
+            """INSERT INTO connections (name, conn_type, config, is_builtin, catalog)
                VALUES ('Uploads', 'postgres', '{"_system": true}'::jsonb, true, '{"schemas":[]}'::jsonb)"""
         )
-        conn_row = await pool.fetchrow("SELECT * FROM connections WHERE is_system = true AND name = 'Uploads'")
+        conn_row = await pool.fetchrow("SELECT * FROM connections WHERE is_builtin = true AND name = 'Uploads'")
 
     config = conn_row["config"]
     if isinstance(config, str):

@@ -37,11 +37,11 @@ async def ensure_uploads_system():
             pool = await get_conjure_pool()
             await pool.execute("CREATE SCHEMA IF NOT EXISTS uploads")
             existing = await pool.fetchrow(
-                "SELECT id FROM connections WHERE is_system = true AND name = 'Uploads'"
+                "SELECT id FROM connections WHERE is_builtin = true AND name = 'Uploads'"
             )
             if not existing:
                 await pool.execute(
-                    """INSERT INTO connections (name, conn_type, config, is_system)
+                    """INSERT INTO connections (name, conn_type, config, is_builtin)
                        VALUES ('Uploads', 'postgres', $1::jsonb, true)""",
                     json.dumps({"schema": "uploads"})
                 )
