@@ -4248,7 +4248,9 @@ function SsoHelpModal({ onClose }) {
 
 // ── SuperAdmin Panel ────────────────────────────────────────────────────────
 function SuperAdminPanel() {
-  const [tab, setTab] = useState('tenants');
+  // Initial tab: respect a #superadmin/apps[/<slug>] deep link from /internal.
+  const initialAppsTab = (typeof window !== 'undefined' && window.location.hash.startsWith('#superadmin/apps'));
+  const [tab, setTab] = useState(initialAppsTab ? 'apps' : 'tenants');
   const [tenants, setTenants] = useState(null);
   const [databases, setDatabases] = useState(null);
   const [selectedTenant, setSelectedTenant] = useState(null);
@@ -4279,21 +4281,21 @@ function SuperAdminPanel() {
   // ── Apps tab state ──────────────────────────────────────────────────────
   const [apps, setApps] = useState(null);
   const [availableModules, setAvailableModules] = useState([]);
-  const [selectedAppSlug, setSelectedAppSlug] = useState(null);
+  const [selectedAppSlug, setSelectedAppSlug] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    const m = window.location.hash.match(/^#superadmin\/apps\/(.+)$/);
+    return m ? m[1] : null;
+  });
   const [appDetail, setAppDetail] = useState(null);
-  const [newAppModal, setNewAppModal] = useState(false);
-  const [newApp, setNewApp] = useState({ slug: '', name: '', description: '', required_modules: [] });
-  const [creatingApp, setCreatingApp] = useState(false);
   const [editAppModal, setEditAppModal] = useState(false);
   const [editApp, setEditApp] = useState({ name: '', description: '', required_modules: [] });
   const [savingApp, setSavingApp] = useState(false);
-  const [publishModal, setPublishModal] = useState(false);
-  const [publishForm, setPublishForm] = useState({ version: '', folder_root: '', notes: '' });
-  const [publishing, setPublishing] = useState(false);
-  const [addSubTenantId, setAddSubTenantId] = useState('');
-  const [addingSub, setAddingSub] = useState(false);
-  const [fanOutResult, setFanOutResult] = useState(null);
+  const [installTenantId, setInstallTenantId] = useState('');
+  const [installing, setInstalling] = useState(false);
   const [appsErr, setAppsErr] = useState(null);
+  const [appsBusy, setAppsBusy] = useState(false);
+  const [transferModal, setTransferModal] = useState(false);
+  const [transferForm, setTransferForm] = useState({ tenant_id: '', owner_type: 'user', owner_id: '', folder_path: '' });
 
   const AI_MODELS = [
     { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
@@ -4524,21 +4526,6 @@ function SuperAdminPanel() {
     else setAppDetail(null);
   }, [selectedAppSlug]);
 
-  async function handleCreateApp() {
-    if (!newApp.slug || !newApp.name) return;
-    setCreatingApp(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newApp),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      setNewApp({ slug: '', name: '', description: '', required_modules: [] });
-      setNewAppModal(false);
-      await loadApps();
-    } finally { setCreatingApp(false); }
-  }
-
   async function handleSaveEditApp() {
     if (!selectedAppSlug) return;
     setSavingApp(true); setAppsErr(null);
@@ -4554,66 +4541,70 @@ function SuperAdminPanel() {
     } finally { setSavingApp(false); }
   }
 
-  async function handlePublishVersion() {
-    if (!selectedAppSlug || !publishForm.version || !publishForm.folder_root) return;
-    setPublishing(true); setAppsErr(null); setFanOutResult(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/publish`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...publishForm, fan_out: true }),
-      });
-      const j = await r.json();
-      if (!r.ok) { setAppsErr(j.detail || `HTTP ${r.status}`); return; }
-      setFanOutResult(j.fan_out || []);
-      setPublishForm({ version: '', folder_root: publishForm.folder_root, notes: '' });
-      setPublishModal(false);
-      await loadApps();
-      await loadAppDetail(selectedAppSlug);
-    } finally { setPublishing(false); }
-  }
-
-  async function handleRepublish(version) {
+  async function handleToggleAllowTransfer(value) {
     if (!selectedAppSlug) return;
-    if (!confirm(`Re-publish version ${version} as current? All subscribed tenants will converge to ${version}.`)) return;
-    setPublishing(true); setAppsErr(null); setFanOutResult(null);
+    setAppsBusy(true); setAppsErr(null);
     try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/republish`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version, fan_out: true }),
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allow_transfer: value }),
       });
-      const j = await r.json();
-      if (!r.ok) { setAppsErr(j.detail || `HTTP ${r.status}`); return; }
-      setFanOutResult(j.fan_out || []);
-      await loadApps();
+      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
       await loadAppDetail(selectedAppSlug);
-    } finally { setPublishing(false); }
+    } finally { setAppsBusy(false); }
   }
 
-  async function handleAddSubscriber() {
-    if (!selectedAppSlug || !addSubTenantId) return;
-    setAddingSub(true); setAppsErr(null);
+  async function handleInstallOnTenant() {
+    if (!selectedAppSlug || !installTenantId) return;
+    setInstalling(true); setAppsErr(null);
     try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/subscribers`, {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/install`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenant_id: addSubTenantId, install_immediately: true }),
+        body: JSON.stringify({ tenant_id: installTenantId }),
       });
-      const j = await r.json();
-      if (!r.ok) { setAppsErr(j.detail || `HTTP ${r.status}`); return; }
-      setAddSubTenantId('');
+      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
+      setInstallTenantId('');
       await loadAppDetail(selectedAppSlug);
-    } finally { setAddingSub(false); }
+    } finally { setInstalling(false); }
+  }
+
+  async function handleResyncTenant(tenantId) {
+    if (!selectedAppSlug) return;
+    setAppsBusy(true); setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/resync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenant_id: tenantId }),
+      });
+      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
+      await loadAppDetail(selectedAppSlug);
+    } finally { setAppsBusy(false); }
+  }
+
+  async function handleUninstallTenant(tenantId) {
+    if (!selectedAppSlug) return;
+    if (!confirm(`Uninstall app on tenant '${tenantId}'?\n\nThis deletes every page stamped with this app's uuid on the destination, and removes the grafted folder from the Sandbox role's nav. The destination's data tables are NOT touched.`)) return;
+    setAppsBusy(true); setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/uninstall`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenant_id: tenantId }),
+      });
+      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
+      await loadAppDetail(selectedAppSlug);
+    } finally { setAppsBusy(false); }
   }
 
   async function handleDeleteApp() {
     if (!selectedAppSlug || !appDetail) return;
-    const subCount = appDetail.subscriptions?.length || 0;
+    const subCount = appDetail.subscribers?.length || 0;
+    let suffix = '';
     if (subCount > 0) {
-      setAppsErr(`Cannot delete: ${subCount} tenant(s) still subscribed. Remove subscribers first.`);
-      return;
+      suffix = `\n\n${subCount} tenant(s) currently have this app installed. They will be left as-is (uninstall first if you want them cleaned up). Pass force.`;
     }
-    if (!confirm(`Delete app '${appDetail.app.slug}' from the registry?\n\nThis removes the app and all its version metadata. S3 bundles and any already-installed pages on tenant DBs stay in place (manual cleanup if you want them gone). This cannot be undone via the UI.`)) return;
+    if (!confirm(`Delete app '${appDetail.app.slug}' from the registry?${suffix}\n\nStrips the source tag from the source tenant's nav_tree and removes the catalog entry. Already-installed pages on subscriber tenants are NOT removed by this action.`)) return;
     setAppsErr(null);
-    const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}`, { method: 'DELETE' });
+    const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}${subCount > 0 ? '?force=true' : ''}`, { method: 'DELETE' });
     if (!r.ok) {
       let detail;
       try { detail = (await r.json()).detail; } catch { detail = `HTTP ${r.status}`; }
@@ -4625,13 +4616,25 @@ function SuperAdminPanel() {
     await loadApps();
   }
 
-  async function handleRemoveSubscriber(tenantId) {
+  async function handleTransferSubmit() {
     if (!selectedAppSlug) return;
-    if (!confirm(`Remove subscription for tenant ${tenantId}? (App pages already on the tenant are NOT removed by this action.)`)) return;
-    setAppsErr(null);
-    const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/subscribers/${tenantId}`, { method: 'DELETE' });
-    if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-    await loadAppDetail(selectedAppSlug);
+    const parts = transferForm.folder_path.split(',').map(s => s.trim()).filter(Boolean).map(s => parseInt(s, 10));
+    if (parts.some(n => isNaN(n))) { setAppsErr('folder_path must be comma-separated integers like "0,2"'); return; }
+    setAppsBusy(true); setAppsErr(null);
+    try {
+      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/transfer`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          new_source_tenant_id: transferForm.tenant_id,
+          new_owner_type: transferForm.owner_type,
+          new_owner_id: transferForm.owner_id,
+          new_folder_path: parts,
+        }),
+      });
+      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
+      setTransferModal(false);
+      await loadAppDetail(selectedAppSlug);
+    } finally { setAppsBusy(false); }
   }
 
   async function savePlatformSettings() {
@@ -5554,17 +5557,21 @@ function SuperAdminPanel() {
           <>
             {/* App list */}
             <div style={{ width: 240, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              <div style={{ padding: '10px 12px', display: 'flex', gap: 8, borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
+              <div style={{ padding: '10px 12px', display: 'flex', gap: 8, alignItems: 'center', borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
                 <button onClick={loadApps} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>{'↻'}</button>
-                <button onClick={() => setNewAppModal(true)} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 6, color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New App +</button>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
+                  Mark a folder as an App from <code>/internal</code> (right-click).
+                </div>
               </div>
               <div style={{ flex: 1, overflowY: 'auto' }}>
                 {apps === null ? (
                   <div style={{ padding: 16, fontSize: 12, color: 'var(--brand-text-secondary)' }}>Loading…</div>
                 ) : apps.length === 0 ? (
-                  <div style={{ padding: 16, fontSize: 12, color: 'var(--brand-text-secondary)' }}>No apps yet. Click <strong>New App</strong>.</div>
+                  <div style={{ padding: 16, fontSize: 12, color: 'var(--brand-text-secondary)' }}>
+                    No apps yet. Mark a folder via right-click in <code>/internal</code>.
+                  </div>
                 ) : apps.map(a => (
-                  <div key={a.uuid} onClick={() => setSelectedAppSlug(a.slug)}
+                  <div key={a.app_uuid} onClick={() => setSelectedAppSlug(a.slug)}
                     style={{ padding: '10px 12px', cursor: 'pointer',
                              background: selectedAppSlug === a.slug ? 'var(--brand-surface)' : 'transparent',
                              borderBottom: '1px solid var(--brand-border)' }}
@@ -5572,7 +5579,8 @@ function SuperAdminPanel() {
                     onMouseLeave={e => { if (selectedAppSlug !== a.slug) e.currentTarget.style.background = 'transparent'; }}>
                     <div style={{ fontSize: 13, color: 'var(--brand-text)', fontWeight: selectedAppSlug === a.slug ? 600 : 400 }}>{a.name || a.slug}</div>
                     <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
-                      {a.slug} {a.current_version ? <>· v{a.current_version}</> : <em>· unpublished</em>}
+                      <code style={{ fontFamily: 'ui-monospace,monospace' }}>{a.slug}</code>
+                      <span style={{ marginLeft: 6 }}>· source: <strong>{a.source_tenant_id}</strong></span>
                     </div>
                   </div>
                 ))}
@@ -5593,9 +5601,9 @@ function SuperAdminPanel() {
                   <div>
                     <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>{appDetail.app.name || appDetail.app.slug}</div>
                     <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
-                      slug: <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code>
-                      {appDetail.app.current_version && <> · current published: <strong>v{appDetail.app.current_version}</strong></>}
-                      {!appDetail.app.current_version && <em> · no version published yet</em>}
+                      slug <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code>
+                      <span style={{ marginLeft: 10 }}>· source: <strong>{appDetail.app.source_tenant_id}</strong></span>
+                      <span style={{ marginLeft: 10 }}>· owner: {appDetail.app.source_owner_type} <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.source_owner_id.slice(0,8)}</code></span>
                     </div>
                     {appDetail.app.description && (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 6 }}>{appDetail.app.description}</div>
@@ -5611,22 +5619,30 @@ function SuperAdminPanel() {
                         </span>
                       ))}
                     </div>
+                    <div style={{ display: 'flex', gap: 16, marginTop: 10 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--brand-text)' }}>
+                        <input type="checkbox" checked={!!appDetail.app.allow_transfer}
+                          disabled={appsBusy}
+                          onChange={e => handleToggleAllowTransfer(e.target.checked)} />
+                        Allow Transfer
+                      </label>
+                    </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button onClick={handleDeleteApp}
-                      disabled={(appDetail.subscriptions?.length || 0) > 0}
-                      title={(appDetail.subscriptions?.length || 0) > 0 ? 'Remove all subscribers first' : 'Delete this app from the registry'}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: (appDetail.subscriptions?.length || 0) > 0 ? 'var(--brand-text-secondary)' : '#ef4444', border: `1px solid ${(appDetail.subscriptions?.length || 0) > 0 ? 'var(--brand-border)' : '#ef4444'}`, borderRadius: 6, cursor: (appDetail.subscriptions?.length || 0) > 0 ? 'not-allowed' : 'pointer', opacity: (appDetail.subscriptions?.length || 0) > 0 ? 0.5 : 1 }}>
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: '#ef4444', border: '1px solid #ef4444', borderRadius: 6, cursor: 'pointer' }}>
                       Delete
                     </button>
                     <button onClick={() => { setEditApp({ name: appDetail.app.name || '', description: appDetail.app.description || '', required_modules: appDetail.app.required_modules || [] }); setEditAppModal(true); }}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
                       Edit
                     </button>
-                    <button onClick={() => { setPublishForm({ version: '', folder_root: publishForm.folder_root || appDetail.app.slug, notes: '' }); setPublishModal(true); }}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
-                      Publish New Version
-                    </button>
+                    {appDetail.app.allow_transfer && (
+                      <button onClick={() => { setTransferForm({ tenant_id: '', owner_type: 'user', owner_id: '', folder_path: '' }); setTransferModal(true); }}
+                        style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                        Transfer…
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -5637,168 +5653,71 @@ function SuperAdminPanel() {
                   </div>
                 )}
 
-                {/* Master pages — the source of truth for what gets bundled */}
-                <div style={{ ...sectionBox }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
-                    Master Pages in This Tenant
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
-                    Pages with <code style={{fontFamily:'ui-monospace,monospace'}}>nav_path</code> starting with <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}/</code> are the source of this app. Edit them in the main <strong>/internal</strong> app like any other page; clicking <strong>Publish New Version</strong> bundles whatever's here now.
-                  </div>
-                  {(!appDetail.master_pages || appDetail.master_pages.length === 0) ? (
-                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: '8px 0' }}>
-                      No master pages found. Create pages with nav_path like <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}/home</code>, <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}/list</code>, etc. in the main app.
+                {/* Unpinned-pages drift warning */}
+                {(appDetail.unpinned_pages || []).length > 0 && (
+                  <div style={{ ...sectionBox, borderColor: '#f59e0b' }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: '#f59e0b', marginBottom: 6 }}>
+                      ⚠ {appDetail.unpinned_pages.length} page(s) in source folder are not pinned
                     </div>
-                  ) : (
-                    appDetail.master_pages.map(p => (
-                      <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--brand-border)', fontSize: 12 }}>
-                        <div>
-                          <span style={{ color: 'var(--brand-text)' }}>{p.title || '(untitled)'}</span>
-                          <span style={{ marginLeft: 10, fontSize: 10, color: 'var(--brand-text-secondary)', fontFamily: 'ui-monospace,monospace' }}>{p.nav_path}</span>
-                        </div>
-                        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
-                          {p.updated_at ? new Date(p.updated_at).toLocaleString() : ''}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                {fanOutResult && (
-                  <div style={{ ...sectionBox }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>Last fan-out result</div>
-                    {fanOutResult.length === 0 ? (
-                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>No subscribers — nothing to fan out.</div>
-                    ) : fanOutResult.map(r => (
-                      <div key={r.tenant_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 0', fontSize: 11 }}>
-                        <span style={{ color: 'var(--brand-text)' }}>{r.tenant_id}</span>
-                        <span style={{ color: r.status === 'ok' ? '#22c55e' : '#ef4444' }}>
-                          {r.status === 'ok' ? '✓ ok' : '✗ ' + (r.error || 'failed')}
-                        </span>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>
+                      Only pinned page versions fan out to subscribers. Pin a version on each of these in <code>/internal</code> when ready.
+                    </div>
+                    {appDetail.unpinned_pages.map(p => (
+                      <div key={p.id} style={{ fontSize: 11, padding: '3px 0', color: 'var(--brand-text)' }}>
+                        · {p.title || '(untitled)'} <code style={{fontFamily:'ui-monospace,monospace', color: 'var(--brand-text-secondary)'}}>{p.id.slice(0,8)}</code>
                       </div>
                     ))}
                   </div>
                 )}
 
-                {/* Subscribers */}
+                {/* Subscribed tenants */}
                 <div style={{ ...sectionBox }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12 }}>Subscribed Tenants</div>
-                  {appDetail.subscriptions.length === 0 ? (
-                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>No tenants subscribed yet.</div>
+                  {appDetail.subscribers.length === 0 ? (
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>No tenants have this app installed yet.</div>
                   ) : (
                     <div style={{ marginBottom: 12 }}>
-                      {appDetail.subscriptions.map(s => {
-                        const inSync = s.last_installed_version === appDetail.app.current_version;
-                        return (
-                          <div key={s.tenant_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--brand-border)', fontSize: 12 }}>
-                            <div>
-                              <span style={{ color: 'var(--brand-text)' }}>{s.tenant_id}</span>
-                              <span style={{ marginLeft: 12, fontSize: 10, color: 'var(--brand-text-secondary)' }}>
-                                {s.last_installed_version ? <>v{s.last_installed_version}</> : <em>not installed</em>}
-                              </span>
-                              {s.last_error && (
-                                <span style={{ marginLeft: 8, fontSize: 10, color: '#ef4444' }} title={s.last_error}>{'✗ error'}</span>
-                              )}
-                              {!s.last_error && s.last_installed_version && (
-                                <span style={{ marginLeft: 8, fontSize: 10, color: inSync ? '#22c55e' : '#f59e0b' }}>
-                                  {inSync ? '✓ in sync' : '⚠ behind'}
-                                </span>
-                              )}
-                            </div>
-                            <button onClick={() => handleRemoveSubscriber(s.tenant_id)}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text-secondary)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
-                              Remove
+                      {appDetail.subscribers.map(s => (
+                        <div key={s.tenant_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--brand-border)', fontSize: 12 }}>
+                          <div>
+                            <span style={{ color: 'var(--brand-text)' }}>{s.tenant_id}</span>
+                            {s.last_ok === true && (
+                              <span style={{ marginLeft: 10, fontSize: 10, color: '#22c55e' }}>✓ synced {s.last_at ? new Date(s.last_at).toLocaleString() : ''}</span>
+                            )}
+                            {s.last_ok === false && (
+                              <span style={{ marginLeft: 10, fontSize: 10, color: '#ef4444' }} title={s.last_error || ''}>✗ {s.last_error ? s.last_error.slice(0, 80) : 'sync failed'}</span>
+                            )}
+                            {s.last_ok === null && (
+                              <span style={{ marginLeft: 10, fontSize: 10, color: 'var(--brand-text-secondary)' }}><em>no recent sync recorded</em></span>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <button onClick={() => handleResyncTenant(s.tenant_id)} disabled={appsBusy}
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                              Resync
+                            </button>
+                            <button onClick={() => handleUninstallTenant(s.tenant_id)} disabled={appsBusy}
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: '#ef4444', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                              Uninstall
                             </button>
                           </div>
-                        );
-                      })}
+                        </div>
+                      ))}
                     </div>
                   )}
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', borderTop: '1px solid var(--brand-border)', paddingTop: 12 }}>
-                    <select value={addSubTenantId} onChange={e => setAddSubTenantId(e.target.value)}
+                    <select value={installTenantId} onChange={e => setInstallTenantId(e.target.value)}
                       style={{ ...inputStyle, flex: 1 }}>
-                      <option value="">— select tenant —</option>
-                      {(tenants || []).filter(t => !appDetail.subscriptions.some(s => s.tenant_id === t.id)).map(t => (
+                      <option value="">— select tenant to install on —</option>
+                      {(tenants || []).filter(t => t.id !== appDetail.app.source_tenant_id
+                                                && !appDetail.subscribers.some(s => s.tenant_id === t.id))
+                                      .map(t => (
                         <option key={t.id} value={t.id}>{t.display_name || t.id} ({t.hostname})</option>
                       ))}
                     </select>
-                    <button onClick={handleAddSubscriber} disabled={!addSubTenantId || addingSub}
-                      style={{ padding: '6px 14px', fontSize: 12, background: addSubTenantId ? 'var(--brand-primary)' : 'var(--brand-border)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: addSubTenantId ? 'pointer' : 'default', opacity: addSubTenantId ? 1 : 0.5 }}>
-                      {addingSub ? 'Installing…' : 'Add'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Versions */}
-                <div style={{ ...sectionBox }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12 }}>Versions</div>
-                  {appDetail.versions.length === 0 ? (
-                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>No versions published yet.</div>
-                  ) : appDetail.versions.map(v => {
-                    const isCurrent = v.version === appDetail.app.current_version;
-                    return (
-                      <div key={v.version} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderTop: '1px solid var(--brand-border)' }}>
-                        <div>
-                          <span style={{ fontSize: 13, color: 'var(--brand-text)', fontWeight: isCurrent ? 600 : 400 }}>v{v.version}</span>
-                          {isCurrent && <span style={{ marginLeft: 8, fontSize: 10, color: '#22c55e' }}>{'← current published'}</span>}
-                          {v.notes && <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{v.notes}</div>}
-                          <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{new Date(v.published_at).toLocaleString()}</div>
-                        </div>
-                        {!isCurrent && (
-                          <button onClick={() => handleRepublish(v.version)} disabled={publishing}
-                            style={{ padding: '4px 12px', fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: publishing ? 'wait' : 'pointer' }}>
-                            Publish this version
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* New App modal */}
-            {newAppModal && (
-              <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
-                onClick={() => !creatingApp && setNewAppModal(false)}>
-                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 480, maxWidth: '90vw', maxHeight: '90vh', overflowY: 'auto' }}>
-                  <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 16 }}>New App</div>
-                  <label style={labelStyle}>Slug (URL-safe, no spaces)
-                    <input value={newApp.slug} onChange={e => setNewApp({ ...newApp, slug: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder="crm-essentials" />
-                  </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Name
-                    <input value={newApp.name} onChange={e => setNewApp({ ...newApp, name: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder="CRM Essentials" />
-                  </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Description (optional)
-                    <textarea value={newApp.description} onChange={e => setNewApp({ ...newApp, description: e.target.value })} style={{ ...inputStyle, marginTop: 4, minHeight: 60, resize: 'vertical' }} />
-                  </label>
-                  <div style={{ ...labelStyle, marginTop: 12 }}>Required Modules
-                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 6 }}>
-                      The module schemas this app depends on. When a tenant subscribes, these modules will be installed on their DB and a connection auto-created (Sandbox role only).
-                    </div>
-                    <div style={{ border: '1px solid var(--brand-border)', borderRadius: 6, padding: 8, maxHeight: 160, overflowY: 'auto' }}>
-                      {availableModules.length === 0 ? (
-                        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No modules available.</div>
-                      ) : availableModules.map(m => (
-                        <label key={m} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', fontSize: 12, cursor: 'pointer' }}>
-                          <input type="checkbox" checked={newApp.required_modules.includes(m)}
-                            onChange={e => setNewApp({
-                              ...newApp,
-                              required_modules: e.target.checked
-                                ? [...newApp.required_modules, m]
-                                : newApp.required_modules.filter(x => x !== m),
-                            })} />
-                          <code style={{ fontFamily: 'ui-monospace,monospace', color: 'var(--brand-text)' }}>{m}</code>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
-                    <button onClick={() => setNewAppModal(false)} disabled={creatingApp}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
-                    <button onClick={handleCreateApp} disabled={creatingApp || !newApp.slug || !newApp.name}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer', opacity: (newApp.slug && newApp.name) ? 1 : 0.5 }}>
-                      {creatingApp ? 'Creating…' : 'Create'}
+                    <button onClick={handleInstallOnTenant} disabled={!installTenantId || installing}
+                      style={{ padding: '6px 14px', fontSize: 12, background: installTenantId ? 'var(--brand-primary)' : 'var(--brand-border)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: installTenantId ? 'pointer' : 'default', opacity: installTenantId ? 1 : 0.5 }}>
+                      {installing ? 'Installing…' : 'Install'}
                     </button>
                   </div>
                 </div>
@@ -5849,29 +5768,56 @@ function SuperAdminPanel() {
             )}
 
             {/* Publish New Version modal */}
-            {publishModal && (
+            {transferModal && appDetail && (
               <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
-                onClick={() => !publishing && setPublishModal(false)}>
-                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 480, maxWidth: '90vw' }}>
-                  <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Publish New Version</div>
-                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
-                    Bundles every page under <code style={{fontFamily:'ui-monospace,monospace'}}>folder_root/</code> in this tenant, uploads to S3, and installs on every subscribed tenant.
+                onClick={() => !appsBusy && setTransferModal(false)}>
+                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 520, maxWidth: '90vw' }}>
+                  <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Transfer Source</div>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16, lineHeight: 1.5 }}>
+                    Move authoring control of <strong>{appDetail.app.slug}</strong> to a different tenant.
+                    The destination must already have the app installed (its folder must already carry
+                    this app's tag). The current source tenant becomes a regular subscriber.
                   </div>
-                  <label style={labelStyle}>Version label
-                    <input value={publishForm.version} onChange={e => setPublishForm({ ...publishForm, version: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder="1.0.0" />
+                  <label style={labelStyle}>New source tenant
+                    <select value={transferForm.tenant_id}
+                      onChange={e => setTransferForm({ ...transferForm, tenant_id: e.target.value })}
+                      style={{ ...inputStyle, marginTop: 4 }}>
+                      <option value="">— select —</option>
+                      {(tenants || []).filter(t => t.id !== appDetail.app.source_tenant_id).map(t => (
+                        <option key={t.id} value={t.id}>{t.display_name || t.id}</option>
+                      ))}
+                    </select>
                   </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Folder root (nav_path prefix)
-                    <input value={publishForm.folder_root} onChange={e => setPublishForm({ ...publishForm, folder_root: e.target.value })} style={{ ...inputStyle, marginTop: 4 }} placeholder={appDetail?.app.slug || ''} />
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Owner type
+                    <select value={transferForm.owner_type}
+                      onChange={e => setTransferForm({ ...transferForm, owner_type: e.target.value })}
+                      style={{ ...inputStyle, marginTop: 4 }}>
+                      <option value="user">user</option>
+                      <option value="role">role</option>
+                    </select>
                   </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Notes (release notes / changelog)
-                    <textarea value={publishForm.notes} onChange={e => setPublishForm({ ...publishForm, notes: e.target.value })} style={{ ...inputStyle, marginTop: 4, minHeight: 70, resize: 'vertical' }} placeholder="What changed in this version" />
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Owner id (uuid of the user or role)
+                    <input value={transferForm.owner_id}
+                      onChange={e => setTransferForm({ ...transferForm, owner_id: e.target.value })}
+                      style={{ ...inputStyle, marginTop: 4, fontFamily: 'ui-monospace,monospace' }}
+                      placeholder="00000000-0000-0000-0000-000000000000" />
+                  </label>
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Folder path (positional indices, comma-separated)
+                    <input value={transferForm.folder_path}
+                      onChange={e => setTransferForm({ ...transferForm, folder_path: e.target.value })}
+                      style={{ ...inputStyle, marginTop: 4, fontFamily: 'ui-monospace,monospace' }}
+                      placeholder="0,2" />
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+                      Indices into the owner's nav_tree at each level (root → child). The target node must already be tagged with this app's uuid.
+                    </div>
                   </label>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
-                    <button onClick={() => setPublishModal(false)} disabled={publishing}
+                    <button onClick={() => setTransferModal(false)} disabled={appsBusy}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
-                    <button onClick={handlePublishVersion} disabled={publishing || !publishForm.version || !publishForm.folder_root}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer', opacity: (publishForm.version && publishForm.folder_root) ? 1 : 0.5 }}>
-                      {publishing ? 'Publishing…' : 'Publish + Fan Out'}
+                    <button onClick={handleTransferSubmit}
+                      disabled={appsBusy || !transferForm.tenant_id || !transferForm.owner_id || !transferForm.folder_path}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                      {appsBusy ? 'Transferring…' : 'Transfer'}
                     </button>
                   </div>
                 </div>
@@ -6058,7 +6004,10 @@ function SuperAdminPanel() {
 // ── App Shell ────────────────────────────────────────────────────────────────
 function App() {
   const [user, setUser] = useState(null);
-  const [page, setPage] = useState('connections');
+  // Deep link: /admin#superadmin opens straight to the SuperAdmin section.
+  // /admin#superadmin/apps/<slug> opens the Apps inner tab focused on <slug>.
+  const initialPage = (typeof window !== 'undefined' && window.location.hash.startsWith('#superadmin')) ? 'superadmin' : 'connections';
+  const [page, setPage] = useState(initialPage);
   const [restoring, setRestoring] = useState(true);
   const [errorCount, setErrorCount] = useState(0);
   const [usageStatus, setUsageStatus] = useState(null);  // null | 'ok' | 'warn' | 'over'

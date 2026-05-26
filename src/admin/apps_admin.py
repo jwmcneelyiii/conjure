@@ -1,19 +1,32 @@
-"""Superadmin endpoints for app publishing and subscription management.
+"""Superadmin endpoints for the cross-tenant app registry.
 
-All routes live under /admin/superadmin/apps and are gated by
-require_superadmin. The endpoints operate against the *current tenant's*
-DB — the superadmin must be logged into the publisher tenant
-(EnvisionData) for any of this to do anything meaningful, because that's
-where module_cj_apps is installed.
+All routes live under /admin/superadmin/apps and are superadmin-gated.
+Superadmin is an EnvisionData-internal role — any superadmin in any
+tenant can manage the registry (the registry itself is global, stored
+in S3 catalog.json).
+
+Source-tenant identity is tracked on the catalog entry:
+  source_tenant_id + source_folder_id + source_owner_type + source_owner_id
+
+The folder node in that tenant's nav_tree carries `{folder_id, app_uuid}`
+as the local marker.
 """
 
+import asyncio
+import datetime
+import json
+import threading
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from src.admin.router import require_superadmin
-from src.db import get_conjure_pool
+from src.db import get_conjure_pool, get_current_tenant_id, load_tenants
+# Import the db module by reference so we read the LIVE _tenants_by_id —
+# load_tenants() rebinds it, so a `from src.db import _tenants_by_id` would
+# capture the original empty dict and never see the loaded contents.
+from src import db as _db
 from src.apps import installer, publisher, registry, store
 
 
@@ -24,308 +37,592 @@ router = APIRouter(
 )
 
 
-# ── Apps CRUD ────────────────────────────────────────────────────────────────
+# ── In-memory per-(app_uuid, tenant_id) sync status ─────────────────────────
+#
+# Lost on uvicorn restart by design — we don't keep an audit log. The Apps
+# detail UI shows the most recent outcome; "no known status" means either
+# nothing has happened or the process restarted, and the superadmin can
+# hit Resync to refresh.
+
+_sync_status: dict[tuple[str, str], dict] = {}
+_sync_status_lock = threading.Lock()
 
 
-class AppCreate(BaseModel):
-    slug: str
-    name: str
-    description: Optional[str] = None
-    required_modules: list[str] = []
+def _record_status(app_uuid: str, tenant_id: str, *, ok: bool,
+                   error: Optional[str] = None) -> None:
+    with _sync_status_lock:
+        _sync_status[(app_uuid, tenant_id)] = {
+            "ok": ok,
+            "error": error,
+            "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
 
 
-class AppUpdate(BaseModel):
-    name: Optional[str] = None
-    description: Optional[str] = None
-    required_modules: Optional[list[str]] = None
+def _get_status(app_uuid: str, tenant_id: str) -> Optional[dict]:
+    with _sync_status_lock:
+        return _sync_status.get((app_uuid, tenant_id))
 
 
-@router.get("/_modules")
-async def list_available_modules():
-    """Return every module_cj_* schema name that has a migrations
-    directory on this platform deployment — the picker source for the
-    'required modules' field on app create/edit."""
-    return {"modules": publisher.list_available_modules()}
+# ── Helpers ─────────────────────────────────────────────────────────────────
+
+def _tenant_cfg(tenant_id: str) -> dict:
+    if not _db._tenants_by_id:
+        load_tenants()
+    cfg = _db._tenants_by_id.get(tenant_id)
+    if not cfg:
+        raise HTTPException(status_code=404, detail=f"Unknown tenant '{tenant_id}'")
+    return {**cfg, "id": tenant_id}
 
 
 def _validate_required_modules(declared: list[str]) -> None:
-    """Reject any declared module that isn't shipped with the platform."""
     available = set(publisher.list_available_modules())
     bad = [m for m in declared if m not in available]
     if bad:
         raise HTTPException(
             status_code=400,
-            detail=f"Required modules not available on this platform: {bad}. "
-                   f"Available: {sorted(available)}"
+            detail=f"Required modules not on this platform: {bad}. "
+                   f"Available: {sorted(available)}",
         )
 
 
-@router.post("")
-async def create_app(body: AppCreate):
-    """Create a new app entry. UUID is system-generated."""
-    if not body.slug or "/" in body.slug or " " in body.slug:
-        raise HTTPException(status_code=400, detail="slug must be a URL-safe identifier (no spaces or slashes)")
-    _validate_required_modules(body.required_modules)
-    pool = await get_conjure_pool()
-    existing = await registry.get_app_by_slug(pool, body.slug)
-    if existing:
-        raise HTTPException(status_code=409, detail=f"App with slug '{body.slug}' already exists")
-    app = await registry.create_app(
-        pool, body.slug, body.name, body.description, body.required_modules,
-    )
-    return _serialize_app(app)
-
-
-@router.put("/{slug}")
-async def update_app(slug: str, body: AppUpdate):
-    """Update mutable fields on an app — name, description, required_modules.
-    slug + uuid are immutable. Existing versions keep whatever required_modules
-    they were published with (those live in app_versions); changes here only
-    affect future publishes."""
-    if body.required_modules is not None:
-        _validate_required_modules(body.required_modules)
-    pool = await get_conjure_pool()
+async def _build_snapshot_for(app_entry: dict) -> dict:
+    """Open source pool, build the snapshot, close the pool."""
+    from src.admin.superadmin import _get_tenant_pool
+    source_pool = await _get_tenant_pool(app_entry["source_tenant_id"])
     try:
-        app = await registry.update_app(
-            pool, slug, name=body.name, description=body.description,
-            required_modules=body.required_modules,
+        source_cfg = _tenant_cfg(app_entry["source_tenant_id"])
+        return await publisher.build_snapshot(
+            source_pool,
+            app_entry=app_entry,
+            source_database=source_cfg["database"],
         )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    return _serialize_app(app)
+    finally:
+        await source_pool.close()
+
+
+async def _sync_app_to_tenant(app_entry: dict, dest_tenant_id: str) -> dict:
+    """Build snapshot + install on dest_tenant. Returns the installer result.
+    Records sync status (ok/error) regardless of outcome — re-raises on failure."""
+    try:
+        snapshot = await _build_snapshot_for(app_entry)
+        source_cfg = _tenant_cfg(app_entry["source_tenant_id"])
+        result = await installer.install(
+            dest_tenant_id=dest_tenant_id,
+            source_tenant_cfg=source_cfg,
+            snapshot=snapshot,
+        )
+        _record_status(app_entry["app_uuid"], dest_tenant_id, ok=True)
+        return result
+    except Exception as e:
+        _record_status(
+            app_entry["app_uuid"], dest_tenant_id,
+            ok=False, error=str(e),
+        )
+        raise
+
+
+# ── List / get ──────────────────────────────────────────────────────────────
+
+@router.get("/_modules")
+async def list_modules():
+    return {"modules": publisher.list_available_modules()}
 
 
 @router.get("")
 async def list_apps():
-    pool = await get_conjure_pool()
-    apps = await registry.list_apps(pool)
-    return [_serialize_app(a) for a in apps]
+    return registry.list_apps()
 
 
 @router.get("/{slug}")
-async def get_app_detail(slug: str):
-    pool = await get_conjure_pool()
-    app = await registry.get_app_by_slug(pool, slug)
-    if not app:
-        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
-    versions = await registry.list_versions(pool, str(app["uuid"]))
-    subs = await registry.list_subscriptions(pool, str(app["uuid"]))
-    master_pages = await _list_master_pages(pool, slug)
-    return {
-        "app": _serialize_app(app),
-        "versions": [_serialize(v) for v in versions],
-        "subscriptions": [_serialize(s) for s in subs],
-        "master_pages": [_serialize(m) for m in master_pages],
-    }
-
-
-async def _list_master_pages(pool, slug: str) -> list[dict]:
-    """Return pages in this (publisher) tenant whose nav_path is under
-    the app's folder root. These are the pages that will be bundled on
-    the next publish — surfaced in the UI so the link between the app
-    entity and the actual master pages is visible."""
-    rows = await pool.fetch(
-        """SELECT id, title, nav_path, updated_at, app_uuid
-             FROM public.pages
-            WHERE nav_path = $1 OR nav_path LIKE $2
-            ORDER BY nav_path""",
-        slug, f"{slug}/%",
-    )
-    return [dict(r) for r in rows]
-
-
-# ── Publish ──────────────────────────────────────────────────────────────────
-
-
-class PublishRequest(BaseModel):
-    version: str
-    folder_root: str
-    notes: Optional[str] = None
-    fan_out: bool = True
-
-
-@router.post("/{slug}/publish")
-async def publish_version(slug: str, body: PublishRequest):
-    """Publish a new version of an app: build bundle from publisher's
-    pages under folder_root, upload to S3, record + flip current_version,
-    then fan out to subscribers."""
-    pool = await get_conjure_pool()
-    app = await registry.get_app_by_slug(pool, slug)
+async def get_app(slug: str):
+    app = registry.get_app_by_slug(slug)
     if not app:
         raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
 
+    # Subscriber tenants + their last-known sync status.
+    subscribers = await installer.list_subscriber_tenants(app["app_uuid"])
+    subs = []
+    for tid in subscribers:
+        st = _get_status(app["app_uuid"], tid) or {}
+        subs.append({
+            "tenant_id": tid,
+            "last_ok":    st.get("ok"),
+            "last_error": st.get("error"),
+            "last_at":    st.get("at"),
+        })
+
+    # Unpinned source-folder pages (drift visibility).
+    unpinned: list[dict] = []
     try:
-        bundle = await publisher.publish(
-            pool, slug=slug, version=body.version,
-            folder_root=body.folder_root, notes=body.notes,
-        )
-    except (ValueError, RuntimeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    result: dict = {
-        "published": {
-            "app_slug": slug,
-            "version": body.version,
-            "pages": len(bundle.get("pages") or []),
-            "media": len(bundle.get("media") or []),
-            "required_modules": bundle.get("required_modules") or [],
-        }
-    }
-    if body.fan_out:
-        result["fan_out"] = await installer.fan_out(pool, str(app["uuid"]), bundle)
-    return result
-
-
-class RepublishRequest(BaseModel):
-    """Re-flip current_version to a previously-published version and
-    fan out. This is the rollback path: publish v1.1 as if it were a
-    new publish; subscribers converge to v1.1."""
-    version: str
-    fan_out: bool = True
-
-
-@router.post("/{slug}/republish")
-async def republish_version(slug: str, body: RepublishRequest):
-    pool = await get_conjure_pool()
-    app = await registry.get_app_by_slug(pool, slug)
-    if not app:
-        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
-
-    versions = await registry.list_versions(pool, str(app["uuid"]))
-    match = next((v for v in versions if v["version"] == body.version), None)
-    if not match:
-        raise HTTPException(status_code=404, detail=f"App '{slug}' has no version '{body.version}'")
-
-    if not await registry.try_acquire_publish_lock(pool, str(app["uuid"])):
-        raise HTTPException(status_code=409, detail="Publish already in progress")
-
-    try:
-        bundle = store.read_bundle(slug, body.version)
-        await registry.set_current_version(pool, str(app["uuid"]), body.version)
-    finally:
-        await registry.release_publish_lock(pool, str(app["uuid"]))
-
-    result: dict = {
-        "republished": {"app_slug": slug, "version": body.version}
-    }
-    if body.fan_out:
-        result["fan_out"] = await installer.fan_out(pool, str(app["uuid"]), bundle)
-    return result
-
-
-# ── Subscriptions ────────────────────────────────────────────────────────────
-
-
-class SubscribeRequest(BaseModel):
-    tenant_id: str
-    install_immediately: bool = True
-
-
-@router.post("/{slug}/subscribers")
-async def add_subscriber(slug: str, body: SubscribeRequest):
-    """Subscribe a tenant to an app. By default, immediately installs
-    the current published version on that tenant."""
-    pool = await get_conjure_pool()
-    app = await registry.get_app_by_slug(pool, slug)
-    if not app:
-        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
-
-    await registry.add_subscription(pool, str(app["uuid"]), body.tenant_id)
-
-    install_result = None
-    if body.install_immediately and app.get("current_version"):
-        bundle = store.read_bundle(slug, app["current_version"])
+        from src.admin.superadmin import _get_tenant_pool
+        source_pool = await _get_tenant_pool(app["source_tenant_id"])
         try:
-            install_result = await installer.install(body.tenant_id, bundle)
-            await registry.update_subscription_status(
-                pool, str(app["uuid"]), body.tenant_id, app["current_version"],
-                succeeded=True,
+            unpinned = await publisher.unpinned_pages_in_folder(
+                source_pool,
+                app["source_owner_type"],
+                app["source_owner_id"],
+                app["source_folder_id"],
             )
-        except Exception as e:  # noqa: BLE001
-            msg = str(e)
-            await registry.update_subscription_status(
-                pool, str(app["uuid"]), body.tenant_id, app["current_version"],
-                succeeded=False, error=msg,
-            )
-            raise HTTPException(status_code=500, detail=f"Install failed: {msg}")
+        finally:
+            await source_pool.close()
+    except Exception:
+        # Source tenant unreachable — surface in detail but don't 500.
+        pass
 
     return {
-        "subscribed": {"app_slug": slug, "tenant_id": body.tenant_id},
-        "install": install_result,
+        "app":               app,
+        "subscribers":       subs,
+        "unpinned_pages":    unpinned,
     }
 
+
+# ── from-folder: right-click "Save as App" target ──────────────────────────
+
+class FromFolderRequest(BaseModel):
+    folder_path: list[int]   # positional path in the caller's nav_tree
+    name: str
+    slug: str
+    description: Optional[str] = None
+    required_modules: list[str] = []
+
+
+@router.post("/from-folder")
+async def from_folder(body: FromFolderRequest, user_id: str = Depends(require_superadmin)):
+    try:
+        registry.validate_slug(body.slug)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _validate_required_modules(body.required_modules)
+    if registry.get_app_by_slug(body.slug):
+        raise HTTPException(status_code=409, detail=f"slug '{body.slug}' already in use")
+
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow("SELECT nav_tree FROM users WHERE id = $1", user_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="caller user not found")
+    tree = row["nav_tree"]
+    if isinstance(tree, str):
+        tree = json.loads(tree)
+    if not isinstance(tree, list):
+        tree = []
+
+    folder = registry.find_folder_by_path(tree, body.folder_path)
+    if not folder:
+        raise HTTPException(status_code=404, detail="folder_path does not resolve to a folder")
+    if folder.get("app_uuid"):
+        raise HTTPException(status_code=409, detail="folder is already an app source")
+    if registry.folder_contains_app_descendant(folder):
+        raise HTTPException(status_code=409, detail="folder contains a nested app folder; nested apps are not supported")
+
+    # At least one pinned page must exist somewhere under the folder.
+    tenant_id = get_current_tenant_id()
+    page_ids = registry.collect_page_ids(folder)
+    if not page_ids:
+        raise HTTPException(status_code=400, detail="folder has no pages — add and pin at least one before marking as an App")
+    pinned_count = await pool.fetchval(
+        """SELECT count(*) FROM public.pages
+            WHERE id::text = ANY($1::text[])
+              AND published_version_id IS NOT NULL""",
+        page_ids,
+    )
+    if not pinned_count:
+        raise HTTPException(status_code=400, detail="no pages in the folder are pinned — pin a version before marking as an App")
+
+    # Mint both UUIDs locally so we can write nav_tree first; if catalog
+    # registration fails afterward (slug collision), we strip the tags so
+    # the two don't drift apart.
+    import uuid as _uuid
+    folder_id = str(_uuid.uuid4())
+    new_app_uuid = str(_uuid.uuid4())
+    folder["folder_id"] = folder_id
+    folder["app_uuid"] = new_app_uuid
+    await pool.execute(
+        "UPDATE users SET nav_tree = $1::jsonb WHERE id = $2",
+        json.dumps(tree), user_id,
+    )
+
+    try:
+        entry = registry.create_app(
+            slug=body.slug,
+            name=body.name,
+            description=body.description,
+            source_tenant_id=tenant_id,
+            source_folder_id=folder_id,
+            source_owner_type="user",
+            source_owner_id=user_id,
+            required_modules=body.required_modules,
+            app_uuid=new_app_uuid,
+        )
+    except ValueError as e:
+        # Roll back the nav_tree tagging so we don't leave an orphan marker.
+        folder.pop("folder_id", None)
+        folder.pop("app_uuid", None)
+        await pool.execute(
+            "UPDATE users SET nav_tree = $1::jsonb WHERE id = $2",
+            json.dumps(tree), user_id,
+        )
+        raise HTTPException(status_code=409, detail=str(e))
+
+    return entry
+
+
+# ── Update (name/description/required_modules/allow_transfer) ─────────────
+
+class UpdateAppRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    required_modules: Optional[list[str]] = None
+    allow_transfer: Optional[bool] = None
+
+
+@router.put("/{slug}")
+async def update_app(slug: str, body: UpdateAppRequest):
+    if body.required_modules is not None:
+        _validate_required_modules(body.required_modules)
+    try:
+        return registry.update_app(
+            slug, name=body.name, description=body.description,
+            required_modules=body.required_modules,
+            allow_transfer=body.allow_transfer,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+# ── Delete (unmark + remove catalog entry) ──────────────────────────────────
 
 @router.delete("/{slug}")
-async def delete_app(slug: str):
-    """Hard-delete an app from the registry. Refuses if any tenant is
-    still subscribed (the subscriber-list view is the right place to
-    surface that to the user — they have to remove subscriptions first).
-
-    Bundles in S3 and any already-installed pages on tenant DBs are
-    deliberately left in place — manual cleanup if you want them gone.
-    Re-creating an app with the same slug later will overwrite S3
-    bundles by key as new versions get published; old version paths
-    stay orphaned."""
-    pool = await get_conjure_pool()
-    app = await registry.get_app_by_slug(pool, slug)
+async def delete_app(slug: str, force: bool = False):
+    """Refuses if any tenant has the app installed, unless ?force=true.
+    Uninstalls happen client-side first (call /uninstall per tenant)."""
+    app = registry.get_app_by_slug(slug)
     if not app:
         raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
 
-    sub_count = await registry.count_subscriptions(pool, str(app["uuid"]))
-    if sub_count > 0:
+    subscribers = await installer.list_subscriber_tenants(app["app_uuid"])
+    if subscribers and not force:
         raise HTTPException(
             status_code=409,
-            detail=f"App '{slug}' has {sub_count} tenant subscription(s). "
-                   f"Remove all subscribers first, then retry the delete."
+            detail=f"App is installed on tenants {subscribers}. "
+                   f"Uninstall first or pass ?force=true.",
         )
 
-    await registry.delete_app(pool, str(app["uuid"]))
-
-    # Strip from catalog.json so the public registry stops listing it.
+    # Strip tag from source nav_tree (best-effort; don't block delete on this).
     try:
-        cat = store.read_catalog()
-        cat["apps"] = [a for a in cat.get("apps", []) if a.get("uuid") != str(app["uuid"])]
-        store.write_catalog(cat)
-    except Exception:  # noqa: BLE001
-        # Catalog update is best-effort; a stale entry is harmless and
-        # can be cleaned manually. Don't fail the delete on this.
+        from src.admin.superadmin import _get_tenant_pool
+        source_pool = await _get_tenant_pool(app["source_tenant_id"])
+        try:
+            owner_table = "users" if app["source_owner_type"] == "user" else "roles"
+            row = await source_pool.fetchrow(
+                f"SELECT nav_tree FROM {owner_table} WHERE id = $1",
+                app["source_owner_id"],
+            )
+            if row:
+                tree = row["nav_tree"]
+                if isinstance(tree, str):
+                    tree = json.loads(tree)
+                node = registry.find_folder_by_id(tree or [], app["source_folder_id"])
+                if node:
+                    node.pop("folder_id", None)
+                    node.pop("app_uuid", None)
+                    await source_pool.execute(
+                        f"UPDATE {owner_table} SET nav_tree = $1::jsonb WHERE id = $2",
+                        json.dumps(tree), app["source_owner_id"],
+                    )
+        finally:
+            await source_pool.close()
+    except Exception:
         pass
 
-    return {"deleted": {"slug": slug, "uuid": str(app["uuid"])}}
+    try:
+        registry.delete_app(slug)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"deleted": slug}
 
 
-@router.delete("/{slug}/subscribers/{tenant_id}")
-async def remove_subscriber(slug: str, tenant_id: str):
-    """Remove a subscription. Does NOT delete the app's pages from the
-    tenant DB — that requires a separate uninstall action (TODO)."""
-    pool = await get_conjure_pool()
-    app = await registry.get_app_by_slug(pool, slug)
+# ── Install / uninstall / resync ────────────────────────────────────────────
+
+class TenantTargetRequest(BaseModel):
+    tenant_id: str
+
+
+@router.post("/{slug}/install")
+async def install_app(slug: str, body: TenantTargetRequest):
+    app = registry.get_app_by_slug(slug)
     if not app:
         raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
-    await registry.remove_subscription(pool, str(app["uuid"]), tenant_id)
-    return {"unsubscribed": {"app_slug": slug, "tenant_id": tenant_id}}
-
-
-# ── Serialization helpers ────────────────────────────────────────────────────
-
-
-def _serialize(d):
-    """Convert UUIDs and datetimes to strings for JSON."""
-    if isinstance(d, dict):
-        return {k: _serialize(v) for k, v in d.items()}
-    if isinstance(d, list):
-        return [_serialize(x) for x in d]
+    if body.tenant_id == app["source_tenant_id"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot install an app on its own source tenant.",
+        )
     try:
-        import uuid as _uuid
-        import datetime as _dt
-        if isinstance(d, _uuid.UUID):
-            return str(d)
-        if isinstance(d, (_dt.datetime, _dt.date)):
-            return d.isoformat()
-    except Exception:  # noqa: BLE001
+        result = await _sync_app_to_tenant(app, body.tenant_id)
+    except installer.InstallError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Install failed: {e}")
+    return {"installed": result}
+
+
+@router.post("/{slug}/uninstall")
+async def uninstall_app(slug: str, body: TenantTargetRequest):
+    app = registry.get_app_by_slug(slug)
+    if not app:
+        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
+    try:
+        result = await installer.uninstall(
+            dest_tenant_id=body.tenant_id, app_uuid=app["app_uuid"],
+        )
+        _record_status(app["app_uuid"], body.tenant_id, ok=True)
+    except installer.InstallError as e:
+        _record_status(app["app_uuid"], body.tenant_id, ok=False, error=str(e))
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"uninstalled": result}
+
+
+@router.post("/{slug}/resync")
+async def resync_app(slug: str, body: TenantTargetRequest):
+    """Manual retry of a sync to one tenant. Same as install but allowed
+    even if there's currently no status row for the pairing."""
+    app = registry.get_app_by_slug(slug)
+    if not app:
+        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
+    try:
+        result = await _sync_app_to_tenant(app, body.tenant_id)
+    except installer.InstallError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"resynced": result}
+
+
+# ── Transfer ────────────────────────────────────────────────────────────────
+
+class TransferRequest(BaseModel):
+    new_source_tenant_id: str
+    new_owner_type: str    # 'user' or 'role'
+    new_owner_id: str
+    new_folder_path: list[int]
+
+
+@router.post("/{slug}/transfer")
+async def transfer_app(slug: str, body: TransferRequest):
+    app = registry.get_app_by_slug(slug)
+    if not app:
+        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
+    if not app.get("allow_transfer"):
+        raise HTTPException(
+            status_code=409,
+            detail="allow_transfer is false for this app; toggle it on first.",
+        )
+    if body.new_source_tenant_id == app["source_tenant_id"]:
+        raise HTTPException(status_code=400, detail="new source tenant is the current source")
+    if body.new_owner_type not in ("user", "role"):
+        raise HTTPException(status_code=400, detail="new_owner_type must be 'user' or 'role'")
+
+    from src.admin.superadmin import _get_tenant_pool
+
+    # Locate the candidate folder on the new source tenant.
+    new_pool = await _get_tenant_pool(body.new_source_tenant_id)
+    try:
+        owner_table = "users" if body.new_owner_type == "user" else "roles"
+        row = await new_pool.fetchrow(
+            f"SELECT nav_tree FROM {owner_table} WHERE id = $1",
+            body.new_owner_id,
+        )
+        if not row:
+            raise HTTPException(status_code=404, detail="new owner not found on new tenant")
+        tree = row["nav_tree"]
+        if isinstance(tree, str):
+            tree = json.loads(tree)
+        if not isinstance(tree, list):
+            tree = []
+        node = registry.find_folder_by_path(tree, body.new_folder_path)
+        if not node:
+            raise HTTPException(status_code=404, detail="new folder_path does not resolve to a folder")
+        # The destination folder must already carry app_uuid for THIS app
+        # (i.e. it was previously installed). Otherwise it's an unrelated
+        # folder and can't become the new source.
+        if node.get("app_uuid") != app["app_uuid"]:
+            raise HTTPException(
+                status_code=400,
+                detail="new folder is not currently linked to this app on the new tenant. "
+                       "Install the app on the new tenant first, then transfer.",
+            )
+        # Use the folder_id that's already there.
+        new_folder_id = node.get("folder_id")
+        if not new_folder_id:
+            import uuid as _uuid
+            new_folder_id = str(_uuid.uuid4())
+            node["folder_id"] = new_folder_id
+            await new_pool.execute(
+                f"UPDATE {owner_table} SET nav_tree = $1::jsonb WHERE id = $2",
+                json.dumps(tree), body.new_owner_id,
+            )
+    finally:
+        await new_pool.close()
+
+    # Strip app_uuid+folder_id from the OLD source folder so it's no longer marked there.
+    try:
+        old_pool = await _get_tenant_pool(app["source_tenant_id"])
+        try:
+            old_owner_table = "users" if app["source_owner_type"] == "user" else "roles"
+            row = await old_pool.fetchrow(
+                f"SELECT nav_tree FROM {old_owner_table} WHERE id = $1",
+                app["source_owner_id"],
+            )
+            if row:
+                old_tree = row["nav_tree"]
+                if isinstance(old_tree, str):
+                    old_tree = json.loads(old_tree)
+                old_node = registry.find_folder_by_id(old_tree or [], app["source_folder_id"])
+                if old_node:
+                    old_node.pop("folder_id", None)
+                    old_node.pop("app_uuid", None)
+                    await old_pool.execute(
+                        f"UPDATE {old_owner_table} SET nav_tree = $1::jsonb WHERE id = $2",
+                        json.dumps(old_tree), app["source_owner_id"],
+                    )
+        finally:
+            await old_pool.close()
+    except Exception:
+        # Old source unreachable — log via status but don't block the transfer.
         pass
-    return d
+
+    updated = registry.transfer_source(
+        slug,
+        new_source_tenant_id=body.new_source_tenant_id,
+        new_source_folder_id=new_folder_id,
+        new_source_owner_type=body.new_owner_type,
+        new_source_owner_id=body.new_owner_id,
+    )
+    return {"transferred": updated}
 
 
-def _serialize_app(app: dict) -> dict:
-    return _serialize(app)
+# ── Background fan-out trigger (called from page-pin / nav_tree hooks) ─────
+
+def fire_and_forget_fan_out(app_uuid: str) -> None:
+    """Spawn a background task to re-sync every subscriber of this app.
+    Safe to call from inside an asyncio context. No-op if no event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(_fan_out_task(app_uuid))
+
+
+async def _fan_out_task(app_uuid: str) -> None:
+    app = registry.get_app_by_uuid(app_uuid)
+    if not app:
+        return
+    subscribers = await installer.list_subscriber_tenants(app_uuid)
+    for tid in subscribers:
+        try:
+            await _sync_app_to_tenant(app, tid)
+        except Exception:
+            # Status already recorded by _sync_app_to_tenant; keep going.
+            pass
+
+
+# ── Helpers used by page-pin / page-delete / nav_tree hooks ────────────────
+
+async def find_apps_for_page(pool, tenant_id: str, page_id: str) -> list[str]:
+    """Return app_uuids whose source folder (in this tenant) contains
+    `page_id`. Walks each candidate app's source nav_tree."""
+    candidates = [
+        a for a in registry.list_apps()
+        if a.get("source_tenant_id") == tenant_id
+    ]
+    if not candidates:
+        return []
+    out: list[str] = []
+    for app in candidates:
+        owner_table = "users" if app["source_owner_type"] == "user" else "roles"
+        try:
+            row = await pool.fetchrow(
+                f"SELECT nav_tree FROM public.{owner_table} WHERE id = $1",
+                app["source_owner_id"],
+            )
+        except Exception:
+            continue
+        if not row:
+            continue
+        tree = row["nav_tree"]
+        if isinstance(tree, str):
+            tree = json.loads(tree)
+        folder = registry.find_folder_by_id(tree or [], app["source_folder_id"])
+        if folder and str(page_id) in registry.collect_page_ids(folder):
+            out.append(app["app_uuid"])
+    return out
+
+
+def find_apps_owned_by_user(tenant_id: str, user_id: str) -> list[dict]:
+    """Catalog entries whose source is (tenant_id, owner_type=user, owner_id=user_id)."""
+    return [
+        a for a in registry.list_apps()
+        if a.get("source_tenant_id") == tenant_id
+        and a.get("source_owner_type") == "user"
+        and a.get("source_owner_id") == user_id
+    ]
+
+
+def validate_user_nav_tree_app_tags(tenant_id: str, user_id: str,
+                                    new_tree: list) -> None:
+    """Walk the user's incoming nav_tree and verify every folder with an
+    `app_uuid` tag matches an existing catalog entry whose source is
+    (tenant_id, this user). Refuses any unknown / un-owned / un-minted tag.
+    Raises HTTPException on violation."""
+    expected = {
+        a["app_uuid"]: a for a in find_apps_owned_by_user(tenant_id, user_id)
+    }
+
+    seen_app_uuids: set[str] = set()
+
+    def _walk(level: list) -> None:
+        for node in level:
+            if not isinstance(node, dict) or "children" not in node:
+                continue
+            tag = node.get("app_uuid")
+            if tag:
+                app = expected.get(tag)
+                if not app:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Folder tagged with app_uuid '{tag}' is not "
+                               f"an app you own on this tenant. Mark folders "
+                               f"as Apps via the right-click action only.",
+                    )
+                if node.get("folder_id") != app["source_folder_id"]:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"folder_id for app '{app['slug']}' has been "
+                               f"altered; the tag is locked to its minted id.",
+                    )
+                seen_app_uuids.add(tag)
+            _walk(node.get("children") or [])
+
+    _walk(new_tree or [])
+
+    missing = set(expected.keys()) - seen_app_uuids
+    if missing:
+        slugs = [expected[u]["slug"] for u in missing]
+        raise HTTPException(
+            status_code=403,
+            detail=f"Your nav_tree no longer contains apps you own: {slugs}. "
+                   f"Unmark them via the Apps admin first.",
+        )
+
+
+async def fire_and_forget_fan_out_for_page(pool, tenant_id: str,
+                                            page_id: str) -> None:
+    """Find every app whose source folder contains `page_id` on this
+    tenant; fire a background fan-out for each."""
+    for app_uuid in await find_apps_for_page(pool, tenant_id, page_id):
+        fire_and_forget_fan_out(app_uuid)
+
+
+def fire_and_forget_fan_out_for_user_apps(tenant_id: str, user_id: str) -> None:
+    """After a nav_tree update by `user_id`, fan out every app sourced
+    from that user — structural changes inside the folder need to mirror."""
+    for app in find_apps_owned_by_user(tenant_id, user_id):
+        fire_and_forget_fan_out(app["app_uuid"])

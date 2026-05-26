@@ -1,258 +1,319 @@
-"""Database operations on the module_cj_apps schema.
+"""Catalog-backed registry CRUD + nav_tree walker helpers.
 
-These functions run against the publisher tenant's database (the one
-where module_cj_apps is installed). They're plain CRUD over the apps,
-app_versions, and app_subscriptions tables. The pool passed in must
-be the publisher tenant's pool — see get_publisher_pool() in publisher.py.
+The registry IS apps/catalog.json in S3 (see [src/apps/store.py]).
+Everything here is plain dict/list manipulation over that catalog
+plus nav_tree walking utilities that turn a folder_id into a list of
+page UUIDs.
+
+A catalog entry looks like:
+
+    {
+        "app_uuid": "uuid",
+        "slug": "crm",
+        "name": "CRM",
+        "description": "...",
+        "source_tenant_id": "envisiondata",
+        "source_folder_id": "uuid in that tenant's nav_tree",
+        "source_owner_type": "user",
+        "source_owner_id": "uuid",
+        "required_modules": ["module_cj_crm"],
+        "allow_transfer": false,
+        "publishing_lock_at": null,
+        "created_at": "...",
+        "updated_at": "..."
+    }
+
+There is no per-app `allow_fork` toggle — cloning of any page with
+app_uuid set is globally forbidden.
 """
 
-import json
+import datetime
+import re
+import uuid as _uuid
 from typing import Optional
 
-import asyncpg
+from src.apps import store
 
 
-# ── Apps ─────────────────────────────────────────────────────────────────────
+# ── Catalog lookups ─────────────────────────────────────────────────────────
 
-async def create_app(pool: asyncpg.Pool, slug: str, name: str,
-                     description: Optional[str] = None,
-                     required_modules: Optional[list[str]] = None) -> dict:
-    row = await pool.fetchrow(
-        """INSERT INTO module_cj_apps.apps (slug, name, description, required_modules)
-           VALUES ($1, $2, $3, $4::jsonb)
-           RETURNING uuid, slug, name, description, required_modules,
-                     current_version, publishing_lock_at, created_at, updated_at""",
-        slug, name, description, json.dumps(required_modules or []),
-    )
-    return _decode_modules(dict(row))
+def list_apps() -> list[dict]:
+    return list(store.read_catalog().get("apps", []))
 
 
-async def update_app(pool: asyncpg.Pool, slug: str, *,
-                     name: Optional[str] = None,
-                     description: Optional[str] = None,
-                     required_modules: Optional[list[str]] = None) -> dict:
-    """Update mutable fields on an app. slug + uuid are immutable."""
-    sets = []
-    params: list = []
-    if name is not None:
-        sets.append(f"name = ${len(params)+1}")
-        params.append(name)
-    if description is not None:
-        sets.append(f"description = ${len(params)+1}")
-        params.append(description)
-    if required_modules is not None:
-        sets.append(f"required_modules = ${len(params)+1}::jsonb")
-        params.append(json.dumps(required_modules))
-    if not sets:
-        existing = await get_app_by_slug(pool, slug)
-        if not existing:
-            raise ValueError(f"No app with slug '{slug}'")
-        return existing
-    sets.append("updated_at = now()")
-    params.append(slug)
-    row = await pool.fetchrow(
-        f"""UPDATE module_cj_apps.apps
-              SET {', '.join(sets)}
-            WHERE slug = ${len(params)}
-            RETURNING uuid, slug, name, description, required_modules,
-                      current_version, publishing_lock_at, created_at, updated_at""",
-        *params,
-    )
-    if not row:
-        raise ValueError(f"No app with slug '{slug}'")
-    return _decode_modules(dict(row))
+def get_app_by_slug(slug: str) -> Optional[dict]:
+    for a in store.read_catalog().get("apps", []):
+        if a.get("slug") == slug:
+            return a
+    return None
 
 
-async def list_apps(pool: asyncpg.Pool) -> list[dict]:
-    rows = await pool.fetch(
-        """SELECT uuid, slug, name, description, required_modules,
-                  current_version, publishing_lock_at, created_at, updated_at
-             FROM module_cj_apps.apps
-             ORDER BY slug"""
-    )
-    return [_decode_modules(dict(r)) for r in rows]
+def get_app_by_uuid(app_uuid: str) -> Optional[dict]:
+    for a in store.read_catalog().get("apps", []):
+        if a.get("app_uuid") == app_uuid:
+            return a
+    return None
 
 
-async def get_app_by_slug(pool: asyncpg.Pool, slug: str) -> Optional[dict]:
-    row = await pool.fetchrow(
-        """SELECT uuid, slug, name, description, required_modules,
-                  current_version, publishing_lock_at, created_at, updated_at
-             FROM module_cj_apps.apps WHERE slug = $1""",
-        slug,
-    )
-    return _decode_modules(dict(row)) if row else None
+def get_app_by_source_folder(tenant_id: str, folder_id: str) -> Optional[dict]:
+    for a in store.read_catalog().get("apps", []):
+        if (a.get("source_tenant_id") == tenant_id
+                and a.get("source_folder_id") == folder_id):
+            return a
+    return None
 
 
-async def get_app_by_uuid(pool: asyncpg.Pool, uuid: str) -> Optional[dict]:
-    row = await pool.fetchrow(
-        """SELECT uuid, slug, name, description, required_modules,
-                  current_version, publishing_lock_at, created_at, updated_at
-             FROM module_cj_apps.apps WHERE uuid = $1""",
-        uuid,
-    )
-    return _decode_modules(dict(row)) if row else None
+# ── Slug validation ─────────────────────────────────────────────────────────
+
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
-def _decode_modules(row: dict) -> dict:
-    """asyncpg may return jsonb as str on some drivers; normalize to list."""
-    rm = row.get("required_modules")
-    if isinstance(rm, str):
-        row["required_modules"] = json.loads(rm)
-    elif rm is None:
-        row["required_modules"] = []
-    return row
+def validate_slug(slug: str) -> None:
+    if not slug or not _SLUG_RE.match(slug):
+        raise ValueError(
+            "slug must be lowercase letters/digits/hyphens, starting with a letter or digit"
+        )
 
 
-async def set_current_version(pool: asyncpg.Pool, app_uuid: str, version: str) -> None:
-    await pool.execute(
-        """UPDATE module_cj_apps.apps
-              SET current_version = $2, updated_at = now()
-            WHERE uuid = $1""",
-        app_uuid, version,
-    )
+# ── Catalog mutations ───────────────────────────────────────────────────────
+
+def create_app(*, slug: str, name: str, description: Optional[str],
+               source_tenant_id: str, source_folder_id: str,
+               source_owner_type: str, source_owner_id: str,
+               required_modules: list[str],
+               app_uuid: Optional[str] = None) -> dict:
+    """Insert a new app entry. Refuses on slug collision or folder reuse.
+    Returns the persisted entry. `app_uuid` may be supplied by the caller
+    when it needs to stamp the same UUID into nav_tree before persisting
+    the catalog row (see apps_admin.from_folder)."""
+    validate_slug(slug)
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    new_entry = {
+        "app_uuid": app_uuid or str(_uuid.uuid4()),
+        "slug": slug,
+        "name": name,
+        "description": description,
+        "source_tenant_id": source_tenant_id,
+        "source_folder_id": source_folder_id,
+        "source_owner_type": source_owner_type,
+        "source_owner_id": source_owner_id,
+        "required_modules": list(required_modules or []),
+        "allow_transfer": False,
+        "publishing_lock_at": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    def _mut(catalog: dict) -> None:
+        apps = catalog.setdefault("apps", [])
+        if any(a.get("slug") == slug for a in apps):
+            raise ValueError(f"slug '{slug}' is already in use")
+        if any(a.get("source_tenant_id") == source_tenant_id
+               and a.get("source_folder_id") == source_folder_id for a in apps):
+            raise ValueError(
+                f"folder {source_folder_id} in tenant '{source_tenant_id}' "
+                f"is already the source for another app"
+            )
+        apps.append(new_entry)
+
+    store.update_catalog(_mut)
+    return new_entry
 
 
-# ── Publish lock ─────────────────────────────────────────────────────────────
+def update_app(slug: str, *, name: Optional[str] = None,
+               description: Optional[str] = None,
+               required_modules: Optional[list[str]] = None,
+               allow_transfer: Optional[bool] = None) -> dict:
+    """Update mutable fields. slug + app_uuid + source_* are immutable
+    via this entry point — transfer is its own action."""
+    updated: dict = {}
 
-async def try_acquire_publish_lock(pool: asyncpg.Pool, app_uuid: str) -> bool:
-    """Mark this app as publishing-in-progress. Returns False if already
-    locked (a publish is already running for this app)."""
-    row = await pool.fetchrow(
-        """UPDATE module_cj_apps.apps
-              SET publishing_lock_at = now()
-            WHERE uuid = $1 AND publishing_lock_at IS NULL
-            RETURNING uuid""",
-        app_uuid,
-    )
-    return row is not None
+    def _mut(catalog: dict) -> None:
+        for a in catalog.get("apps", []):
+            if a.get("slug") != slug:
+                continue
+            if name is not None:
+                a["name"] = name
+            if description is not None:
+                a["description"] = description
+            if required_modules is not None:
+                a["required_modules"] = list(required_modules)
+            if allow_transfer is not None:
+                a["allow_transfer"] = bool(allow_transfer)
+            a["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            updated.update(a)
+            return
+        raise ValueError(f"no app with slug '{slug}'")
 
-
-async def release_publish_lock(pool: asyncpg.Pool, app_uuid: str) -> None:
-    await pool.execute(
-        """UPDATE module_cj_apps.apps
-              SET publishing_lock_at = NULL
-            WHERE uuid = $1""",
-        app_uuid,
-    )
-
-
-# ── Versions ─────────────────────────────────────────────────────────────────
-
-async def record_version(pool: asyncpg.Pool, app_uuid: str, version: str,
-                         bundle_s3_key: str, required_modules: list[dict],
-                         notes: Optional[str] = None) -> None:
-    """Insert (or update if already present) a version row."""
-    await pool.execute(
-        """INSERT INTO module_cj_apps.app_versions
-               (app_uuid, version, bundle_s3_key, required_modules, notes)
-           VALUES ($1, $2, $3, $4::jsonb, $5)
-           ON CONFLICT (app_uuid, version) DO UPDATE
-              SET bundle_s3_key    = EXCLUDED.bundle_s3_key,
-                  required_modules = EXCLUDED.required_modules,
-                  notes            = EXCLUDED.notes""",
-        app_uuid, version, bundle_s3_key,
-        json.dumps(required_modules), notes,
-    )
+    store.update_catalog(_mut)
+    return updated
 
 
-async def list_versions(pool: asyncpg.Pool, app_uuid: str) -> list[dict]:
-    rows = await pool.fetch(
-        """SELECT app_uuid, version, bundle_s3_key, required_modules,
-                  notes, published_at
-             FROM module_cj_apps.app_versions
-            WHERE app_uuid = $1
-            ORDER BY published_at DESC""",
-        app_uuid,
-    )
-    out = []
-    for r in rows:
-        d = dict(r)
-        if isinstance(d.get("required_modules"), str):
-            d["required_modules"] = json.loads(d["required_modules"])
-        out.append(d)
+def delete_app(slug: str) -> dict:
+    """Remove the catalog entry. Returns the removed entry. Caller is
+    responsible for cleaning up the source-tenant nav_tree tag and any
+    destination-tenant installed pages — see apps_admin endpoints."""
+    removed: dict = {}
+
+    def _mut(catalog: dict) -> None:
+        apps = catalog.get("apps", []) or []
+        for i, a in enumerate(apps):
+            if a.get("slug") == slug:
+                removed.update(a)
+                apps.pop(i)
+                catalog["apps"] = apps
+                return
+        raise ValueError(f"no app with slug '{slug}'")
+
+    store.update_catalog(_mut)
+    return removed
+
+
+def transfer_source(slug: str, *, new_source_tenant_id: str,
+                    new_source_folder_id: str,
+                    new_source_owner_type: str,
+                    new_source_owner_id: str) -> dict:
+    """Flip the source pointer of an app to a new tenant+folder. Refuses
+    if allow_transfer is false."""
+    updated: dict = {}
+
+    def _mut(catalog: dict) -> None:
+        for a in catalog.get("apps", []):
+            if a.get("slug") != slug:
+                continue
+            if not a.get("allow_transfer"):
+                raise ValueError(
+                    f"app '{slug}' has allow_transfer=false; toggle it on first"
+                )
+            a["source_tenant_id"] = new_source_tenant_id
+            a["source_folder_id"] = new_source_folder_id
+            a["source_owner_type"] = new_source_owner_type
+            a["source_owner_id"] = new_source_owner_id
+            a["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            updated.update(a)
+            return
+        raise ValueError(f"no app with slug '{slug}'")
+
+    store.update_catalog(_mut)
+    return updated
+
+
+def try_acquire_publish_lock(slug: str) -> bool:
+    """Mark this app as publishing. Returns False if already locked
+    (another publish/sync is in flight)."""
+    acquired = {"v": False}
+
+    def _mut(catalog: dict) -> None:
+        for a in catalog.get("apps", []):
+            if a.get("slug") != slug:
+                continue
+            if a.get("publishing_lock_at"):
+                return
+            a["publishing_lock_at"] = datetime.datetime.now(
+                datetime.timezone.utc
+            ).isoformat()
+            acquired["v"] = True
+            return
+        raise ValueError(f"no app with slug '{slug}'")
+
+    store.update_catalog(_mut)
+    return acquired["v"]
+
+
+def release_publish_lock(slug: str) -> None:
+    def _mut(catalog: dict) -> None:
+        for a in catalog.get("apps", []):
+            if a.get("slug") == slug:
+                a["publishing_lock_at"] = None
+                return
+
+    store.update_catalog(_mut)
+
+
+# ── nav_tree walking ────────────────────────────────────────────────────────
+
+# Folder/page nodes in nav_tree JSON look like:
+#   page leaf: {"page_id": "<page_uuid>"}      (no "children" key)
+#   folder:    {"label": "Folder Name",
+#               "children": [ ...nodes... ],
+#               "folder_id": "<uuid>"?,         ← present when this folder
+#               "app_uuid": "<uuid>"?}          ← is the source of an app
+
+def is_folder(node: dict) -> bool:
+    return isinstance(node, dict) and "children" in node
+
+
+def find_folder_by_id(tree: list, folder_id: str) -> Optional[dict]:
+    """Depth-first search for a folder node with the given folder_id.
+    Returns the node dict (a reference into the tree) or None."""
+    for node in tree:
+        if not is_folder(node):
+            continue
+        if node.get("folder_id") == folder_id:
+            return node
+        nested = find_folder_by_id(node.get("children") or [], folder_id)
+        if nested:
+            return nested
+    return None
+
+
+def find_folder_by_path(tree: list, folder_path: list[int]) -> Optional[dict]:
+    """Resolve a positional path like [0, 2] into the folder node it points to.
+    Path entries are indices into the children array at each level. The root
+    level uses the tree itself."""
+    if not folder_path:
+        return None
+    current_level = tree
+    node = None
+    for idx in folder_path:
+        if not isinstance(idx, int) or idx < 0 or idx >= len(current_level):
+            return None
+        node = current_level[idx]
+        if not is_folder(node):
+            return None
+        current_level = node.get("children") or []
+    return node
+
+
+def collect_page_ids(folder_node: dict) -> list[str]:
+    """All page-leaf ids under `folder_node`, recursively. Page leaves
+    look like {"page_id": "..."} in the existing nav_tree JSON."""
+    out: list[str] = []
+    for child in folder_node.get("children") or []:
+        if is_folder(child):
+            out.extend(collect_page_ids(child))
+        elif isinstance(child, dict) and child.get("page_id"):
+            out.append(str(child["page_id"]))
     return out
 
 
-# ── Subscriptions ────────────────────────────────────────────────────────────
-
-async def add_subscription(pool: asyncpg.Pool, app_uuid: str, tenant_id: str) -> None:
-    await pool.execute(
-        """INSERT INTO module_cj_apps.app_subscriptions (app_uuid, tenant_id)
-           VALUES ($1, $2)
-           ON CONFLICT (app_uuid, tenant_id) DO NOTHING""",
-        app_uuid, tenant_id,
-    )
-
-
-async def remove_subscription(pool: asyncpg.Pool, app_uuid: str, tenant_id: str) -> None:
-    await pool.execute(
-        """DELETE FROM module_cj_apps.app_subscriptions
-            WHERE app_uuid = $1 AND tenant_id = $2""",
-        app_uuid, tenant_id,
-    )
-
-
-async def list_subscriptions(pool: asyncpg.Pool, app_uuid: str) -> list[dict]:
-    rows = await pool.fetch(
-        """SELECT app_uuid, tenant_id, subscribed_at, last_installed_version,
-                  last_install_attempted_at, last_install_succeeded_at, last_error
-             FROM module_cj_apps.app_subscriptions
-            WHERE app_uuid = $1
-            ORDER BY tenant_id""",
-        app_uuid,
-    )
-    return [dict(r) for r in rows]
+def folder_subtree_for_bundle(folder_node: dict) -> dict:
+    """Return a copy of the folder subtree suitable for syncing to a
+    destination tenant. Strips any source-only metadata (folder_id stays
+    so destinations can identify it; app_uuid stays so destination admin
+    UI can show the lock badge)."""
+    def _copy(node: dict) -> dict:
+        out = {"label": node.get("label", "")}
+        if "folder_id" in node:
+            out["folder_id"] = node["folder_id"]
+        if "app_uuid" in node:
+            out["app_uuid"] = node["app_uuid"]
+        out["children"] = [
+            _copy(c) if is_folder(c) else {"page_id": c.get("page_id")}
+            for c in (node.get("children") or [])
+        ]
+        return out
+    return _copy(folder_node)
 
 
-async def list_subscribed_tenant_ids(pool: asyncpg.Pool, app_uuid: str) -> list[str]:
-    rows = await pool.fetch(
-        """SELECT tenant_id FROM module_cj_apps.app_subscriptions
-            WHERE app_uuid = $1""",
-        app_uuid,
-    )
-    return [r["tenant_id"] for r in rows]
-
-
-async def count_subscriptions(pool: asyncpg.Pool, app_uuid: str) -> int:
-    return await pool.fetchval(
-        "SELECT count(*) FROM module_cj_apps.app_subscriptions WHERE app_uuid = $1",
-        app_uuid,
-    )
-
-
-async def delete_app(pool: asyncpg.Pool, app_uuid: str) -> None:
-    """Hard-delete an app's registry rows. Caller must verify no
-    subscriptions exist before calling — this function does not check.
-    Drops the app row and all its app_versions rows. Does NOT touch
-    S3 bundles or any tenant-side pages; those are left for manual
-    cleanup."""
-    await pool.execute(
-        "DELETE FROM module_cj_apps.app_versions WHERE app_uuid = $1", app_uuid,
-    )
-    await pool.execute(
-        "DELETE FROM module_cj_apps.apps WHERE uuid = $1", app_uuid,
-    )
-
-
-async def update_subscription_status(pool: asyncpg.Pool, app_uuid: str,
-                                     tenant_id: str, version: str,
-                                     succeeded: bool, error: Optional[str] = None) -> None:
-    """Record the outcome of a per-tenant install attempt."""
-    if succeeded:
-        await pool.execute(
-            """UPDATE module_cj_apps.app_subscriptions
-                  SET last_installed_version    = $3,
-                      last_install_attempted_at = now(),
-                      last_install_succeeded_at = now(),
-                      last_error                = NULL
-                WHERE app_uuid = $1 AND tenant_id = $2""",
-            app_uuid, tenant_id, version,
-        )
-    else:
-        await pool.execute(
-            """UPDATE module_cj_apps.app_subscriptions
-                  SET last_install_attempted_at = now(),
-                      last_error                = $3
-                WHERE app_uuid = $1 AND tenant_id = $2""",
-            app_uuid, tenant_id, error or "(unknown error)",
-        )
+def folder_contains_app_descendant(folder_node: dict) -> bool:
+    """True if any nested folder (not the node itself) carries app_uuid.
+    Used to refuse marking a folder whose children already include an app."""
+    for child in folder_node.get("children") or []:
+        if not is_folder(child):
+            continue
+        if child.get("app_uuid"):
+            return True
+        if folder_contains_app_descendant(child):
+            return True
+    return False

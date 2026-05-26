@@ -4450,7 +4450,21 @@ class UpdateNavTreeRequest(BaseModel):
 
 @router.put("/users/{user_id}/nav-tree")
 async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest, caller_id: str = Depends(require_user)):
-    """Path user_id is ignored — only the caller may edit their own nav tree."""
+    """Path user_id is ignored — only the caller may edit their own nav tree.
+
+    Refuses any incoming tree that adds, removes, or mutates an app_uuid
+    tag the caller doesn't legitimately own. Legitimate ownership is
+    established by /admin/superadmin/apps/from-folder, which is the only
+    code path allowed to mint app tags.
+
+    After persisting: fans out every app the caller is the source for
+    (structural changes inside an app folder must mirror to subscribers).
+    """
+    from src.db import get_current_tenant_id
+    from src.admin import apps_admin
+    tenant_id = get_current_tenant_id()
+    apps_admin.validate_user_nav_tree_app_tags(tenant_id, caller_id, body.nav_tree)
+
     pool = await get_conjure_pool()
     import json as _json
     row = await pool.fetchrow(
@@ -4459,6 +4473,8 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest, caller_id: s
     )
     if not row:
         raise HTTPException(status_code=404, detail="User not found")
+
+    apps_admin.fire_and_forget_fan_out_for_user_apps(tenant_id, caller_id)
     return dict(row)
 
 
@@ -4900,8 +4916,30 @@ async def set_landing_page(page_id: str, user_id: str = Depends(require_user)):
 
 @router.post("/pages/{page_id}/clone")
 async def clone_page(page_id: str, user_id: str = Depends(require_user)):
-    """Clone a page into the caller's own account."""
+    """Clone a page into the caller's own account. Refuses to clone any
+    page that belongs to a published-across-tenants app — cloning would
+    create an unmanaged copy of app content, which is forbidden by design."""
     pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "SELECT app_uuid, app_slug FROM pages WHERE id = $1", page_id,
+    )
+    if row and row["app_uuid"] is not None:
+        raise HTTPException(
+            status_code=403,
+            detail=f"This page belongs to app '{row['app_slug']}' and "
+                   f"cannot be cloned. Apps are managed centrally and "
+                   f"cannot be forked.",
+        )
+    # Also block cloning a page that lives in this tenant's source folder for
+    # any app (source pages don't carry app_uuid; the folder does).
+    from src.db import get_current_tenant_id
+    from src.admin import apps_admin
+    tenant_id = get_current_tenant_id()
+    if await apps_admin.find_apps_for_page(pool, tenant_id, page_id):
+        raise HTTPException(
+            status_code=403,
+            detail="This page is the source of an app folder and cannot be cloned.",
+        )
     page = await q.clone_page(pool, page_id, user_id)
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
@@ -4922,7 +4960,16 @@ async def delete_page(page_id: str, user_id: str = Depends(require_user)):
         )
     if str(row["user_id"]) != str(user_id):
         raise HTTPException(status_code=403, detail="Only the page owner can delete this page")
+
+    # If this page is the source for an app, fire fan-out (subscribers
+    # will see it pruned) AFTER the delete.
+    from src.db import get_current_tenant_id
+    from src.admin import apps_admin
+    tenant_id = get_current_tenant_id()
+    impacted_apps = await apps_admin.find_apps_for_page(pool, tenant_id, page_id)
     await q.delete_page(pool, page_id)
+    for app_uuid in impacted_apps:
+        apps_admin.fire_and_forget_fan_out(app_uuid)
     return {"deleted": page_id}
 
 
@@ -5324,6 +5371,14 @@ async def set_published_version(page_id: str, body: SetPublishedVersionRequest, 
     page = await q.set_published_version(pool, page_id, body.version_id)
     if not page:
         raise HTTPException(status_code=404, detail="Page or version not found")
+
+    # Continuous publish: if this page is the source of an app folder on
+    # this tenant, fan out the new pinned version to every subscriber.
+    from src.db import get_current_tenant_id
+    from src.admin import apps_admin
+    await apps_admin.fire_and_forget_fan_out_for_page(
+        pool, get_current_tenant_id(), page_id,
+    )
     return dict(page)
 
 
