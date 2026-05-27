@@ -587,6 +587,19 @@ async def install(*, dest_tenant_id: str, source_tenant_cfg: dict,
         await _push_to_published_copies(dest_pool, kept)
         removed = await _prune_removed_pages(dest_pool, snapshot["app_uuid"], kept)
 
+        # Auto-republish: any role that already has copies of this app on
+        # this destination gets copies of the newly-arrived canonicals
+        # too. Without this, a new page added on source after a one-time
+        # publish-to-role would land invisibly until the operator clicked
+        # Publish-to-role again manually.
+        from src.apps import registry as _reg
+        app_entry = _reg.get_app_by_uuid(snapshot["app_uuid"])
+        republished: list[dict] = []
+        if app_entry:
+            republished = await _auto_republish_to_existing_roles(
+                dest_pool, app_entry,
+            )
+
         return {
             "tenant_id":      dest_tenant_id,
             "app_uuid":       snapshot["app_uuid"],
@@ -594,6 +607,7 @@ async def install(*, dest_tenant_id: str, source_tenant_cfg: dict,
             "pages_synced":   len(kept),
             "pages_removed":  removed,
             "media_synced":   len(snapshot.get("media") or []),
+            "republished_to": republished,
         }
     finally:
         await dest_pool.close()
@@ -666,6 +680,94 @@ async def _add_role_crud_to_module_connections(dest_pool: asyncpg.Pool,
     return touched
 
 
+async def _publish_to_role_inner(*, dest_pool: asyncpg.Pool, app: dict,
+                                 role_id: str, role_name: str) -> dict:
+    """Insert role-published copies for any canonical not yet copied to
+    `role_id`, and grant the role full CRUD on every required module's
+    connection. Idempotent; pool-agnostic so install() can reuse its
+    own pool without paying for a second connect."""
+    canonicals = await dest_pool.fetch(
+        """SELECT id, title, nav_path, code, description, is_home, purpose,
+                  embeds, available_media, widget_settings, build_options,
+                  app_uuid, app_slug
+             FROM public.pages
+            WHERE app_uuid = $1 AND source_page_id IS NULL""",
+        app["app_uuid"],
+    )
+    copies_added = 0
+    for c in canonicals:
+        already = await dest_pool.fetchval(
+            """SELECT 1 FROM public.pages
+                WHERE source_page_id = $1 AND role_id = $2 LIMIT 1""",
+            c["id"], role_id,
+        )
+        if already:
+            continue
+        try:
+            await dest_pool.execute(
+                """INSERT INTO public.pages
+                       (user_id, title, nav_path, code, description,
+                        is_home, purpose, embeds, available_media,
+                        widget_settings, build_options,
+                        app_uuid, app_slug, source_page_id, role_id)
+                   VALUES (NULL, $1, $2, $3, $4, $5, $6, $7::jsonb,
+                           $8::jsonb, $9::jsonb, $10::jsonb,
+                           $11, $12, $13, $14)""",
+                c["title"], c["nav_path"], c["code"], c["description"],
+                c["is_home"], c["purpose"],
+                json.dumps(c["embeds"]) if not isinstance(c["embeds"], str) else c["embeds"],
+                json.dumps(c["available_media"]) if not isinstance(c["available_media"], str) else c["available_media"],
+                (json.dumps(c["widget_settings"]) if c["widget_settings"] is not None and not isinstance(c["widget_settings"], str) else c["widget_settings"]),
+                json.dumps(c["build_options"]) if not isinstance(c["build_options"], str) else c["build_options"],
+                c["app_uuid"], c["app_slug"], c["id"], role_id,
+            )
+            copies_added += 1
+        except Exception as e:
+            raise InstallError(
+                f"Failed to publish page '{c['title']}' (nav_path '{c['nav_path']}') "
+                f"to role '{role_name}': {e}. Likely a nav_path collision with "
+                f"another page already published to this role."
+            )
+
+    modules_touched = await _add_role_crud_to_module_connections(
+        dest_pool, role_name, list(app.get("required_modules") or []),
+    )
+
+    return {
+        "role_id": role_id,
+        "role_name": role_name,
+        "copies_added": copies_added,
+        "canonical_pages": len(canonicals),
+        "module_connections_updated": modules_touched,
+    }
+
+
+async def _auto_republish_to_existing_roles(dest_pool: asyncpg.Pool,
+                                            app: dict) -> list[dict]:
+    """After install lands any new canonicals, ensure every role that
+    already has copies of this app on this tenant gets copies of the new
+    canonicals too. Uses the existing role-published copies as the signal
+    of "this role gets the app" — no separate state table.
+
+    No-op when an app has zero published-to roles on this tenant; ideal
+    for the post-fan-out automatic refresh."""
+    rows = await dest_pool.fetch(
+        """SELECT DISTINCT p.role_id, r.name AS role_name
+             FROM public.pages p
+             JOIN public.roles r ON r.id = p.role_id
+            WHERE p.app_uuid = $1 AND p.source_page_id IS NOT NULL""",
+        app["app_uuid"],
+    )
+    out: list[dict] = []
+    for r in rows:
+        result = await _publish_to_role_inner(
+            dest_pool=dest_pool, app=app,
+            role_id=str(r["role_id"]), role_name=r["role_name"],
+        )
+        out.append(result)
+    return out
+
+
 async def publish_app_to_role(*, dest_tenant_id: str, app_uuid: str,
                               role_id: str) -> dict:
     """For every canonical app page on this tenant, create a role-published
@@ -674,8 +776,7 @@ async def publish_app_to_role(*, dest_tenant_id: str, app_uuid: str,
     required module's connection so role users can interact with data.
 
     Idempotent: if a copy already exists for (source canonical, role), it's
-    left alone. Re-running adds copies for any newly-installed canonical
-    pages without disturbing existing copies."""
+    left alone."""
     from src.admin.superadmin import _get_tenant_pool
     from src.apps import registry as _reg
 
@@ -692,65 +793,13 @@ async def publish_app_to_role(*, dest_tenant_id: str, app_uuid: str,
             raise InstallError(
                 f"Role '{role_id}' not found on tenant '{dest_tenant_id}'."
             )
-        role_name = role_row["name"]
-
-        # Fetch canonical app pages (role_id IS NULL, app_uuid = X).
-        canonicals = await dest_pool.fetch(
-            """SELECT id, title, nav_path, code, description, is_home, purpose,
-                      embeds, available_media, widget_settings, build_options,
-                      app_uuid, app_slug
-                 FROM public.pages
-                WHERE app_uuid = $1 AND role_id IS NULL""",
-            app_uuid,
+        result = await _publish_to_role_inner(
+            dest_pool=dest_pool, app=app,
+            role_id=role_id, role_name=role_row["name"],
         )
-        copies_added = 0
-        for c in canonicals:
-            already = await dest_pool.fetchval(
-                """SELECT 1 FROM public.pages
-                    WHERE source_page_id = $1 AND role_id = $2 LIMIT 1""",
-                c["id"], role_id,
-            )
-            if already:
-                continue
-            try:
-                await dest_pool.execute(
-                    """INSERT INTO public.pages
-                           (user_id, title, nav_path, code, description,
-                            is_home, purpose, embeds, available_media,
-                            widget_settings, build_options,
-                            app_uuid, app_slug, source_page_id, role_id)
-                       VALUES (NULL, $1, $2, $3, $4, $5, $6, $7::jsonb,
-                               $8::jsonb, $9::jsonb, $10::jsonb,
-                               $11, $12, $13, $14)""",
-                    c["title"], c["nav_path"], c["code"], c["description"],
-                    c["is_home"], c["purpose"],
-                    json.dumps(c["embeds"]) if not isinstance(c["embeds"], str) else c["embeds"],
-                    json.dumps(c["available_media"]) if not isinstance(c["available_media"], str) else c["available_media"],
-                    (json.dumps(c["widget_settings"]) if c["widget_settings"] is not None and not isinstance(c["widget_settings"], str) else c["widget_settings"]),
-                    json.dumps(c["build_options"]) if not isinstance(c["build_options"], str) else c["build_options"],
-                    c["app_uuid"], c["app_slug"], c["id"], role_id,
-                )
-                copies_added += 1
-            except Exception as e:
-                raise InstallError(
-                    f"Failed to publish page '{c['title']}' (nav_path '{c['nav_path']}') "
-                    f"to role '{role_name}': {e}. Likely a nav_path collision with "
-                    f"another page already published to this role."
-                )
-
-        modules_touched = await _add_role_crud_to_module_connections(
-            dest_pool, role_name, list(app.get("required_modules") or []),
-        )
-
-        return {
-            "tenant_id": dest_tenant_id,
-            "app_uuid": app_uuid,
-            "role_id": role_id,
-            "role_name": role_name,
-            "copies_added": copies_added,
-            "canonical_pages": len(canonicals),
-            "module_connections_updated": modules_touched,
-        }
+        result["tenant_id"] = dest_tenant_id
+        result["app_uuid"] = app_uuid
+        return result
     finally:
         await dest_pool.close()
 
