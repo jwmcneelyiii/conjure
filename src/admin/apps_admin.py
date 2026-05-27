@@ -230,8 +230,17 @@ async def from_folder(body: FromFolderRequest, user_id: str = Depends(require_su
     folder = registry.find_folder_by_path(tree, body.folder_path)
     if not folder:
         raise HTTPException(status_code=404, detail="folder_path does not resolve to a folder")
-    if folder.get("app_uuid"):
-        raise HTTPException(status_code=409, detail="folder is already an app source")
+    # If the folder is already tagged, verify the tag corresponds to a real
+    # catalog entry. If it doesn't — orphan state from a previously-failed
+    # from-folder attempt — silently strip the tag and proceed. The matching
+    # tree write happens below alongside the new minting.
+    existing_app_uuid = folder.get("app_uuid")
+    if existing_app_uuid:
+        if registry.get_app_by_uuid(existing_app_uuid):
+            raise HTTPException(status_code=409, detail="folder is already an app source")
+        # Orphan tag — clear it and let the rest of the flow re-tag with a fresh uuid.
+        folder.pop("app_uuid", None)
+        folder.pop("folder_id", None)
     if registry.folder_contains_app_descendant(folder):
         raise HTTPException(status_code=409, detail="folder contains a nested app folder; nested apps are not supported")
 
@@ -274,15 +283,28 @@ async def from_folder(body: FromFolderRequest, user_id: str = Depends(require_su
             required_modules=body.required_modules,
             app_uuid=new_app_uuid,
         )
-    except ValueError as e:
-        # Roll back the nav_tree tagging so we don't leave an orphan marker.
+    except Exception as e:
+        # Roll back the nav_tree tagging on any failure — without this,
+        # a partial failure leaves the folder tagged in nav_tree but with
+        # no matching catalog entry, blocking the user from retrying.
+        # Catches anything (not just ValueError) because catalog writes
+        # can fail with S3 / network / json / asyncpg errors too.
         folder.pop("folder_id", None)
         folder.pop("app_uuid", None)
-        await pool.execute(
-            "UPDATE users SET nav_tree = $1::jsonb WHERE id = $2",
-            json.dumps(tree), user_id,
+        try:
+            await pool.execute(
+                "UPDATE users SET nav_tree = $1::jsonb WHERE id = $2",
+                json.dumps(tree), user_id,
+            )
+        except Exception:
+            # Rollback itself failed; don't shadow the original error.
+            pass
+        if isinstance(e, ValueError):
+            raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to register app in catalog: {type(e).__name__}: {e}",
         )
-        raise HTTPException(status_code=409, detail=str(e))
 
     return entry
 
