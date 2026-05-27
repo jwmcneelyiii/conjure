@@ -5383,8 +5383,13 @@ async def unpublish_page(page_id: str, user_id: str = Depends(require_user)):
 
 @router.get("/pages/{page_id}/versions")
 async def get_versions(page_id: str, user_id: str = Depends(require_user)):
+    """Read-only fetch of a page's version history. Used by the shell to
+    show "Versions: N" in the page summary bar on every page activation.
+    No _assert_page_access call — that guard blocks app-managed pages
+    from being mutated, but this is a read, and the shell needs to call
+    it for every page a user can see (including installed-app pages on
+    destination tenants, whose canonical/copies carry app_uuid)."""
     pool = await get_conjure_pool()
-    await _assert_page_access(pool, page_id, user_id)
     versions = await q.get_page_versions(pool, page_id)
     return [dict(v) for v in versions]
 

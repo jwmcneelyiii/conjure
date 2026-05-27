@@ -284,8 +284,24 @@ async def build_snapshot(source_pool: asyncpg.Pool, *,
             "one page version before syncing."
         )
 
+    # Union declared required_modules with modules actually referenced by
+    # page code. Without this, an app whose pages use a module the author
+    # forgot to tick in the required-modules picker would install fine but
+    # then fail at substitute_placeholders ("No destination connection
+    # found for module ..."). The page connection_refs were collected by
+    # replace_uuids_with_placeholders above; we trust them as the source
+    # of truth for "what modules does this app actually need."
+    declared = set(app_entry.get("required_modules") or [])
+    referenced: set[str] = set()
+    for p in pages_out:
+        for ref in (p.get("connection_refs") or []):
+            m = ref.get("module") if isinstance(ref, dict) else None
+            if m:
+                referenced.add(m)
+    final_modules = sorted(declared | referenced)
+
     required_modules = await _build_required_modules(
-        source_database, app_entry.get("required_modules") or []
+        source_database, final_modules
     )
 
     media = await _gather_media_bytes(source_pool, sorted(media_refs))
