@@ -284,6 +284,56 @@ async def build_snapshot(source_pool: asyncpg.Pool, *,
             "one page version before syncing."
         )
 
+    # ── Portability lint: catch hardcoded data-row UUIDs ────────────────────
+    # The previous loop replaced every connection UUID with a placeholder,
+    # so any UUID remaining in a page's `code` is one of:
+    #   • A media id — installer copies the media row by UUID, so the same
+    #     UUID exists on destination → SAFE.
+    #   • A page id — installer upserts pages by UUID from the snapshot, so
+    #     cross-page references inside the app survive the port → SAFE.
+    #   • Anything else — almost certainly a data-row UUID (project_id,
+    #     contact_id, status_id, etc.) that the generating model embedded
+    #     directly in code. These are tenant-specific and do not exist on
+    #     the destination; the page silently breaks after install. → LANDMINE.
+    # Refuse to publish with a list of offenders so the author can rebuild
+    # the affected pages.
+    safe_media = await source_pool.fetch("SELECT id::text AS sid FROM public.media")
+    safe_pages = await source_pool.fetch("SELECT id::text AS sid FROM public.pages")
+    safe_uuids = {r["sid"].lower() for r in safe_media}
+    safe_uuids.update(r["sid"].lower() for r in safe_pages)
+
+    landmines: list[dict] = []
+    for p in pages_out:
+        suspect: set[str] = set()
+        for match in connection_refs.UUID_RE.finditer(p["code"] or ""):
+            u = match.group(0).lower()
+            if u not in safe_uuids:
+                suspect.add(u)
+        if suspect:
+            landmines.append({
+                "title":   p.get("title") or "Untitled",
+                "page_id": p["id"],
+                "uuids":   sorted(suspect),
+            })
+
+    if landmines:
+        lines = []
+        for lm in landmines:
+            sample = ", ".join(lm["uuids"][:3])
+            more = f" (+{len(lm['uuids']) - 3} more)" if len(lm["uuids"]) > 3 else ""
+            lines.append(f"  • '{lm['title']}' ({lm['page_id'][:8]}…): {sample}{more}")
+        raise ValueError(
+            "Page code contains hardcoded data-row UUIDs that will not exist "
+            "on other tenants. These pages will silently break after install: "
+            "queries return empty results, dropdowns appear to do nothing, "
+            "filters show wrong data.\n\n"
+            "Affected pages:\n" + "\n".join(lines) + "\n\n"
+            "Rebuild each page so it uses dynamic state (e.g. selectedProject?.id) "
+            "or a dynamic fallback (e.g. items[0]?.id) instead of hardcoded UUIDs. "
+            "Only CONNECTION UUIDs in the `BASE = '/data/<uuid>/...'` line are "
+            "safe to embed; everything else must come from runtime data."
+        )
+
     # Union declared required_modules with modules actually referenced by
     # page code. Without this, an app whose pages use a module the author
     # forgot to tick in the required-modules picker would install fine but

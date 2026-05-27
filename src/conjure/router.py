@@ -2289,6 +2289,22 @@ IF YOU ARE BUILDING A WIDGET (purpose=widget)
 - For tables with shared/personal annotations, pass `x-group-annotations`:
   fetch(url, { headers: { 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) } })
   window.__CONJURE_GROUP_ANNOTATIONS__ is runtime-injected — NEVER hardcode.
+- NEVER HARDCODE DATA-ROW UUIDS. A data-row UUID is the primary key of a
+  row in a tenant's data table — project ids, contact ids, status ids,
+  user ids, board ids, ANY uuid that came out of a data fetch. These are
+  tenant-specific: a UUID that exists on the tenant where you're building
+  WILL NOT EXIST on another tenant after the page is ported via the app
+  install machinery. A page that hardcodes one will silently break — its
+  queries return empty results, dropdowns appear to do nothing, "filtered"
+  views show wrong data. This is a portability landmine.
+  - For an initial default selection: `items[0]?.id`, or
+    `items.find(x => x.name === 'Default')?.id` if a named anchor exists.
+  - For user-driven selection: state wired to a dropdown or list, e.g.
+    `selectedProject?.id`, NOT a constant.
+  - NEVER write `'?project_id=12345678-...'` or any URL containing a
+    literal data UUID. The ONLY uuid that may appear verbatim in code is
+    the CONNECTION UUID in `BASE = '/data/UUID/...'` — the platform
+    rewrites those across tenants; data uuids it CANNOT rewrite.
 - Only use API endpoints, tables, fields, and operations listed in the
   catalog above. If a foreign key references a table not listed, display the
   raw id — do not invent a lookup. Annotation fields (marked
