@@ -12291,6 +12291,9 @@ function App() {
   const [moveMode, setMoveMode]       = useState(false);
   const [dragOver, setDragOver]       = useState(null);  // {type:'page'|'group', groupIdx, itemIdx}
   const [navTree, setNavTree]         = useState([]);  // [{label, children: [{page_id}]}]
+  // Apps installed on this tenant — keyed by app_uuid for the sidebar's
+  // virtual app folders. Populated alongside pages via /conjure/installed-apps.
+  const [installedApps, setInstalledApps] = useState({});
   const [openFolders, setOpenFolders] = useState(() => {
     try { return JSON.parse(localStorage.getItem('conjure_open_folders')) || {}; } catch { return {}; }
   });  // { "[0]": true, "[0,2]": true } — keyed by path string
@@ -12442,10 +12445,20 @@ function App() {
   }
 
   async function loadPages(userId, landingPageId, navigate = false) {
-    const res = await fetch(`/conjure/users/${userId}/pages`);
-    if (!res.ok) return;
-    const loaded = await res.json();
+    const [pagesRes, appsRes] = await Promise.all([
+      fetch(`/conjure/users/${userId}/pages`),
+      fetch('/conjure/installed-apps'),
+    ]);
+    if (!pagesRes.ok) return;
+    const loaded = await pagesRes.json();
     setPages(loaded);
+    // Map app_uuid → {slug, name} for the sidebar's virtual app folders.
+    if (appsRes.ok) {
+      const apps = await appsRes.json();
+      const map = {};
+      for (const a of apps) map[a.app_uuid] = a;
+      setInstalledApps(map);
+    }
     if (navigate) {
       // Check URL path for a nav_path to restore
       const urlPath = window.location.pathname.replace(/^\/internal\/?/, '');
@@ -15060,11 +15073,38 @@ RULES FOR THIS REBUILD:
   function getOrphans(pages) {
     const usedIds = new Set();
     collectUsedIds(navTree, usedIds);
-    return pages.filter(p => !usedIds.has(p.id)).map(p => {
+    // App-stamped pages (have app_uuid) get rendered in their own
+    // virtual folders at the bottom of the nav, NOT in Unsorted.
+    return pages.filter(p => !usedIds.has(p.id) && !p.app_uuid).map(p => {
       const label = p.title || (p.nav_path || '').split('/').pop().replace(/-/g, ' ')
         .replace(/\b\w/g, ch => ch.toUpperCase());
       return { ...p, label };
     });
+  }
+
+  // Group pages by app_uuid for the bottom-of-nav virtual folders. Each
+  // entry: {app_uuid, slug, name, pages: [...]}.
+  function getAppGroups(pages) {
+    const groups = new Map();
+    for (const p of pages) {
+      if (!p.app_uuid) continue;
+      let g = groups.get(p.app_uuid);
+      if (!g) {
+        const meta = installedApps[p.app_uuid] || {};
+        g = {
+          app_uuid: p.app_uuid,
+          slug: meta.slug || p.app_slug || p.app_uuid,
+          name: meta.name || p.app_slug || 'App',
+          pages: [],
+        };
+        groups.set(p.app_uuid, g);
+      }
+      const label = p.title || (p.nav_path || '').split('/').pop().replace(/-/g, ' ')
+        .replace(/\b\w/g, ch => ch.toUpperCase());
+      g.pages.push({ ...p, label });
+    }
+    // Sort alphabetically for predictable order at the bottom of the nav.
+    return Array.from(groups.values()).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   function getFolderOptions() {
@@ -15142,6 +15182,7 @@ RULES FOR THIS REBUILD:
   }
 
   const orphanPages = getOrphans(pages);
+  const appGroups = getAppGroups(pages);
   const pageMap = {};
   for (const p of pages) pageMap[p.id] = p;
 
@@ -15481,6 +15522,50 @@ RULES FOR THIS REBUILD:
                   ))}
                 </div>
               )}
+              {appGroups.map(g => {
+                const folderKey = 'app-' + g.app_uuid;
+                const isOpen = openFolders[folderKey] !== false;  // default open
+                return (
+                  <div key={folderKey}>
+                    <div
+                      onClick={() => setOpenFolders(prev => ({ ...prev, [folderKey]: !isOpen }))}
+                      style={{
+                        padding: '5px 8px',
+                        fontSize: 11, fontWeight: 600, textTransform: 'uppercase',
+                        letterSpacing: '0.05em', color: 'var(--brand-text-on-primary)',
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        cursor: 'pointer',
+                        background: 'var(--brand-primary)',
+                        margin: '2px 6px', borderRadius: 'var(--brand-radius)',
+                      }}
+                      title={`App: ${g.slug} — managed centrally`}>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <span style={{ fontSize: 9, transition: 'transform 0.15s',
+                                       transform: isOpen ? 'rotate(90deg)' : 'rotate(0deg)',
+                                       display: 'inline-block' }}>&#9654;</span>
+                        <span style={{ fontSize: 12 }}>{'📦'}</span>
+                        {g.name}
+                      </span>
+                    </div>
+                    {isOpen && g.pages.map(p => (
+                      <div key={p.id}
+                        onContextMenu={e => {
+                          e.preventDefault();
+                          if (!generating) setContextMenu({ x: e.clientX, y: e.clientY, page: p });
+                        }}
+                        className={`nav-item ${activePage?.id === p.id ? 'active' : 'text-slate-300'}
+                          ${generating ? 'opacity-40 pointer-events-none' : ''}`}
+                        onClick={() => { if (!generating && !moveMode) setActive(p); }}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 24 }}>
+                        <span style={{ flex: 1 }}>{p.label}</span>
+                        {user.landing_page_id === p.id && (
+                          <span style={{ fontSize: 11, color: 'var(--brand-primary)', marginLeft: 'auto' }} title="Landing page">⌂</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
             </>
           )}
         </div>

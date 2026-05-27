@@ -284,30 +284,6 @@ async def build_snapshot(source_pool: asyncpg.Pool, *,
             "one page version before syncing."
         )
 
-    # Strip non-pinned page leaves from the folder subtree so the destination
-    # nav doesn't reference pages that weren't synced.
-    pinned_ids = {p["id"] for p in pages_out}
-
-    def _prune(node: dict) -> dict:
-        kept_children = []
-        for child in node.get("children") or []:
-            if registry.is_folder(child):
-                pruned = _prune(child)
-                # Drop empty subfolders entirely.
-                if pruned.get("children"):
-                    kept_children.append(pruned)
-            elif isinstance(child, dict) and child.get("page_id") and str(child["page_id"]) in pinned_ids:
-                kept_children.append({"page_id": str(child["page_id"])})
-        out = {"label": node.get("label", "")}
-        if "folder_id" in node:
-            out["folder_id"] = node["folder_id"]
-        if "app_uuid" in node:
-            out["app_uuid"] = node["app_uuid"]
-        out["children"] = kept_children
-        return out
-
-    folder_subtree = _prune(folder)
-
     required_modules = await _build_required_modules(
         source_database, app_entry.get("required_modules") or []
     )
@@ -320,7 +296,6 @@ async def build_snapshot(source_pool: asyncpg.Pool, *,
         "source_tenant_id": app_entry["source_tenant_id"],
         "source_folder_id": app_entry["source_folder_id"],
         "required_modules": required_modules,
-        "folder_subtree": folder_subtree,
         "pages": pages_out,
         "media": media,
     }

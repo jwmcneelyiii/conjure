@@ -128,6 +128,25 @@ async def list_modules():
     return {"modules": publisher.list_available_modules()}
 
 
+@router.get("/_tenant-roles")
+async def list_tenant_roles(tenant_id: str):
+    """Return the roles defined on `tenant_id`. Powers the role-picker in
+    the publish-to-role dialog. Lives above /{slug} so FastAPI matches
+    the literal path before the dynamic one."""
+    from src.admin.superadmin import _get_tenant_pool
+    pool = await _get_tenant_pool(tenant_id)
+    try:
+        rows = await pool.fetch(
+            "SELECT id, name, description FROM public.roles ORDER BY name"
+        )
+        return [
+            {"id": str(r["id"]), "name": r["name"], "description": r["description"]}
+            for r in rows
+        ]
+    finally:
+        await pool.close()
+
+
 @router.get("")
 async def list_apps():
     return registry.list_apps()
@@ -139,16 +158,18 @@ async def get_app(slug: str):
     if not app:
         raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
 
-    # Subscriber tenants + their last-known sync status.
+    # Subscriber tenants + their last-known sync status. Per design,
+    # publish/unpublish are one-shot actions — we deliberately don't
+    # surface a "currently published to" list here; it's just a button.
     subscribers = await installer.list_subscriber_tenants(app["app_uuid"])
     subs = []
     for tid in subscribers:
         st = _get_status(app["app_uuid"], tid) or {}
         subs.append({
             "tenant_id": tid,
-            "last_ok":    st.get("ok"),
+            "last_ok":   st.get("ok"),
             "last_error": st.get("error"),
-            "last_at":    st.get("at"),
+            "last_at":   st.get("at"),
         })
 
     # Unpinned source-folder pages (drift visibility).
@@ -394,6 +415,52 @@ async def resync_app(slug: str, body: TenantTargetRequest):
     except installer.InstallError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"resynced": result}
+
+
+# ── Publish-to-role / Unpublish-from-role ──────────────────────────────────
+
+class PublishToRoleRequest(BaseModel):
+    tenant_id: str
+    role_id: str
+
+
+@router.post("/{slug}/publish-to-role")
+async def publish_app_to_role(slug: str, body: PublishToRoleRequest):
+    """Publish this app's installed canonical pages on a tenant to the
+    chosen role. Creates a role-published copy per page and adds the
+    role with full CRUD on every required module's connection so role
+    users can interact with the data."""
+    app = registry.get_app_by_slug(slug)
+    if not app:
+        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
+    try:
+        result = await installer.publish_app_to_role(
+            dest_tenant_id=body.tenant_id,
+            app_uuid=app["app_uuid"],
+            role_id=body.role_id,
+        )
+    except installer.InstallError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"published": result}
+
+
+@router.post("/{slug}/unpublish-from-role")
+async def unpublish_app_from_role(slug: str, body: PublishToRoleRequest):
+    """Remove role-published copies of this app for the chosen role on a
+    tenant. Connection permissions are left alone — other apps may
+    share the same role+module combo."""
+    app = registry.get_app_by_slug(slug)
+    if not app:
+        raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
+    try:
+        result = await installer.unpublish_app_from_role(
+            dest_tenant_id=body.tenant_id,
+            app_uuid=app["app_uuid"],
+            role_id=body.role_id,
+        )
+    except installer.InstallError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"unpublished": result}
 
 
 # ── Transfer ────────────────────────────────────────────────────────────────

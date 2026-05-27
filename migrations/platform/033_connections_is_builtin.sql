@@ -13,5 +13,25 @@
 -- The previous shared name caused `/admin/connections/{id}/test` to
 -- ignore config._system and try to dial a stripped host, returning a
 -- bogus 400 right after a successful save.
+--
+-- Originally landed as 030_connections_is_builtin.sql; renumbered to
+-- 033 to resolve a duplicate-030 collision with 030_app_registry_rework.sql.
+-- The DO block makes the ALTER idempotent on tenants that ran the
+-- old 030 filename; the DELETE cleans the phantom _migrations row
+-- so those tenants converge on a single record after this runs.
 
-ALTER TABLE public.connections RENAME COLUMN is_system TO is_builtin;
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name   = 'connections'
+           AND column_name  = 'is_system'
+    ) THEN
+        ALTER TABLE public.connections RENAME COLUMN is_system TO is_builtin;
+    END IF;
+END $$;
+
+DELETE FROM _migrations
+ WHERE module   = 'platform'
+   AND filename = '030_connections_is_builtin.sql';

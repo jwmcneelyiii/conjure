@@ -144,9 +144,11 @@ async def get_pages_for_user(pool: Pool, user_id: str, role_ids: list[str] = Non
             -- All personal pages (exclude published copies)
             SELECT * FROM pages WHERE user_id = $1 AND role_id IS NULL
             UNION ALL
-            -- Published pages for user's roles, only where this user has no draft at that nav_path
+            -- Published pages for user's roles, only where this user has no draft at that nav_path.
+            -- IS DISTINCT FROM (not !=) so app-installed pages with user_id IS NULL
+            -- aren't silently filtered out by three-valued logic.
             SELECT p.* FROM pages p
-            WHERE p.role_id = ANY($2) AND p.user_id != $1
+            WHERE p.role_id = ANY($2) AND p.user_id IS DISTINCT FROM $1
               AND NOT EXISTS (
                 SELECT 1 FROM pages p2 WHERE p2.user_id = $1 AND p2.nav_path = p.nav_path
               )

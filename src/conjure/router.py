@@ -2977,6 +2977,35 @@ async def mfa_regenerate_backup_codes(user_id: str = Depends(require_user)):
     return {"ok": True, "backup_codes": plaintext}
 
 
+@router.get("/installed-apps")
+async def installed_apps(user_id: str = Depends(require_user)):
+    """Return {slug, app_uuid, name} for every app that has at least one
+    page on this tenant. Drives the sidebar's "virtual app folder" labels
+    — pages on this tenant with app_slug get grouped into a folder named
+    by the app's display name.
+
+    Reads from local pages.app_slug (so we only return apps actually
+    installed on this tenant) and joins against the global S3 catalog
+    for the display name."""
+    pool = await get_conjure_pool()
+    rows = await pool.fetch(
+        """SELECT DISTINCT app_uuid::text AS app_uuid, app_slug
+             FROM public.pages
+            WHERE app_uuid IS NOT NULL AND app_slug IS NOT NULL"""
+    )
+    from src.apps import registry as _reg
+    out = []
+    for r in rows:
+        entry = _reg.get_app_by_uuid(r["app_uuid"])
+        name = entry.get("name") if entry else r["app_slug"]
+        out.append({
+            "app_uuid": r["app_uuid"],
+            "slug":     r["app_slug"],
+            "name":     name or r["app_slug"],
+        })
+    return out
+
+
 @router.get("/me")
 async def me(user_id: str = Depends(require_user)):
     pool = await get_conjure_pool()

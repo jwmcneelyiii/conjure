@@ -37,9 +37,6 @@ from src import media_store
 from src.apps import connection_refs, store
 
 
-_SANDBOX_ROLE_NAME = "Sandbox"
-
-
 class InstallError(Exception):
     """Raised when a destination install fails. Caller handles."""
 
@@ -51,32 +48,33 @@ def _migrations_dir_for(module_schema: str) -> Path:
     return Path(__file__).resolve().parent.parent.parent / "migrations" / short
 
 
-def _run_module_migrations(database: str, module_schema: str,
-                           min_migration: int,
-                           per_tenant_role: str | None = None) -> None:
-    """Apply any unapplied migrations for this module on `database` up
-    through `min_migration`. Same machinery as the superadmin
-    upgrade-platform endpoint.
+def _run_module_migrations(tenant_cfg: dict, module_schema: str,
+                           min_migration: int) -> None:
+    """Apply any unapplied migrations for this module on `tenant_cfg`'s
+    database, up through `min_migration`. Same machinery as the
+    superadmin upgrade-platform endpoint — but with host/port targeted
+    at the tenant's actual RDS, not the first-tenant-in-dict default.
 
-    If `per_tenant_role` is provided, re-grants USAGE/CRUD on every
-    schema in the database to that role afterwards — mirroring what
-    /admin/superadmin/databases/{db}/modules does, so the new module
-    schema is actually visible to the tenant app role and to direct
-    introspection via that role."""
+    Re-grants USAGE/CRUD on every schema to the tenant's app role
+    afterwards (when it's not `conjure_app`) — mirroring what
+    /admin/superadmin/databases/{db}/modules does so the new schema is
+    visible to the tenant role both at runtime and to introspection."""
     from src.scripts.databases import (
-        _get_connection_info, _subprocess_env, _find_pg_tool,
+        _subprocess_env, _find_pg_tool,
         _get_applied_migrations, _ensure_migrations_table, _record_migration,
         _grant_app_role,
     )
+    database = tenant_cfg["database"]
+    per_tenant_role = tenant_cfg.get("username")
     short = module_schema.removeprefix("module_")
     migrations_dir = _migrations_dir_for(module_schema)
     if not migrations_dir.is_dir():
         raise InstallError(
             f"Module '{module_schema}' has no migrations directory."
         )
-    conn = _get_connection_info()
-    env = _subprocess_env(conn["password"])
-    host_args = ["-h", conn["host"], "-p", str(conn["port"]), "-U", conn["user"]]
+    creds = _admin_creds_for(tenant_cfg)
+    env = _subprocess_env(creds["password"])
+    host_args = ["-h", creds["host"], "-p", str(creds["port"]), "-U", creds["user"]]
     psql = _find_pg_tool("psql")
     _ensure_migrations_table(host_args, env, database, psql)
     applied = _get_applied_migrations(host_args, env, database)
@@ -115,34 +113,126 @@ def _run_module_migrations(database: str, module_schema: str,
             pass
 
 
-def _admin_connect_config(tenant_cfg: dict) -> dict:
-    """Config for introspect_postgres that connects as the RDS admin role.
-    Used because per-tenant roles can lack USAGE on module schemas added
-    after the tenant was provisioned (the introspection would silently
-    return zero rows). The install path is superadmin-only, so connecting
-    as admin is appropriate here."""
-    from src.scripts.databases import _get_connection_info
-    info = _get_connection_info()
+def _admin_creds_for(tenant_cfg: dict) -> dict:
+    """Admin-role credentials targeted at THIS specific tenant's host/port.
+
+    `_get_connection_info()` would take host/port from whichever tenant
+    happens to be first in tenants.json — wrong for cross-tenant ops
+    when tenants live on different RDS instances (e.g. localhost dev +
+    RDS production). We always derive the host/port from the actual
+    tenant we're operating on; the admin user/password are platform-wide.
+    """
+    from src.scripts.databases import _DB_USER, _DB_PASSWORD_SSM
+    from src.db import _get_ssm_parameter
     return {
-        "host":     info["host"],
-        "port":     info["port"],
+        "host":     tenant_cfg["host"],
+        "port":     tenant_cfg.get("port", 5432),
         "database": tenant_cfg["database"],
-        "username": info["user"],
-        "password": info["password"],
+        "user":     _DB_USER,
+        "password": _get_ssm_parameter(_DB_PASSWORD_SSM),
     }
 
 
-async def _introspect_module_schema(tenant_cfg: dict, module_schema: str) -> dict:
-    """Introspect a tenant's DB, filter to one module schema, return the
-    schema dict (or None if absent)."""
-    from src.admin.introspect import introspect_postgres
-    config = _admin_connect_config(tenant_cfg)
-    config["schema"] = module_schema
-    raw = await introspect_postgres(config)
-    for s in raw.get("schemas", []) or []:
-        if s.get("name") == module_schema:
-            return s
-    return None
+def _admin_connect_config(tenant_cfg: dict) -> dict:
+    """introspect_postgres-shaped config (admin creds, this tenant's host)."""
+    c = _admin_creds_for(tenant_cfg)
+    return {
+        "host":     c["host"],
+        "port":     c["port"],
+        "database": c["database"],
+        "username": c["user"],
+        "password": c["password"],
+    }
+
+
+async def _module_schema_probe(tenant_cfg: dict, module_schema: str) -> dict:
+    """Probe a tenant's DB for one module schema. Returns a dict with:
+        present: bool             - schema row exists in pg_namespace
+        table_count: int          - tables under that schema
+        schema:    dict | None    - introspect_postgres shape for the schema
+                                    (if present and has tables); None otherwise
+        host/port/database/user:  - what we connected with (for diagnostics)
+        schemas_visible:          - list of all schema names visible to this
+                                    connection (for diagnostics)
+    Connects as the RDS admin role over SSL — this is superadmin-only
+    code, and the admin role bypasses per-tenant USAGE grants which can
+    otherwise hide schemas in information_schema."""
+    import asyncpg
+    c = _admin_creds_for(tenant_cfg)
+    out = {
+        "host":     c["host"],
+        "port":     c["port"],
+        "database": c["database"],
+        "user":     c["user"],
+        "present":     False,
+        "table_count": 0,
+        "schema":      None,
+        "schemas_visible": [],
+    }
+    try:
+        conn = await asyncpg.connect(
+            host=c["host"], port=c["port"], database=c["database"],
+            user=c["user"], password=c["password"], ssl="require",
+        )
+    except Exception as e:
+        out["connect_error"] = f"{type(e).__name__}: {e}"
+        return out
+    try:
+        # pg_namespace is the authoritative schema list (bypasses
+        # information_schema's privilege filtering entirely).
+        present = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)",
+            module_schema,
+        )
+        out["present"] = bool(present)
+        table_count = await conn.fetchval(
+            """SELECT count(*) FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = $1 AND c.relkind = 'r'""",
+            module_schema,
+        )
+        out["table_count"] = int(table_count or 0)
+        out["schemas_visible"] = [
+            r["nspname"] for r in await conn.fetch(
+                """SELECT nspname FROM pg_namespace
+                    WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+                      AND nspname NOT LIKE 'pg_temp_%'
+                      AND nspname NOT LIKE 'pg_toast_temp_%'
+                    ORDER BY nspname"""
+            )
+        ]
+        if not out["present"] or out["table_count"] == 0:
+            return out
+        # Schema is present with tables — use introspect_postgres for the
+        # full structural shape (used by the drift comparison).
+        from src.admin.introspect import introspect_postgres
+        config = _admin_connect_config(tenant_cfg)
+        config["schema"] = module_schema
+        raw = await introspect_postgres(config)
+        for s in raw.get("schemas", []) or []:
+            if s.get("name") == module_schema:
+                out["schema"] = s
+                break
+        return out
+    finally:
+        await conn.close()
+
+
+def _diagnostic(probe: dict) -> str:
+    """Render a probe dict as a human-readable diagnostic suffix for errors."""
+    bits = [
+        f"connected to {probe.get('host')}:{probe.get('port')}/"
+        f"{probe.get('database')} as {probe.get('user')}",
+    ]
+    if "connect_error" in probe:
+        bits.append(f"connect_error: {probe['connect_error']}")
+    else:
+        bits.append(f"pg_namespace.present={probe.get('present')}")
+        bits.append(f"table_count={probe.get('table_count')}")
+        visible = probe.get("schemas_visible") or []
+        mods = [s for s in visible if s.startswith("module_")]
+        bits.append(f"module_schemas_visible={mods}")
+    return " | ".join(bits)
 
 
 def _table_signature(schema: dict) -> set[tuple]:
@@ -161,75 +251,59 @@ def _table_signature(schema: dict) -> set[tuple]:
 
 async def _preflight_module(source_tenant_cfg: dict, dest_tenant_cfg: dict,
                             module_schema: str, min_migration: int) -> None:
-    """Bring BOTH source and destination up to min_migration for this
-    module, then compare DDL signatures. Mismatch → InstallError.
+    """Ensure destination is at min_migration with the schema present.
+    If source also has the schema, compare DDL signatures and cancel on
+    drift. If source doesn't have the schema, that's fine — required
+    modules describe what the DESTINATION needs.
 
-    Auto-bootstrapping the source matches the operator's mental model:
-    declaring a module as required on an app should install it wherever
-    needed, without making them navigate to SuperAdmin → Databases →
-    Modules first."""
-    _run_module_migrations(
-        source_tenant_cfg["database"], module_schema, min_migration,
-        per_tenant_role=source_tenant_cfg.get("username"),
-    )
-    _run_module_migrations(
-        dest_tenant_cfg["database"], module_schema, min_migration,
-        per_tenant_role=dest_tenant_cfg.get("username"),
-    )
-    source_schema = await _introspect_module_schema(
-        source_tenant_cfg, module_schema,
-    )
-    if source_schema is None:
-        raise InstallError(
-            f"Source tenant has no '{module_schema}' after migrations ran. "
-            f"Check migrations/{module_schema.removeprefix('module_')}/ "
-            f"for missing or empty .sql files."
-        )
-    dest_schema = await _introspect_module_schema(
-        dest_tenant_cfg, module_schema,
-    )
-    if dest_schema is None:
+    A required module not installed on source just means no pages
+    reference its connections (or the source tenant chose not to host
+    that module). The bundle works either way."""
+    _run_module_migrations(dest_tenant_cfg, module_schema, min_migration)
+
+    dest_probe = await _module_schema_probe(dest_tenant_cfg, module_schema)
+    if not dest_probe["present"]:
         raise InstallError(
             f"Destination has no '{module_schema}' after migrations ran. "
-            f"Check migrations/{module_schema.removeprefix('module_')}/."
+            f"Diagnostic: {_diagnostic(dest_probe)}"
         )
-    if _table_signature(source_schema) != _table_signature(dest_schema):
-        src_sig = _table_signature(source_schema)
-        dst_sig = _table_signature(dest_schema)
+    if dest_probe["schema"] is None:
+        # Schema present but tableless — migrations didn't finish.
+        raise InstallError(
+            f"Destination has '{module_schema}' but with no tables. "
+            f"Diagnostic: {_diagnostic(dest_probe)}"
+        )
+
+    source_probe = await _module_schema_probe(source_tenant_cfg, module_schema)
+    if not source_probe["present"] or source_probe["schema"] is None:
+        # Source doesn't host this module (or has an empty schema) —
+        # nothing to drift-check against. Install proceeds.
+        return
+
+    if _table_signature(source_probe["schema"]) != _table_signature(dest_probe["schema"]):
+        src_sig = _table_signature(source_probe["schema"])
+        dst_sig = _table_signature(dest_probe["schema"])
         only_src = {t for (t, _) in src_sig - dst_sig}
         only_dst = {t for (t, _) in dst_sig - src_sig}
         raise InstallError(
             f"Module '{module_schema}' DDL differs between source and "
-            f"destination after migrations ran. Tables only in source: "
+            f"destination. Tables only in source: "
             f"{sorted(only_src) or '(none)'}; tables only in destination: "
             f"{sorted(only_dst) or '(none)'}. Likely manual ALTERs on one "
             f"side. Human admin intervention required."
         )
 
 
-# ── Sandbox role lookup ─────────────────────────────────────────────────────
-
-async def _get_sandbox_role_id(dest_pool: asyncpg.Pool) -> str:
-    row = await dest_pool.fetchrow(
-        "SELECT id FROM public.roles WHERE name = $1", _SANDBOX_ROLE_NAME,
-    )
-    if not row:
-        raise InstallError(
-            f"Destination is missing the '{_SANDBOX_ROLE_NAME}' role "
-            f"(platform migration 028). Apply migrations and retry."
-        )
-    return str(row["id"])
-
-
 # ── Module connection: auto-create or verify-match ──────────────────────────
 
-def _grant_sandbox_only(schema_dict: dict) -> dict:
-    """Stamp the schema's tables with Sandbox full-CRUD, leave other roles
-    empty. Mutates and returns the schema."""
-    full = {_SANDBOX_ROLE_NAME: {"read": True, "create": True,
-                                  "update": True, "delete": True}}
+def _initialize_table_permissions(schema_dict: dict) -> dict:
+    """Stamp every table with an empty permissions map and a sensible
+    row_key default. Roles get added later by publish-to-role — the
+    install on its own leaves the connection with zero CRUD perms, so
+    no users gain access until an admin explicitly publishes the app to
+    a role."""
     for t in schema_dict.get("tables", []) or []:
-        t["permissions"] = dict(full)
+        t["permissions"] = {}
         if not t.get("row_key"):
             for f in t.get("fields", []) or []:
                 if f.get("name") == "id":
@@ -264,11 +338,13 @@ async def _install_or_verify_connection(dest_pool: asyncpg.Pool,
             existing_catalog = cat
             break
 
-    live_schema = await _introspect_module_schema(dest_tenant_cfg, module_schema)
-    if live_schema is None:
+    live_probe = await _module_schema_probe(dest_tenant_cfg, module_schema)
+    if not live_probe["present"] or live_probe["schema"] is None:
         raise InstallError(
-            f"Module '{module_schema}' is not present on destination."
+            f"Module '{module_schema}' is not present on destination. "
+            f"Diagnostic: {_diagnostic(live_probe)}"
         )
+    live_schema = live_probe["schema"]
 
     if existing_id is not None:
         existing_match = next(
@@ -289,7 +365,7 @@ async def _install_or_verify_connection(dest_pool: asyncpg.Pool,
         return existing_id
 
     catalog = {"schemas": [live_schema]}
-    _grant_sandbox_only(live_schema)
+    _initialize_table_permissions(live_schema)
     name = _human_name_for_module(module_schema)
     row = await dest_pool.fetchrow(
         """INSERT INTO public.connections (name, conn_type, config, catalog, is_builtin)
@@ -338,9 +414,14 @@ _PAGE_FIELDS = (
 
 
 async def _upsert_pages(dest_pool: asyncpg.Pool, app_uuid: str, app_slug: str,
-                        sandbox_role_id: str,
                         module_to_conn_uuid: dict[str, str],
                         snapshot_pages: list[dict]) -> set[str]:
+    """UPSERT canonical app pages on the destination. Canonical pages have
+    role_id = NULL and user_id = NULL — they're the platform-side master
+    that fan-out keeps in sync with the source. Consumers see *published
+    copies* of these pages, created by the publish-to-role action; that
+    action carries app_uuid + app_slug forward so the sidebar can group
+    them into a virtual folder per app."""
     kept: set[str] = set()
     for p in snapshot_pages:
         page_uuid = p["id"]
@@ -348,27 +429,12 @@ async def _upsert_pages(dest_pool: asyncpg.Pool, app_uuid: str, app_slug: str,
         rewritten = connection_refs.substitute_placeholders(
             p["code"], module_to_conn_uuid,
         )
-        # Detect nav_path collisions against pages NOT belonging to this app.
         existing = await dest_pool.fetchrow(
-            "SELECT id, app_uuid FROM public.pages WHERE id = $1", page_uuid,
+            "SELECT id FROM public.pages WHERE id = $1", page_uuid,
         )
-        if not existing:
-            collision = await dest_pool.fetchrow(
-                """SELECT id, title FROM public.pages
-                    WHERE role_id = $1 AND nav_path = $2 AND app_uuid IS DISTINCT FROM $3""",
-                sandbox_role_id, p.get("nav_path") or "", app_uuid,
-            )
-            if collision:
-                raise InstallError(
-                    f"Page '{p.get('title')}' would collide on nav_path "
-                    f"'{p.get('nav_path')}' with existing page "
-                    f"'{collision['title']}' on the Sandbox role. "
-                    f"Rename the existing page or uninstall the colliding app."
-                )
-
         if existing:
             await dest_pool.execute(
-                f"""UPDATE public.pages
+                """UPDATE public.pages
                       SET title           = $2,
                           nav_path        = $3,
                           code            = $4,
@@ -382,7 +448,6 @@ async def _upsert_pages(dest_pool: asyncpg.Pool, app_uuid: str, app_slug: str,
                           app_uuid        = $12,
                           app_slug        = $13,
                           source_page_version_id = $14,
-                          role_id         = COALESCE(role_id, $15),
                           updated_at      = now()
                     WHERE id = $1""",
                 page_uuid,
@@ -396,18 +461,18 @@ async def _upsert_pages(dest_pool: asyncpg.Pool, app_uuid: str, app_slug: str,
                 json.dumps(p.get("available_media") or []),
                 json.dumps(p.get("widget_settings")) if p.get("widget_settings") is not None else None,
                 json.dumps(p.get("build_options") or {}),
-                app_uuid, app_slug, p.get("source_page_version_id"), sandbox_role_id,
+                app_uuid, app_slug, p.get("source_page_version_id"),
             )
         else:
             await dest_pool.execute(
-                f"""INSERT INTO public.pages
+                """INSERT INTO public.pages
                        (id, user_id, title, nav_path, code, description,
                         is_home, purpose, embeds, available_media,
                         widget_settings, build_options,
                         app_uuid, app_slug, source_page_version_id, role_id)
                    VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8::jsonb,
                            $9::jsonb, $10::jsonb, $11::jsonb,
-                           $12, $13, $14, $15)""",
+                           $12, $13, $14, NULL)""",
                 page_uuid,
                 p.get("title") or "Untitled",
                 p.get("nav_path") or "",
@@ -419,22 +484,55 @@ async def _upsert_pages(dest_pool: asyncpg.Pool, app_uuid: str, app_slug: str,
                 json.dumps(p.get("available_media") or []),
                 json.dumps(p.get("widget_settings")) if p.get("widget_settings") is not None else None,
                 json.dumps(p.get("build_options") or {}),
-                app_uuid, app_slug, p.get("source_page_version_id"), sandbox_role_id,
+                app_uuid, app_slug, p.get("source_page_version_id"),
             )
     return kept
 
 
+async def _push_to_published_copies(dest_pool: asyncpg.Pool,
+                                    canonical_ids: set[str]) -> None:
+    """After re-syncing canonical pages, propagate code/title/nav_path
+    to every role-published copy (rows with source_page_id pointing at
+    a canonical). Mirrors what set_published_version does for the
+    normal in-tenant publish flow."""
+    if not canonical_ids:
+        return
+    await dest_pool.execute(
+        """UPDATE public.pages AS copies
+              SET code       = canonical.code,
+                  title      = canonical.title,
+                  nav_path   = canonical.nav_path,
+                  updated_at = now()
+             FROM public.pages AS canonical
+            WHERE copies.source_page_id = canonical.id
+              AND canonical.id::text = ANY($1::text[])""",
+        list(canonical_ids),
+    )
+
+
 async def _prune_removed_pages(dest_pool: asyncpg.Pool, app_uuid: str,
                                kept: set[str]) -> int:
+    """Delete app pages on this tenant that aren't in the latest snapshot.
+    Both the canonical (role_id NULL) and its role-published copies
+    (role_id NOT NULL, source_page_id → canonical) carry app_uuid, so
+    one DELETE filtered by `app_uuid AND id NOT IN kept AND
+    source_page_id NOT IN kept` catches both:
+      - canonical with id not in kept → goes
+      - copy whose source canonical is no longer in kept → goes
+    """
     if not kept:
         result = await dest_pool.execute(
             "DELETE FROM public.pages WHERE app_uuid = $1", app_uuid,
         )
     else:
+        kept_list = list(kept)
         result = await dest_pool.execute(
             """DELETE FROM public.pages
-                WHERE app_uuid = $1 AND id::text != ALL($2::text[])""",
-            app_uuid, list(kept),
+                WHERE app_uuid = $1
+                  AND id::text          != ALL($2::text[])
+                  AND (source_page_id IS NULL
+                       OR source_page_id::text != ALL($2::text[]))""",
+            app_uuid, kept_list,
         )
     try:
         return int(result.split()[-1])
@@ -442,75 +540,19 @@ async def _prune_removed_pages(dest_pool: asyncpg.Pool, app_uuid: str,
         return 0
 
 
-# ── nav_tree graft ──────────────────────────────────────────────────────────
-
-async def _graft_folder_subtree(dest_pool: asyncpg.Pool, sandbox_role_id: str,
-                                app_uuid: str, folder_subtree: dict) -> None:
-    """Insert (or replace) the app's folder subtree at the root of
-    Sandbox's nav_tree. Matches existing graft by app_uuid so a re-sync
-    updates in place without duplicating."""
-    row = await dest_pool.fetchrow(
-        "SELECT nav_tree FROM public.roles WHERE id = $1", sandbox_role_id,
-    )
-    tree = row["nav_tree"] if row else []
-    if isinstance(tree, str):
-        tree = json.loads(tree)
-    if not isinstance(tree, list):
-        tree = []
-
-    # Drop any pre-existing graft for this app_uuid (anywhere in the tree).
-    def _strip(level: list) -> list:
-        out = []
-        for node in level:
-            if isinstance(node, dict) and "children" in node:
-                if node.get("app_uuid") == app_uuid:
-                    continue  # drop, will re-add at root
-                node = {**node, "children": _strip(node.get("children") or [])}
-            out.append(node)
-        return out
-
-    tree = _strip(tree)
-    tree.append(folder_subtree)
-
-    await dest_pool.execute(
-        "UPDATE public.roles SET nav_tree = $1::jsonb WHERE id = $2",
-        json.dumps(tree), sandbox_role_id,
-    )
-
-
-async def _remove_folder_subtree(dest_pool: asyncpg.Pool, sandbox_role_id: str,
-                                 app_uuid: str) -> None:
-    """Strip the app's grafted subtree from Sandbox nav_tree. Used by uninstall."""
-    row = await dest_pool.fetchrow(
-        "SELECT nav_tree FROM public.roles WHERE id = $1", sandbox_role_id,
-    )
-    tree = row["nav_tree"] if row else []
-    if isinstance(tree, str):
-        tree = json.loads(tree)
-    if not isinstance(tree, list):
-        tree = []
-
-    def _strip(level: list) -> list:
-        out = []
-        for node in level:
-            if isinstance(node, dict) and "children" in node:
-                if node.get("app_uuid") == app_uuid:
-                    continue
-                node = {**node, "children": _strip(node.get("children") or [])}
-            out.append(node)
-        return out
-
-    await dest_pool.execute(
-        "UPDATE public.roles SET nav_tree = $1::jsonb WHERE id = $2",
-        json.dumps(_strip(tree)), sandbox_role_id,
-    )
-
-
 # ── Top-level install / uninstall ───────────────────────────────────────────
 
 async def install(*, dest_tenant_id: str, source_tenant_cfg: dict,
                   snapshot: dict) -> dict:
-    """Apply `snapshot` to `dest_tenant_id`. Raises InstallError on failure."""
+    """Apply `snapshot` to `dest_tenant_id`. Raises InstallError on failure.
+
+    Lands canonical app pages (role_id IS NULL, invisible to consumers).
+    To surface the app to users on the destination, a superadmin invokes
+    the publish-to-role action separately — see queries.publish_app_to_role
+    and the apps_admin endpoint.
+
+    On re-install (fan-out from source pin), any existing role-published
+    copies stay in place and receive the new code via _push_to_published_copies."""
     from src.admin.superadmin import _get_tenant_pool
     from src.db import load_tenants
     from src import db as _db
@@ -530,8 +572,6 @@ async def install(*, dest_tenant_id: str, source_tenant_cfg: dict,
 
     dest_pool = await _get_tenant_pool(dest_tenant_id)
     try:
-        sandbox_role_id = await _get_sandbox_role_id(dest_pool)
-
         module_to_conn: dict[str, str] = {}
         for req in snapshot.get("required_modules") or []:
             module_to_conn[req["name"]] = await _install_or_verify_connection(
@@ -542,14 +582,10 @@ async def install(*, dest_tenant_id: str, source_tenant_cfg: dict,
 
         kept = await _upsert_pages(
             dest_pool, snapshot["app_uuid"], snapshot["app_slug"],
-            sandbox_role_id, module_to_conn, snapshot.get("pages") or [],
+            module_to_conn, snapshot.get("pages") or [],
         )
+        await _push_to_published_copies(dest_pool, kept)
         removed = await _prune_removed_pages(dest_pool, snapshot["app_uuid"], kept)
-
-        await _graft_folder_subtree(
-            dest_pool, sandbox_role_id, snapshot["app_uuid"],
-            snapshot["folder_subtree"],
-        )
 
         return {
             "tenant_id":      dest_tenant_id,
@@ -564,8 +600,9 @@ async def install(*, dest_tenant_id: str, source_tenant_cfg: dict,
 
 
 async def uninstall(*, dest_tenant_id: str, app_uuid: str) -> dict:
-    """Remove every page with this app_uuid on dest_tenant_id and strip the
-    grafted folder from Sandbox nav_tree."""
+    """Remove every page with this app_uuid on dest_tenant_id. This is
+    one DELETE because both canonical pages and their role-published
+    copies carry app_uuid."""
     from src.admin.superadmin import _get_tenant_pool
     from src.db import load_tenants
     from src import db as _db
@@ -576,7 +613,6 @@ async def uninstall(*, dest_tenant_id: str, app_uuid: str) -> dict:
 
     dest_pool = await _get_tenant_pool(dest_tenant_id)
     try:
-        sandbox_role_id = await _get_sandbox_role_id(dest_pool)
         result = await dest_pool.execute(
             "DELETE FROM public.pages WHERE app_uuid = $1", app_uuid,
         )
@@ -584,8 +620,192 @@ async def uninstall(*, dest_tenant_id: str, app_uuid: str) -> dict:
             removed = int(result.split()[-1])
         except (ValueError, IndexError):
             removed = 0
-        await _remove_folder_subtree(dest_pool, sandbox_role_id, app_uuid)
         return {"tenant_id": dest_tenant_id, "pages_removed": removed}
+    finally:
+        await dest_pool.close()
+
+
+# ── Publish-to-role / unpublish-from-role ───────────────────────────────────
+
+async def _add_role_crud_to_module_connections(dest_pool: asyncpg.Pool,
+                                               role_name: str,
+                                               module_schemas: list[str]) -> list[str]:
+    """For each module's connection on this destination, add `role_name`
+    with full CRUD on every table in the connection's catalog. Returns
+    the list of module schemas whose connections were touched (for the
+    response payload). Connections not present are skipped silently —
+    the install step is responsible for creating them."""
+    if not module_schemas:
+        return []
+    touched: list[str] = []
+    rows = await dest_pool.fetch("SELECT id, catalog FROM public.connections")
+    full = {"read": True, "create": True, "update": True, "delete": True}
+    for r in rows:
+        cat = r["catalog"]
+        if isinstance(cat, str):
+            cat = json.loads(cat)
+        if not isinstance(cat, dict):
+            continue
+        mutated = False
+        for s in cat.get("schemas", []) or []:
+            if s.get("name") not in module_schemas:
+                continue
+            for t in s.get("tables", []) or []:
+                perms = t.setdefault("permissions", {})
+                # Only set if missing or not already full — idempotent.
+                if perms.get(role_name) != full:
+                    perms[role_name] = dict(full)
+                    mutated = True
+            if s.get("name") not in touched:
+                touched.append(s.get("name"))
+        if mutated:
+            await dest_pool.execute(
+                "UPDATE public.connections SET catalog = $1::jsonb WHERE id = $2",
+                json.dumps(cat), r["id"],
+            )
+    return touched
+
+
+async def publish_app_to_role(*, dest_tenant_id: str, app_uuid: str,
+                              role_id: str) -> dict:
+    """For every canonical app page on this tenant, create a role-published
+    copy (mirrors the existing per-page publish_page mechanism but applied
+    folder-wide). Also adds the chosen role with full CRUD on every
+    required module's connection so role users can interact with data.
+
+    Idempotent: if a copy already exists for (source canonical, role), it's
+    left alone. Re-running adds copies for any newly-installed canonical
+    pages without disturbing existing copies."""
+    from src.admin.superadmin import _get_tenant_pool
+    from src.apps import registry as _reg
+
+    app = _reg.get_app_by_uuid(app_uuid)
+    if not app:
+        raise InstallError(f"No app with uuid '{app_uuid}' in the registry.")
+
+    dest_pool = await _get_tenant_pool(dest_tenant_id)
+    try:
+        role_row = await dest_pool.fetchrow(
+            "SELECT id, name FROM public.roles WHERE id = $1", role_id,
+        )
+        if not role_row:
+            raise InstallError(
+                f"Role '{role_id}' not found on tenant '{dest_tenant_id}'."
+            )
+        role_name = role_row["name"]
+
+        # Fetch canonical app pages (role_id IS NULL, app_uuid = X).
+        canonicals = await dest_pool.fetch(
+            """SELECT id, title, nav_path, code, description, is_home, purpose,
+                      embeds, available_media, widget_settings, build_options,
+                      app_uuid, app_slug
+                 FROM public.pages
+                WHERE app_uuid = $1 AND role_id IS NULL""",
+            app_uuid,
+        )
+        copies_added = 0
+        for c in canonicals:
+            already = await dest_pool.fetchval(
+                """SELECT 1 FROM public.pages
+                    WHERE source_page_id = $1 AND role_id = $2 LIMIT 1""",
+                c["id"], role_id,
+            )
+            if already:
+                continue
+            try:
+                await dest_pool.execute(
+                    """INSERT INTO public.pages
+                           (user_id, title, nav_path, code, description,
+                            is_home, purpose, embeds, available_media,
+                            widget_settings, build_options,
+                            app_uuid, app_slug, source_page_id, role_id)
+                       VALUES (NULL, $1, $2, $3, $4, $5, $6, $7::jsonb,
+                               $8::jsonb, $9::jsonb, $10::jsonb,
+                               $11, $12, $13, $14)""",
+                    c["title"], c["nav_path"], c["code"], c["description"],
+                    c["is_home"], c["purpose"],
+                    json.dumps(c["embeds"]) if not isinstance(c["embeds"], str) else c["embeds"],
+                    json.dumps(c["available_media"]) if not isinstance(c["available_media"], str) else c["available_media"],
+                    (json.dumps(c["widget_settings"]) if c["widget_settings"] is not None and not isinstance(c["widget_settings"], str) else c["widget_settings"]),
+                    json.dumps(c["build_options"]) if not isinstance(c["build_options"], str) else c["build_options"],
+                    c["app_uuid"], c["app_slug"], c["id"], role_id,
+                )
+                copies_added += 1
+            except Exception as e:
+                raise InstallError(
+                    f"Failed to publish page '{c['title']}' (nav_path '{c['nav_path']}') "
+                    f"to role '{role_name}': {e}. Likely a nav_path collision with "
+                    f"another page already published to this role."
+                )
+
+        modules_touched = await _add_role_crud_to_module_connections(
+            dest_pool, role_name, list(app.get("required_modules") or []),
+        )
+
+        return {
+            "tenant_id": dest_tenant_id,
+            "app_uuid": app_uuid,
+            "role_id": role_id,
+            "role_name": role_name,
+            "copies_added": copies_added,
+            "canonical_pages": len(canonicals),
+            "module_connections_updated": modules_touched,
+        }
+    finally:
+        await dest_pool.close()
+
+
+async def unpublish_app_from_role(*, dest_tenant_id: str, app_uuid: str,
+                                  role_id: str) -> dict:
+    """Delete every role-published copy for this app and role on the
+    tenant. Leaves the canonical pages and the connection permissions
+    alone (other apps may share the role+connection combo)."""
+    from src.admin.superadmin import _get_tenant_pool
+
+    dest_pool = await _get_tenant_pool(dest_tenant_id)
+    try:
+        result = await dest_pool.execute(
+            """DELETE FROM public.pages
+                WHERE app_uuid = $1 AND role_id = $2
+                  AND source_page_id IS NOT NULL""",
+            app_uuid, role_id,
+        )
+        try:
+            removed = int(result.split()[-1])
+        except (ValueError, IndexError):
+            removed = 0
+        return {
+            "tenant_id": dest_tenant_id,
+            "app_uuid": app_uuid,
+            "role_id": role_id,
+            "copies_removed": removed,
+        }
+    finally:
+        await dest_pool.close()
+
+
+async def list_published_roles_for_app(dest_tenant_id: str,
+                                       app_uuid: str) -> list[dict]:
+    """Distinct roles this app is currently published to on the tenant —
+    [{role_id, role_name, page_count}]."""
+    from src.admin.superadmin import _get_tenant_pool
+    dest_pool = await _get_tenant_pool(dest_tenant_id)
+    try:
+        rows = await dest_pool.fetch(
+            """SELECT r.id AS role_id, r.name AS role_name, count(*) AS page_count
+                 FROM public.pages p
+                 JOIN public.roles r ON r.id = p.role_id
+                WHERE p.app_uuid = $1 AND p.role_id IS NOT NULL
+                  AND p.source_page_id IS NOT NULL
+                GROUP BY r.id, r.name
+                ORDER BY r.name""",
+            app_uuid,
+        )
+        return [
+            {"role_id": str(r["role_id"]), "role_name": r["role_name"],
+             "page_count": int(r["page_count"])}
+            for r in rows
+        ]
     finally:
         await dest_pool.close()
 
