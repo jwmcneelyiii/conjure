@@ -55,6 +55,15 @@ def _run_module_migrations(tenant_cfg: dict, module_schema: str,
     superadmin upgrade-platform endpoint — but with host/port targeted
     at the tenant's actual RDS, not the first-tenant-in-dict default.
 
+    The actual schema presence in `pg_namespace` is consulted as ground
+    truth: if the schema doesn't exist, every migration file for the
+    module is run regardless of what `_migrations` claims. This recovers
+    from stale `_migrations` entries — common when a module file was
+    applied with one schema name, then later edited to use a canonical
+    name (e.g. `module_projects` → `module_cj_projects`). Without this
+    override, the runner would trust the stale record, skip everything,
+    and leave the destination silently missing the schema.
+
     Re-grants USAGE/CRUD on every schema to the tenant's app role
     afterwards (when it's not `conjure_app`) — mirroring what
     /admin/superadmin/databases/{db}/modules does so the new schema is
@@ -77,8 +86,19 @@ def _run_module_migrations(tenant_cfg: dict, module_schema: str,
     host_args = ["-h", creds["host"], "-p", str(creds["port"]), "-U", creds["user"]]
     psql = _find_pg_tool("psql")
     _ensure_migrations_table(host_args, env, database, psql)
+
+    # Ground truth: does the schema actually exist in pg_namespace right now?
+    # If not, we force-re-apply every migration file even when `_migrations`
+    # says they're done — recovers from stale migration records.
+    schema_check = subprocess.run(
+        [psql] + host_args + ["-d", database, "-t", "-A", "-c",
+         f"SELECT 1 FROM pg_namespace WHERE nspname = '{module_schema}'"],
+        capture_output=True, text=True, env=env,
+    )
+    schema_present = schema_check.returncode == 0 and schema_check.stdout.strip() == "1"
+
     applied = _get_applied_migrations(host_args, env, database)
-    applied_files = applied.get(short, set())
+    applied_files = applied.get(short, set()) if schema_present else set()
     pending = []
     for f in sorted(migrations_dir.glob("*.sql")):
         try:
