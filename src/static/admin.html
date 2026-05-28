@@ -4571,6 +4571,57 @@ function SuperAdminPanel() {
     },
   });
 
+  // iOS-style toggle switch for boolean settings that round-trip to the
+  // server. The knob slides on/off; while the action is in flight a
+  // small spinner appears on the knob and clicks are ignored. The
+  // visible state is driven by the persisted `checked` value, so the
+  // toggle "snaps back" if the action fails — natural, immediate
+  // visual feedback for both success and failure.
+  function Toggle({ checked, busy, disabled, onChange }) {
+    const off = !checked;
+    return React.createElement('button', {
+      type: 'button',
+      onClick: () => { if (!busy && !disabled) onChange(!checked); },
+      disabled: busy || disabled,
+      style: {
+        width: 36, height: 20, padding: 0,
+        background: checked ? 'var(--brand-primary)' : 'var(--brand-border)',
+        border: 'none', borderRadius: 10, position: 'relative',
+        cursor: (busy || disabled) ? 'wait' : 'pointer',
+        transition: 'background 0.15s',
+        flexShrink: 0,
+        opacity: disabled ? 0.5 : 1,
+      },
+    },
+      React.createElement('span', {
+        style: {
+          position: 'absolute',
+          top: 2, left: off ? 2 : 18,
+          width: 16, height: 16,
+          background: '#fff',
+          borderRadius: '50%',
+          transition: 'left 0.15s',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          boxShadow: '0 1px 2px rgba(0,0,0,.2)',
+          color: 'var(--brand-text-secondary)',
+        },
+      },
+        busy
+          ? React.createElement('span', {
+              className: 'animate-spin',
+              style: {
+                display: 'block',
+                width: 8, height: 8,
+                border: '1.5px solid currentColor',
+                borderTopColor: 'transparent',
+                borderRadius: '50%',
+              },
+            })
+          : null
+      )
+    );
+  }
+
   // Single helper for every Apps-tab action. Sets busyAction so the right
   // button shows a spinner, parses the response, toasts success or error,
   // and reloads detail on success. Returns true on success, false on error.
@@ -5765,13 +5816,14 @@ function SuperAdminPanel() {
                       ))}
                     </div>
                     <div style={{ display: 'flex', gap: 16, marginTop: 10 }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--brand-text)' }}>
-                        <input type="checkbox" checked={!!appDetail.app.allow_transfer}
-                          disabled={anyActionRunning}
-                          onChange={e => handleToggleAllowTransfer(e.target.checked)} />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)' }}>
+                        <Toggle
+                          checked={!!appDetail.app.allow_transfer}
+                          busy={isBusy('allow-transfer')}
+                          disabled={anyActionRunning && !isBusy('allow-transfer')}
+                          onChange={v => handleToggleAllowTransfer(v)} />
                         Allow Transfer
-                        {isBusy('allow-transfer') && <Spinner />}
-                      </label>
+                      </div>
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
