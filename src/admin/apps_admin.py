@@ -158,18 +158,35 @@ async def get_app(slug: str):
     if not app:
         raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
 
-    # Subscriber tenants + their last-known sync status. Per design,
-    # publish/unpublish are one-shot actions — we deliberately don't
-    # surface a "currently published to" list here; it's just a button.
-    subscribers = await installer.list_subscriber_tenants(app["app_uuid"])
+    # Subscriber tenants + when they were last synced. "Last synced" is
+    # derived from max(pages.updated_at) on the destination — persistent
+    # across server restarts and visible from any process in the cluster.
+    # The in-memory _sync_status dict holds transient error info; we only
+    # surface a recorded error if it's NEWER than the derived sync time
+    # (otherwise a successful sync after the error makes the error stale).
+    rows = await installer.list_subscribers_with_sync_time(app["app_uuid"])
     subs = []
-    for tid in subscribers:
+    for tid, derived_at in rows:
         st = _get_status(app["app_uuid"], tid) or {}
+        # The in-memory status's "at" is an ISO string; the derived one is a
+        # datetime — normalize for comparison.
+        in_mem_at_str = st.get("at")
+        in_mem_at = None
+        if in_mem_at_str:
+            try:
+                in_mem_at = datetime.datetime.fromisoformat(in_mem_at_str)
+            except Exception:
+                in_mem_at = None
+        error_is_current = (
+            st.get("ok") is False
+            and in_mem_at is not None
+            and (derived_at is None or in_mem_at > derived_at)
+        )
         subs.append({
-            "tenant_id": tid,
-            "last_ok":   st.get("ok"),
-            "last_error": st.get("error"),
-            "last_at":   st.get("at"),
+            "tenant_id":  tid,
+            "last_ok":    False if error_is_current else True,
+            "last_error": st.get("error") if error_is_current else None,
+            "last_at":    derived_at.isoformat() if derived_at else None,
         })
 
     # Unpinned source-folder pages (drift visibility).

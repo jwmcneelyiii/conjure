@@ -862,9 +862,17 @@ async def list_published_roles_for_app(dest_tenant_id: str,
 # ── Subscriber discovery ────────────────────────────────────────────────────
 
 async def list_subscriber_tenants(app_uuid: str) -> list[str]:
-    """Scan tenants.json + query each tenant's pages.app_uuid to find which
-    tenants currently have this app installed. The source tenant is excluded
-    (it's the source, not a subscriber)."""
+    """Tenant ids that have this app installed. Source tenant excluded."""
+    return [tid for tid, _last in await list_subscribers_with_sync_time(app_uuid)]
+
+
+async def list_subscribers_with_sync_time(app_uuid: str) -> list[tuple]:
+    """Scan tenants.json + query each tenant's pages for this app_uuid.
+    Returns [(tenant_id, last_synced_at)] where last_synced_at is the
+    max(updated_at) across all canonical+published rows carrying this
+    app_uuid — the persistent, cluster-visible "when did the last sync
+    happen" signal that the in-memory status dict can't provide.
+    The source tenant is excluded."""
     from src.admin.superadmin import _get_tenant_pool
     from src.db import load_tenants
     from src import db as _db
@@ -875,7 +883,7 @@ async def list_subscriber_tenants(app_uuid: str) -> list[str]:
     app = _reg.get_app_by_uuid(app_uuid)
     source_id = app.get("source_tenant_id") if app else None
 
-    out: list[str] = []
+    out: list[tuple] = []
     for tid in _db._tenants_by_id:
         if tid == source_id:
             continue
@@ -884,12 +892,13 @@ async def list_subscriber_tenants(app_uuid: str) -> list[str]:
         except Exception:
             continue
         try:
-            n = await pool.fetchval(
-                "SELECT 1 FROM public.pages WHERE app_uuid = $1 LIMIT 1",
+            row = await pool.fetchrow(
+                """SELECT MAX(updated_at) AS last_synced_at
+                     FROM public.pages WHERE app_uuid = $1""",
                 app_uuid,
             )
-            if n:
-                out.append(tid)
+            if row and row["last_synced_at"] is not None:
+                out.append((tid, row["last_synced_at"]))
         except Exception:
             # Tenant unreachable or schema not migrated — skip silently.
             pass
