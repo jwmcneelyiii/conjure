@@ -15293,14 +15293,11 @@ RULES FOR THIS REBUILD:
                 <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   {moveMode && <span style={{ fontSize: 10 }}>⠿</span>}
                   <span style={{ fontSize: 9, transition: 'transform 0.15s', transform: isOpen ? 'rotate(90deg)' : 'rotate(0deg)', display: 'inline-block' }}>&#9654;</span>
-                  <span style={{ fontSize: 12 }}>{isOpen ? '\uD83D\uDCC2' : '\uD83D\uDCC1'}</span>
+                  <span style={{ fontSize: 12 }}
+                        title={node.app_uuid ? 'Source folder for app \u2014 changes pinned here fan out to subscribers.' : undefined}>
+                    {node.app_uuid ? '\uD83D\uDCE6' : (isOpen ? '\uD83D\uDCC2' : '\uD83D\uDCC1')}
+                  </span>
                   {node.label}
-                  {node.app_uuid && (
-                    <span title={'Source folder for app \u2014 changes pinned here fan out to subscribers.'}
-                          style={{ fontSize: 11, marginLeft: 4, opacity: 0.95 }}>
-                      {'\uD83D\uDCE1'}
-                    </span>
-                  )}
                 </span>
                 {user.can_build && !moveMode && (
                   <span onClick={e => { e.stopPropagation(); setNewItemDialog({ preselectedPath: [...parentPath, idx] }); }}
