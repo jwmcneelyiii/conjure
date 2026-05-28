@@ -5815,9 +5815,9 @@ function SuperAdminPanel() {
                   <div>
                     <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>{appDetail.app.name || appDetail.app.slug}</div>
                     <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
-                      slug <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code>
-                      <span style={{ marginLeft: 10 }}>· source: <strong>{appDetail.app.source_tenant_id}</strong></span>
-                      <span style={{ marginLeft: 10 }}>· owner: {appDetail.app.source_owner_type} <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.source_owner_id.slice(0,8)}</code></span>
+                      slug: <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code>
+                      <span style={{ marginLeft: 10 }}>| source: <strong>{appDetail.app.source_tenant_id}</strong></span>
+                      <span style={{ marginLeft: 10 }}>| owner: <strong>{appDetail.app.source_owner_name || `${appDetail.app.source_owner_type} ${appDetail.app.source_owner_id.slice(0,8)}…`}</strong></span>
                     </div>
                     {appDetail.app.description && (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 6 }}>{appDetail.app.description}</div>

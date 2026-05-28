@@ -213,8 +213,11 @@ async def get_app(slug: str):
             "last_at":    derived_at.isoformat() if derived_at else None,
         })
 
-    # Unpinned source-folder pages (drift visibility).
+    # Unpinned source-folder pages (drift visibility) + owner display name.
+    # Owner name comes from the source tenant's users/roles table so the
+    # UI can show "owner: jimadmin" instead of "owner: user 6edeeeaf…".
     unpinned: list[dict] = []
+    owner_name = None
     try:
         from src.admin.superadmin import _get_tenant_pool
         source_pool = await _get_tenant_pool(app["source_tenant_id"])
@@ -225,14 +228,29 @@ async def get_app(slug: str):
                 app["source_owner_id"],
                 app["source_folder_id"],
             )
+            if app["source_owner_type"] == "user":
+                r = await source_pool.fetchrow(
+                    "SELECT username FROM public.users WHERE id = $1",
+                    app["source_owner_id"],
+                )
+                if r:
+                    owner_name = r["username"]
+            elif app["source_owner_type"] == "role":
+                r = await source_pool.fetchrow(
+                    "SELECT name FROM public.roles WHERE id = $1",
+                    app["source_owner_id"],
+                )
+                if r:
+                    owner_name = r["name"]
         finally:
             await source_pool.close()
     except Exception:
         # Source tenant unreachable — surface in detail but don't 500.
         pass
 
+    app_with_owner = {**app, "source_owner_name": owner_name}
     return {
-        "app":               app,
+        "app":               app_with_owner,
         "subscribers":       subs,
         "unpinned_pages":    unpinned,
     }
