@@ -47,6 +47,8 @@
       --brand-text-secondary: #94a3b8;
       --brand-text-on-primary: #ffffff;
       --brand-radius: 6px;
+      --brand-pad: 16px;
+      --brand-shadow: 0 1px 3px rgba(0,0,0,0.3);
       --brand-font-heading: system-ui, sans-serif;
       --brand-font-body: system-ui, sans-serif;
     }
@@ -118,7 +120,7 @@ function ToastContainer() {
   }, toasts.map(t => React.createElement('div', {
     key: t.id,
     style: {
-      padding: '10px 16px', borderRadius: 8, fontSize: 13, maxWidth: 400,
+      padding: '10px 16px', borderRadius: 'var(--brand-radius)', fontSize: 13, maxWidth: 400,
       color: '#fff', boxShadow: '0 4px 12px rgba(0,0,0,.3)',
       background: t.type === 'success' ? '#16a34a' : t.type === 'error' ? '#dc2626' : '#2563eb',
       animation: 'fadeIn 0.2s ease-out',
@@ -241,7 +243,7 @@ function TokenLimitModal() {
            style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)',
                     display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
         <div style={{ background: 'var(--brand-surface)', border: '2px solid #ef4444',
-                      borderRadius: 12, padding: 28, maxWidth: 480 }}>
+                      borderRadius: 'var(--brand-radius)', padding: 28, maxWidth: 480 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
             <span aria-hidden="true" style={{ fontSize: 24 }}>⛔</span>
             <div style={{ fontSize: 18, fontWeight: 700, color: '#ef4444' }}>
@@ -257,7 +259,7 @@ function TokenLimitModal() {
           <button onClick={() => setBlocking(null)}
             style={{ padding: '8px 16px', fontSize: 13, fontWeight: 600,
                      background: 'var(--brand-text-secondary)', color: 'var(--brand-bg)',
-                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                     border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
             OK
           </button>
         </div>
@@ -270,7 +272,7 @@ function TokenLimitModal() {
          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)',
                   display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
       <div style={{ background: 'var(--brand-surface)', border: '2px solid #f59e0b',
-                    borderRadius: 12, padding: 24, maxWidth: 440 }}>
+                    borderRadius: 'var(--brand-radius)', padding: 24, maxWidth: 440 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
           <span aria-hidden="true" style={{ fontSize: 22 }}>⚠</span>
           <div style={{ fontSize: 16, fontWeight: 700, color: '#f59e0b' }}>
@@ -289,7 +291,7 @@ function TokenLimitModal() {
                   }}
             style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600,
                      background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
-                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                     border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
             Got it
           </button>
         </div>
@@ -346,6 +348,10 @@ function applyBranding(b) {
   root.setProperty('--brand-text-on-primary', textOnColor(primary));
   const radiusMap = { sharp: '2px', medium: '6px', rounded: '12px', pill: '9999px' };
   root.setProperty('--brand-radius', radiusMap[b.border_radius] || '6px');
+  const padMap = { compact: '10px', normal: '16px', airy: '24px' };
+  root.setProperty('--brand-pad', padMap[b.density] || '16px');
+  const shadowMap = { flat: 'none', subtle: '0 1px 3px rgba(0,0,0,0.3)', elevated: '0 8px 24px rgba(0,0,0,0.4)' };
+  root.setProperty('--brand-shadow', shadowMap[b.shadow_style] || '0 1px 3px rgba(0,0,0,0.3)');
   if (b.font_heading) root.setProperty('--brand-font-heading', `"${b.font_heading}", system-ui, sans-serif`);
   if (b.font_body) root.setProperty('--brand-font-body', `"${b.font_body}", system-ui, sans-serif`);
   const fonts = [b.font_heading, b.font_body].filter(Boolean);
@@ -427,28 +433,28 @@ function LoginScreen({ onLogin }) {
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
                   width: '100%', height: '100vh', background: 'var(--brand-bg)' }}>
       <form onSubmit={handleSubmit}
-        style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 12,
+        style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
                  padding: 32, width: 340, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
         <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)', marginBottom: 4,
                       fontFamily: 'var(--brand-font-heading)' }}>{_adminBranding.app_name || 'Conjure'} Admin</div>
         <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 24 }}>Sign in to continue</div>
         {revokedNotice && <div style={{ background: 'rgba(245,158,11,0.15)', color: '#f59e0b',
-                                        padding: '8px 12px', borderRadius: 8, fontSize: 13, marginBottom: 16,
+                                        padding: '8px 12px', borderRadius: 'var(--brand-radius)', fontSize: 13, marginBottom: 16,
                                         border: '1px solid #f59e0b' }}>{revokedNotice}</div>}
         {error && <div style={{ background: '#7f1d1d', color: '#fca5a5', padding: '8px 12px',
-                                borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
+                                borderRadius: 'var(--brand-radius)', fontSize: 13, marginBottom: 16 }}>{error}</div>}
         <label style={{ display: 'block', marginBottom: 16 }}>
           <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Username</div>
           <input value={username} onChange={e => setUsername(e.target.value)}
             autoFocus
             style={{ width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-                     borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
+                     borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
         </label>
         <label style={{ display: 'block', marginBottom: 24 }}>
           <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Password</div>
           <input type="password" value={password} onChange={e => setPassword(e.target.value)}
             style={{ width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-                     borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
+                     borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
         </label>
         <button type="submit" disabled={loading}
           style={{ width: '100%', padding: '10px 0', background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
@@ -462,7 +468,7 @@ function LoginScreen({ onLogin }) {
         </div>
         <a href="/sso/login?admin=1"
           style={{ display: 'block', width: '100%', textAlign: 'center', background: 'var(--brand-border)',
-                   color: 'var(--brand-text)', padding: '10px 0', borderRadius: 8, fontSize: 13, fontWeight: 600,
+                   color: 'var(--brand-text)', padding: '10px 0', borderRadius: 'var(--brand-radius)', fontSize: 13, fontWeight: 600,
                    textDecoration: 'none', marginTop: 16, boxSizing: 'border-box' }}
           onMouseEnter={e => e.currentTarget.style.background = 'var(--brand-border)'}
           onMouseLeave={e => e.currentTarget.style.background = 'var(--brand-border)'}>
@@ -521,7 +527,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount, usageStatus, isSupe
               <div
                 onClick={() => onNavigate(key)}
                 title={statusText || undefined}
-                style={{ padding: '8px 12px', fontSize: 14, borderRadius: 6, margin: '2px 8px',
+                style={{ padding: '8px 12px', fontSize: 14, borderRadius: 'var(--brand-radius)', margin: '2px 8px',
                          cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                          background: active === key ? 'var(--brand-primary)' : 'transparent',
                          color: active === key ? 'var(--brand-text-on-primary)' : 'var(--brand-text)',
@@ -571,7 +577,7 @@ function ConfirmModal({ title, message, onConfirm, onCancel }) {
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
                   display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 12,
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
                     padding: 24, width: 360, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
         <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>{title}</div>
         <div style={{ fontSize: 14, color: 'var(--brand-text-secondary)', marginBottom: 24 }}>{message}</div>
@@ -870,7 +876,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
 
             <div style={{ marginTop: 0 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>CRUD Permissions by Role</div>
-              <div style={{ background: 'var(--brand-bg)', borderRadius: 8, overflow: 'hidden' }}>
+              <div style={{ background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', overflow: 'hidden' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--brand-surface)' }}>
@@ -915,7 +921,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             </label>
 
             {selTable.ai_hints && selTable.ai_hints.length > 0 && (
-              <div style={{ marginTop: 12, padding: 12, background: 'var(--brand-bg)', borderRadius: 8, border: '1px solid var(--brand-surface)' }}>
+              <div style={{ marginTop: 12, padding: 12, background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-surface)' }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>Script AI Hints</div>
                 <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>
                   Provided by the backend script to guide frontend page generation.
@@ -956,7 +962,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
 
             <div style={{ marginTop: 20 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8 }}>Visibility by Role</div>
-              <div style={{ background: 'var(--brand-bg)', borderRadius: 8, overflow: 'hidden' }}>
+              <div style={{ background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', overflow: 'hidden' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--brand-surface)' }}>
@@ -989,7 +995,7 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
               One-hop joins between tables in this connection. The label is the dotted-ref prefix used in design (e.g. <code>customer.name</code>). Edits round-trip through introspect — re-introspecting won't lose your renames or disabled flags.
             </div>
-            <div style={{ background: 'var(--brand-bg)', borderRadius: 8, overflow: 'hidden' }}>
+            <div style={{ background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', overflow: 'hidden' }}>
               {(() => {
                 const sortIndicator = (key) => joinSort.key === key ? (joinSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
                 const thBase = { padding: '8px 10px', color: 'var(--brand-text-secondary)', fontWeight: 500, cursor: 'pointer', userSelect: 'none' };
@@ -1401,7 +1407,7 @@ function ConnectionsPanel() {
                     fontSize: 13, fontWeight: active ? 600 : 500,
                     border: '1px solid ' + (active ? 'var(--brand-border)' : 'transparent'),
                     borderBottom: active ? '1px solid var(--brand-surface)' : '1px solid transparent',
-                    borderRadius: '8px 8px 0 0',
+                    borderRadius: 'var(--brand-radius) var(--brand-radius) 0 0',
                     cursor: 'pointer',
                     background: active ? 'var(--brand-surface)' : 'transparent',
                     color: active ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
@@ -1416,7 +1422,7 @@ function ConnectionsPanel() {
             </div>
             {/* Tab content */}
             {connTab === 'settings' ? (
-              <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 8px 8px' }}>
+              <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 var(--brand-radius) var(--brand-radius)' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 400 }}>
                   <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
                     <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
@@ -1456,7 +1462,7 @@ function ConnectionsPanel() {
                 </div>
               </div>
             ) : (
-              <div style={{ flex: 1, minHeight: 0, display: 'flex', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 8px 8px', overflow: 'hidden' }}>
+              <div style={{ flex: 1, minHeight: 0, display: 'flex', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderTop: 'none', borderRadius: '0 0 var(--brand-radius) var(--brand-radius)', overflow: 'hidden' }}>
                 <CatalogEditor connection={selected} roles={roles} onCatalogSaved={handleCatalogSaved}
                   onRefresh={() => handleIntrospect(selected.id)} refreshing={introspecting} />
               </div>
@@ -1531,6 +1537,8 @@ function RolesPanel() {
     setNewRole({ name: '', description: '', can_build: false, can_publish_to: [] });
     await load();
   }
+
+  const panelStyle = { background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' };
 
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
@@ -1644,56 +1652,67 @@ function RolesPanel() {
                 Delete
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
-              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
-                <input value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })}
-                  disabled={selected.is_system}
-                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed" />
-              </label>
-              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Description
-                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
-                  This description is included in the AI prompt to help Claude understand what this role does and generate appropriate interfaces.
-                </div>
-                <textarea value={selected.description || ''} onChange={e => setSelected({ ...selected, description: e.target.value })}
-                  rows={4}
-                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
-              </label>
-              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8, cursor: (selected.is_system && selected.name !== 'Administrator') ? 'not-allowed' : 'pointer' }}>
-                <input type="checkbox" checked={selected.can_build || false}
-                  disabled={selected.is_system && selected.name !== 'Administrator'}
-                  onChange={e => {
-                    const updates = { ...selected, can_build: e.target.checked };
-                    if (!e.target.checked) updates.can_publish_to = [];
-                    setSelected(updates);
-                  }}
-                  className="w-4 h-4 accent-blue-500" />
-                Can Build Pages
-                <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>— allows this role to use the prompt and create pages</span>
-              </label>
-              <div style={{ fontSize: 12, color: selected.can_build ? '#94a3b8' : '#475569', opacity: selected.can_build ? 1 : 0.5 }}>Can Publish To
-                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
-                  {selected.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  {roles.filter(r => r.id !== selected.id).map(r => {
-                    const cpt = parseCanPublishTo(selected.can_publish_to);
-                    return (
-                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)', cursor: selected.can_build ? 'pointer' : 'default', opacity: selected.can_build ? 1 : 0.4 }}>
-                        <input type="checkbox"
-                          disabled={!selected.can_build}
-                          checked={cpt.includes(r.id)}
-                          onChange={e => {
-                            const updated = e.target.checked ? [...cpt, r.id] : cpt.filter(x => x !== r.id);
-                            setSelected({ ...selected, can_publish_to: updated });
-                          }}
-                          className="w-4 h-4 accent-blue-500" />
-                        {r.name}
-                      </label>
-                    );
-                  })}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 500 }}>
+              <div style={panelStyle}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
+                    <input value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })}
+                      disabled={selected.is_system}
+                      className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed" />
+                  </label>
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Description
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+                      This description is included in the AI prompt to help Claude understand what this role does and generate appropriate interfaces.
+                    </div>
+                    <textarea value={selected.description || ''} onChange={e => setSelected({ ...selected, description: e.target.value })}
+                      rows={4}
+                      className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
+                  </label>
                 </div>
               </div>
-              <div style={{ marginTop: 8 }}>
+
+              <div style={panelStyle}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12 }}>Page Privileges</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8, cursor: (selected.is_system && selected.name !== 'Administrator') ? 'not-allowed' : 'pointer' }}>
+                    <input type="checkbox" checked={selected.can_build || false}
+                      disabled={selected.is_system && selected.name !== 'Administrator'}
+                      onChange={e => {
+                        const updates = { ...selected, can_build: e.target.checked };
+                        if (!e.target.checked) updates.can_publish_to = [];
+                        setSelected(updates);
+                      }}
+                      className="w-4 h-4 accent-blue-500" />
+                    Can Build Pages
+                    <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>— allows this role to use the prompt and create pages</span>
+                  </label>
+                  <div style={{ fontSize: 12, color: selected.can_build ? 'var(--brand-text-secondary)' : 'var(--brand-text-secondary)', opacity: selected.can_build ? 1 : 0.5 }}>Can Publish To
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+                      {selected.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {roles.filter(r => r.id !== selected.id).map(r => {
+                        const cpt = parseCanPublishTo(selected.can_publish_to);
+                        return (
+                          <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)', cursor: selected.can_build ? 'pointer' : 'default', opacity: selected.can_build ? 1 : 0.4 }}>
+                            <input type="checkbox"
+                              disabled={!selected.can_build}
+                              checked={cpt.includes(r.id)}
+                              onChange={e => {
+                                const updated = e.target.checked ? [...cpt, r.id] : cpt.filter(x => x !== r.id);
+                                setSelected({ ...selected, can_publish_to: updated });
+                              }}
+                              className="w-4 h-4 accent-blue-500" />
+                            {r.name}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
                 <button onClick={handleSave}
                   className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
                   Save
@@ -1841,7 +1860,7 @@ function UsersPanel() {
 
   const assignableRoles = roles.filter(r => !userRoles.find(ur => ur.id === r.id));
   const inputCls = "w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500";
-  const panelStyle = { border: '1px solid var(--brand-border)', borderRadius: 8, padding: 16 };
+  const panelStyle = { background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' };
 
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
@@ -1948,12 +1967,12 @@ function UsersPanel() {
                   {securityState === 'loading' ? (
                     <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Loading...</div>
                   ) : securityState && securityState._error ? (
-                    <div style={{ fontSize: 11, color: '#ef4444', padding: '6px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6 }}>
+                    <div style={{ fontSize: 11, color: '#ef4444', padding: '6px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)' }}>
                       {securityState._error}
                     </div>
                   ) : securityState ? (
                     <>
-                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6, marginBottom: 10 }}>
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)', marginBottom: 10 }}>
                         <div>Last login: <span style={{ color: 'var(--brand-text)' }}>{securityState.last_login_at ? new Date(securityState.last_login_at).toLocaleString() : 'never'}</span></div>
                         <div>Password changed: <span style={{ color: 'var(--brand-text)' }}>{securityState.password_changed_at ? new Date(securityState.password_changed_at).toLocaleString() : 'never'}</span></div>
                         <div>Failed attempts: <span style={{ color: 'var(--brand-text)' }}>{securityState.failed_login_attempts}</span>
@@ -2013,7 +2032,7 @@ function UsersPanel() {
                 </div>
 
                 {assigning && (
-                  <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 12, marginBottom: 12 }}>
+                  <div style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)', padding: 12, marginBottom: 12 }}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                       {assignableRoles.map(r => (
                         <button key={r.id} onClick={() => assignRole(r.id)}
@@ -2035,7 +2054,7 @@ function UsersPanel() {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {userRoles.map(r => (
                       <div key={r.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                                               background: 'var(--brand-surface)', borderRadius: 8, padding: '10px 14px' }}>
+                                               background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)', padding: '10px 14px' }}>
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                             <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--brand-text)' }}>{r.name}</span>
@@ -2102,6 +2121,8 @@ function PageErrorsPanel({ onCountChange }) {
 
   const filtered = filter === 'unresolved' ? errors.filter(e => !e.resolved) : errors;
 
+  const panelStyle = { background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' };
+
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Error list */}
@@ -2109,7 +2130,7 @@ function PageErrorsPanel({ onCountChange }) {
         <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: 14, fontWeight: 600 }}>Page Errors</div>
           <select value={filter} onChange={e => setFilter(e.target.value)}
-            style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text-secondary)',
+            style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text-secondary)',
                      fontSize: 11, padding: '3px 8px' }}>
             <option value="unresolved">Unresolved</option>
             <option value="all">All</option>
@@ -2157,19 +2178,100 @@ function PageErrorsPanel({ onCountChange }) {
       <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
         {selected ? (
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
-                  {selected.page_title || 'Unknown page'}
-                </div>
+            <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12 }}>
+              {selected.page_title || 'Unknown page'}
+            </div>
+
+            <div style={panelStyle}>
+              {/* Top row: metadata on the left, chips on the right */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
                 <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
-                  {selected.nav_path ? `/${selected.nav_path}` : ''} — reported by {selected.username || 'unknown'}
+                  path: {selected.nav_path ? `/${selected.nav_path}` : '(none)'}
+                  {' | '}reported by: {selected.username || 'unknown'}
+                  {' | '}when reported: {new Date(selected.created_at).toLocaleString()}
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
-                  {new Date(selected.created_at).toLocaleString()}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 11, background: selected.error_type === 'admin' ? '#78350f' : '#7f1d1d',
+                                 color: selected.error_type === 'admin' ? '#fbbf24' : '#fca5a5',
+                                 padding: '3px 8px', borderRadius: 4 }}>
+                    {selected.error_type}
+                  </span>
+                  {selected.detail?.status && (
+                    <span style={{ fontSize: 11, background: 'var(--brand-bg)', color: 'var(--brand-text-secondary)', padding: '3px 8px', borderRadius: 4 }}>
+                      HTTP {selected.detail.status}
+                    </span>
+                  )}
+                  {selected.detail?.retryAttempts > 0 && (
+                    <span style={{ fontSize: 11, background: 'var(--brand-bg)', color: 'var(--brand-text-secondary)', padding: '3px 8px', borderRadius: 4 }}>
+                      {selected.detail.retryAttempts} auto-fix attempts
+                    </span>
+                  )}
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Error Message</div>
+                <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 12,
+                              fontSize: 13, color: 'var(--brand-text)' }}>
+                  {selected.message}
+                </div>
+              </div>
+
+              {selected.detail?.stack && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Stack Trace</div>
+                  <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 12,
+                                fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                                fontFamily: 'ui-monospace, monospace', margin: 0 }}>
+                    {selected.detail.stack}
+                  </pre>
+                </div>
+              )}
+
+              {selected.detail?.url && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Failed URL</div>
+                  <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 12,
+                                fontSize: 12, color: 'var(--brand-primary)', fontFamily: 'ui-monospace, monospace', wordBreak: 'break-all' }}>
+                    {selected.detail.url}
+                  </div>
+                </div>
+              )}
+
+              {selected.detail?.responseBody && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Response Body</div>
+                  <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 12,
+                                fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                                fontFamily: 'ui-monospace, monospace', margin: 0 }}>
+                    {selected.detail.responseBody}
+                  </pre>
+                </div>
+              )}
+
+              {selected.detail?.generatedCode && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Generated Code (first 3000 chars)</div>
+                  <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 12,
+                                fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                                fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 300, overflowY: 'auto' }}>
+                    {selected.detail.generatedCode?.slice(0, 3000)}
+                  </pre>
+                </div>
+              )}
+
+              {selected.detail && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Full Detail (JSON)</div>
+                  <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 12,
+                                fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                                fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 400, overflowY: 'auto' }}>
+                    {JSON.stringify(selected.detail, null, 2)}
+                  </pre>
+                </div>
+              )}
+
+              <div>
                 {!selected.resolved && (
                   <button onClick={() => handleResolve(selected.id)}
                     className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg transition-colors">
@@ -2177,92 +2279,12 @@ function PageErrorsPanel({ onCountChange }) {
                   </button>
                 )}
                 {selected.resolved && (
-                  <span style={{ fontSize: 11, color: '#10b981', background: '#064e3b', padding: '4px 10px', borderRadius: 6 }}>
+                  <span style={{ fontSize: 11, color: '#10b981', background: '#064e3b', padding: '4px 10px', borderRadius: 'var(--brand-radius)' }}>
                     Resolved
                   </span>
                 )}
               </div>
             </div>
-
-            <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-              <span style={{ fontSize: 11, background: selected.error_type === 'admin' ? '#78350f' : '#7f1d1d',
-                             color: selected.error_type === 'admin' ? '#fbbf24' : '#fca5a5',
-                             padding: '3px 8px', borderRadius: 4 }}>
-                {selected.error_type}
-              </span>
-              {selected.detail?.status && (
-                <span style={{ fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text-secondary)', padding: '3px 8px', borderRadius: 4 }}>
-                  HTTP {selected.detail.status}
-                </span>
-              )}
-              {selected.detail?.retryAttempts > 0 && (
-                <span style={{ fontSize: 11, background: 'var(--brand-surface)', color: 'var(--brand-text-secondary)', padding: '3px 8px', borderRadius: 4 }}>
-                  {selected.detail.retryAttempts} auto-fix attempts
-                </span>
-              )}
-            </div>
-
-            <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Error Message</div>
-              <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
-                            fontSize: 13, color: 'var(--brand-text)' }}>
-                {selected.message}
-              </div>
-            </div>
-
-            {selected.detail?.stack && (
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Stack Trace</div>
-                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                              fontFamily: 'ui-monospace, monospace', margin: 0 }}>
-                  {selected.detail.stack}
-                </pre>
-              </div>
-            )}
-
-            {selected.detail?.url && (
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Failed URL</div>
-                <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
-                              fontSize: 12, color: 'var(--brand-primary)', fontFamily: 'ui-monospace, monospace', wordBreak: 'break-all' }}>
-                  {selected.detail.url}
-                </div>
-              </div>
-            )}
-
-            {selected.detail?.responseBody && (
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Response Body</div>
-                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                              fontFamily: 'ui-monospace, monospace', margin: 0 }}>
-                  {selected.detail.responseBody}
-                </pre>
-              </div>
-            )}
-
-            {selected.detail?.generatedCode && (
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Generated Code (first 3000 chars)</div>
-                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                              fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 300, overflowY: 'auto' }}>
-                  {selected.detail.generatedCode?.slice(0, 3000)}
-                </pre>
-              </div>
-            )}
-
-            {selected.detail && (
-              <div>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>Full Detail (JSON)</div>
-                <pre style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 12,
-                              fontSize: 11, color: 'var(--brand-text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                              fontFamily: 'ui-monospace, monospace', margin: 0, maxHeight: 400, overflowY: 'auto' }}>
-                  {JSON.stringify(selected.detail, null, 2)}
-                </pre>
-              </div>
-            )}
           </div>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
@@ -2363,7 +2385,7 @@ function MediaPanel() {
           {uploadError && (
             <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
                                        background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
-                                       borderRadius: 6, marginBottom: 16, display: 'flex',
+                                       borderRadius: 'var(--brand-radius)', marginBottom: 16, display: 'flex',
                                        alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
               <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
               <span style={{ flex: 1 }}>{uploadError}</span>
@@ -2385,7 +2407,7 @@ function MediaPanel() {
                 <div key={item.id}
                   onClick={() => setSelected(item)}
                   style={{
-                    background: 'var(--brand-surface)', borderRadius: 8, overflow: 'hidden', cursor: 'pointer',
+                    background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)', overflow: 'hidden', cursor: 'pointer',
                     border: selected?.id === item.id ? '2px solid var(--brand-primary)' : '2px solid transparent',
                     transition: 'border 0.15s'
                   }}
@@ -2412,7 +2434,7 @@ function MediaPanel() {
         <div style={{ width: 280, borderLeft: '1px solid var(--brand-surface)', padding: 16, overflowY: 'auto', flexShrink: 0 }}>
           <div style={{ marginBottom: 16 }}>
             <img src={window.location.origin + '/media/' + selected.id} alt={selected.name}
-              style={{ width: '100%', borderRadius: 8, background: 'var(--brand-bg)' }} />
+              style={{ width: '100%', borderRadius: 'var(--brand-radius)', background: 'var(--brand-bg)' }} />
           </div>
           <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>{selected.name}</div>
           <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
@@ -2486,6 +2508,8 @@ function WebsitesPanel() {
     await load();
   }
 
+  const panelStyle = { background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' };
+
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* Website list */}
@@ -2552,25 +2576,27 @@ function WebsitesPanel() {
                 Delete
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
-              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Site Name
-                <input value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })}
-                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
-              </label>
-              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Domain
-                <input value={selected.domain} onChange={e => setSelected({ ...selected, domain: e.target.value })}
-                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
-              </label>
+            <div style={{ ...panelStyle, maxWidth: 500 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Site Name
+                  <input value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })}
+                    className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+                </label>
+                <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Domain
+                  <input value={selected.domain} onChange={e => setSelected({ ...selected, domain: e.target.value })}
+                    className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+                </label>
 
-              <div style={{ marginTop: 8 }}>
-                <button onClick={handleSave}
-                  className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
-                  Save
-                </button>
+                <div style={{ marginTop: 4 }}>
+                  <button onClick={handleSave}
+                    className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                    Save
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16, marginTop: 20, maxWidth: 500 }}>
+            <div style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)', marginTop: 20, maxWidth: 500 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
                 Quick Start
               </div>
@@ -2624,8 +2650,8 @@ function UsageGauge({ label, current, max, format, thresholdPct = 80 }) {
   const fmt = format || _fmtBytes;
 
   return (
-    <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-                  borderRadius: 8, padding: 16 }}>
+    <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                  borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{label}</div>
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
@@ -2644,7 +2670,7 @@ function UsageGauge({ label, current, max, format, thresholdPct = 80 }) {
       </div>
       {/* Progress bar with threshold tick. The bar is the analog signal that
          carries meaning without color. Tick at thresholdPct. */}
-      <div style={{ position: 'relative', height: 10, background: 'var(--brand-surface)',
+      <div style={{ position: 'relative', height: 10, background: 'var(--brand-bg)',
                     borderRadius: 5, overflow: 'visible' }}>
         <div role="progressbar"
              aria-valuenow={Math.round(clamped)} aria-valuemin="0" aria-valuemax="100"
@@ -2703,7 +2729,7 @@ function UsagePanel() {
       {err && (
         <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
                                    background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
-                                   borderRadius: 6 }}>
+                                   borderRadius: 'var(--brand-radius)' }}>
           {err}
         </div>
       )}
@@ -2719,8 +2745,8 @@ function UsagePanel() {
 
       {/* Per-file ceilings — text, not gauges */}
       {data && (
-        <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-                      borderRadius: 8, padding: 16 }}>
+        <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                      borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
             Per-file upload limits
           </div>
@@ -2755,8 +2781,8 @@ function UsagePanel() {
               format={_fmtTokens}
             />
           ) : (
-            <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-                          borderRadius: 8, padding: 16 }}>
+            <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                          borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>
                 AI tokens (this month)
               </div>
@@ -2771,8 +2797,8 @@ function UsagePanel() {
 
           {/* Per-user breakdown table */}
           {Array.isArray(tokens.by_user) && tokens.by_user.length > 0 && (
-            <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-                          borderRadius: 8, padding: 16 }}>
+            <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                          borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>
                 AI tokens by user (this month)
               </div>
@@ -2808,8 +2834,8 @@ function UsagePanel() {
         </>
       )}
       {!tokens && !err && (
-        <div style={{ background: 'var(--brand-bg)', border: '1px dashed var(--brand-border)',
-                      borderRadius: 8, padding: 16, opacity: 0.7, fontSize: 12, color: 'var(--brand-text-secondary)' }}>
+        <div style={{ background: 'var(--brand-surface)', border: '1px dashed var(--brand-border)',
+                      borderRadius: 'var(--brand-radius)', padding: 16, opacity: 0.7, fontSize: 12, color: 'var(--brand-text-secondary)' }}>
           Token usage unavailable. If migration 024 hasn't been applied to this tenant, run it from
           Superadmin → Databases → Upgrade Platform.
         </div>
@@ -2852,6 +2878,19 @@ const FONT_OPTIONS = [
   { value: 'Source Code Pro',    label: 'Source Code Pro',    category: 'mono' },
 ];
 
+function TrashIcon({ size = 12 }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 6h18" />
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      <line x1="10" y1="11" x2="10" y2="17" />
+      <line x1="14" y1="11" x2="14" y2="17" />
+    </svg>
+  );
+}
+
 function Spinner({ size = 12, color }) {
   return (
     <span aria-hidden="true" style={{
@@ -2879,8 +2918,8 @@ function FontPicker({ label, value, onChange, options }) {
     <div style={{ marginBottom: 12 }}>
       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>{label}</div>
       <div ref={containerRef} role="listbox" aria-label={label}
-        style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid var(--brand-border)',
-                 borderRadius: 6, background: 'var(--brand-surface)' }}>
+        style={{ maxHeight: 130, overflowY: 'auto', border: '1px solid var(--brand-border)',
+                 borderRadius: 'var(--brand-radius)', background: 'var(--brand-surface)' }}>
         {opts.map(o => {
           const selected = curr === o.value;
           return (
@@ -3057,17 +3096,17 @@ function BrandingPanel() {
 
   const inputStyle = {
     width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-    borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
+    borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
   };
   const labelStyle = { fontSize: 12, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 12 };
   const sectionStyle = { fontSize: 14, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 12, marginTop: 24 };
   const colorInputStyle = {
-    width: 48, height: 36, border: '1px solid var(--brand-border)', borderRadius: 6,
+    width: 48, height: 36, border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
     background: 'transparent', cursor: 'pointer', padding: 2,
   };
   const panelStyle = {
-    background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-    borderRadius: 8, padding: 16,
+    background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+    borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)',
   };
   const panelHeaderStyle = {
     fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8,
@@ -3109,7 +3148,7 @@ function BrandingPanel() {
         <div style={{ display: 'flex', gap: 8 }}>
           <button onClick={handleReset}
             style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
-                     border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                     border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
             Reset to Defaults
           </button>
           <button onClick={handleSave} disabled={!dirty || saving}
@@ -3127,7 +3166,7 @@ function BrandingPanel() {
 
       {/* Narrow sections: Import, Identity, Typography */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
-                    gap: 16, marginBottom: 24, alignItems: 'start' }}>
+                    gap: 16, marginBottom: 24 }}>
 
         {/* Import from Website */}
         <div style={panelStyle}>
@@ -3139,8 +3178,8 @@ function BrandingPanel() {
             <input value={scrapeUrl} onChange={e => { setScrapeUrl(e.target.value); setScrapeError(null); }}
               placeholder="https://example.com"
               onKeyDown={e => { if (e.key === 'Enter' && scrapeUrl.trim() && !scraping) handleScrape(); }}
-              style={{ flex: 1, minWidth: 0, padding: '8px 12px', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
-                       borderRadius: 8, color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' }} />
+              style={{ flex: 1, minWidth: 0, padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                       borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' }} />
             <button onClick={handleScrape} disabled={!scrapeUrl.trim() || scraping}
               style={{ padding: '8px 16px', fontSize: 12, fontWeight: 600, background: scraping ? 'var(--brand-border)' : 'var(--brand-primary)',
                        color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)',
@@ -3160,7 +3199,7 @@ function BrandingPanel() {
           {imageUploadError && (
             <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
                                        background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
-                                       borderRadius: 6, marginBottom: 12, display: 'flex',
+                                       borderRadius: 'var(--brand-radius)', marginBottom: 12, display: 'flex',
                                        alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
               <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
               <span style={{ flex: 1 }}>{imageUploadError}</span>
@@ -3178,7 +3217,7 @@ function BrandingPanel() {
               <input value={branding.logo_url || ''} onChange={e => update('logo_url', e.target.value)}
                 placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1, minWidth: 0 }} />
               <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
-                              borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                              borderRadius: 'var(--brand-radius)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                 Upload
                 <input type="file" accept="image/*" style={{ display: 'none' }}
                   onChange={async e => {
@@ -3190,12 +3229,12 @@ function BrandingPanel() {
               {branding.logo_url && (
                 <button onClick={() => update('logo_url', '')}
                   style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
-                           border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
+                           border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>✕</button>
               )}
             </div>
           </label>
           {branding.logo_url && (
-            <div style={{ marginBottom: 12, padding: 12, background: 'var(--brand-surface)', borderRadius: 8, border: '1px solid var(--brand-border)' }}>
+            <div style={{ marginBottom: 12, padding: 12, background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)' }}>
               <img src={branding.logo_url} alt="Logo preview" style={{ maxHeight: 48, maxWidth: 200 }}
                 onError={e => { e.target.style.display = 'none'; }} />
             </div>
@@ -3205,7 +3244,7 @@ function BrandingPanel() {
               <input value={branding.icon_url || ''} onChange={e => update('icon_url', e.target.value)}
                 placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1, minWidth: 0 }} />
               <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
-                              borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                              borderRadius: 'var(--brand-radius)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                 Upload
                 <input type="file" accept="image/*" style={{ display: 'none' }}
                   onChange={async e => {
@@ -3217,7 +3256,7 @@ function BrandingPanel() {
               {branding.icon_url && (
                 <button onClick={() => update('icon_url', '')}
                   style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
-                           border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
+                           border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>✕</button>
               )}
             </div>
           </label>
@@ -3235,7 +3274,7 @@ function BrandingPanel() {
 
       {/* Colors + Shape & Feel side by side */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
-                    gap: 16, marginBottom: 24, alignItems: 'start' }}>
+                    gap: 16, marginBottom: 24 }}>
 
         {/* Colors */}
         <div style={panelStyle}>
@@ -3339,7 +3378,7 @@ function BrandingPanel() {
       {/* Preview */}
       <div style={sectionStyle}>Preview</div>
       <div style={{ padding: 24, background: branding.color_background || 'var(--brand-bg)',
-                    borderRadius: 8, border: '1px solid var(--brand-border)' }}>
+                    borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)' }}>
 
         {/* Big heading + body sample */}
         <div style={{ marginBottom: 24 }}>
@@ -3455,35 +3494,42 @@ function SettingsPanel() {
     setPolicy(prev => ({ ...prev, [key]: value }));
     setPolicyDirty(true);
   }
+  const POLICY_PRESETS = {
+    modern: {
+      password_min_length: 12,
+      password_require_uppercase: false,
+      password_require_lowercase: false,
+      password_require_digit:     false,
+      password_require_special:   false,
+      password_check_breach:      true,
+      password_history_count:     0,
+      password_rotation_days:     0,
+      lockout_threshold:          5,
+      lockout_minutes:            15,
+    },
+    compliance: {
+      password_min_length: 12,
+      password_require_uppercase: true,
+      password_require_lowercase: true,
+      password_require_digit:     true,
+      password_require_special:   true,
+      password_check_breach:      true,
+      password_history_count:     5,
+      password_rotation_days:     90,
+      lockout_threshold:          5,
+      lockout_minutes:            15,
+    },
+  };
   function applyPolicyPreset(name) {
-    if (name === 'modern') {
-      setPolicy(prev => ({ ...prev,
-        password_min_length: 12,
-        password_require_uppercase: false,
-        password_require_lowercase: false,
-        password_require_digit:     false,
-        password_require_special:   false,
-        password_check_breach:      true,
-        password_history_count:     0,
-        password_rotation_days:     0,
-        lockout_threshold:          5,
-        lockout_minutes:            15,
-      }));
-    } else if (name === 'compliance') {
-      setPolicy(prev => ({ ...prev,
-        password_min_length: 12,
-        password_require_uppercase: true,
-        password_require_lowercase: true,
-        password_require_digit:     true,
-        password_require_special:   true,
-        password_check_breach:      true,
-        password_history_count:     5,
-        password_rotation_days:     90,
-        lockout_threshold:          5,
-        lockout_minutes:            15,
-      }));
-    }
+    const preset = POLICY_PRESETS[name];
+    if (!preset) return;
+    setPolicy(prev => ({ ...prev, ...preset }));
     setPolicyDirty(true);
+  }
+  function presetMatches(name) {
+    const preset = POLICY_PRESETS[name];
+    if (!policy || !preset) return false;
+    return Object.entries(preset).every(([k, v]) => policy[k] === v);
   }
   async function handleSavePolicy() {
     if (!policy || policy._error) return;
@@ -3699,7 +3745,7 @@ function SettingsPanel() {
 
   const inputStyle = {
     width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
-    borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
+    borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
   };
   const labelStyle = { fontSize: 12, color: 'var(--brand-text-secondary)', display: 'block', marginBottom: 12 };
   const sectionStyle = {
@@ -3740,30 +3786,39 @@ function SettingsPanel() {
 
       {activeTab === 'password' && (<>
       <div style={sectionStyle}>Password & MFA Policy</div>
-      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
-        Rules applied to every user in this tenant. Modern defaults follow NIST guidance
-        (long passwords + breach screening, no forced rotation). The Compliance preset
-        enables the older rules that SOC 2 / PCI / HIPAA auditors typically require.
-      </div>
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                    padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)', marginBottom: 16 }}>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+          Rules applied to every user in this tenant. Modern defaults follow NIST guidance
+          (long passwords + breach screening, no forced rotation). The Compliance preset
+          enables the older rules that SOC 2 / PCI / HIPAA auditors typically require.
+        </div>
       {!policy ? (
         <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 16 }}>Loading...</div>
       ) : policy._error ? (
-        <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 16, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+        <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 16, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #ef4444' }}>
           Failed to load: {policy._error}
         </div>
       ) : (
         <>
           <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-            <button onClick={() => applyPolicyPreset('modern')}
-              style={{ padding: '4px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)',
-                       border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
-              Apply modern preset
-            </button>
-            <button onClick={() => applyPolicyPreset('compliance')}
-              style={{ padding: '4px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)',
-                       border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
-              Apply compliance preset
-            </button>
+            {[
+              { key: 'modern', label: 'Apply NIST preset' },
+              { key: 'compliance', label: 'Apply SOC2 preset' },
+            ].map(p => {
+              const matched = presetMatches(p.key);
+              return (
+                <button key={p.key} onClick={() => applyPolicyPreset(p.key)}
+                  title={matched ? 'Current settings match this preset' : undefined}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6,
+                           padding: '6px 12px', fontSize: 12, fontWeight: 600,
+                           background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
+                           border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
+                  {matched && <span aria-hidden="true" style={{ fontSize: 13, lineHeight: 1 }}>✓</span>}
+                  {p.label}
+                </button>
+              );
+            })}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
@@ -3841,7 +3896,7 @@ function SettingsPanel() {
             </label>
           </div>
 
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 24 }}>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
             <button onClick={handleSavePolicy} disabled={!policyDirty || policySaving}
               style={{ padding: '6px 14px', fontSize: 12, background: policyDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
                        color: policyDirty ? 'var(--brand-text-on-primary)' : 'color-mix(in srgb, var(--brand-text) 45%, var(--brand-border) 55%)',
@@ -3852,18 +3907,21 @@ function SettingsPanel() {
           </div>
         </>
       )}
+      </div>
       </>)}
 
       {activeTab === 'email' && (<>
       <div style={sectionStyle}>Email Sender</div>
-      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
-        How outgoing emails (password resets, notifications) appear in recipients’ inboxes.
-        By default we send from the platform address with your display name in the From header.
-      </div>
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                    padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)', marginBottom: 16 }}>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
+          How outgoing emails (password resets, notifications) appear in recipients’ inboxes.
+          By default we send from the platform address with your display name in the From header.
+        </div>
       {!emailSettings ? (
         <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 16 }}>Loading...</div>
       ) : emailSettings._error ? (
-        <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 16, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+        <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 16, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #ef4444' }}>
           Failed to load: {emailSettings._error}
         </div>
       ) : (
@@ -3911,7 +3969,7 @@ function SettingsPanel() {
             </button>
           </div>
 
-          <div style={{ padding: '10px 12px', background: 'var(--brand-surface)', borderRadius: 6, marginBottom: 16 }}>
+          <div style={{ padding: '10px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', marginBottom: 16 }}>
             <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.6 }}>
               <div>Currently sending as: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{emailSettings.effective_from_address}</span>
                 {emailSettings.effective_using_custom ? ' (custom domain)' : ' (platform fallback)'}
@@ -3925,14 +3983,14 @@ function SettingsPanel() {
               placeholder="Send a test email to..."
               style={{ ...inputStyle, flex: 1 }} />
             <button onClick={handleSendTestEmail} disabled={testSending}
-              style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)',
-                       border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+              style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)',
+                       border: 'none', borderRadius: 'var(--brand-radius)', cursor: testSending ? 'wait' : 'pointer', whiteSpace: 'nowrap' }}>
               {testSending ? 'Sending...' : 'Send Test Email'}
             </button>
           </div>
 
           {!emailSettings.custom_email_enabled && (
-            <div style={{ padding: '12px 14px', background: 'var(--brand-surface)', border: '1px dashed var(--brand-border)', borderRadius: 8, marginBottom: 16 }}>
+            <div style={{ padding: '12px 14px', background: 'var(--brand-bg)', border: '1px dashed var(--brand-border)', borderRadius: 'var(--brand-radius)', marginBottom: 16 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Want to send from your own domain?</div>
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.5 }}>
                 Enterprise customers can send emails from their own domain (e.g. <code style={{fontFamily:'ui-monospace,monospace',fontSize:11}}>noreply@yourcompany.com</code>) for full brand control and isolated sending reputation.{' '}
@@ -3942,7 +4000,7 @@ function SettingsPanel() {
           )}
 
           {emailSettings.custom_email_enabled && (
-            <div style={{ padding: 16, background: 'var(--brand-surface)', borderRadius: 8, marginBottom: 16 }}>
+            <div style={{ padding: 'var(--brand-pad)', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', marginBottom: 16 }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Custom Sender Domain</div>
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12, lineHeight: 1.5 }}>
                 Send emails from your own domain. After entering a domain we’ll show 3 DNS CNAME records — add them to your DNS provider to verify ownership and authorize signing.
@@ -3990,7 +4048,7 @@ function SettingsPanel() {
                 <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
                   <span>Status: </span>
                   <span style={{
-                    display: 'inline-block', padding: '2px 8px', borderRadius: 6, fontWeight: 600,
+                    display: 'inline-block', padding: '2px 8px', borderRadius: 'var(--brand-radius)', fontWeight: 600,
                     background: emailSettings.custom_email_status === 'verified' ? 'rgba(34,197,94,0.15)' :
                                 emailSettings.custom_email_status === 'failed'   ? 'rgba(239,68,68,0.15)' :
                                                                                     'rgba(245,158,11,0.15)',
@@ -4034,6 +4092,7 @@ function SettingsPanel() {
           )}
         </>
       )}
+      </div>
       </>)}
 
       {activeTab === 'sso' && (<>
@@ -4042,19 +4101,19 @@ function SettingsPanel() {
         <button onClick={() => setShowSsoHelp(true)}
           style={{ marginLeft: 12, padding: '2px 10px', fontSize: 11, background: 'transparent',
                    color: 'var(--brand-primary)', border: '1px solid var(--brand-primary)',
-                   borderRadius: 6, cursor: 'pointer', fontWeight: 500 }}>
+                   borderRadius: 'var(--brand-radius)', cursor: 'pointer', fontWeight: 500 }}>
           Setup instructions
         </button>
       </div>
-      <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
-                    padding: 16, marginBottom: 16 }}>
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                    padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)', marginBottom: 16 }}>
         <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
           Configure SAML 2.0 single sign-on for this tenant. Leave blank to disable SSO and use password login only.
           Both methods can coexist — turning on SSO does not disable password login.
         </div>
 
         <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
-                      borderRadius: 6, padding: 12, marginBottom: 16 }}>
+                      borderRadius: 'var(--brand-radius)', padding: 12, marginBottom: 16 }}>
           <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 6, fontWeight: 600 }}>
             Give these to your IdP
           </div>
@@ -4126,8 +4185,8 @@ function SettingsPanel() {
 
       {activeTab === 'stripe' && (<>
       <div style={sectionStyle}>Store / Stripe</div>
-      <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
-                    padding: 16, marginBottom: 16 }}>
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                    padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)', marginBottom: 16 }}>
         <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
           Configure Stripe payment processing and order confirmation emails for the storefront.
         </div>
@@ -4135,7 +4194,7 @@ function SettingsPanel() {
         {store && <>
           {!store.store_activated && (
             <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
-                          borderRadius: 6, padding: 12, marginBottom: 16, display: 'flex',
+                          borderRadius: 'var(--brand-radius)', padding: 12, marginBottom: 16, display: 'flex',
                           alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 2 }}>
@@ -4156,7 +4215,7 @@ function SettingsPanel() {
 
           {store.store_activated && (
             <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
-                          borderRadius: 6, padding: 8, marginBottom: 16, fontSize: 11,
+                          borderRadius: 'var(--brand-radius)', padding: 8, marginBottom: 16, fontSize: 11,
                           color: 'var(--brand-text-secondary)' }}>
               Store schema is active.
             </div>
@@ -4235,7 +4294,7 @@ function SsoHelpModal({ onClose }) {
                display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
       <div onClick={e => e.stopPropagation()}
         style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
-                 borderRadius: 12, padding: 28, maxWidth: 720, maxHeight: '85vh', overflowY: 'auto',
+                 borderRadius: 'var(--brand-radius)', padding: 28, maxWidth: 720, maxHeight: '85vh', overflowY: 'auto',
                  color: 'var(--brand-text)', fontSize: 13 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <div style={{ fontSize: 18, fontWeight: 700 }}>SAML SSO Setup Guide</div>
@@ -4261,7 +4320,7 @@ function SsoHelpModal({ onClose }) {
 
         <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 12 }}>2. Configure attribute mappings</div>
         <div style={{ ...stepStyle, padding: 12, background: 'var(--brand-bg)',
-                      border: '1px solid var(--brand-warning, #b8860b)', borderRadius: 6 }}>
+                      border: '1px solid var(--brand-warning, #b8860b)', borderRadius: 'var(--brand-radius)' }}>
           <div style={{ fontWeight: 600, marginBottom: 6 }}>⚠ This step is easy to miss</div>
           Most IdPs require explicit attribute mappings before they will issue an assertion. <b>AWS Identity Center
           will return &quot;Resource not found&quot; (a 403 in disguise) if this step is skipped</b>, even when everything
@@ -5220,9 +5279,9 @@ function SuperAdminPanel() {
 
   useEffect(() => { loadTenants(); loadDatabases(); }, []);
 
-  const inputStyle = { width: '100%', padding: '6px 10px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' };
+  const inputStyle = { width: '100%', padding: '6px 10px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' };
   const labelStyle = { fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 4, display: 'block', textTransform: 'uppercase', letterSpacing: '0.04em' };
-  const sectionBox = { background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 14 };
+  const sectionBox = { background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' };
 
   const statusColors = { active: '#22c55e', suspended: '#ef4444', trial: '#f59e0b' };
 
@@ -5280,7 +5339,7 @@ function SuperAdminPanel() {
         </table>
       )}
       {installMsg && (
-        <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6, userSelect: 'text',
+        <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 'var(--brand-radius)', userSelect: 'text',
                       background: installMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
                       color: installMsg.ok ? '#22c55e' : '#ef4444',
                       border: `1px solid ${installMsg.ok ? '#22c55e' : '#ef4444'}`,
@@ -5315,8 +5374,8 @@ function SuperAdminPanel() {
             {/* Tenant list */}
             <div style={{ width: 220, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               <div style={{ padding: '10px 12px', display: 'flex', gap: 8, borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
-                <button onClick={loadTenants} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>{'\u21BB'}</button>
-                <button onClick={() => setNewTenantModal(true)} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 6, color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New Tenant +</button>
+                <button onClick={loadTenants} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', cursor: 'pointer' }}>{'\u21BB'}</button>
+                <button onClick={() => setNewTenantModal(true)} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New Tenant +</button>
               </div>
               <div style={{ flex: 1, overflowY: 'auto' }}>
                 {tenants.map(t => (
@@ -5387,7 +5446,7 @@ function SuperAdminPanel() {
                       </div>
                     )}
                     {upgradeMsg && (
-                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6, userSelect: 'text',
+                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 'var(--brand-radius)', userSelect: 'text',
                                     background: upgradeMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
                                     color: upgradeMsg.ok ? '#22c55e' : '#ef4444',
                                     border: `1px solid ${upgradeMsg.ok ? '#22c55e' : '#ef4444'}`,
@@ -5424,7 +5483,7 @@ function SuperAdminPanel() {
                     <select value={tenantModel} onChange={e => { setTenantModel(e.target.value); setModelDirty(true); }} style={inputStyle}>
                       {AI_MODELS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
                     </select>
-                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8, padding: '6px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8, padding: '6px 10px', background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
                       {tenantModel === 'us.anthropic.claude-opus-4-6-v1'
                         ? 'Opus is the most capable model — best for complex pages with intricate logic. Significantly more expensive per request.'
                         : tenantModel === 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
@@ -5437,7 +5496,7 @@ function SuperAdminPanel() {
                       style={{ marginTop: 10, padding: '6px 14px', fontSize: 12,
                                background: modelDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
                                color: modelDirty ? 'var(--brand-text-on-primary)' : 'var(--brand-text-secondary)',
-                               border: 'none', borderRadius: 6,
+                               border: 'none', borderRadius: 'var(--brand-radius)',
                                cursor: modelDirty && !modelSaving ? 'pointer' : 'not-allowed',
                                opacity: modelSaving ? 0.6 : 1 }}>
                       {modelSaving ? 'Saving...' : (modelDirty ? 'Save Model' : 'No changes')}
@@ -5455,15 +5514,15 @@ function SuperAdminPanel() {
                     {jwtStatus === 'loading' ? (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading rotation status...</div>
                     ) : jwtStatus && jwtStatus._error ? (
-                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #ef4444' }}>
                         Failed to load rotation status: {jwtStatus._error}
                       </div>
                     ) : jwtStatus && jwtStatus.needs_migration ? (
-                      <div style={{ fontSize: 11, color: '#f59e0b', marginBottom: 12, padding: '8px 10px', background: 'rgba(245,158,11,0.1)', borderRadius: 6, border: '1px solid #f59e0b' }}>
+                      <div style={{ fontSize: 11, color: '#f59e0b', marginBottom: 12, padding: '8px 10px', background: 'rgba(245,158,11,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #f59e0b' }}>
                         This tenant database is missing migration 017 (JWT rotation columns). Apply pending platform migrations via the Databases tab \u2192 Upgrade Platform button on this tenant's database.
                       </div>
                     ) : jwtStatus ? (
-                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
                         {jwtStatus.rotated_at ? (() => {
                           const rotated = new Date(jwtStatus.rotated_at);
                           const ageMs = Date.now() - rotated.getTime();
@@ -5489,13 +5548,13 @@ function SuperAdminPanel() {
                       <button onClick={handleRotateJwt} disabled={rotatingJwt}
                         title="Rotate the JWT signing key. Existing sessions keep working for 25 hours."
                         style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
-                                 borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                                 borderRadius: 'var(--brand-radius)', color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
                         {rotatingJwt ? 'Rotating...' : '\u21BB Rotate JWT Key'}
                       </button>
                       <button onClick={handleForceInvalidateJwt} disabled={rotatingJwt}
                         title="EMERGENCY: invalidate every active session for this tenant. Use only if the key has leaked."
                         style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid #ef4444',
-                                 borderRadius: 6, color: '#ef4444', cursor: 'pointer' }}>
+                                 borderRadius: 'var(--brand-radius)', color: '#ef4444', cursor: 'pointer' }}>
                         {rotatingJwt ? 'Working...' : '\u26A0 Force-Invalidate Sessions'}
                       </button>
                     </div>
@@ -5512,11 +5571,11 @@ function SuperAdminPanel() {
                     {dbCredStatus === 'loading' ? (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading credentials status...</div>
                     ) : dbCredStatus && dbCredStatus._error ? (
-                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #ef4444' }}>
                         Failed to load credentials status: {dbCredStatus._error}
                       </div>
                     ) : dbCredStatus ? (
-                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
                         <div>Role: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{dbCredStatus.username || '(none)'}</span></div>
                         {!dbCredStatus.on_canonical_role && (
                           <div style={{ marginTop: 6, color: '#f59e0b' }}>
@@ -5540,7 +5599,7 @@ function SuperAdminPanel() {
                     <button onClick={handleResetDbCredentials} disabled={rotating}
                       title="Create (or rotate) the per-tenant Postgres role. Idempotent."
                       style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
-                               borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                               borderRadius: 'var(--brand-radius)', color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
                       {rotating ? 'Working...' : (dbCredStatus && !dbCredStatus._error && !dbCredStatus.on_canonical_role
                         ? '→ Migrate to Dedicated Role'
                         : '↻ Reset DB Credentials')}
@@ -5558,11 +5617,11 @@ function SuperAdminPanel() {
                     {customEmail === 'loading' ? (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading...</div>
                     ) : customEmail && customEmail._error ? (
-                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #ef4444' }}>
                         Failed to load: {customEmail._error}
                       </div>
                     ) : customEmail ? (
-                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.7, marginBottom: 12, padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
                         <div>Status: <span style={{ color: customEmail.enabled ? '#22c55e' : 'var(--brand-text-secondary)', fontWeight: 600 }}>{customEmail.enabled ? 'Enabled' : 'Disabled'}</span></div>
                         {customEmail.current_domain ? (
                           <div>Tenant’s domain: <span style={{ color: 'var(--brand-text)', fontFamily: 'ui-monospace, monospace' }}>{customEmail.current_domain}</span></div>
@@ -5577,7 +5636,7 @@ function SuperAdminPanel() {
                       <button onClick={() => handleToggleCustomEmail(!customEmail.enabled)} disabled={customEmailSaving}
                         title="Flip the feature flag. Tenant admin then configures their domain in their own Settings page."
                         style={{ padding: '5px 12px', fontSize: 11, background: 'transparent', border: '1px solid var(--brand-border)',
-                                 borderRadius: 6, color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
+                                 borderRadius: 'var(--brand-radius)', color: 'var(--brand-text-secondary)', cursor: 'pointer' }}>
                         {customEmailSaving ? 'Saving...' : (customEmail.enabled ? 'Disable Custom Email Domain' : 'Enable Custom Email Domain')}
                       </button>
                     )}
@@ -5593,11 +5652,11 @@ function SuperAdminPanel() {
                     {uploadLimits === 'loading' ? (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', marginBottom: 12 }}>Loading...</div>
                     ) : uploadLimits && uploadLimits._error ? (
-                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                      <div style={{ fontSize: 11, color: '#ef4444', marginBottom: 12, padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #ef4444' }}>
                         Failed to load: {uploadLimits._error}
                       </div>
                     ) : uploadLimits && uploadLimits.needs_migration ? (
-                      <div style={{ fontSize: 11, color: '#f59e0b', marginBottom: 12, padding: '8px 10px', background: 'rgba(245,158,11,0.1)', borderRadius: 6, border: '1px solid #f59e0b' }}>
+                      <div style={{ fontSize: 11, color: '#f59e0b', marginBottom: 12, padding: '8px 10px', background: 'rgba(245,158,11,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #f59e0b' }}>
                         This tenant database is missing migration 022 or 023 (upload-limit / storage-quota columns). Apply pending platform migrations via the Databases tab → Upgrade Platform button on this tenant's database.
                       </div>
                     ) : uploadLimits ? (
@@ -5631,7 +5690,7 @@ function SuperAdminPanel() {
                           const warn = pct >= 80 && !overage;
                           const barColor = overage ? '#ef4444' : warn ? '#f59e0b' : '#22c55e';
                           return (
-                            <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                            <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>
                                 <span>Storage currently using</span>
                                 <span style={{ color: barColor, fontWeight: 600 }}>
@@ -5671,7 +5730,7 @@ function SuperAdminPanel() {
                           const warn = pct >= 80 && !overage;
                           const barColor = overage ? '#ef4444' : warn ? '#f59e0b' : '#22c55e';
                           return (
-                            <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 6 }}>
+                            <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>
                                 <span>Tokens this month</span>
                                 <span style={{ color: barColor, fontWeight: 600 }}>
@@ -5698,7 +5757,7 @@ function SuperAdminPanel() {
                           style={{ padding: '6px 14px', fontSize: 12,
                                    background: uploadLimitsDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
                                    color: uploadLimitsDirty ? 'var(--brand-text-on-primary)' : 'var(--brand-text-secondary)',
-                                   border: 'none', borderRadius: 6,
+                                   border: 'none', borderRadius: 'var(--brand-radius)',
                                    cursor: uploadLimitsDirty && !uploadLimitsSaving ? 'pointer' : 'not-allowed',
                                    alignSelf: 'flex-start',
                                    opacity: uploadLimitsSaving ? 0.6 : 1 }}>
@@ -5717,7 +5776,7 @@ function SuperAdminPanel() {
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Checking DNS...</div>
                     ) : dnsStatus ? (
                       <>
-                        <div style={{ display: 'inline-block', padding: '4px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, marginBottom: 12,
+                        <div style={{ display: 'inline-block', padding: '4px 12px', borderRadius: 'var(--brand-radius)', fontSize: 12, fontWeight: 600, marginBottom: 12,
                                       background: dnsStatus.found ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)',
                                       color: dnsStatus.found ? '#22c55e' : '#ef4444',
                                       border: `1px solid ${dnsStatus.found ? '#22c55e' : '#ef4444'}` }}>
@@ -5733,7 +5792,7 @@ function SuperAdminPanel() {
                         {!dnsStatus.found && (
                           <div>
                             <button onClick={handleCreateDns} disabled={dnsCreating}
-                              style={{ marginTop: 8, padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                              style={{ marginTop: 8, padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
                               {dnsCreating ? 'Creating...' : 'Create DNS + SSL Certificate'}
                             </button>
                           </div>
@@ -5759,8 +5818,8 @@ function SuperAdminPanel() {
             {/* Database list */}
             <div style={{ width: 260, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               <div style={{ padding: '10px 12px', display: 'flex', gap: 8, borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
-                <button onClick={loadDatabases} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>{'\u21BB'}</button>
-                <button onClick={() => { setCloneModal({ name: '' }); setCloneName(''); }} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 6, color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New Database +</button>
+                <button onClick={loadDatabases} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', cursor: 'pointer' }}>{'\u21BB'}</button>
+                <button onClick={() => { setCloneModal({ name: '' }); setCloneName(''); }} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-primary)', border: 'none', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text-on-primary)', cursor: 'pointer' }}>New Database +</button>
               </div>
               <div style={{ flex: 1, overflowY: 'auto' }}>
                 {(databases || []).map(d => (
@@ -5796,7 +5855,7 @@ function SuperAdminPanel() {
                       )}
                     </div>
                     {upgradeMsg && (
-                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6, userSelect: 'text',
+                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 'var(--brand-radius)', userSelect: 'text',
                                     background: upgradeMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
                                     color: upgradeMsg.ok ? '#22c55e' : '#ef4444',
                                     border: `1px solid ${upgradeMsg.ok ? '#22c55e' : '#ef4444'}`,
@@ -5807,7 +5866,7 @@ function SuperAdminPanel() {
                     )}
                     <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
                       <button onClick={() => { setCloneModal(selectedDb); setCloneName(`${selectedDb.name}_copy`); }}
-                        style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>
+                        style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', cursor: 'pointer' }}>
                         Clone {'\uD83D\uDCCB'}
                       </button>
                       <button disabled={snapshotting} onClick={async () => {
@@ -5822,7 +5881,7 @@ function SuperAdminPanel() {
                           const err = await res.json().catch(() => ({}));
                           setSnapshotMsg({ ok: false, text: err.detail || 'Snapshot failed' });
                         }
-                      }} style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: snapshotting ? 'wait' : 'pointer' }}>
+                      }} style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', cursor: snapshotting ? 'wait' : 'pointer' }}>
                         {snapshotting ? 'Storing...' : 'Store Snapshot'} {'\uD83D\uDCF7'}
                       </button>
                       {snapshotInfo?.exists && (
@@ -5840,14 +5899,14 @@ function SuperAdminPanel() {
                                 const err = await res.json().catch(() => ({}));
                                 setSnapshotMsg({ ok: false, text: err.detail || 'Restore failed' });
                               }
-                            }} style={{ padding: '4px 12px', fontSize: 11, background: '#ef4444', border: 'none', borderRadius: 6, color: '#fff', cursor: restoring ? 'wait' : 'pointer' }}>
+                            }} style={{ padding: '4px 12px', fontSize: 11, background: '#ef4444', border: 'none', borderRadius: 'var(--brand-radius)', color: '#fff', cursor: restoring ? 'wait' : 'pointer' }}>
                               {restoring ? 'Restoring...' : 'Yes, Restore'}
                             </button>
-                            <button onClick={() => setRestoreConfirm(false)} style={{ padding: '4px 12px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>Cancel</button>
+                            <button onClick={() => setRestoreConfirm(false)} style={{ padding: '4px 12px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', cursor: 'pointer' }}>Cancel</button>
                           </span>
                         ) : (
                           <button onClick={() => setRestoreConfirm(true)}
-                            style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid #f59e0b', borderRadius: 6, color: '#f59e0b', cursor: 'pointer' }}>
+                            style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid #f59e0b', borderRadius: 'var(--brand-radius)', color: '#f59e0b', cursor: 'pointer' }}>
                             Restore to Snapshot {'\u21A9'}
                           </button>
                         )
@@ -5859,7 +5918,7 @@ function SuperAdminPanel() {
                       </div>
                     )}
                     {snapshotMsg && (
-                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 6,
+                      <div style={{ marginTop: 8, padding: '8px 12px', fontSize: 11, borderRadius: 'var(--brand-radius)',
                                     background: snapshotMsg.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
                                     color: snapshotMsg.ok ? '#22c55e' : '#ef4444',
                                     border: `1px solid ${snapshotMsg.ok ? '#22c55e' : '#ef4444'}` }}>
@@ -5888,7 +5947,7 @@ function SuperAdminPanel() {
             {/* App list */}
             <div style={{ width: 240, borderRight: '1px solid var(--brand-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               <div style={{ padding: '10px 12px', display: 'flex', gap: 8, alignItems: 'center', borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
-                <button onClick={loadApps} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 6, color: 'var(--brand-text)', cursor: 'pointer' }}>{'↻'}</button>
+                <button onClick={loadApps} style={{ padding: '4px 10px', fontSize: 11, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', color: 'var(--brand-text)', cursor: 'pointer' }}>{'↻'}</button>
                 <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
                   Mark a folder as an App from <code>/internal</code> (right-click).
                 </div>
@@ -5926,70 +5985,68 @@ function SuperAdminPanel() {
               <div style={{ flex: 1, padding: 24, fontSize: 12, color: 'var(--brand-text-secondary)' }}>Loading…</div>
             ) : (
               <div style={{ flex: 1, overflowY: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
-                {/* Header */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  <div>
-                    <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>{appDetail.app.name || appDetail.app.slug}</div>
-                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
-                      slug: <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code>
-                      <span style={{ marginLeft: 10 }}>| source: <strong>{appDetail.app.source_tenant_id}</strong></span>
-                      <span style={{ marginLeft: 10 }}>| owner: <strong>{appDetail.app.source_owner_name || `${appDetail.app.source_owner_type} ${appDetail.app.source_owner_id.slice(0,8)}…`}</strong></span>
+                {/* Title */}
+                <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>{appDetail.app.name || appDetail.app.slug}</div>
+
+                {/* App overview panel */}
+                <div style={sectionBox}>
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                    slug: <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code>
+                    <span style={{ marginLeft: 10 }}>| source: <strong>{appDetail.app.source_tenant_id}</strong></span>
+                    <span style={{ marginLeft: 10 }}>| owner: <strong>{appDetail.app.source_owner_name || `${appDetail.app.source_owner_type} ${appDetail.app.source_owner_id.slice(0,8)}…`}</strong></span>
+                  </div>
+                  {appDetail.app.description && (
+                    <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 6 }}>{appDetail.app.description}</div>
+                  )}
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8 }}>
+                    Required modules:{' '}
+                    {(appDetail.app.required_modules || []).length === 0 ? (
+                      <em>none</em>
+                    ) : (appDetail.app.required_modules || []).map((m, i) => (
+                      <span key={m}>
+                        {i > 0 && ', '}
+                        <code style={{fontFamily:'ui-monospace,monospace', color: 'var(--brand-text)'}}>{m}</code>
+                      </span>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)' }}>
+                      <Toggle
+                        checked={!!appDetail.app.allow_transfer}
+                        busy={isBusy('allow-transfer')}
+                        disabled={anyActionRunning && !isBusy('allow-transfer')}
+                        onChange={v => handleToggleAllowTransfer(v)} />
+                      Allow Transfer
                     </div>
-                    {appDetail.app.description && (
-                      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 6 }}>{appDetail.app.description}</div>
-                    )}
-                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 8 }}>
-                      Required modules:{' '}
-                      {(appDetail.app.required_modules || []).length === 0 ? (
-                        <em>none</em>
-                      ) : (appDetail.app.required_modules || []).map((m, i) => (
-                        <span key={m}>
-                          {i > 0 && ', '}
-                          <code style={{fontFamily:'ui-monospace,monospace', color: 'var(--brand-text)'}}>{m}</code>
-                        </span>
-                      ))}
-                    </div>
-                    <div style={{ display: 'flex', gap: 16, marginTop: 10 }}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)' }}>
-                          <Toggle
-                            checked={!!appDetail.app.allow_transfer}
-                            busy={isBusy('allow-transfer')}
-                            disabled={anyActionRunning && !isBusy('allow-transfer')}
-                            onChange={v => handleToggleAllowTransfer(v)} />
-                          Allow Transfer
-                        </div>
-                        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', lineHeight: 1.4, maxWidth: 320 }}>
-                          When on, this app's source authoring can be handed off to a
-                          different tenant via the Transfer action. Leave off unless
-                          you're actively moving ownership — prevents accidental
-                          transfers.
-                        </div>
-                      </div>
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', lineHeight: 1.4, maxWidth: 480 }}>
+                      When on, this app's source authoring can be handed off to a
+                      different tenant via the Transfer action. Leave off unless
+                      you're actively moving ownership — prevents accidental
+                      transfers.
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button onClick={handleDeleteApp} disabled={anyActionRunning}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: '#ef4444', border: '1px solid #ef4444', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
-                      {isBusy('delete') && <Spinner />}Delete
-                    </button>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 16, flexWrap: 'wrap' }}>
                     <button onClick={() => { setEditApp({ name: appDetail.app.name || '', description: appDetail.app.description || '', required_modules: appDetail.app.required_modules || [] }); setEditAppModal(true); }}
                       disabled={anyActionRunning}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                      style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: anyActionRunning ? 'wait' : 'pointer' }}>
                       Edit
                     </button>
                     {appDetail.app.allow_transfer && (
                       <button onClick={() => { setTransferForm({ tenant_id: '', owner_id: '' }); setTransferModal(true); }}
                         disabled={anyActionRunning}
-                        style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                        style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: anyActionRunning ? 'wait' : 'pointer' }}>
                         Transfer…
                       </button>
                     )}
+                    <button onClick={handleDeleteApp} disabled={anyActionRunning}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 14px', fontSize: 12, fontWeight: 600, background: '#dc2626', color: '#ffffff', border: 'none', borderRadius: 'var(--brand-radius)', cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                      {isBusy('delete') ? <Spinner color="#ffffff" /> : <TrashIcon />}Delete
+                    </button>
                   </div>
                 </div>
 
                 {appsErr && (
-                  <div style={{ padding: '8px 12px', fontSize: 11, borderRadius: 6, background: 'rgba(239,68,68,0.1)', color: '#ef4444', border: '1px solid #ef4444', whiteSpace: 'pre-wrap', userSelect: 'text' }}>
+                  <div style={{ padding: '8px 12px', fontSize: 11, borderRadius: 'var(--brand-radius)', background: 'rgba(239,68,68,0.1)', color: '#ef4444', border: '1px solid #ef4444', whiteSpace: 'pre-wrap', userSelect: 'text' }}>
                     {appsErr}
                     <span onClick={() => setAppsErr(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'✕'}</span>
                   </div>
@@ -6035,20 +6092,23 @@ function SuperAdminPanel() {
                           </div>
                           <div style={{ display: 'flex', gap: 6 }}>
                             <button onClick={() => openPublishRoleDialog(s.tenant_id, 'publish')} disabled={anyActionRunning}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: anyActionRunning ? 'wait' : 'pointer' }}>
                               {isBusy('publish', s.tenant_id) && <Spinner />}Publish to role…
                             </button>
                             <button onClick={() => openPublishRoleDialog(s.tenant_id, 'unpublish')} disabled={anyActionRunning}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
-                              {isBusy('unpublish', s.tenant_id) && <Spinner />}Unpublish from role…
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', fontSize: 11, fontWeight: 600, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              {isBusy('unpublish', s.tenant_id) ? <Spinner color="#ffffff" /> : <span aria-hidden="true" style={{ color: '#fca5a5', fontWeight: 700 }}>✕</span>}
+                              Unpublish from role…
                             </button>
                             <button onClick={() => handleResyncTenant(s.tenant_id)} disabled={anyActionRunning}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
-                              {isBusy('resync', s.tenant_id) && <Spinner />}Resync
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', fontSize: 11, fontWeight: 600, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              {isBusy('resync', s.tenant_id) ? <Spinner color="#ffffff" /> : <span aria-hidden="true">↻</span>}
+                              Resync
                             </button>
                             <button onClick={() => handleUninstallTenant(s.tenant_id)} disabled={anyActionRunning}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: '#ef4444', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
-                              {isBusy('uninstall', s.tenant_id) && <Spinner />}Uninstall
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', fontSize: 11, fontWeight: 600, background: '#dc2626', color: '#ffffff', border: 'none', borderRadius: 'var(--brand-radius)', cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              {isBusy('uninstall', s.tenant_id) ? <Spinner color="#ffffff" /> : <TrashIcon />}
+                              Uninstall
                             </button>
                           </div>
                         </div>
@@ -6066,7 +6126,7 @@ function SuperAdminPanel() {
                       ))}
                     </select>
                     <button onClick={handleInstallOnTenant} disabled={!installTenantId || installing || anyActionRunning}
-                      style={{ padding: '6px 14px', fontSize: 12, background: installTenantId ? 'var(--brand-primary)' : 'var(--brand-border)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: installTenantId ? 'pointer' : 'default', opacity: installTenantId ? 1 : 0.5 }}>
+                      style={{ padding: '6px 14px', fontSize: 12, background: installTenantId ? 'var(--brand-primary)' : 'var(--brand-border)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: installTenantId ? 'pointer' : 'default', opacity: installTenantId ? 1 : 0.5 }}>
                       {installing && <Spinner />}{installing ? 'Installing…' : 'Install'}
                     </button>
                   </div>
@@ -6078,7 +6138,7 @@ function SuperAdminPanel() {
             {editAppModal && appDetail && (
               <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
                 onClick={() => !savingApp && setEditAppModal(false)}>
-                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 480, maxWidth: '90vw', maxHeight: '90vh', overflowY: 'auto' }}>
+                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 24, width: 480, maxWidth: '90vw', maxHeight: '90vh', overflowY: 'auto' }}>
                   <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Edit App</div>
                   <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
                     slug <code style={{fontFamily:'ui-monospace,monospace'}}>{appDetail.app.slug}</code> is immutable. Changes here affect future publishes only — existing versions keep their original module list.
@@ -6090,7 +6150,7 @@ function SuperAdminPanel() {
                     <textarea value={editApp.description || ''} onChange={e => setEditApp({ ...editApp, description: e.target.value })} style={{ ...inputStyle, marginTop: 4, minHeight: 60, resize: 'vertical' }} />
                   </label>
                   <div style={{ ...labelStyle, marginTop: 12 }}>Required Modules
-                    <div style={{ border: '1px solid var(--brand-border)', borderRadius: 6, padding: 8, maxHeight: 160, overflowY: 'auto', marginTop: 4 }}>
+                    <div style={{ border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 8, maxHeight: 160, overflowY: 'auto', marginTop: 4 }}>
                       {availableModules.map(m => (
                         <label key={m} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', fontSize: 12, cursor: 'pointer' }}>
                           <input type="checkbox" checked={(editApp.required_modules || []).includes(m)}
@@ -6107,9 +6167,9 @@ function SuperAdminPanel() {
                   </div>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
                     <button onClick={() => setEditAppModal(false)} disabled={savingApp}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>Cancel</button>
                     <button onClick={handleSaveEditApp} disabled={savingApp || anyActionRunning}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
                       {savingApp && <Spinner />}{savingApp ? 'Saving…' : 'Save'}
                     </button>
                   </div>
@@ -6124,7 +6184,7 @@ function SuperAdminPanel() {
               return (
                 <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
                   onClick={() => !appsBusy && setPublishRoleDialog(null)}>
-                  <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 20, width: 400, maxWidth: '90vw' }}>
+                  <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 20, width: 400, maxWidth: '90vw' }}>
                     <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>
                       {isUnpub ? 'Unpublish from role on ' : 'Publish to role on '}
                       <code style={{fontFamily:'ui-monospace,monospace'}}>{publishRoleDialog.tenant_id}</code>
@@ -6141,7 +6201,7 @@ function SuperAdminPanel() {
                         No roles defined on this tenant.
                       </div>
                     ) : (
-                      <div style={{ maxHeight: 320, overflowY: 'auto', border: '1px solid var(--brand-border)', borderRadius: 6 }}>
+                      <div style={{ maxHeight: 320, overflowY: 'auto', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)' }}>
                         {publishRoleDialog.roles.map(r => {
                           const thisBusy = isBusy(isUnpub ? 'unpublish' : 'publish', publishRoleDialog.tenant_id, r.id);
                           return (
@@ -6163,7 +6223,7 @@ function SuperAdminPanel() {
                     )}
                     <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
                       <button onClick={() => setPublishRoleDialog(null)} disabled={anyActionRunning}
-                        style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                        style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
                         Cancel
                       </button>
                     </div>
@@ -6174,7 +6234,7 @@ function SuperAdminPanel() {
             {transferModal && appDetail && (
               <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
                 onClick={() => !appsBusy && setTransferModal(false)}>
-                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8, padding: 24, width: 520, maxWidth: '90vw' }}>
+                <div onClick={e => e.stopPropagation()} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 24, width: 520, maxWidth: '90vw' }}>
                   <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>Transfer Source</div>
                   <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16, lineHeight: 1.5 }}>
                     Move authoring control of <strong>{appDetail.app.slug}</strong> to a different tenant.
@@ -6223,10 +6283,10 @@ function SuperAdminPanel() {
                   </label>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
                     <button onClick={() => setTransferModal(false)} disabled={anyActionRunning}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>Cancel</button>
                     <button onClick={handleTransferSubmit}
                       disabled={anyActionRunning || !transferForm.tenant_id || !transferForm.owner_id}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
                       {isBusy('transfer') && <Spinner />}{isBusy('transfer') ? 'Transferring…' : 'Transfer'}
                     </button>
                   </div>
@@ -6247,7 +6307,7 @@ function SuperAdminPanel() {
               {!platformSettings ? (
                 <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>Loading...</div>
               ) : platformSettings._error ? (
-                <div style={{ fontSize: 11, color: '#ef4444', padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, border: '1px solid #ef4444' }}>
+                <div style={{ fontSize: 11, color: '#ef4444', padding: '8px 10px', background: 'rgba(239,68,68,0.1)', borderRadius: 'var(--brand-radius)', border: '1px solid #ef4444' }}>
                   Failed to load: {platformSettings._error}
                 </div>
               ) : (
@@ -6270,13 +6330,13 @@ function SuperAdminPanel() {
                           per minute&nbsp;
                           <input type="number" min="0" value={platformSettings.rate_limits[key]?.per_minute ?? 0}
                             onChange={e => updateLimit(key, 'per_minute', e.target.value)}
-                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
+                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
                         </label>
                         <label style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
                           per hour&nbsp;
                           <input type="number" min="0" value={platformSettings.rate_limits[key]?.per_hour ?? 0}
                             onChange={e => updateLimit(key, 'per_hour', e.target.value)}
-                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
+                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
                         </label>
                       </div>
                     ))}
@@ -6303,7 +6363,7 @@ function SuperAdminPanel() {
                                 secret_rotation: { ...(prev.secret_rotation || {}), [key]: n }
                               }));
                             }}
-                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
+                            style={{ width: 60, padding: '3px 6px', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 4, color: 'var(--brand-text)' }} />
                           &nbsp;days
                         </label>
                       </div>
@@ -6311,7 +6371,7 @@ function SuperAdminPanel() {
                   </div>
                   <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
                     <button onClick={savePlatformSettings} disabled={platformSaving}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
                       {platformSaving ? 'Saving...' : 'Save'}
                     </button>
                     <a onClick={restorePlatformDefaults} style={{ fontSize: 11, color: 'var(--brand-text-secondary)', cursor: 'pointer', textDecoration: 'underline' }}>
@@ -6356,7 +6416,7 @@ function SuperAdminPanel() {
                 setCloning(false);
                 if (res.ok) { setCloneModal(null); setCloneName(''); loadDatabases(); }
               }} disabled={cloning || !cloneName.trim()}
-                style={{ padding: '8px 20px', fontSize: 13, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                style={{ padding: '8px 20px', fontSize: 13, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
                 {cloning ? 'Creating...' : 'Create'}
               </button>
             </div>
@@ -6399,7 +6459,7 @@ function SuperAdminPanel() {
             </div>
             <div style={{ marginTop: 16, textAlign: 'right' }}>
               <button onClick={handleCreateTenant} disabled={creating || !newTenant.id || !newTenant.hostname || !newTenant.database}
-                style={{ padding: '8px 20px', fontSize: 13, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+                style={{ padding: '8px 20px', fontSize: 13, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: 'pointer' }}>
                 {creating ? 'Creating...' : 'Create Tenant'}
               </button>
             </div>
