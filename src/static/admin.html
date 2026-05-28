@@ -5816,13 +5816,21 @@ function SuperAdminPanel() {
                       ))}
                     </div>
                     <div style={{ display: 'flex', gap: 16, marginTop: 10 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)' }}>
-                        <Toggle
-                          checked={!!appDetail.app.allow_transfer}
-                          busy={isBusy('allow-transfer')}
-                          disabled={anyActionRunning && !isBusy('allow-transfer')}
-                          onChange={v => handleToggleAllowTransfer(v)} />
-                        Allow Transfer
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)' }}>
+                          <Toggle
+                            checked={!!appDetail.app.allow_transfer}
+                            busy={isBusy('allow-transfer')}
+                            disabled={anyActionRunning && !isBusy('allow-transfer')}
+                            onChange={v => handleToggleAllowTransfer(v)} />
+                          Allow Transfer
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', lineHeight: 1.4, maxWidth: 320 }}>
+                          When on, this app's source authoring can be handed off to a
+                          different tenant via the Transfer action. Leave off unless
+                          you're actively moving ownership — prevents accidental
+                          transfers.
+                        </div>
                       </div>
                     </div>
                   </div>
