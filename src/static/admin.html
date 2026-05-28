@@ -1485,7 +1485,6 @@ function ConnectionsPanel() {
 function RolesPanel() {
   const [roles, setRoles] = useState([]);
   const [selected, setSelected] = useState(null);
-  const [editing, setEditing] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState({ name: '', description: '', can_build: false, can_publish_to: [] });
@@ -1499,14 +1498,13 @@ function RolesPanel() {
   useEffect(() => { load(); }, []);
 
   async function handleSave() {
-    const res = await adminFetch(`${API}/admin/roles/${editing.id}`, {
+    const res = await adminFetch(`${API}/admin/roles/${selected.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: editing.name, description: editing.description, can_build: editing.can_build || false, can_publish_to: editing.can_publish_to || [] })
+      body: JSON.stringify({ name: selected.name, description: selected.description, can_build: selected.can_build || false, can_publish_to: selected.can_publish_to || [] })
     });
     const saved = await res.json();
-    setEditing(null);
-    setSelected(saved);
+    setSelected({ ...saved, can_publish_to: parseCanPublishTo(saved.can_publish_to) });
     await load();
   }
 
@@ -1548,7 +1546,7 @@ function RolesPanel() {
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {roles.map(r => (
             <div key={r.id}
-              onClick={() => { setSelected(r); setEditing(null); }}
+              onClick={() => setSelected({ ...r, can_publish_to: parseCanPublishTo(r.can_publish_to) })}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
                        background: selected?.id === r.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
               onMouseEnter={e => { if (selected?.id !== r.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
@@ -1631,50 +1629,62 @@ function RolesPanel() {
               </div>
             </div>
           </div>
-        ) : editing ? (
+        ) : selected ? (
           <div>
-            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Edit Role</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</span>
+                {selected.is_system && (
+                  <span style={{ fontSize: 11, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '2px 8px', borderRadius: 4 }}>system</span>
+                )}
+              </div>
+              <button onClick={() => setDeleteTarget(selected)}
+                disabled={selected.is_system}
+                className="text-sm bg-red-600/20 hover:bg-red-600/40 disabled:opacity-40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                Delete
+              </button>
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
               <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
-                <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
-                  disabled={editing.is_system}
+                <input value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })}
+                  disabled={selected.is_system}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed" />
               </label>
               <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Description
                 <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
                   This description is included in the AI prompt to help Claude understand what this role does and generate appropriate interfaces.
                 </div>
-                <textarea value={editing.description || ''} onChange={e => setEditing({ ...editing, description: e.target.value })}
+                <textarea value={selected.description || ''} onChange={e => setSelected({ ...selected, description: e.target.value })}
                   rows={4}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 resize-none" />
               </label>
-              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8, cursor: (editing.is_system && editing.name !== 'Administrator') ? 'not-allowed' : 'pointer' }}>
-                <input type="checkbox" checked={editing.can_build || false}
-                  disabled={editing.is_system && editing.name !== 'Administrator'}
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8, cursor: (selected.is_system && selected.name !== 'Administrator') ? 'not-allowed' : 'pointer' }}>
+                <input type="checkbox" checked={selected.can_build || false}
+                  disabled={selected.is_system && selected.name !== 'Administrator'}
                   onChange={e => {
-                    const updates = { ...editing, can_build: e.target.checked };
+                    const updates = { ...selected, can_build: e.target.checked };
                     if (!e.target.checked) updates.can_publish_to = [];
-                    setEditing(updates);
+                    setSelected(updates);
                   }}
                   className="w-4 h-4 accent-blue-500" />
                 Can Build Pages
                 <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>— allows this role to use the prompt and create pages</span>
               </label>
-              <div style={{ fontSize: 12, color: editing.can_build ? '#94a3b8' : '#475569', opacity: editing.can_build ? 1 : 0.5 }}>Can Publish To
+              <div style={{ fontSize: 12, color: selected.can_build ? '#94a3b8' : '#475569', opacity: selected.can_build ? 1 : 0.5 }}>Can Publish To
                 <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
-                  {editing.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
+                  {selected.can_build ? 'Which roles this role can publish pages to.' : 'Enable "Can Build Pages" first.'}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  {roles.filter(r => r.id !== editing.id).map(r => {
-                    const cpt = parseCanPublishTo(editing.can_publish_to);
+                  {roles.filter(r => r.id !== selected.id).map(r => {
+                    const cpt = parseCanPublishTo(selected.can_publish_to);
                     return (
-                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)', cursor: editing.can_build ? 'pointer' : 'default', opacity: editing.can_build ? 1 : 0.4 }}>
+                      <label key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--brand-text)', cursor: selected.can_build ? 'pointer' : 'default', opacity: selected.can_build ? 1 : 0.4 }}>
                         <input type="checkbox"
-                          disabled={!editing.can_build}
+                          disabled={!selected.can_build}
                           checked={cpt.includes(r.id)}
                           onChange={e => {
                             const updated = e.target.checked ? [...cpt, r.id] : cpt.filter(x => x !== r.id);
-                            setEditing({ ...editing, can_publish_to: updated });
+                            setSelected({ ...selected, can_publish_to: updated });
                           }}
                           className="w-4 h-4 accent-blue-500" />
                         {r.name}
@@ -1683,76 +1693,11 @@ function RolesPanel() {
                   })}
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <div style={{ marginTop: 8 }}>
                 <button onClick={handleSave}
                   className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
                   Save
                 </button>
-                <button onClick={() => setEditing(null)}
-                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : selected ? (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20 }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</span>
-                  {selected.is_system && (
-                    <span style={{ fontSize: 11, color: 'var(--brand-primary)', background: 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)', padding: '2px 8px', borderRadius: 4 }}>system</span>
-                  )}
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button onClick={() => {
-                    const cpt = parseCanPublishTo(selected.can_publish_to);
-                    setEditing({ ...selected, can_publish_to: cpt });
-                  }}
-                  className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
-                  Edit
-                </button>
-                <button onClick={() => setDeleteTarget(selected)}
-                  disabled={selected.is_system}
-                  className="text-sm bg-red-600/20 hover:bg-red-600/40 disabled:opacity-40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
-                  Delete
-                </button>
-              </div>
-            </div>
-
-            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16, marginBottom: 16 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
-                Description (used in AI prompts)
-              </div>
-              <div style={{ fontSize: 14, color: 'var(--brand-text)', lineHeight: 1.6 }}>
-                {selected.description || <span style={{ color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No description set. Click Edit to add one.</span>}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: 16 }}>
-              <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
-                  Capabilities
-                </div>
-                <div style={{ fontSize: 13, color: 'var(--brand-text)' }}>
-                  {selected.can_build ? '✓ Can build pages' : '✗ Cannot build pages (consumer only)'}
-                </div>
-              </div>
-              <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: '12px 16px', flex: 1 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
-                  Can Publish To
-                </div>
-                {(() => {
-                  const cpt = parseCanPublishTo(selected.can_publish_to);
-                  const targetRoles = roles.filter(r => cpt.includes(r.id));
-                  return targetRoles.length > 0
-                    ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{targetRoles.map(r => (
-                        <span key={r.id} style={{ fontSize: 11, background: 'var(--brand-bg)', color: 'var(--brand-text-secondary)', padding: '2px 8px', borderRadius: 4 }}>{r.name}</span>
-                      ))}</div>
-                    : <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>None</div>;
-                })()}
               </div>
             </div>
           </div>
@@ -1896,6 +1841,7 @@ function UsersPanel() {
 
   const assignableRoles = roles.filter(r => !userRoles.find(ur => ur.id === r.id));
   const inputCls = "w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500";
+  const panelStyle = { border: '1px solid var(--brand-border)', borderRadius: 8, padding: 16 };
 
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
@@ -1969,7 +1915,8 @@ function UsersPanel() {
 
             <div style={{ display: 'flex', gap: 32 }}>
               {/* Left: editable fields */}
-              <div style={{ width: 300, flexShrink: 0 }}>
+              <div style={{ width: 300, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <div style={panelStyle}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>
                   Account
                 </div>
@@ -1992,8 +1939,9 @@ function UsersPanel() {
                     Save
                   </button>
                 </div>
+                </div>
 
-                <div style={{ marginTop: 28 }}>
+                <div style={panelStyle}>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>
                     Security
                   </div>
@@ -2051,6 +1999,7 @@ function UsersPanel() {
 
               {/* Right: roles */}
               <div style={{ flex: 1 }}>
+                <div style={panelStyle}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     Roles
@@ -2106,6 +2055,7 @@ function UsersPanel() {
                     ))}
                   </div>
                 )}
+                </div>
               </div>
             </div>
           </div>
@@ -2496,7 +2446,6 @@ function MediaPanel() {
 function WebsitesPanel() {
   const [websites, setWebsites] = useState([]);
   const [selected, setSelected] = useState(null);
-  const [editing, setEditing] = useState(null);
   const [creating, setCreating] = useState(false);
   const [newSite, setNewSite] = useState({ domain: '', name: '' });
 
@@ -2519,17 +2468,14 @@ function WebsitesPanel() {
   }
 
   async function handleSave() {
-    await adminFetch(`${API}/admin/websites/${editing.id}`, {
+    await adminFetch(`${API}/admin/websites/${selected.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        domain: editing.domain,
-        name: editing.name,
+        domain: selected.domain,
+        name: selected.name,
       })
     });
-    const saved = { ...editing };
-    setEditing(null);
-    setSelected(saved);
     await load();
   }
 
@@ -2554,7 +2500,7 @@ function WebsitesPanel() {
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {websites.map(w => (
             <div key={w.id}
-              onClick={() => { setSelected(w); setEditing(null); }}
+              onClick={() => setSelected(w)}
               style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
                        background: selected?.id === w.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
               onMouseEnter={e => { if (selected?.id !== w.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
@@ -2597,51 +2543,34 @@ function WebsitesPanel() {
               </div>
             </div>
           </div>
-        ) : editing ? (
+        ) : selected ? (
           <div>
-            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Edit Website</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+              <div style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</div>
+              <button onClick={() => handleDelete(selected)}
+                className="text-sm bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                Delete
+              </button>
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
               <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Site Name
-                <input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                <input value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
               </label>
               <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Domain
-                <input value={editing.domain} onChange={e => setEditing({ ...editing, domain: e.target.value })}
+                <input value={selected.domain} onChange={e => setSelected({ ...selected, domain: e.target.value })}
                   className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
               </label>
 
-              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <div style={{ marginTop: 8 }}>
                 <button onClick={handleSave}
                   className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
                   Save
                 </button>
-                <button onClick={() => setEditing(null)}
-                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : selected ? (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20 }}>
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</div>
-                <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginTop: 4, fontFamily: 'ui-monospace, monospace' }}>{selected.domain}</div>
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button onClick={() => setEditing({ ...selected })}
-                  className="text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg transition-colors">
-                  Edit
-                </button>
-                <button onClick={() => handleDelete(selected)}
-                  className="text-sm bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
-                  Delete
-                </button>
               </div>
             </div>
 
-            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16 }}>
+            <div style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 16, marginTop: 20, maxWidth: 500 }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
                 Quick Start
               </div>
@@ -2890,6 +2819,109 @@ function UsagePanel() {
 }
 
 // ── Branding Panel ──────────────────────────────────────────────────────────
+const FONT_OPTIONS = [
+  { value: '',                   label: 'System default',     category: '' },
+  { value: 'Inter',              label: 'Inter',              category: 'sans' },
+  { value: 'Roboto',             label: 'Roboto',             category: 'sans' },
+  { value: 'Open Sans',          label: 'Open Sans',          category: 'sans' },
+  { value: 'Lato',               label: 'Lato',               category: 'sans' },
+  { value: 'Poppins',            label: 'Poppins',            category: 'sans' },
+  { value: 'Montserrat',         label: 'Montserrat',         category: 'sans' },
+  { value: 'Raleway',            label: 'Raleway',            category: 'sans' },
+  { value: 'Nunito',             label: 'Nunito',             category: 'sans' },
+  { value: 'Source Sans 3',      label: 'Source Sans 3',      category: 'sans' },
+  { value: 'Work Sans',          label: 'Work Sans',          category: 'sans' },
+  { value: 'DM Sans',            label: 'DM Sans',            category: 'sans' },
+  { value: 'Plus Jakarta Sans',  label: 'Plus Jakarta Sans',  category: 'sans' },
+  { value: 'Manrope',            label: 'Manrope',            category: 'sans' },
+  { value: 'Outfit',             label: 'Outfit',             category: 'sans' },
+  { value: 'Karla',              label: 'Karla',              category: 'sans' },
+  { value: 'IBM Plex Sans',      label: 'IBM Plex Sans',      category: 'sans' },
+  { value: 'Oswald',             label: 'Oswald',             category: 'display' },
+  { value: 'Bebas Neue',         label: 'Bebas Neue',         category: 'display' },
+  { value: 'Archivo Black',      label: 'Archivo Black',      category: 'display' },
+  { value: 'Playfair Display',   label: 'Playfair Display',   category: 'serif' },
+  { value: 'Merriweather',       label: 'Merriweather',       category: 'serif' },
+  { value: 'Lora',               label: 'Lora',               category: 'serif' },
+  { value: 'PT Serif',           label: 'PT Serif',           category: 'serif' },
+  { value: 'Bitter',             label: 'Bitter',             category: 'serif' },
+  { value: 'IBM Plex Serif',     label: 'IBM Plex Serif',     category: 'serif' },
+  { value: 'DM Serif Display',   label: 'DM Serif Display',   category: 'serif' },
+  { value: 'IBM Plex Mono',      label: 'IBM Plex Mono',      category: 'mono' },
+  { value: 'JetBrains Mono',     label: 'JetBrains Mono',     category: 'mono' },
+  { value: 'Source Code Pro',    label: 'Source Code Pro',    category: 'mono' },
+];
+
+function Spinner({ size = 12, color }) {
+  return (
+    <span aria-hidden="true" style={{
+      display: 'inline-block', width: size, height: size,
+      verticalAlign: '-2px', borderRadius: '50%',
+      border: `2px solid ${color || 'currentColor'}`,
+      borderTopColor: 'transparent', opacity: 0.75,
+      animation: 'spin 0.7s linear infinite',
+      boxSizing: 'border-box',
+    }} />
+  );
+}
+
+function FontPicker({ label, value, onChange, options }) {
+  const containerRef = useRef(null);
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const sel = containerRef.current.querySelector('[data-selected="true"]');
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }, []);
+  const curr = value || '';
+  const inList = options.some(o => (o.value || '') === curr);
+  const opts = inList ? options : [{ value: curr, label: curr, category: 'custom' }, ...options];
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>{label}</div>
+      <div ref={containerRef} role="listbox" aria-label={label}
+        style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid var(--brand-border)',
+                 borderRadius: 6, background: 'var(--brand-surface)' }}>
+        {opts.map(o => {
+          const selected = curr === o.value;
+          return (
+            <div key={o.value || '_default'} role="option" aria-selected={selected}
+              data-selected={selected}
+              tabIndex={0}
+              onClick={() => onChange(o.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onChange(o.value); }
+              }}
+              style={{
+                display: 'flex', alignItems: 'baseline', justifyContent: 'space-between',
+                padding: '8px 12px', cursor: 'pointer', outline: 'none',
+                background: selected ? 'color-mix(in srgb, var(--brand-primary) 22%, transparent)' : 'transparent',
+                borderBottom: '1px solid color-mix(in srgb, var(--brand-border) 50%, transparent)',
+              }}
+              onFocus={e => { if (!selected) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-text) 7%, transparent)'; }}
+              onBlur={e => { if (!selected) e.currentTarget.style.background = 'transparent'; }}
+              onMouseEnter={e => { if (!selected) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-text) 5%, transparent)'; }}
+              onMouseLeave={e => { if (!selected) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <span style={{
+                fontFamily: o.value ? `"${o.value}", system-ui, sans-serif` : 'system-ui, sans-serif',
+                fontSize: 16, lineHeight: 1.4,
+                color: 'var(--brand-text)',
+              }}>{o.label}</span>
+              {o.category && (
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                               textTransform: 'uppercase', letterSpacing: '0.05em',
+                               marginLeft: 8, flexShrink: 0 }}>
+                  {o.category}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function BrandingPanel() {
   const [branding, setBranding] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -2945,6 +2977,19 @@ function BrandingPanel() {
   }
 
   useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    const id = 'branding-font-preview';
+    if (document.getElementById(id)) return;
+    const families = FONT_OPTIONS.filter(o => o.value)
+      .map(o => 'family=' + o.value.replace(/ /g, '+') + ':wght@400;700')
+      .join('&');
+    const link = document.createElement('link');
+    link.id = id;
+    link.rel = 'stylesheet';
+    link.href = 'https://fonts.googleapis.com/css2?' + families + '&display=swap';
+    document.head.appendChild(link);
+  }, []);
 
   function update(field, value) {
     setBranding(prev => ({ ...prev, [field]: value }));
@@ -3020,15 +3065,37 @@ function BrandingPanel() {
     width: 48, height: 36, border: '1px solid var(--brand-border)', borderRadius: 6,
     background: 'transparent', cursor: 'pointer', padding: 2,
   };
+  const panelStyle = {
+    background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+    borderRadius: 8, padding: 16,
+  };
+  const panelHeaderStyle = {
+    fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8,
+  };
 
-  function SelectField({ label, value, options, onChange }) {
+  const radiusPx = branding.border_radius === 'sharp' ? 2 :
+                   branding.border_radius === 'rounded' ? 12 :
+                   branding.border_radius === 'pill' ? 9999 : 6;
+  const densityPad = branding.density === 'compact' ? 10 :
+                     branding.density === 'airy' ? 24 : 16;
+  const shadowVal = branding.shadow_style === 'flat' ? 'none' :
+                    branding.shadow_style === 'elevated' ? '0 8px 24px rgba(0,0,0,0.4)' :
+                    '0 1px 3px rgba(0,0,0,0.3)';
+
+  function SelectField({ label, value, options, onChange, optionFont }) {
+    const curr = value || '';
+    const inList = options.some(o => (o.value || '') === curr);
+    const opts = inList ? options : [{ value: curr, label: `${curr} (custom)` }, ...options];
     return (
       <label style={labelStyle}>
         {label}
-        <select value={value || ''} onChange={e => onChange(e.target.value)}
+        <select value={curr} onChange={e => onChange(e.target.value)}
           style={{ ...inputStyle, marginTop: 4 }}>
-          {options.map(o => (
-            <option key={o.value} value={o.value}>{o.label}</option>
+          {opts.map(o => (
+            <option key={o.value} value={o.value}
+              style={optionFont && o.value ? { fontFamily: `"${o.value}", system-ui, sans-serif` } : undefined}>
+              {o.label}
+            </option>
           ))}
         </select>
       </label>
@@ -3036,7 +3103,7 @@ function BrandingPanel() {
   }
 
   return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: 24, maxWidth: 640 }}>
+    <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
         <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Branding</div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -3047,8 +3114,9 @@ function BrandingPanel() {
           </button>
           <button onClick={handleSave} disabled={!dirty || saving}
             style={{ padding: '6px 14px', fontSize: 12, background: dirty ? 'var(--brand-primary)' : 'var(--brand-border)',
-                     color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: dirty ? 'pointer' : 'default',
-                     opacity: dirty ? 1 : 0.5 }}>
+                     color: dirty ? 'var(--brand-text-on-primary)' : 'color-mix(in srgb, var(--brand-text) 45%, var(--brand-border) 55%)',
+                     border: 'none', borderRadius: 'var(--brand-radius)',
+                     cursor: dirty ? 'pointer' : 'not-allowed' }}>
             {saving ? 'Saving...' : 'Save'}
           </button>
         </div>
@@ -3057,235 +3125,286 @@ function BrandingPanel() {
         Customize the look and feel of your Conjure instance.
       </div>
 
-      {/* Scrape from URL */}
-      <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
-                    padding: 16, marginBottom: 24 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 8 }}>
-          Import from Website
-        </div>
-        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 10 }}>
-          Point at any URL and we'll analyze its branding — colors, fonts, logo, and style.
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input value={scrapeUrl} onChange={e => { setScrapeUrl(e.target.value); setScrapeError(null); }}
-            placeholder="https://example.com"
-            onKeyDown={e => { if (e.key === 'Enter' && scrapeUrl.trim() && !scraping) handleScrape(); }}
-            style={{ flex: 1, padding: '8px 12px', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
-                     borderRadius: 8, color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' }} />
-          <button onClick={handleScrape} disabled={!scrapeUrl.trim() || scraping}
-            style={{ padding: '8px 16px', fontSize: 12, fontWeight: 600, background: scraping ? 'var(--brand-border)' : 'var(--brand-primary)',
-                     color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)',
-                     cursor: scrapeUrl.trim() && !scraping ? 'pointer' : 'default',
-                     opacity: scrapeUrl.trim() && !scraping ? 1 : 0.5, whiteSpace: 'nowrap' }}>
-            {scraping ? 'Analyzing…' : 'Analyze'}
-          </button>
-        </div>
-        {scrapeError && (
-          <div style={{ fontSize: 12, color: '#fca5a5', marginTop: 8 }}>{scrapeError}</div>
-        )}
-      </div>
+      {/* Narrow sections: Import, Identity, Typography */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
+                    gap: 16, marginBottom: 24, alignItems: 'start' }}>
 
-      {/* Identity */}
-      <div style={sectionStyle}>Identity</div>
-      {imageUploadError && (
-        <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
-                                   background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
-                                   borderRadius: 6, marginBottom: 12, display: 'flex',
-                                   alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
-          <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
-          <span style={{ flex: 1 }}>{imageUploadError}</span>
-          <button onClick={() => setImageUploadError(null)} aria-label="Dismiss"
-            style={{ background: 'transparent', border: 'none', color: '#ef4444',
-                     cursor: 'pointer', padding: 0, fontSize: 14, lineHeight: 1 }}>×</button>
+        {/* Import from Website */}
+        <div style={panelStyle}>
+          <div style={panelHeaderStyle}>Import from Website</div>
+          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 10 }}>
+            Point at any URL and we'll analyze its branding — colors, fonts, logo, and style.
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input value={scrapeUrl} onChange={e => { setScrapeUrl(e.target.value); setScrapeError(null); }}
+              placeholder="https://example.com"
+              onKeyDown={e => { if (e.key === 'Enter' && scrapeUrl.trim() && !scraping) handleScrape(); }}
+              style={{ flex: 1, minWidth: 0, padding: '8px 12px', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                       borderRadius: 8, color: 'var(--brand-text)', fontSize: 13, outline: 'none', boxSizing: 'border-box' }} />
+            <button onClick={handleScrape} disabled={!scrapeUrl.trim() || scraping}
+              style={{ padding: '8px 16px', fontSize: 12, fontWeight: 600, background: scraping ? 'var(--brand-border)' : 'var(--brand-primary)',
+                       color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)',
+                       cursor: scrapeUrl.trim() && !scraping ? 'pointer' : 'default',
+                       opacity: scrapeUrl.trim() && !scraping ? 1 : 0.5, whiteSpace: 'nowrap' }}>
+              {scraping ? 'Analyzing…' : 'Analyze'}
+            </button>
+          </div>
+          {scrapeError && (
+            <div style={{ fontSize: 12, color: '#fca5a5', marginTop: 8 }}>{scrapeError}</div>
+          )}
         </div>
-      )}
-      <label style={labelStyle}>App Name
-        <input value={branding.app_name || ''} onChange={e => update('app_name', e.target.value)}
-          placeholder="Conjure" style={{ ...inputStyle, marginTop: 4 }} />
-      </label>
-      <label style={labelStyle}>Logo
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-          <input value={branding.logo_url || ''} onChange={e => update('logo_url', e.target.value)}
-            placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1 }} />
-          <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
-                          borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
-            Upload
-            <input type="file" accept="image/*" style={{ display: 'none' }}
-              onChange={async e => {
-                const file = e.target.files?.[0];
-                await uploadBrandingImage(file, 'logo_url');
-                e.target.value = '';
-              }} />
+
+        {/* Identity */}
+        <div style={panelStyle}>
+          <div style={panelHeaderStyle}>Identity</div>
+          {imageUploadError && (
+            <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                       background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                       borderRadius: 6, marginBottom: 12, display: 'flex',
+                                       alignItems: 'flex-start', gap: 8, lineHeight: 1.4 }}>
+              <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1, marginTop: 1 }}>⚠</span>
+              <span style={{ flex: 1 }}>{imageUploadError}</span>
+              <button onClick={() => setImageUploadError(null)} aria-label="Dismiss"
+                style={{ background: 'transparent', border: 'none', color: '#ef4444',
+                         cursor: 'pointer', padding: 0, fontSize: 14, lineHeight: 1 }}>×</button>
+            </div>
+          )}
+          <label style={labelStyle}>App Name
+            <input value={branding.app_name || ''} onChange={e => update('app_name', e.target.value)}
+              placeholder="Conjure" style={{ ...inputStyle, marginTop: 4 }} />
+          </label>
+          <label style={labelStyle}>Logo
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+              <input value={branding.logo_url || ''} onChange={e => update('logo_url', e.target.value)}
+                placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1, minWidth: 0 }} />
+              <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
+                              borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                Upload
+                <input type="file" accept="image/*" style={{ display: 'none' }}
+                  onChange={async e => {
+                    const file = e.target.files?.[0];
+                    await uploadBrandingImage(file, 'logo_url');
+                    e.target.value = '';
+                  }} />
+              </label>
+              {branding.logo_url && (
+                <button onClick={() => update('logo_url', '')}
+                  style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
+                           border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
+              )}
+            </div>
           </label>
           {branding.logo_url && (
-            <button onClick={() => update('logo_url', '')}
-              style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
-                       border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
+            <div style={{ marginBottom: 12, padding: 12, background: 'var(--brand-surface)', borderRadius: 8, border: '1px solid var(--brand-border)' }}>
+              <img src={branding.logo_url} alt="Logo preview" style={{ maxHeight: 48, maxWidth: 200 }}
+                onError={e => { e.target.style.display = 'none'; }} />
+            </div>
           )}
-        </div>
-      </label>
-      {branding.logo_url && (
-        <div style={{ marginBottom: 12, padding: 12, background: 'var(--brand-bg)', borderRadius: 8, border: '1px solid var(--brand-border)' }}>
-          <img src={branding.logo_url} alt="Logo preview" style={{ maxHeight: 48, maxWidth: 200 }}
-            onError={e => { e.target.style.display = 'none'; }} />
-        </div>
-      )}
-      <label style={labelStyle}>Icon (favicon / small mark)
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-          <input value={branding.icon_url || ''} onChange={e => update('icon_url', e.target.value)}
-            placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1 }} />
-          <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
-                          borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
-            Upload
-            <input type="file" accept="image/*" style={{ display: 'none' }}
-              onChange={async e => {
-                const file = e.target.files?.[0];
-                await uploadBrandingImage(file, 'icon_url');
-                e.target.value = '';
-              }} />
+          <label style={labelStyle}>Icon (favicon / small mark)
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+              <input value={branding.icon_url || ''} onChange={e => update('icon_url', e.target.value)}
+                placeholder="URL or upload an image" style={{ ...inputStyle, flex: 1, minWidth: 0 }} />
+              <label style={{ padding: '8px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
+                              borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                Upload
+                <input type="file" accept="image/*" style={{ display: 'none' }}
+                  onChange={async e => {
+                    const file = e.target.files?.[0];
+                    await uploadBrandingImage(file, 'icon_url');
+                    e.target.value = '';
+                  }} />
+              </label>
+              {branding.icon_url && (
+                <button onClick={() => update('icon_url', '')}
+                  style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
+                           border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
+              )}
+            </div>
           </label>
-          {branding.icon_url && (
-            <button onClick={() => update('icon_url', '')}
-              style={{ padding: '8px 10px', fontSize: 12, background: '#7f1d1d', color: '#fca5a5',
-                       border: 'none', borderRadius: 6, cursor: 'pointer' }}>✕</button>
-          )}
         </div>
-      </label>
 
-      {/* Colors */}
-      <div style={sectionStyle}>Colors</div>
-      <div style={{ display: 'flex', gap: 24, marginBottom: 12 }}>
-        <label style={{ ...labelStyle, marginBottom: 0 }}>
-          Primary
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-            <input type="color" value={branding.color_primary || '#2563eb'}
-              onChange={e => update('color_primary', e.target.value)} style={colorInputStyle} />
-            <input value={branding.color_primary || ''} onChange={e => update('color_primary', e.target.value)}
-              placeholder="#2563eb" style={{ ...inputStyle, width: 120 }} />
-          </div>
-        </label>
-        <label style={{ ...labelStyle, marginBottom: 0 }}>
-          Secondary
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-            <input type="color" value={branding.color_secondary || '#7c3aed'}
-              onChange={e => update('color_secondary', e.target.value)} style={colorInputStyle} />
-            <input value={branding.color_secondary || ''} onChange={e => update('color_secondary', e.target.value)}
-              placeholder="#7c3aed" style={{ ...inputStyle, width: 120 }} />
-          </div>
-        </label>
+        {/* Typography */}
+        <div style={panelStyle}>
+          <div style={panelHeaderStyle}>Typography</div>
+          <FontPicker label="Heading Font" value={branding.font_heading}
+            onChange={v => update('font_heading', v)} options={FONT_OPTIONS} />
+          <FontPicker label="Body Font" value={branding.font_body}
+            onChange={v => update('font_body', v)} options={FONT_OPTIONS} />
+        </div>
       </div>
-      <div style={{ display: 'flex', gap: 24, marginBottom: 12 }}>
-        <label style={{ ...labelStyle, marginBottom: 0 }}>
-          Background
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-            <input type="color" value={branding.color_background || '#0f172a'}
-              onChange={e => update('color_background', e.target.value)} style={colorInputStyle} />
-            <input value={branding.color_background || ''} onChange={e => update('color_background', e.target.value)}
-              placeholder="#0f172a" style={{ ...inputStyle, width: 120 }} />
+
+      {/* Colors + Shape & Feel side by side */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
+                    gap: 16, marginBottom: 24, alignItems: 'start' }}>
+
+        {/* Colors */}
+        <div style={panelStyle}>
+          <div style={panelHeaderStyle}>Colors</div>
+          <div style={{ display: 'flex', gap: 16, marginBottom: 12, flexWrap: 'wrap' }}>
+            <label style={{ ...labelStyle, marginBottom: 0 }}>
+              Primary
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <input type="color" value={branding.color_primary || '#2563eb'}
+                  onChange={e => update('color_primary', e.target.value)} style={colorInputStyle} />
+                <input value={branding.color_primary || ''} onChange={e => update('color_primary', e.target.value)}
+                  placeholder="#2563eb" style={{ ...inputStyle, width: 110 }} />
+              </div>
+            </label>
+            <label style={{ ...labelStyle, marginBottom: 0 }}>
+              Secondary
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <input type="color" value={branding.color_secondary || '#7c3aed'}
+                  onChange={e => update('color_secondary', e.target.value)} style={colorInputStyle} />
+                <input value={branding.color_secondary || ''} onChange={e => update('color_secondary', e.target.value)}
+                  placeholder="#7c3aed" style={{ ...inputStyle, width: 110 }} />
+              </div>
+            </label>
           </div>
-        </label>
-        <label style={{ ...labelStyle, marginBottom: 0 }}>
-          Surface (cards/panels)
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-            <input type="color" value={branding.color_surface || '#1e293b'}
-              onChange={e => update('color_surface', e.target.value)} style={colorInputStyle} />
-            <input value={branding.color_surface || ''} onChange={e => update('color_surface', e.target.value)}
-              placeholder="#1e293b" style={{ ...inputStyle, width: 120 }} />
+          <div style={{ display: 'flex', gap: 16, marginBottom: 12, flexWrap: 'wrap' }}>
+            <label style={{ ...labelStyle, marginBottom: 0 }}>
+              Background
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <input type="color" value={branding.color_background || '#0f172a'}
+                  onChange={e => update('color_background', e.target.value)} style={colorInputStyle} />
+                <input value={branding.color_background || ''} onChange={e => update('color_background', e.target.value)}
+                  placeholder="#0f172a" style={{ ...inputStyle, width: 110 }} />
+              </div>
+            </label>
+            <label style={{ ...labelStyle, marginBottom: 0 }}>
+              Surface (cards/panels)
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <input type="color" value={branding.color_surface || '#1e293b'}
+                  onChange={e => update('color_surface', e.target.value)} style={colorInputStyle} />
+                <input value={branding.color_surface || ''} onChange={e => update('color_surface', e.target.value)}
+                  placeholder="#1e293b" style={{ ...inputStyle, width: 110 }} />
+              </div>
+            </label>
           </div>
-        </label>
+          <div style={{ display: 'flex', gap: 16, marginBottom: 12, flexWrap: 'wrap' }}>
+            <label style={{ ...labelStyle, marginBottom: 0 }}>
+              Text
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <input type="color" value={branding.color_text || '#f1f5f9'}
+                  onChange={e => update('color_text', e.target.value)} style={colorInputStyle} />
+                <input value={branding.color_text || ''} onChange={e => update('color_text', e.target.value)}
+                  placeholder="#f1f5f9" style={{ ...inputStyle, width: 110 }} />
+              </div>
+            </label>
+            <label style={{ ...labelStyle, marginBottom: 0 }}>
+              Text Secondary (muted)
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <input type="color" value={branding.color_text_secondary || '#94a3b8'}
+                  onChange={e => update('color_text_secondary', e.target.value)} style={colorInputStyle} />
+                <input value={branding.color_text_secondary || ''} onChange={e => update('color_text_secondary', e.target.value)}
+                  placeholder="#94a3b8" style={{ ...inputStyle, width: 110 }} />
+              </div>
+            </label>
+          </div>
+          <SelectField label="Color Mood" value={branding.color_mood} onChange={v => update('color_mood', v)}
+            options={[
+              { value: '', label: 'None (use exact colors)' },
+              { value: 'vibrant', label: 'Vibrant' },
+              { value: 'muted', label: 'Muted / Pastel' },
+              { value: 'earth', label: 'Earth Tones' },
+              { value: 'jewel', label: 'Jewel Tones' },
+              { value: 'mono', label: 'Monochromatic' },
+            ]} />
+        </div>
+
+        {/* Shape & Feel */}
+        <div style={panelStyle}>
+          <div style={panelHeaderStyle}>Shape & Feel</div>
+          <SelectField label="Border Radius" value={branding.border_radius} onChange={v => update('border_radius', v)}
+            options={[
+              { value: 'sharp', label: 'Sharp (0-2px)' },
+              { value: 'medium', label: 'Medium (6px)' },
+              { value: 'rounded', label: 'Rounded (12px)' },
+              { value: 'pill', label: 'Pill (9999px)' },
+            ]} />
+          <SelectField label="Density" value={branding.density} onChange={v => update('density', v)}
+            options={[
+              { value: 'compact', label: 'Compact' },
+              { value: 'normal', label: 'Normal' },
+              { value: 'airy', label: 'Airy' },
+            ]} />
+          <SelectField label="Shadow Style" value={branding.shadow_style} onChange={v => update('shadow_style', v)}
+            options={[
+              { value: 'flat', label: 'Flat (no shadows)' },
+              { value: 'subtle', label: 'Subtle' },
+              { value: 'elevated', label: 'Elevated' },
+            ]} />
+        </div>
       </div>
-      <div style={{ display: 'flex', gap: 24, marginBottom: 12 }}>
-        <label style={{ ...labelStyle, marginBottom: 0 }}>
-          Text
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-            <input type="color" value={branding.color_text || '#f1f5f9'}
-              onChange={e => update('color_text', e.target.value)} style={colorInputStyle} />
-            <input value={branding.color_text || ''} onChange={e => update('color_text', e.target.value)}
-              placeholder="#f1f5f9" style={{ ...inputStyle, width: 120 }} />
-          </div>
-        </label>
-        <label style={{ ...labelStyle, marginBottom: 0 }}>
-          Text Secondary (muted)
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-            <input type="color" value={branding.color_text_secondary || '#94a3b8'}
-              onChange={e => update('color_text_secondary', e.target.value)} style={colorInputStyle} />
-            <input value={branding.color_text_secondary || ''} onChange={e => update('color_text_secondary', e.target.value)}
-              placeholder="#94a3b8" style={{ ...inputStyle, width: 120 }} />
-          </div>
-        </label>
-      </div>
-      <SelectField label="Color Mood" value={branding.color_mood} onChange={v => update('color_mood', v)}
-        options={[
-          { value: '', label: 'None (use exact colors)' },
-          { value: 'vibrant', label: 'Vibrant' },
-          { value: 'muted', label: 'Muted / Pastel' },
-          { value: 'earth', label: 'Earth Tones' },
-          { value: 'jewel', label: 'Jewel Tones' },
-          { value: 'mono', label: 'Monochromatic' },
-        ]} />
 
-      {/* Typography */}
-      <div style={sectionStyle}>Typography</div>
-      <label style={labelStyle}>Heading Font
-        <input value={branding.font_heading || ''} onChange={e => update('font_heading', e.target.value)}
-          placeholder="e.g. Inter, Poppins, system-ui" style={{ ...inputStyle, marginTop: 4 }} />
-      </label>
-      <label style={labelStyle}>Body Font
-        <input value={branding.font_body || ''} onChange={e => update('font_body', e.target.value)}
-          placeholder="Defaults to heading font if empty" style={{ ...inputStyle, marginTop: 4 }} />
-      </label>
-
-      {/* Shape & Feel */}
-      <div style={sectionStyle}>Shape & Feel</div>
-      <SelectField label="Border Radius" value={branding.border_radius} onChange={v => update('border_radius', v)}
-        options={[
-          { value: 'sharp', label: 'Sharp (0-2px)' },
-          { value: 'medium', label: 'Medium (6px)' },
-          { value: 'rounded', label: 'Rounded (12px)' },
-          { value: 'pill', label: 'Pill (9999px)' },
-        ]} />
-      <SelectField label="Density" value={branding.density} onChange={v => update('density', v)}
-        options={[
-          { value: 'compact', label: 'Compact' },
-          { value: 'normal', label: 'Normal' },
-          { value: 'airy', label: 'Airy' },
-        ]} />
-      <SelectField label="Shadow Style" value={branding.shadow_style} onChange={v => update('shadow_style', v)}
-        options={[
-          { value: 'flat', label: 'Flat (no shadows)' },
-          { value: 'subtle', label: 'Subtle' },
-          { value: 'elevated', label: 'Elevated' },
-        ]} />
-
-      {/* Preview swatch */}
+      {/* Preview */}
       <div style={sectionStyle}>Preview</div>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: 16, background: 'var(--brand-bg)',
+      <div style={{ padding: 24, background: branding.color_background || 'var(--brand-bg)',
                     borderRadius: 8, border: '1px solid var(--brand-border)' }}>
-        <div style={{ width: 40, height: 40, borderRadius: branding.border_radius === 'sharp' ? 2 :
-                       branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
-                       background: branding.color_primary || '#2563eb' }} />
-        <div style={{ width: 40, height: 40, borderRadius: branding.border_radius === 'sharp' ? 2 :
-                       branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
-                       background: branding.color_secondary || '#7c3aed' }} />
-        <div style={{ marginLeft: 12 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--brand-text)',
-                        fontFamily: branding.font_heading || 'system-ui' }}>
-            {branding.app_name || 'Conjure'}
+
+        {/* Big heading + body sample */}
+        <div style={{ marginBottom: 24 }}>
+          <div style={{ fontFamily: `"${branding.font_heading || 'system-ui'}", system-ui, sans-serif`,
+                        fontSize: 48, fontWeight: 700, lineHeight: 1.1,
+                        color: branding.color_text || '#f1f5f9', marginBottom: 8 }}>
+            {branding.app_name || 'Your Brand'}
           </div>
-          <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)',
-                        fontFamily: branding.font_body || branding.font_heading || 'system-ui' }}>
-            Sample body text
+          <div style={{ fontFamily: `"${branding.font_heading || 'system-ui'}", system-ui, sans-serif`,
+                        fontSize: 22, fontWeight: 600,
+                        color: branding.color_text || '#f1f5f9', marginBottom: 10 }}>
+            The quick brown fox jumps over the lazy dog
+          </div>
+          <div style={{ fontFamily: `"${branding.font_body || branding.font_heading || 'system-ui'}", system-ui, sans-serif`,
+                        fontSize: 15, lineHeight: 1.6,
+                        color: branding.color_text_secondary || '#94a3b8', maxWidth: 640 }}>
+            Body text in the chosen body font. Pack my box with five dozen liquor jugs.
+            Sphinx of black quartz, judge my vow.
           </div>
         </div>
-        <div style={{ marginLeft: 'auto' }}>
-          <button style={{ padding: '6px 16px', fontSize: 12, fontWeight: 600, color: 'white', border: 'none',
+
+        {/* Color swatches + buttons */}
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 24 }}>
+          <div style={{ width: 44, height: 44, borderRadius: radiusPx,
+                        background: branding.color_primary || '#2563eb' }} />
+          <div style={{ width: 44, height: 44, borderRadius: radiusPx,
+                        background: branding.color_secondary || '#7c3aed' }} />
+          <button style={{ padding: '10px 20px', fontSize: 14, fontWeight: 600,
+                           color: branding.color_text_on_primary || '#ffffff', border: 'none',
                            cursor: 'pointer', background: branding.color_primary || '#2563eb',
-                           borderRadius: branding.border_radius === 'sharp' ? 2 :
-                             branding.border_radius === 'rounded' ? 12 : branding.border_radius === 'pill' ? 9999 : 6,
-                           boxShadow: branding.shadow_style === 'flat' ? 'none' :
-                             branding.shadow_style === 'elevated' ? '0 4px 12px rgba(0,0,0,0.4)' : '0 1px 3px rgba(0,0,0,0.3)' }}>
-            Button
+                           borderRadius: radiusPx, boxShadow: shadowVal,
+                           fontFamily: `"${branding.font_body || branding.font_heading || 'system-ui'}", system-ui, sans-serif` }}>
+            Primary action
           </button>
+          <button style={{ padding: '10px 20px', fontSize: 14, fontWeight: 600,
+                           color: branding.color_text || '#f1f5f9',
+                           border: '1px solid var(--brand-border)',
+                           cursor: 'pointer', background: 'transparent',
+                           borderRadius: radiusPx,
+                           fontFamily: `"${branding.font_body || branding.font_heading || 'system-ui'}", system-ui, sans-serif` }}>
+            Secondary
+          </button>
+        </div>
+
+        {/* Demo cards showing radius / density / shadow */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
+          {[
+            { title: 'Border radius', body: `Cards round to ${radiusPx === 9999 ? 'pill (fully rounded)' : radiusPx + 'px'} based on the Shape & Feel setting.` },
+            { title: 'Density',       body: `Inner padding is ${densityPad}px (${branding.density || 'normal'}), affecting how airy or compact panels feel.` },
+            { title: 'Shadow style',  body: `Cards use the "${branding.shadow_style || 'subtle'}" shadow preset, applied throughout the app.` },
+          ].map((c, i) => (
+            <div key={i} style={{ background: branding.color_surface || '#1e293b',
+                                   borderRadius: radiusPx, padding: densityPad, boxShadow: shadowVal }}>
+              <div style={{ fontFamily: `"${branding.font_heading || 'system-ui'}", system-ui, sans-serif`,
+                            fontSize: 15, fontWeight: 600,
+                            color: branding.color_text || '#f1f5f9', marginBottom: 6 }}>
+                {c.title}
+              </div>
+              <div style={{ fontFamily: `"${branding.font_body || branding.font_heading || 'system-ui'}", system-ui, sans-serif`,
+                            fontSize: 13, lineHeight: 1.5,
+                            color: branding.color_text_secondary || '#94a3b8' }}>
+                {c.body}
+              </div>
+            </div>
+          ))}
         </div>
       </div>
       <div style={{ height: 40 }} />
@@ -3295,9 +3414,6 @@ function BrandingPanel() {
 
 // ── Settings ────────────────────────────────────────────────────────────────
 function SettingsPanel() {
-  const [settings, setSettings] = useState(null);
-  const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [sso, setSso] = useState(null);
   const [ssoDirty, setSsoDirty] = useState(false);
   const [ssoSaving, setSsoSaving] = useState(false);
@@ -3306,6 +3422,7 @@ function SettingsPanel() {
   const [storeDirty, setStoreDirty] = useState(false);
   const [storeSaving, setStoreSaving] = useState(false);
   const [storeActivating, setStoreActivating] = useState(false);
+  const [activeTab, setActiveTab] = useState('password');
 
   // Email Sender — tenant-controlled display name, reply-to, subject prefix,
   // plus the custom-domain DKIM verification flow (when superadmin enables).
@@ -3481,23 +3598,6 @@ function SettingsPanel() {
     setLocalPartInput('noreply');
   }
 
-  const AI_MODELS = [
-    { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (recommended)' },
-    { value: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', label: 'Claude Sonnet 4.5' },
-    { value: 'us.anthropic.claude-opus-4-6-v1', label: 'Claude Opus 4.6 (most capable, expensive)' },
-    { value: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', label: 'Claude Haiku 4.5 (fastest, cheapest)' },
-  ];
-
-  const defaults = {
-    ai_model: 'us.anthropic.claude-sonnet-4-6',
-  };
-
-  async function load() {
-    const res = await adminFetch(`${API}/admin/settings`);
-    const data = await res.json();
-    setSettings({ ...defaults, ...data });
-  }
-
   async function loadSso() {
     const res = await adminFetch(`${API}/admin/sso-settings`);
     const data = await res.json();
@@ -3554,7 +3654,7 @@ function SettingsPanel() {
     setStoreActivating(false);
   }
 
-  useEffect(() => { load(); loadSso(); loadStore(); loadEmailSettings(); loadPolicy(); }, []);
+  useEffect(() => { loadSso(); loadStore(); loadEmailSettings(); loadPolicy(); }, []);
 
   // Refetch email settings when the tab regains focus. The custom-email
   // feature flag is flipped by superadmin in a different UI surface (and
@@ -3597,28 +3697,6 @@ function SettingsPanel() {
     setSsoSaving(false);
   }
 
-  function update(key, value) {
-    setSettings(prev => ({ ...prev, [key]: value }));
-    setDirty(true);
-  }
-
-  async function handleSave() {
-    setSaving(true);
-    const res = await adminFetch(`${API}/admin/settings`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ settings }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setSettings({ ...defaults, ...data });
-      setDirty(false);
-    }
-    setSaving(false);
-  }
-
-  if (!settings) return React.createElement('div', { style: { padding: 24, color: 'var(--brand-text-secondary)' } }, 'Loading...');
-
   const inputStyle = {
     width: '100%', padding: '8px 12px', background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
     borderRadius: 8, color: 'var(--brand-text)', fontSize: 14, outline: 'none', boxSizing: 'border-box',
@@ -3630,25 +3708,37 @@ function SettingsPanel() {
     borderTop: '1px solid var(--brand-border)',
   };
 
-  const currentModel = AI_MODELS.find(m => m.value === settings.ai_model);
+  const TABS = [
+    { key: 'password', label: 'Password & MFA' },
+    { key: 'email',    label: 'Email' },
+    { key: 'sso',      label: 'SSO' },
+    { key: 'stripe',   label: 'Stripe Payments' },
+  ];
 
   return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: 24, maxWidth: 640 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Settings</div>
-        <button onClick={handleSave} disabled={!dirty || saving}
-          style={{ padding: '6px 14px', fontSize: 12, background: dirty ? 'var(--brand-primary)' : 'var(--brand-border)',
-                   color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: dirty ? 'pointer' : 'default',
-                   opacity: dirty ? 1 : 0.5 }}>
-          {saving ? 'Saving...' : 'Save'}
-        </button>
-      </div>
+    <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
+      <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)', marginBottom: 8 }}>Settings</div>
       <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
         Configure SSO, store integrations, and platform behavior.
       </div>
 
-      {/* AI Model is managed in SuperAdmin panel — per-tenant model selection */}
+      <div style={{ display: 'flex', gap: 4, borderBottom: '1px solid var(--brand-border)', marginBottom: 16 }}>
+        {TABS.map(t => (
+          <button key={t.key} onClick={() => setActiveTab(t.key)}
+            style={{
+              padding: '10px 18px', fontSize: 13, background: 'transparent',
+              color: activeTab === t.key ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+              border: 'none',
+              borderBottom: activeTab === t.key ? '2px solid var(--brand-primary)' : '2px solid transparent',
+              cursor: 'pointer', fontWeight: activeTab === t.key ? 600 : 400,
+              marginBottom: -1,
+            }}>
+            {t.label}
+          </button>
+        ))}
+      </div>
 
+      {activeTab === 'password' && (<>
       <div style={sectionStyle}>Password & MFA Policy</div>
       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
         Rules applied to every user in this tenant. Modern defaults follow NIST guidance
@@ -3754,14 +3844,17 @@ function SettingsPanel() {
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 24 }}>
             <button onClick={handleSavePolicy} disabled={!policyDirty || policySaving}
               style={{ padding: '6px 14px', fontSize: 12, background: policyDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
-                       color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: policyDirty ? 'pointer' : 'default',
-                       opacity: policyDirty ? 1 : 0.5 }}>
+                       color: policyDirty ? 'var(--brand-text-on-primary)' : 'color-mix(in srgb, var(--brand-text) 45%, var(--brand-border) 55%)',
+                       border: 'none', borderRadius: 'var(--brand-radius)',
+                       cursor: policyDirty ? 'pointer' : 'not-allowed' }}>
               {policySaving ? 'Saving...' : 'Save Policy'}
             </button>
           </div>
         </>
       )}
+      </>)}
 
+      {activeTab === 'email' && (<>
       <div style={sectionStyle}>Email Sender</div>
       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
         How outgoing emails (password resets, notifications) appear in recipients’ inboxes.
@@ -3811,8 +3904,9 @@ function SettingsPanel() {
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16 }}>
             <button onClick={handleSaveEmailSettings} disabled={!emailDirty || emailSaving}
               style={{ padding: '6px 14px', fontSize: 12, background: emailDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
-                       color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 'var(--brand-radius)', cursor: emailDirty ? 'pointer' : 'default',
-                       opacity: emailDirty ? 1 : 0.5 }}>
+                       color: emailDirty ? 'var(--brand-text-on-primary)' : 'color-mix(in srgb, var(--brand-text) 45%, var(--brand-border) 55%)',
+                       border: 'none', borderRadius: 'var(--brand-radius)',
+                       cursor: emailDirty ? 'pointer' : 'not-allowed' }}>
               {emailSaving ? 'Saving...' : 'Save Email Settings'}
             </button>
           </div>
@@ -3940,7 +4034,9 @@ function SettingsPanel() {
           )}
         </>
       )}
+      </>)}
 
+      {activeTab === 'sso' && (<>
       <div style={sectionStyle}>
         Single Sign-On (SAML)
         <button onClick={() => setShowSsoHelp(true)}
@@ -4017,17 +4113,18 @@ function SettingsPanel() {
           <button onClick={handleSaveSso} disabled={!ssoDirty || ssoSaving}
             style={{ padding: '6px 14px', fontSize: 12,
                      background: ssoDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
-                     color: ssoDirty ? 'var(--brand-text-on-primary)' : 'var(--brand-text)',
-                     border: 'none',
-                     borderRadius: 'var(--brand-radius)', cursor: ssoDirty ? 'pointer' : 'default',
-                     opacity: ssoDirty ? 1 : 0.6, marginTop: 8 }}>
+                     color: ssoDirty ? 'var(--brand-text-on-primary)' : 'color-mix(in srgb, var(--brand-text) 45%, var(--brand-border) 55%)',
+                     border: 'none', borderRadius: 'var(--brand-radius)',
+                     cursor: ssoDirty ? 'pointer' : 'not-allowed', marginTop: 8 }}>
             {ssoSaving ? 'Saving...' : 'Save SSO settings'}
           </button>
         </>}
       </div>
+      </>)}
 
       {showSsoHelp && <SsoHelpModal onClose={() => setShowSsoHelp(false)} />}
 
+      {activeTab === 'stripe' && (<>
       <div style={sectionStyle}>Store / Stripe</div>
       <div style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 8,
                     padding: 16, marginBottom: 16 }}>
@@ -4112,14 +4209,14 @@ function SettingsPanel() {
           <button onClick={handleSaveStore} disabled={!storeDirty || storeSaving}
             style={{ padding: '6px 14px', fontSize: 12,
                      background: storeDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
-                     color: storeDirty ? 'var(--brand-text-on-primary)' : 'var(--brand-text)',
-                     border: 'none',
-                     borderRadius: 'var(--brand-radius)', cursor: storeDirty ? 'pointer' : 'default',
-                     opacity: storeDirty ? 1 : 0.6, marginTop: 8 }}>
+                     color: storeDirty ? 'var(--brand-text-on-primary)' : 'color-mix(in srgb, var(--brand-text) 45%, var(--brand-border) 55%)',
+                     border: 'none', borderRadius: 'var(--brand-radius)',
+                     cursor: storeDirty ? 'pointer' : 'not-allowed', marginTop: 8 }}>
             {storeSaving ? 'Saving...' : 'Save Store settings'}
           </button>
         </>}
       </div>
+      </>)}
 
       <div style={{ height: 40 }} />
     </div>
@@ -4272,6 +4369,7 @@ function SuperAdminPanel() {
   const [newTenant, setNewTenant] = useState({ id: '', display_name: '', hostname: '', database: '', dns_control: 'envisiondata', status: 'active' });
   const [creating, setCreating] = useState(false);
   const [moduleInstalling, setModuleInstalling] = useState(null);
+  const [moduleRemoving, setModuleRemoving] = useState(null);
   const [snapshotInfo, setSnapshotInfo] = useState(null);
   const [snapshotting, setSnapshotting] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -5085,10 +5183,15 @@ function SuperAdminPanel() {
     const dbName = tab === 'databases' ? selectedDb?.name : selectedTenant?.database;
     if (!dbName) return;
     if (!confirm(`Remove module ${modName} from ${dbName}? This drops the schema and all its data.`)) return;
-    const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules/${modName}`, { method: 'DELETE' });
-    if (res.ok) {
-      const modRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`);
-      if (modRes.ok) setModules(await modRes.json());
+    setModuleRemoving(modName);
+    try {
+      const res = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules/${modName}`, { method: 'DELETE' });
+      if (res.ok) {
+        const modRes = await adminFetch(`${API}/admin/superadmin/databases/${dbName}/modules`);
+        if (modRes.ok) setModules(await modRes.json());
+      }
+    } finally {
+      setModuleRemoving(null);
     }
   }
 
@@ -5145,18 +5248,29 @@ function SuperAdminPanel() {
                 <td style={{ padding: '6px 8px', color: 'var(--brand-text)' }}>{m.module}</td>
                 <td style={{ padding: '6px 8px', color: 'var(--brand-text)', textAlign: 'center' }}>
                   {m.installed ? `${m.applied}/${m.total}` : '—'}
-                  {m.installed && m.pending > 0 && <span style={{ color: '#f59e0b', marginLeft: 4, cursor: 'pointer' }} title="Upgrade available" onClick={() => handleInstallModule(m.module)}>{'\u2B06'}</span>}
+                  {m.installed && m.pending > 0 && (
+                    <span style={{ color: '#f59e0b', marginLeft: 4, cursor: moduleInstalling === m.module ? 'wait' : 'pointer' }}
+                      title="Upgrade available"
+                      onClick={() => moduleInstalling !== m.module && handleInstallModule(m.module)}>
+                      {moduleInstalling === m.module ? <Spinner size={10} color="#f59e0b" /> : '\u2B06'}
+                    </span>
+                  )}
                 </td>
                 <td style={{ padding: '6px 8px', textAlign: 'center' }}>
                   {m.installed ? <span style={{ color: '#22c55e' }}>{'\u2713'}</span> : <span style={{ color: '#ef4444' }}>{'\u2717'}</span>}
                 </td>
                 <td style={{ padding: '6px 8px', textAlign: 'right' }}>
                   {m.installed ? (
-                    <span onClick={() => handleRemoveModule(m.module)} style={{ color: '#ef4444', cursor: 'pointer', fontSize: 11 }}>Remove</span>
+                    <span onClick={() => moduleRemoving !== m.module && handleRemoveModule(m.module)}
+                      style={{ color: '#ef4444', cursor: moduleRemoving === m.module ? 'wait' : 'pointer', fontSize: 11,
+                               display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {moduleRemoving === m.module ? <><Spinner size={10} color="#ef4444" /> Removing</> : 'Remove'}
+                    </span>
                   ) : (
-                    <span onClick={() => handleInstallModule(m.module)}
-                      style={{ color: 'var(--brand-primary)', cursor: moduleInstalling === m.module ? 'wait' : 'pointer', fontSize: 11 }}>
-                      {moduleInstalling === m.module ? 'Installing...' : 'Install'}
+                    <span onClick={() => moduleInstalling !== m.module && handleInstallModule(m.module)}
+                      style={{ color: 'var(--brand-primary)', cursor: moduleInstalling === m.module ? 'wait' : 'pointer', fontSize: 11,
+                               display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {moduleInstalling === m.module ? <><Spinner size={10} color="var(--brand-primary)" /> Installing</> : 'Install'}
                     </span>
                   )}
                 </td>
@@ -5226,14 +5340,7 @@ function SuperAdminPanel() {
             {selectedTenant ? (
               <div style={{ flex: 1, overflowY: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {/* Header */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)' }}>{selectedTenant.display_name || selectedTenant.id}</div>
-                  <button onClick={handleSaveTenant} disabled={!tenantDirty || saving}
-                    style={{ padding: '6px 14px', fontSize: 12, background: tenantDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
-                             color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: tenantDirty ? 'pointer' : 'default', opacity: tenantDirty ? 1 : 0.5 }}>
-                    {saving ? 'Saving...' : 'Save'}
-                  </button>
-                </div>
+                <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--brand-text)' }}>{selectedTenant.display_name || selectedTenant.id}</div>
 
                 <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
                   {/* Left: Tenant details */}
@@ -5275,7 +5382,7 @@ function SuperAdminPanel() {
                       <div style={{ marginTop: 12, fontSize: 12, color: 'var(--brand-text-secondary)', display: 'flex', alignItems: 'center', gap: 8 }}>
                         Platform DB Version: {platformVersion.applied}/{platformVersion.total}
                         {platformVersion.applied < platformVersion.total && (
-                          <span onClick={upgrading ? undefined : handleUpgradePlatform} style={{ color: '#f59e0b', cursor: upgrading ? 'wait' : 'pointer' }} title="Upgrade available">{upgrading ? '\u21BB' : '\u2B06'}</span>
+                          <span onClick={upgrading ? undefined : handleUpgradePlatform} style={{ color: '#f59e0b', cursor: upgrading ? 'wait' : 'pointer' }} title="Upgrade available">{upgrading ? <Spinner size={12} color="#f59e0b" /> : '\u2B06'}</span>
                         )}
                       </div>
                     )}
@@ -5289,6 +5396,15 @@ function SuperAdminPanel() {
                         <span onClick={() => setUpgradeMsg(null)} style={{ float: 'right', cursor: 'pointer', marginLeft: 8 }}>{'\u2715'}</span>
                       </div>
                     )}
+                    <div style={{ marginTop: 16 }}>
+                      <button onClick={handleSaveTenant} disabled={!tenantDirty || saving}
+                        style={{ padding: '6px 14px', fontSize: 12, background: tenantDirty ? 'var(--brand-primary)' : 'var(--brand-border)',
+                                 color: tenantDirty ? 'var(--brand-text-on-primary)' : 'color-mix(in srgb, var(--brand-text) 45%, var(--brand-border) 55%)',
+                                 border: 'none', borderRadius: 'var(--brand-radius)',
+                                 cursor: tenantDirty ? 'pointer' : 'not-allowed' }}>
+                        {saving ? 'Saving...' : 'Save Tenant Details'}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Right: Modules */}
@@ -5674,7 +5790,7 @@ function SuperAdminPanel() {
                       {platformVersion && (
                         <div>Platform Version: <span style={{ color: 'var(--brand-text)' }}>{platformVersion.applied}/{platformVersion.total}</span>
                           {platformVersion.applied < platformVersion.total && (
-                            <span onClick={upgrading ? undefined : handleUpgradePlatform} style={{ color: '#f59e0b', cursor: upgrading ? 'wait' : 'pointer', marginLeft: 6 }} title="Upgrade available">{upgrading ? '\u21BB' : '\u2B06'}</span>
+                            <span onClick={upgrading ? undefined : handleUpgradePlatform} style={{ color: '#f59e0b', cursor: upgrading ? 'wait' : 'pointer', marginLeft: 6 }} title="Upgrade available">{upgrading ? <Spinner size={12} color="#f59e0b" /> : '\u2B06'}</span>
                           )}
                         </div>
                       )}
@@ -6404,7 +6520,7 @@ function App() {
   if (!user) return <LoginScreen onLogin={handleLogin} />;
 
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+    <div style={{ flex: 1, display: 'flex', height: '100vh', overflow: 'hidden' }}>
       <ToastContainer />
       <TokenLimitModal />
       <Sidebar active={page} onNavigate={setPage} onLogout={handleLogout}
