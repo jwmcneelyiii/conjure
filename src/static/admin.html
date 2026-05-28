@@ -4294,6 +4294,12 @@ function SuperAdminPanel() {
   const [installing, setInstalling] = useState(false);
   const [appsErr, setAppsErr] = useState(null);
   const [appsBusy, setAppsBusy] = useState(false);
+  // Which specific action is in flight — used to show a spinner on the
+  // exact button that was clicked instead of greying the whole panel.
+  // Shape: { kind, tenantId?, roleId? } or null. kind is one of:
+  // 'install' | 'uninstall' | 'resync' | 'publish' | 'unpublish' |
+  // 'delete' | 'edit' | 'transfer' | 'allow-transfer'.
+  const [busyAction, setBusyAction] = useState(null);
   const [transferModal, setTransferModal] = useState(false);
   const [transferForm, setTransferForm] = useState({ tenant_id: '', owner_type: 'user', owner_id: '', folder_path: '' });
   // Publish-to-role dialog state. `tenant_id` identifies which subscriber row
@@ -4529,59 +4535,135 @@ function SuperAdminPanel() {
     else setAppDetail(null);
   }, [selectedAppSlug]);
 
+  // Friendly tenant label for toasts ("Demo" instead of "demo2").
+  const tenantLabel = (tid) => {
+    const t = (tenants || []).find(x => x.id === tid);
+    return t ? (t.display_name || t.id) : tid;
+  };
+  const appName = () => appDetail?.app?.name || selectedAppSlug || 'app';
+
+  // True if any apps-tab action is in flight (used to disable all action
+  // buttons while one is running). Replaces the older `appsBusy` boolean
+  // in most places — actions now set busyAction directly.
+  const anyActionRunning = busyAction !== null;
+
+  // Returns true when busyAction matches the (kind, tenantId?, roleId?)
+  // triple of a specific button — used to render a spinner inside that
+  // exact button, leaving the others alone.
+  const isBusy = (kind, tenantId, roleId) => {
+    if (!busyAction || busyAction.kind !== kind) return false;
+    if (tenantId !== undefined && busyAction.tenantId !== tenantId) return false;
+    if (roleId !== undefined && busyAction.roleId !== roleId) return false;
+    return true;
+  };
+
+  // Small CSS-animated spinner. Inherits text color from the button.
+  const Spinner = () => React.createElement('span', {
+    className: 'animate-spin',
+    style: {
+      display: 'inline-block',
+      width: 8, height: 8,
+      border: '1.5px solid currentColor',
+      borderTopColor: 'transparent',
+      borderRadius: '50%',
+      marginRight: 6,
+      verticalAlign: 'middle',
+    },
+  });
+
+  // Single helper for every Apps-tab action. Sets busyAction so the right
+  // button shows a spinner, parses the response, toasts success or error,
+  // and reloads detail on success. Returns true on success, false on error.
+  async function runAppAction(busyKey, url, opts, { successMsg, onSuccess, errorPrefix }) {
+    setBusyAction(busyKey); setAppsErr(null);
+    try {
+      const r = await adminFetch(url, opts);
+      if (!r.ok) {
+        let detail;
+        try { detail = (await r.json()).detail; } catch { detail = `HTTP ${r.status}`; }
+        setAppsErr(detail);
+        showToast(`${errorPrefix || 'Action failed'}: ${detail}`, 'error');
+        return false;
+      }
+      if (successMsg) showToast(successMsg, 'success');
+      if (onSuccess) await onSuccess();
+      return true;
+    } catch (e) {
+      const msg = e?.message || String(e);
+      setAppsErr(msg);
+      showToast(`${errorPrefix || 'Action failed'}: ${msg}`, 'error');
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleSaveEditApp() {
     if (!selectedAppSlug) return;
-    setSavingApp(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editApp),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      setEditAppModal(false);
-      await loadApps();
-      await loadAppDetail(selectedAppSlug);
-    } finally { setSavingApp(false); }
+    setSavingApp(true);
+    const ok = await runAppAction(
+      { kind: 'edit' },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}`,
+      { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(editApp) },
+      {
+        successMsg: `Saved changes to '${appName()}'`,
+        errorPrefix: 'Save failed',
+        onSuccess: async () => {
+          setEditAppModal(false);
+          await loadApps();
+          await loadAppDetail(selectedAppSlug);
+        },
+      },
+    );
+    setSavingApp(false);
   }
 
   async function handleToggleAllowTransfer(value) {
     if (!selectedAppSlug) return;
-    setAppsBusy(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ allow_transfer: value }),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      await loadAppDetail(selectedAppSlug);
-    } finally { setAppsBusy(false); }
+    await runAppAction(
+      { kind: 'allow-transfer' },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}`,
+      { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow_transfer: value }) },
+      {
+        successMsg: `Allow Transfer ${value ? 'enabled' : 'disabled'} for '${appName()}'`,
+        errorPrefix: 'Toggle failed',
+        onSuccess: () => loadAppDetail(selectedAppSlug),
+      },
+    );
   }
 
   async function handleInstallOnTenant() {
     if (!selectedAppSlug || !installTenantId) return;
-    setInstalling(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/install`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenant_id: installTenantId }),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      setInstallTenantId('');
-      await loadAppDetail(selectedAppSlug);
-    } finally { setInstalling(false); }
+    const tid = installTenantId;
+    setInstalling(true);
+    const ok = await runAppAction(
+      { kind: 'install', tenantId: tid },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}/install`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tid }) },
+      {
+        successMsg: `Installed '${appName()}' on ${tenantLabel(tid)}`,
+        errorPrefix: `Install on ${tenantLabel(tid)} failed`,
+        onSuccess: async () => {
+          setInstallTenantId('');
+          await loadAppDetail(selectedAppSlug);
+        },
+      },
+    );
+    setInstalling(false);
   }
 
   async function handleResyncTenant(tenantId) {
     if (!selectedAppSlug) return;
-    setAppsBusy(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/resync`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenant_id: tenantId }),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      await loadAppDetail(selectedAppSlug);
-    } finally { setAppsBusy(false); }
+    await runAppAction(
+      { kind: 'resync', tenantId },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}/resync`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tenantId }) },
+      {
+        successMsg: `Resynced '${appName()}' to ${tenantLabel(tenantId)}`,
+        errorPrefix: `Resync to ${tenantLabel(tenantId)} failed`,
+        onSuccess: () => loadAppDetail(selectedAppSlug),
+      },
+    );
   }
 
   async function openPublishRoleDialog(tenantId, mode) {
@@ -4598,42 +4680,49 @@ function SuperAdminPanel() {
 
   async function handlePublishToRole(tenantId, roleId) {
     if (!selectedAppSlug) return;
-    setAppsBusy(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/publish-to-role`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenant_id: tenantId, role_id: roleId }),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      setPublishRoleDialog(null);
-    } finally { setAppsBusy(false); }
+    const role = (publishRoleDialog?.roles || []).find(r => r.id === roleId);
+    const roleName = role?.name || roleId;
+    const ok = await runAppAction(
+      { kind: 'publish', tenantId, roleId },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}/publish-to-role`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tenantId, role_id: roleId }) },
+      {
+        successMsg: `Published '${appName()}' to role '${roleName}' on ${tenantLabel(tenantId)}`,
+        errorPrefix: `Publish to '${roleName}' failed`,
+      },
+    );
+    if (ok) setPublishRoleDialog(null);
   }
 
   async function handleUnpublishFromRole(tenantId, roleId) {
     if (!selectedAppSlug) return;
-    setAppsBusy(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/unpublish-from-role`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenant_id: tenantId, role_id: roleId }),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      setPublishRoleDialog(null);
-    } finally { setAppsBusy(false); }
+    const role = (publishRoleDialog?.roles || []).find(r => r.id === roleId);
+    const roleName = role?.name || roleId;
+    const ok = await runAppAction(
+      { kind: 'unpublish', tenantId, roleId },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}/unpublish-from-role`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tenantId, role_id: roleId }) },
+      {
+        successMsg: `Unpublished '${appName()}' from role '${roleName}' on ${tenantLabel(tenantId)}`,
+        errorPrefix: `Unpublish from '${roleName}' failed`,
+      },
+    );
+    if (ok) setPublishRoleDialog(null);
   }
 
   async function handleUninstallTenant(tenantId) {
     if (!selectedAppSlug) return;
-    if (!confirm(`Uninstall app on tenant '${tenantId}'?\n\nThis deletes every page stamped with this app's uuid on the destination, and removes the grafted folder from the Sandbox role's nav. The destination's data tables are NOT touched.`)) return;
-    setAppsBusy(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/uninstall`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenant_id: tenantId }),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      await loadAppDetail(selectedAppSlug);
-    } finally { setAppsBusy(false); }
+    if (!confirm(`Uninstall '${appName()}' on tenant '${tenantLabel(tenantId)}'?\n\nThis deletes every page stamped with this app's uuid on the destination, and removes the grafted folder from the Sandbox role's nav. The destination's data tables are NOT touched.`)) return;
+    await runAppAction(
+      { kind: 'uninstall', tenantId },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}/uninstall`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tenantId }) },
+      {
+        successMsg: `Uninstalled '${appName()}' from ${tenantLabel(tenantId)}`,
+        errorPrefix: `Uninstall from ${tenantLabel(tenantId)} failed`,
+        onSuccess: () => loadAppDetail(selectedAppSlug),
+      },
+    );
   }
 
   async function handleDeleteApp() {
@@ -4644,26 +4733,38 @@ function SuperAdminPanel() {
       suffix = `\n\n${subCount} tenant(s) currently have this app installed. Deleting will ALSO uninstall the app on each of them (deletes the app's pages and the role-published copies). This cannot be undone.`;
     }
     if (!confirm(`Delete app '${appDetail.app.slug}' from the registry?${suffix}\n\nStrips the source tag from the source tenant's nav_tree, removes the catalog entry, and (if subscribers exist) cascades the uninstall to every subscriber tenant.`)) return;
-    setAppsErr(null);
-    const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}${subCount > 0 ? '?force=true' : ''}`, { method: 'DELETE' });
-    if (!r.ok) {
-      let detail;
-      try { detail = (await r.json()).detail; } catch { detail = `HTTP ${r.status}`; }
-      setAppsErr(detail);
-      return;
+    const slug = selectedAppSlug;
+    const name = appDetail.app.name || slug;
+    const ok = await runAppAction(
+      { kind: 'delete' },
+      `${API}/admin/superadmin/apps/${slug}${subCount > 0 ? '?force=true' : ''}`,
+      { method: 'DELETE' },
+      {
+        successMsg: subCount > 0
+          ? `Deleted '${name}' (uninstalled from ${subCount} tenant${subCount === 1 ? '' : 's'})`
+          : `Deleted '${name}'`,
+        errorPrefix: 'Delete failed',
+      },
+    );
+    if (ok) {
+      setSelectedAppSlug(null);
+      setAppDetail(null);
+      await loadApps();
     }
-    setSelectedAppSlug(null);
-    setAppDetail(null);
-    await loadApps();
   }
 
   async function handleTransferSubmit() {
     if (!selectedAppSlug) return;
     const parts = transferForm.folder_path.split(',').map(s => s.trim()).filter(Boolean).map(s => parseInt(s, 10));
-    if (parts.some(n => isNaN(n))) { setAppsErr('folder_path must be comma-separated integers like "0,2"'); return; }
-    setAppsBusy(true); setAppsErr(null);
-    try {
-      const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}/transfer`, {
+    if (parts.some(n => isNaN(n))) {
+      setAppsErr('folder_path must be comma-separated integers like "0,2"');
+      showToast('folder_path must be comma-separated integers like "0,2"', 'error');
+      return;
+    }
+    const ok = await runAppAction(
+      { kind: 'transfer' },
+      `${API}/admin/superadmin/apps/${selectedAppSlug}/transfer`,
+      {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           new_source_tenant_id: transferForm.tenant_id,
@@ -4671,11 +4772,14 @@ function SuperAdminPanel() {
           new_owner_id: transferForm.owner_id,
           new_folder_path: parts,
         }),
-      });
-      if (!r.ok) { setAppsErr((await r.json()).detail || `HTTP ${r.status}`); return; }
-      setTransferModal(false);
-      await loadAppDetail(selectedAppSlug);
-    } finally { setAppsBusy(false); }
+      },
+      {
+        successMsg: `Transferred '${appName()}' source to ${tenantLabel(transferForm.tenant_id)}`,
+        errorPrefix: 'Transfer failed',
+        onSuccess: () => loadAppDetail(selectedAppSlug),
+      },
+    );
+    if (ok) setTransferModal(false);
   }
 
   async function savePlatformSettings() {
@@ -5663,24 +5767,27 @@ function SuperAdminPanel() {
                     <div style={{ display: 'flex', gap: 16, marginTop: 10 }}>
                       <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--brand-text)' }}>
                         <input type="checkbox" checked={!!appDetail.app.allow_transfer}
-                          disabled={appsBusy}
+                          disabled={anyActionRunning}
                           onChange={e => handleToggleAllowTransfer(e.target.checked)} />
                         Allow Transfer
+                        {isBusy('allow-transfer') && <Spinner />}
                       </label>
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <button onClick={handleDeleteApp}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: '#ef4444', border: '1px solid #ef4444', borderRadius: 6, cursor: 'pointer' }}>
-                      Delete
+                    <button onClick={handleDeleteApp} disabled={anyActionRunning}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: '#ef4444', border: '1px solid #ef4444', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                      {isBusy('delete') && <Spinner />}Delete
                     </button>
                     <button onClick={() => { setEditApp({ name: appDetail.app.name || '', description: appDetail.app.description || '', required_modules: appDetail.app.required_modules || [] }); setEditAppModal(true); }}
-                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                      disabled={anyActionRunning}
+                      style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
                       Edit
                     </button>
                     {appDetail.app.allow_transfer && (
                       <button onClick={() => { setTransferForm({ tenant_id: '', owner_type: 'user', owner_id: '', folder_path: '' }); setTransferModal(true); }}
-                        style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
+                        disabled={anyActionRunning}
+                        style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
                         Transfer…
                       </button>
                     )}
@@ -5733,21 +5840,21 @@ function SuperAdminPanel() {
                             )}
                           </div>
                           <div style={{ display: 'flex', gap: 6 }}>
-                            <button onClick={() => openPublishRoleDialog(s.tenant_id, 'publish')} disabled={appsBusy}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
-                              Publish to role…
+                            <button onClick={() => openPublishRoleDialog(s.tenant_id, 'publish')} disabled={anyActionRunning}
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              {isBusy('publish', s.tenant_id) && <Spinner />}Publish to role…
                             </button>
-                            <button onClick={() => openPublishRoleDialog(s.tenant_id, 'unpublish')} disabled={appsBusy}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
-                              Unpublish from role…
+                            <button onClick={() => openPublishRoleDialog(s.tenant_id, 'unpublish')} disabled={anyActionRunning}
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              {isBusy('unpublish', s.tenant_id) && <Spinner />}Unpublish from role…
                             </button>
-                            <button onClick={() => handleResyncTenant(s.tenant_id)} disabled={appsBusy}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
-                              Resync
+                            <button onClick={() => handleResyncTenant(s.tenant_id)} disabled={anyActionRunning}
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              {isBusy('resync', s.tenant_id) && <Spinner />}Resync
                             </button>
-                            <button onClick={() => handleUninstallTenant(s.tenant_id)} disabled={appsBusy}
-                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: '#ef4444', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
-                              Uninstall
+                            <button onClick={() => handleUninstallTenant(s.tenant_id)} disabled={anyActionRunning}
+                              style={{ padding: '3px 10px', fontSize: 11, background: 'transparent', color: '#ef4444', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
+                              {isBusy('uninstall', s.tenant_id) && <Spinner />}Uninstall
                             </button>
                           </div>
                         </div>
@@ -5764,9 +5871,9 @@ function SuperAdminPanel() {
                         <option key={t.id} value={t.id}>{t.display_name || t.id} ({t.hostname})</option>
                       ))}
                     </select>
-                    <button onClick={handleInstallOnTenant} disabled={!installTenantId || installing}
+                    <button onClick={handleInstallOnTenant} disabled={!installTenantId || installing || anyActionRunning}
                       style={{ padding: '6px 14px', fontSize: 12, background: installTenantId ? 'var(--brand-primary)' : 'var(--brand-border)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: installTenantId ? 'pointer' : 'default', opacity: installTenantId ? 1 : 0.5 }}>
-                      {installing ? 'Installing…' : 'Install'}
+                      {installing && <Spinner />}{installing ? 'Installing…' : 'Install'}
                     </button>
                   </div>
                 </div>
@@ -5807,9 +5914,9 @@ function SuperAdminPanel() {
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
                     <button onClick={() => setEditAppModal(false)} disabled={savingApp}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
-                    <button onClick={handleSaveEditApp} disabled={savingApp}
+                    <button onClick={handleSaveEditApp} disabled={savingApp || anyActionRunning}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
-                      {savingApp ? 'Saving…' : 'Save'}
+                      {savingApp && <Spinner />}{savingApp ? 'Saving…' : 'Save'}
                     </button>
                   </div>
                 </div>
@@ -5841,21 +5948,27 @@ function SuperAdminPanel() {
                       </div>
                     ) : (
                       <div style={{ maxHeight: 320, overflowY: 'auto', border: '1px solid var(--brand-border)', borderRadius: 6 }}>
-                        {publishRoleDialog.roles.map(r => (
-                          <div key={r.id}
-                            onClick={() => !appsBusy && handler(publishRoleDialog.tenant_id, r.id)}
-                            style={{ padding: '8px 12px', fontSize: 12, cursor: appsBusy ? 'wait' : 'pointer',
-                                     borderBottom: '1px solid var(--brand-border)', color: 'var(--brand-text)' }}
-                            onMouseEnter={e => e.currentTarget.style.background = 'var(--brand-surface)'}
-                            onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
-                            <div style={{ fontWeight: 500 }}>{r.name}</div>
-                            {r.description && <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{r.description}</div>}
-                          </div>
-                        ))}
+                        {publishRoleDialog.roles.map(r => {
+                          const thisBusy = isBusy(isUnpub ? 'unpublish' : 'publish', publishRoleDialog.tenant_id, r.id);
+                          return (
+                            <div key={r.id}
+                              onClick={() => !anyActionRunning && handler(publishRoleDialog.tenant_id, r.id)}
+                              style={{ padding: '8px 12px', fontSize: 12, cursor: anyActionRunning ? 'wait' : 'pointer',
+                                       borderBottom: '1px solid var(--brand-border)', color: 'var(--brand-text)',
+                                       opacity: anyActionRunning && !thisBusy ? 0.5 : 1 }}
+                              onMouseEnter={e => { if (!anyActionRunning) e.currentTarget.style.background = 'var(--brand-surface)'; }}
+                              onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
+                              <div style={{ fontWeight: 500 }}>
+                                {thisBusy && <Spinner />}{r.name}
+                              </div>
+                              {r.description && <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{r.description}</div>}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                     <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
-                      <button onClick={() => setPublishRoleDialog(null)} disabled={appsBusy}
+                      <button onClick={() => setPublishRoleDialog(null)} disabled={anyActionRunning}
                         style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>
                         Cancel
                       </button>
@@ -5908,12 +6021,12 @@ function SuperAdminPanel() {
                     </div>
                   </label>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
-                    <button onClick={() => setTransferModal(false)} disabled={appsBusy}
+                    <button onClick={() => setTransferModal(false)} disabled={anyActionRunning}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
                     <button onClick={handleTransferSubmit}
-                      disabled={appsBusy || !transferForm.tenant_id || !transferForm.owner_id || !transferForm.folder_path}
+                      disabled={anyActionRunning || !transferForm.tenant_id || !transferForm.owner_id || !transferForm.folder_path}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
-                      {appsBusy ? 'Transferring…' : 'Transfer'}
+                      {isBusy('transfer') && <Spinner />}{isBusy('transfer') ? 'Transferring…' : 'Transfer'}
                     </button>
                   </div>
                 </div>
