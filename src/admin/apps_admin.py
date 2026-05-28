@@ -147,6 +147,27 @@ async def list_tenant_roles(tenant_id: str):
         await pool.close()
 
 
+@router.get("/_tenant-users")
+async def list_tenant_users(tenant_id: str):
+    """Return the users defined on `tenant_id`. Powers the user-picker in
+    the transfer modal (so superadmins can pick by username rather than
+    pasting a UUID)."""
+    from src.admin.superadmin import _get_tenant_pool
+    pool = await _get_tenant_pool(tenant_id)
+    try:
+        rows = await pool.fetch(
+            """SELECT id, username, email FROM public.users
+                WHERE deactivated_at IS NULL
+                ORDER BY username"""
+        )
+        return [
+            {"id": str(r["id"]), "username": r["username"], "email": r["email"]}
+            for r in rows
+        ]
+    finally:
+        await pool.close()
+
+
 @router.get("")
 async def list_apps():
     return registry.list_apps()

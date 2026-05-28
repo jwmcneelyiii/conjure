@@ -4302,6 +4302,27 @@ function SuperAdminPanel() {
   const [busyAction, setBusyAction] = useState(null);
   const [transferModal, setTransferModal] = useState(false);
   const [transferForm, setTransferForm] = useState({ tenant_id: '', owner_type: 'user', owner_id: '', folder_path: '' });
+  // Cached users + roles for the tenant currently selected in the Transfer
+  // modal. Reloads when the tenant choice changes; keyed by tenant_id so
+  // we skip the round-trip if the user re-opens the modal to the same one.
+  const [transferTargets, setTransferTargets] = useState({ tenant_id: null, users: [], roles: [], loading: false });
+
+  // Load the chosen tenant's users + roles when the transfer modal's
+  // tenant_id changes. Resets when the modal closes.
+  useEffect(() => {
+    if (!transferModal || !transferForm.tenant_id) return;
+    if (transferTargets.tenant_id === transferForm.tenant_id) return;
+    const tid = transferForm.tenant_id;
+    setTransferTargets({ tenant_id: tid, users: [], roles: [], loading: true });
+    Promise.all([
+      adminFetch(`${API}/admin/superadmin/apps/_tenant-users?tenant_id=${encodeURIComponent(tid)}`).then(r => r.ok ? r.json() : []),
+      adminFetch(`${API}/admin/superadmin/apps/_tenant-roles?tenant_id=${encodeURIComponent(tid)}`).then(r => r.ok ? r.json() : []),
+    ]).then(([users, roles]) => {
+      setTransferTargets({ tenant_id: tid, users, roles, loading: false });
+    }).catch(() => {
+      setTransferTargets({ tenant_id: tid, users: [], roles: [], loading: false });
+    });
+  }, [transferModal, transferForm.tenant_id]);
   // Publish-to-role dialog state. `tenant_id` identifies which subscriber row
   // we're acting on; `roles` is the picker source, fetched lazily per tenant.
   const [publishRoleDialog, setPublishRoleDialog] = useState(null); // { tenant_id, roles? }
@@ -6049,7 +6070,7 @@ function SuperAdminPanel() {
                   </div>
                   <label style={labelStyle}>New source tenant
                     <select value={transferForm.tenant_id}
-                      onChange={e => setTransferForm({ ...transferForm, tenant_id: e.target.value })}
+                      onChange={e => setTransferForm({ ...transferForm, tenant_id: e.target.value, owner_id: '' })}
                       style={{ ...inputStyle, marginTop: 4 }}>
                       <option value="">— select —</option>
                       {(tenants || []).filter(t => t.id !== appDetail.app.source_tenant_id).map(t => (
@@ -6059,17 +6080,42 @@ function SuperAdminPanel() {
                   </label>
                   <label style={{ ...labelStyle, marginTop: 12 }}>Owner type
                     <select value={transferForm.owner_type}
-                      onChange={e => setTransferForm({ ...transferForm, owner_type: e.target.value })}
+                      onChange={e => setTransferForm({ ...transferForm, owner_type: e.target.value, owner_id: '' })}
                       style={{ ...inputStyle, marginTop: 4 }}>
                       <option value="user">user</option>
                       <option value="role">role</option>
                     </select>
                   </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Owner id (uuid of the user or role)
-                    <input value={transferForm.owner_id}
-                      onChange={e => setTransferForm({ ...transferForm, owner_id: e.target.value })}
-                      style={{ ...inputStyle, marginTop: 4, fontFamily: 'ui-monospace,monospace' }}
-                      placeholder="00000000-0000-0000-0000-000000000000" />
+                  <label style={{ ...labelStyle, marginTop: 12 }}>Owner
+                    {(() => {
+                      const tidPicked = !!transferForm.tenant_id;
+                      const loading = transferTargets.loading && transferTargets.tenant_id === transferForm.tenant_id;
+                      const items = transferForm.owner_type === 'user' ? transferTargets.users : transferTargets.roles;
+                      const placeholder = !tidPicked
+                        ? '— pick a tenant first —'
+                        : loading
+                          ? 'Loading…'
+                          : items.length === 0
+                            ? `— no ${transferForm.owner_type}s on this tenant —`
+                            : `— select ${transferForm.owner_type} —`;
+                      return (
+                        <select value={transferForm.owner_id}
+                          onChange={e => setTransferForm({ ...transferForm, owner_id: e.target.value })}
+                          disabled={!tidPicked || loading || items.length === 0}
+                          style={{ ...inputStyle, marginTop: 4 }}>
+                          <option value="">{placeholder}</option>
+                          {transferForm.owner_type === 'user'
+                            ? items.map(u => (
+                                <option key={u.id} value={u.id}>
+                                  {u.username}{u.email ? ` · ${u.email}` : ''}
+                                </option>
+                              ))
+                            : items.map(r => (
+                                <option key={r.id} value={r.id}>{r.name}</option>
+                              ))}
+                        </select>
+                      );
+                    })()}
                   </label>
                   <label style={{ ...labelStyle, marginTop: 12 }}>Folder path (positional indices, comma-separated)
                     <input value={transferForm.folder_path}
