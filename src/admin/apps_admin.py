@@ -604,14 +604,25 @@ async def transfer_app(slug: str, body: TransferRequest):
 
 # ── Background fan-out trigger (called from page-pin / nav_tree hooks) ─────
 
+_background_tasks: set = set()
+
+
 def fire_and_forget_fan_out(app_uuid: str) -> None:
     """Spawn a background task to re-sync every subscriber of this app.
-    Safe to call from inside an asyncio context. No-op if no event loop."""
+    Safe to call from inside an asyncio context. No-op if no event loop.
+
+    Holds the task in a module-level set so the GC doesn't sweep it
+    before it executes — asyncio's event loop only weak-references
+    tasks, and a fire-and-forget pattern without a strong reference
+    will sometimes silently never run. The done-callback removes the
+    task from the set once it completes (success or failure)."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    loop.create_task(_fan_out_task(app_uuid))
+    task = loop.create_task(_fan_out_task(app_uuid))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 async def _fan_out_task(app_uuid: str) -> None:
