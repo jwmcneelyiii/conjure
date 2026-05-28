@@ -2296,15 +2296,22 @@ IF YOU ARE BUILDING A WIDGET (purpose=widget)
   WILL NOT EXIST on another tenant after the page is ported via the app
   install machinery. A page that hardcodes one will silently break — its
   queries return empty results, dropdowns appear to do nothing, "filtered"
-  views show wrong data. This is a portability landmine.
-  - For an initial default selection: `items[0]?.id`, or
+  views show wrong data. The build will be REJECTED by a publish-time
+  lint that scans for stray UUIDs — this is enforced, not advisory.
+  Patterns to use INSTEAD, by case:
+  - Current user's id (for "created by me" filters, ownership attribution,
+    etc.): READ `window.__CONJURE_USER_ID__`. It is runtime-injected by
+    the shell. NEVER paste a literal user UUID into code.
+    Example: `fetch(url + '?owner_id=' + window.__CONJURE_USER_ID__)`.
+  - Initial default selection from a list: `items[0]?.id`, or
     `items.find(x => x.name === 'Default')?.id` if a named anchor exists.
-  - For user-driven selection: state wired to a dropdown or list, e.g.
+  - User-driven selection: state wired to a dropdown/list, e.g.
     `selectedProject?.id`, NOT a constant.
-  - NEVER write `'?project_id=12345678-...'` or any URL containing a
-    literal data UUID. The ONLY uuid that may appear verbatim in code is
-    the CONNECTION UUID in `BASE = '/data/UUID/...'` — the platform
-    rewrites those across tenants; data uuids it CANNOT rewrite.
+  - NEVER write `'?project_id=12345678-...'`, `'?owner_id=12345678-...'`,
+    or any URL containing a literal data UUID. The ONLY uuid that may
+    appear verbatim in code is the CONNECTION UUID in
+    `BASE = '/data/UUID/...'` — the platform rewrites those across tenants;
+    data uuids it CANNOT rewrite.
 - Only use API endpoints, tables, fields, and operations listed in the
   catalog above. If a foreign key references a table not listed, display the
   raw id — do not invent a lookup. Annotation fields (marked

@@ -4641,9 +4641,9 @@ function SuperAdminPanel() {
     const subCount = appDetail.subscribers?.length || 0;
     let suffix = '';
     if (subCount > 0) {
-      suffix = `\n\n${subCount} tenant(s) currently have this app installed. They will be left as-is (uninstall first if you want them cleaned up). Pass force.`;
+      suffix = `\n\n${subCount} tenant(s) currently have this app installed. Deleting will ALSO uninstall the app on each of them (deletes the app's pages and the role-published copies). This cannot be undone.`;
     }
-    if (!confirm(`Delete app '${appDetail.app.slug}' from the registry?${suffix}\n\nStrips the source tag from the source tenant's nav_tree and removes the catalog entry. Already-installed pages on subscriber tenants are NOT removed by this action.`)) return;
+    if (!confirm(`Delete app '${appDetail.app.slug}' from the registry?${suffix}\n\nStrips the source tag from the source tenant's nav_tree, removes the catalog entry, and (if subscribers exist) cascades the uninstall to every subscriber tenant.`)) return;
     setAppsErr(null);
     const r = await adminFetch(`${API}/admin/superadmin/apps/${selectedAppSlug}${subCount > 0 ? '?force=true' : ''}`, { method: 'DELETE' });
     if (!r.ok) {

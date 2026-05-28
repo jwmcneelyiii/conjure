@@ -336,8 +336,10 @@ async def update_app(slug: str, body: UpdateAppRequest):
 
 @router.delete("/{slug}")
 async def delete_app(slug: str, force: bool = False):
-    """Refuses if any tenant has the app installed, unless ?force=true.
-    Uninstalls happen client-side first (call /uninstall per tenant)."""
+    """Delete the app from the registry. If subscribers exist, refuses
+    unless ?force=true; with force, also CASCADES uninstall to every
+    subscriber tenant so orphan canonical/published pages don't linger
+    after the catalog entry is gone."""
     app = registry.get_app_by_slug(slug)
     if not app:
         raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
@@ -349,6 +351,18 @@ async def delete_app(slug: str, force: bool = False):
             detail=f"App is installed on tenants {subscribers}. "
                    f"Uninstall first or pass ?force=true.",
         )
+
+    # Cascade uninstall before we drop the catalog entry. Without this,
+    # destination tenants keep orphan rows (canonicals + published copies
+    # carrying the now-gone app_uuid), the frontend renders them as a
+    # ghost folder, and re-creating an app with the same slug produces a
+    # confusing "two of everything" state. Best-effort per tenant so one
+    # bad uninstall doesn't block deleting the registry entry.
+    for tid in subscribers:
+        try:
+            await installer.uninstall(dest_tenant_id=tid, app_uuid=app["app_uuid"])
+        except Exception:
+            pass
 
     # Strip tag from source nav_tree (best-effort; don't block delete on this).
     try:
