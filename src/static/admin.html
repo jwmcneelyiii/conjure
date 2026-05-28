@@ -4301,27 +4301,31 @@ function SuperAdminPanel() {
   // 'delete' | 'edit' | 'transfer' | 'allow-transfer'.
   const [busyAction, setBusyAction] = useState(null);
   const [transferModal, setTransferModal] = useState(false);
-  const [transferForm, setTransferForm] = useState({ tenant_id: '', owner_type: 'user', owner_id: '', folder_path: '' });
-  // Cached users + roles for the tenant currently selected in the Transfer
-  // modal. Reloads when the tenant choice changes; keyed by tenant_id so
-  // we skip the round-trip if the user re-opens the modal to the same one.
-  const [transferTargets, setTransferTargets] = useState({ tenant_id: null, users: [], roles: [], loading: false });
+  const [transferForm, setTransferForm] = useState({ tenant_id: '', owner_id: '' });
+  // Cached superadmin users for the tenant currently picked in the
+  // Transfer modal. Reloads when the tenant changes; keyed by tenant_id
+  // so we skip the round-trip if the user re-opens to the same one.
+  const [transferTargets, setTransferTargets] = useState({ tenant_id: null, superadmins: [], loading: false });
 
-  // Load the chosen tenant's users + roles when the transfer modal's
-  // tenant_id changes. Resets when the modal closes.
+  // Load the chosen tenant's users when the transfer modal's tenant_id
+  // changes, then filter to superadmins (the only valid app owners).
   useEffect(() => {
     if (!transferModal || !transferForm.tenant_id) return;
     if (transferTargets.tenant_id === transferForm.tenant_id) return;
     const tid = transferForm.tenant_id;
-    setTransferTargets({ tenant_id: tid, users: [], roles: [], loading: true });
-    Promise.all([
-      adminFetch(`${API}/admin/superadmin/apps/_tenant-users?tenant_id=${encodeURIComponent(tid)}`).then(r => r.ok ? r.json() : []),
-      adminFetch(`${API}/admin/superadmin/apps/_tenant-roles?tenant_id=${encodeURIComponent(tid)}`).then(r => r.ok ? r.json() : []),
-    ]).then(([users, roles]) => {
-      setTransferTargets({ tenant_id: tid, users, roles, loading: false });
-    }).catch(() => {
-      setTransferTargets({ tenant_id: tid, users: [], roles: [], loading: false });
-    });
+    setTransferTargets({ tenant_id: tid, superadmins: [], loading: true });
+    adminFetch(`${API}/admin/superadmin/apps/_tenant-users?tenant_id=${encodeURIComponent(tid)}`)
+      .then(r => r.ok ? r.json() : [])
+      .then(users => {
+        setTransferTargets({
+          tenant_id: tid,
+          superadmins: (users || []).filter(u => u.is_superadmin),
+          loading: false,
+        });
+      })
+      .catch(() => {
+        setTransferTargets({ tenant_id: tid, superadmins: [], loading: false });
+      });
   }, [transferModal, transferForm.tenant_id]);
   // Publish-to-role dialog state. `tenant_id` identifies which subscriber row
   // we're acting on; `roles` is the picker source, fetched lazily per tenant.
@@ -4827,12 +4831,7 @@ function SuperAdminPanel() {
 
   async function handleTransferSubmit() {
     if (!selectedAppSlug) return;
-    const parts = transferForm.folder_path.split(',').map(s => s.trim()).filter(Boolean).map(s => parseInt(s, 10));
-    if (parts.some(n => isNaN(n))) {
-      setAppsErr('folder_path must be comma-separated integers like "0,2"');
-      showToast('folder_path must be comma-separated integers like "0,2"', 'error');
-      return;
-    }
+    if (!transferForm.tenant_id || !transferForm.owner_id) return;
     const ok = await runAppAction(
       { kind: 'transfer' },
       `${API}/admin/superadmin/apps/${selectedAppSlug}/transfer`,
@@ -4840,9 +4839,7 @@ function SuperAdminPanel() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           new_source_tenant_id: transferForm.tenant_id,
-          new_owner_type: transferForm.owner_type,
           new_owner_id: transferForm.owner_id,
-          new_folder_path: parts,
         }),
       },
       {
@@ -5866,7 +5863,7 @@ function SuperAdminPanel() {
                       Edit
                     </button>
                     {appDetail.app.allow_transfer && (
-                      <button onClick={() => { setTransferForm({ tenant_id: '', owner_type: 'user', owner_id: '', folder_path: '' }); setTransferModal(true); }}
+                      <button onClick={() => { setTransferForm({ tenant_id: '', owner_id: '' }); setTransferModal(true); }}
                         disabled={anyActionRunning}
                         style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-surface)', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: anyActionRunning ? 'wait' : 'pointer' }}>
                         Transfer…
@@ -6070,7 +6067,7 @@ function SuperAdminPanel() {
                   </div>
                   <label style={labelStyle}>New source tenant
                     <select value={transferForm.tenant_id}
-                      onChange={e => setTransferForm({ ...transferForm, tenant_id: e.target.value, owner_id: '' })}
+                      onChange={e => setTransferForm({ tenant_id: e.target.value, owner_id: '' })}
                       style={{ ...inputStyle, marginTop: 4 }}>
                       <option value="">— select —</option>
                       {(tenants || []).filter(t => t.id !== appDetail.app.source_tenant_id).map(t => (
@@ -6078,59 +6075,41 @@ function SuperAdminPanel() {
                       ))}
                     </select>
                   </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Owner type
-                    <select value={transferForm.owner_type}
-                      onChange={e => setTransferForm({ ...transferForm, owner_type: e.target.value, owner_id: '' })}
-                      style={{ ...inputStyle, marginTop: 4 }}>
-                      <option value="user">user</option>
-                      <option value="role">role</option>
-                    </select>
-                  </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Owner
+                  <label style={{ ...labelStyle, marginTop: 12 }}>New owner (superadmin user)
                     {(() => {
                       const tidPicked = !!transferForm.tenant_id;
                       const loading = transferTargets.loading && transferTargets.tenant_id === transferForm.tenant_id;
-                      const items = transferForm.owner_type === 'user' ? transferTargets.users : transferTargets.roles;
+                      const items = transferTargets.superadmins;
                       const placeholder = !tidPicked
                         ? '— pick a tenant first —'
                         : loading
                           ? 'Loading…'
                           : items.length === 0
-                            ? `— no ${transferForm.owner_type}s on this tenant —`
-                            : `— select ${transferForm.owner_type} —`;
+                            ? '— no superadmins on this tenant —'
+                            : '— select superadmin —';
                       return (
                         <select value={transferForm.owner_id}
                           onChange={e => setTransferForm({ ...transferForm, owner_id: e.target.value })}
                           disabled={!tidPicked || loading || items.length === 0}
                           style={{ ...inputStyle, marginTop: 4 }}>
                           <option value="">{placeholder}</option>
-                          {transferForm.owner_type === 'user'
-                            ? items.map(u => (
-                                <option key={u.id} value={u.id}>
-                                  {u.username}{u.email ? ` · ${u.email}` : ''}
-                                </option>
-                              ))
-                            : items.map(r => (
-                                <option key={r.id} value={r.id}>{r.name}</option>
-                              ))}
+                          {items.map(u => (
+                            <option key={u.id} value={u.id}>
+                              {u.username}{u.email ? ` · ${u.email}` : ''}
+                            </option>
+                          ))}
                         </select>
                       );
                     })()}
-                  </label>
-                  <label style={{ ...labelStyle, marginTop: 12 }}>Folder path (positional indices, comma-separated)
-                    <input value={transferForm.folder_path}
-                      onChange={e => setTransferForm({ ...transferForm, folder_path: e.target.value })}
-                      style={{ ...inputStyle, marginTop: 4, fontFamily: 'ui-monospace,monospace' }}
-                      placeholder="0,2" />
                     <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
-                      Indices into the owner's nav_tree at each level (root → child). The target node must already be tagged with this app's uuid.
+                      Apps can only be owned by superadmin users. The chosen user must already have this app installed in their own nav (so the source folder exists on their side to take over).
                     </div>
                   </label>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
                     <button onClick={() => setTransferModal(false)} disabled={anyActionRunning}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'transparent', color: 'var(--brand-text)', border: '1px solid var(--brand-border)', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
                     <button onClick={handleTransferSubmit}
-                      disabled={anyActionRunning || !transferForm.tenant_id || !transferForm.owner_id || !transferForm.folder_path}
+                      disabled={anyActionRunning || !transferForm.tenant_id || !transferForm.owner_id}
                       style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-primary)', color: 'var(--brand-text-on-primary)', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
                       {isBusy('transfer') && <Spinner />}{isBusy('transfer') ? 'Transferring…' : 'Transfer'}
                     </button>

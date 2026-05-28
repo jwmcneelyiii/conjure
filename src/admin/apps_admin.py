@@ -149,19 +149,22 @@ async def list_tenant_roles(tenant_id: str):
 
 @router.get("/_tenant-users")
 async def list_tenant_users(tenant_id: str):
-    """Return the users defined on `tenant_id`. Powers the user-picker in
-    the transfer modal (so superadmins can pick by username rather than
-    pasting a UUID)."""
+    """Return the users defined on `tenant_id` with their is_superadmin
+    flag. Powers the user-picker in the transfer modal (filtered to
+    superadmins, since only superadmins can manage app sources)."""
     from src.admin.superadmin import _get_tenant_pool
     pool = await _get_tenant_pool(tenant_id)
     try:
         rows = await pool.fetch(
-            """SELECT id, username, email FROM public.users
+            """SELECT id, username, email,
+                      COALESCE(is_superadmin, false) AS is_superadmin
+                 FROM public.users
                 WHERE deactivated_at IS NULL
                 ORDER BY username"""
         )
         return [
-            {"id": str(r["id"]), "username": r["username"], "email": r["email"]}
+            {"id": str(r["id"]), "username": r["username"], "email": r["email"],
+             "is_superadmin": bool(r["is_superadmin"])}
             for r in rows
         ]
     finally:
@@ -541,13 +544,18 @@ async def unpublish_app_from_role(slug: str, body: PublishToRoleRequest):
 
 class TransferRequest(BaseModel):
     new_source_tenant_id: str
-    new_owner_type: str    # 'user' or 'role'
-    new_owner_id: str
-    new_folder_path: list[int]
+    new_owner_id: str  # must be a superadmin user on new_source_tenant_id
 
 
 @router.post("/{slug}/transfer")
 async def transfer_app(slug: str, body: TransferRequest):
+    """Transfer source authorship of an app to a different tenant.
+
+    The new owner is always a superadmin user — apps are only manageable
+    by superadmins, so handing source to anyone else creates dead state.
+    The destination folder is located by searching the new owner's
+    nav_tree for the folder tagged with this app's uuid; the operator
+    doesn't have to count positional paths."""
     app = registry.get_app_by_slug(slug)
     if not app:
         raise HTTPException(status_code=404, detail=f"No app with slug '{slug}'")
@@ -558,46 +566,48 @@ async def transfer_app(slug: str, body: TransferRequest):
         )
     if body.new_source_tenant_id == app["source_tenant_id"]:
         raise HTTPException(status_code=400, detail="new source tenant is the current source")
-    if body.new_owner_type not in ("user", "role"):
-        raise HTTPException(status_code=400, detail="new_owner_type must be 'user' or 'role'")
 
     from src.admin.superadmin import _get_tenant_pool
 
-    # Locate the candidate folder on the new source tenant.
     new_pool = await _get_tenant_pool(body.new_source_tenant_id)
     try:
-        owner_table = "users" if body.new_owner_type == "user" else "roles"
         row = await new_pool.fetchrow(
-            f"SELECT nav_tree FROM {owner_table} WHERE id = $1",
+            """SELECT nav_tree, COALESCE(is_superadmin, false) AS is_superadmin, username
+                 FROM public.users WHERE id = $1""",
             body.new_owner_id,
         )
         if not row:
-            raise HTTPException(status_code=404, detail="new owner not found on new tenant")
+            raise HTTPException(
+                status_code=404,
+                detail=f"User {body.new_owner_id} not found on tenant '{body.new_source_tenant_id}'",
+            )
+        if not row["is_superadmin"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"User '{row['username']}' is not a superadmin; "
+                       f"transfer can only hand ownership to a superadmin.",
+            )
         tree = row["nav_tree"]
         if isinstance(tree, str):
             tree = json.loads(tree)
         if not isinstance(tree, list):
             tree = []
-        node = registry.find_folder_by_path(tree, body.new_folder_path)
+        node = registry.find_folder_by_app_uuid(tree, app["app_uuid"])
         if not node:
-            raise HTTPException(status_code=404, detail="new folder_path does not resolve to a folder")
-        # The destination folder must already carry app_uuid for THIS app
-        # (i.e. it was previously installed). Otherwise it's an unrelated
-        # folder and can't become the new source.
-        if node.get("app_uuid") != app["app_uuid"]:
             raise HTTPException(
                 status_code=400,
-                detail="new folder is not currently linked to this app on the new tenant. "
-                       "Install the app on the new tenant first, then transfer.",
+                detail=f"User '{row['username']}' on tenant '{body.new_source_tenant_id}' "
+                       f"has no folder for this app in their nav_tree. They need to install "
+                       f"the app first so the folder structure is in place, OR pick a "
+                       f"different superadmin who already has it.",
             )
-        # Use the folder_id that's already there.
         new_folder_id = node.get("folder_id")
         if not new_folder_id:
             import uuid as _uuid
             new_folder_id = str(_uuid.uuid4())
             node["folder_id"] = new_folder_id
             await new_pool.execute(
-                f"UPDATE {owner_table} SET nav_tree = $1::jsonb WHERE id = $2",
+                "UPDATE public.users SET nav_tree = $1::jsonb WHERE id = $2",
                 json.dumps(tree), body.new_owner_id,
             )
     finally:
@@ -634,7 +644,7 @@ async def transfer_app(slug: str, body: TransferRequest):
         slug,
         new_source_tenant_id=body.new_source_tenant_id,
         new_source_folder_id=new_folder_id,
-        new_source_owner_type=body.new_owner_type,
+        new_source_owner_type="user",
         new_source_owner_id=body.new_owner_id,
     )
     return {"transferred": updated}

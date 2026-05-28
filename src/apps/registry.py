@@ -257,6 +257,24 @@ def find_folder_by_id(tree: list, folder_id: str) -> Optional[dict]:
     return None
 
 
+def find_folder_by_app_uuid(tree: list, app_uuid: str) -> Optional[dict]:
+    """Depth-first search for a folder node tagged with the given app_uuid.
+    Returns the first matching node (a reference into the tree) or None.
+
+    Used by transfer to locate the candidate folder on the new owner's
+    nav_tree by tag rather than by positional path — the tag is unique
+    per app so this is a 1:1 lookup."""
+    for node in tree:
+        if not is_folder(node):
+            continue
+        if node.get("app_uuid") == app_uuid:
+            return node
+        nested = find_folder_by_app_uuid(node.get("children") or [], app_uuid)
+        if nested:
+            return nested
+    return None
+
+
 def find_folder_by_path(tree: list, folder_path: list[int]) -> Optional[dict]:
     """Resolve a positional path like [0, 2] into the folder node it points to.
     Path entries are indices into the children array at each level. The root
