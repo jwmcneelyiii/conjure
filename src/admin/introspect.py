@@ -177,7 +177,7 @@ async def introspect_postgres(config: dict) -> dict:
                 FROM information_schema.columns c
                 JOIN information_schema.tables t
                     ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-                WHERE t.table_type = 'BASE TABLE'
+                WHERE t.table_type IN ('BASE TABLE', 'VIEW')
                   AND c.table_schema = $1
                 ORDER BY c.table_schema, c.table_name, c.ordinal_position
             """, schema_filter)
@@ -211,7 +211,7 @@ async def introspect_postgres(config: dict) -> dict:
                 FROM information_schema.columns c
                 JOIN information_schema.tables t
                     ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-                WHERE t.table_type = 'BASE TABLE'
+                WHERE t.table_type IN ('BASE TABLE', 'VIEW')
                   AND c.table_schema NOT IN ('pg_catalog', 'information_schema')
                 ORDER BY c.table_schema, c.table_name, c.ordinal_position
             """)
@@ -233,6 +233,14 @@ async def introspect_postgres(config: dict) -> dict:
                 WHERE tc.constraint_type = 'FOREIGN KEY'
                   AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
             """)
+
+        import logging
+        ident = await conn.fetchrow("SELECT current_user AS u, current_database() AS db")
+        logging.warning(
+            f"[introspect_postgres] user={ident['u']} db={ident['db']} "
+            f"rows={len(rows)} "
+            f"tables={sorted({r['table_name'] for r in rows})}"
+        )
 
         schemas = {}
         for row in rows:
