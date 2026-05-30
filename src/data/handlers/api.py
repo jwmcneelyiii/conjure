@@ -11,17 +11,26 @@ def _get_client() -> httpx.AsyncClient:
     return _client
 
 
-def _build_url(config: dict, schema: str, table: str, row_id: str = None) -> str:
+def _build_url(config: dict, schema: str, table: str, row_id: str = None,
+               table_meta: dict | None = None) -> str:
     """Build the target URL from the config and path components.
 
     Config can include:
       base_url: required, e.g. "https://jsonplaceholder.typicode.com"
       path_template: optional, e.g. "/{table}" or "/{schema}/{table}"
                      defaults to "/{table}"
+
+    If `table_meta["path"]` is set (populated by the OpenAPI introspector for
+    multi-segment resources like `/v1/metrics/summary`), it overrides the
+    template — those paths can't be expressed by the single-segment
+    template+table name pattern.
     """
     base = config["base_url"].rstrip("/")
-    template = config.get("path_template", "/{table}")
-    path = template.replace("{schema}", schema).replace("{table}", table)
+    if table_meta and table_meta.get("path"):
+        path = table_meta["path"]
+    else:
+        template = config.get("path_template", "/{table}")
+        path = template.replace("{schema}", schema).replace("{table}", table)
     url = base + path
     if row_id:
         url += f"/{row_id}"
@@ -46,7 +55,7 @@ def _filter_fields(row: dict, visible_fields: list[str]) -> dict:
 async def read_rows(connection_id: str, config: dict, schema: str, table: str,
                     visible_fields: list[str], limit: int, offset: int,
                     order_by: str = None, order_dir: str = "asc",
-                    where_filters=None) -> list[dict]:
+                    where_filters=None, table_meta: dict | None = None) -> list[dict]:
     # Server-side where= filter not implemented on API connections — each
     # upstream API has its own query language, so the AI should filter
     # the returned rows client-side.
@@ -57,7 +66,7 @@ async def read_rows(connection_id: str, config: dict, schema: str, table: str,
             detail="where= is not supported on API connections; filter client-side.",
         )
     client = _get_client()
-    url = _build_url(config, schema, table)
+    url = _build_url(config, schema, table, table_meta=table_meta)
 
     # Pass pagination as query params — many APIs support these
     params = {}
@@ -73,9 +82,20 @@ async def read_rows(connection_id: str, config: dict, schema: str, table: str,
     resp.raise_for_status()
     data = resp.json()
 
-    # Handle both list responses and paginated objects with a data key
+    # Three response shapes to handle:
+    #   1. A plain JSON array               → use as-is
+    #   2. A paginated envelope             → unwrap data/results/items
+    #      e.g. {"data": [...], "total": 9999}
+    #   3. A single-object endpoint         → wrap as a one-row list
+    #      e.g. /metrics/summary returning {"facilities_count": 203, ...}
+    # The previous version always tried to unwrap dicts, which silently
+    # turned a single-object response into [] when none of the envelope
+    # keys were present.
     if isinstance(data, dict):
-        data = data.get("data", data.get("results", data.get("items", [])))
+        for key in ("data", "results", "items"):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
     if not isinstance(data, list):
         data = [data]
 
@@ -83,9 +103,10 @@ async def read_rows(connection_id: str, config: dict, schema: str, table: str,
 
 
 async def read_row(connection_id: str, config: dict, schema: str, table: str,
-                   visible_fields: list[str], row_id: str) -> dict | None:
+                   visible_fields: list[str], row_id: str,
+                   table_meta: dict | None = None) -> dict | None:
     client = _get_client()
-    url = _build_url(config, schema, table, row_id)
+    url = _build_url(config, schema, table, row_id, table_meta=table_meta)
     resp = await client.get(url, headers=_build_headers(config))
     if resp.status_code == 404:
         return None
@@ -95,9 +116,10 @@ async def read_row(connection_id: str, config: dict, schema: str, table: str,
 
 
 async def create_row(connection_id: str, config: dict, schema: str, table: str,
-                     visible_fields: list[str], data: dict) -> dict | None:
+                     visible_fields: list[str], data: dict,
+                     table_meta: dict | None = None) -> dict | None:
     client = _get_client()
-    url = _build_url(config, schema, table)
+    url = _build_url(config, schema, table, table_meta=table_meta)
     allowed = {k: v for k, v in data.items() if k in visible_fields}
     if not allowed:
         return None
@@ -108,9 +130,10 @@ async def create_row(connection_id: str, config: dict, schema: str, table: str,
 
 
 async def update_row(connection_id: str, config: dict, schema: str, table: str,
-                     visible_fields: list[str], row_id: str, data: dict) -> dict | None:
+                     visible_fields: list[str], row_id: str, data: dict,
+                     table_meta: dict | None = None) -> dict | None:
     client = _get_client()
-    url = _build_url(config, schema, table, row_id)
+    url = _build_url(config, schema, table, row_id, table_meta=table_meta)
     allowed = {k: v for k, v in data.items() if k in visible_fields}
     if not allowed:
         return None
@@ -123,9 +146,9 @@ async def update_row(connection_id: str, config: dict, schema: str, table: str,
 
 
 async def delete_row(connection_id: str, config: dict, schema: str, table: str,
-                     row_id: str) -> str | None:
+                     row_id: str, table_meta: dict | None = None) -> str | None:
     client = _get_client()
-    url = _build_url(config, schema, table, row_id)
+    url = _build_url(config, schema, table, row_id, table_meta=table_meta)
     resp = await client.delete(url, headers=_build_headers(config))
     if resp.status_code == 404:
         return None

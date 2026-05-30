@@ -1,4 +1,5 @@
 import asyncpg
+import httpx
 import importlib
 import json
 
@@ -436,9 +437,206 @@ def _discover_joins(schemas: dict, fk_rows: list) -> list[dict]:
     return joins
 
 
+async def introspect_api(config: dict) -> dict:
+    """Introspect a REST API by fetching its OpenAPI 3.x spec.
+
+    Looks for the spec at `<base_url>/openapi.json` (FastAPI's default
+    location). Walks the paths object, groups them into resources, and
+    produces a catalog with one schema named "api" containing one table
+    per resource.
+
+    Resource = either:
+      * a bare path like `/v1/facilities` (list endpoint), or
+      * a bare path + a sibling `<path>/{param}` (list + detail pair).
+    Paths with multiple `{param}` segments or `{param}` in the middle
+    (sub-resources like `/v1/facilities/{id}/history`) are skipped for now.
+
+    Table names use the full path minus leading slash so the existing
+    api.py URL builder with `path_template="/{table}"` produces correct
+    URLs without changes — `/v1/facilities` becomes a table named
+    `v1/facilities`; detail fetches hit `/v1/facilities/<row_id>`.
+
+    Fields come from the GET 200 response schema with $ref resolution
+    into `components.schemas`. Nullable types written as
+    `anyOf: [{...}, {type: "null"}]` (FastAPI's idiom) are unwrapped to
+    the non-null member.
+    """
+    base = config["base_url"].rstrip("/")
+    spec_url = base + "/openapi.json"
+
+    headers = {"Accept": "application/json"}
+    if config.get("api_key_header") and config.get("api_key"):
+        headers[config["api_key_header"]] = config["api_key"]
+    if config.get("bearer_token"):
+        headers["Authorization"] = f"Bearer {config['bearer_token']}"
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get(spec_url, headers=headers)
+        if resp.status_code == 404:
+            raise ValueError(
+                f"No OpenAPI spec found at {spec_url}. API connections "
+                "without a spec must be configured manually."
+            )
+        resp.raise_for_status()
+        spec = resp.json()
+
+    if not str(spec.get("openapi", "")).startswith("3."):
+        raise ValueError(
+            f"OpenAPI 3.x required; got openapi={spec.get('openapi')!r}"
+        )
+
+    paths = spec.get("paths", {})
+    components_schemas = spec.get("components", {}).get("schemas", {})
+
+    resources: dict[str, dict] = {}
+    for path, ops in paths.items():
+        if "get" not in ops:
+            continue
+        segments = [s for s in path.split("/") if s]
+        param_idxs = [
+            i for i, s in enumerate(segments)
+            if s.startswith("{") and s.endswith("}")
+        ]
+
+        if not param_idxs:
+            # List/index endpoint
+            key = "/".join(segments)
+            r = resources.setdefault(key, {})
+            r["list_op"] = ops["get"]
+        elif len(param_idxs) == 1 and param_idxs[0] == len(segments) - 1:
+            # Detail endpoint: single {param} at the very end
+            key = "/".join(segments[:-1])
+            r = resources.setdefault(key, {})
+            r["detail_op"] = ops["get"]
+            r["row_key"] = segments[-1].strip("{}")
+        # else: sub-resource path or unusual shape — skip in this pass
+
+    tables = []
+    for key, r in resources.items():
+        op = r.get("list_op") or r.get("detail_op")
+        if not op:
+            continue
+
+        raw_schema = _openapi_extract_response_schema(op)
+        if r.get("list_op") and raw_schema.get("type") == "array":
+            obj_schema = _openapi_resolve_ref(
+                raw_schema.get("items", {}), components_schemas
+            )
+        else:
+            obj_schema = _openapi_resolve_ref(raw_schema, components_schemas)
+
+        fields = _openapi_schema_to_fields(obj_schema, components_schemas)
+        if not fields:
+            continue
+
+        row_key = r.get("row_key")
+        if not row_key and any(f["name"] == "id" for f in fields):
+            row_key = "id"
+
+        tables.append({
+            # Conjure data router uses "/" as the schema/table separator and
+            # FastAPI's {table} param matches a single segment. Replace "/" in
+            # the resource key with "_" so the table name is one segment.
+            # The original path (used to build upstream API URLs) lives in
+            # `path`; the API handler reads it before falling back to the
+            # connection-level path_template.
+            "name": key.replace("/", "_"),
+            "path": "/" + key,
+            "description": (op.get("summary") or op.get("description", "")),
+            "permissions": {},
+            "row_key": row_key or "id",
+            "fields": fields,
+        })
+
+    return {
+        "schemas": [{"name": "api", "tables": tables}],
+        "joins": [],
+    }
+
+
+def _openapi_extract_response_schema(op: dict) -> dict:
+    """Return the JSON Schema for an operation's 2xx JSON response, or {}."""
+    responses = op.get("responses", {})
+    for code in ("200", "201", "2XX", "default"):
+        if code in responses:
+            content = responses[code].get("content", {})
+            schema = content.get("application/json", {}).get("schema")
+            if schema:
+                return schema
+    return {}
+
+
+def _openapi_resolve_ref(schema: dict, components_schemas: dict) -> dict:
+    """Resolve `$ref` one level. Returns the original if no ref present,
+    or {} if the ref can't be resolved against components.schemas."""
+    if not isinstance(schema, dict):
+        return {}
+    ref = schema.get("$ref")
+    if not ref:
+        return schema
+    if ref.startswith("#/components/schemas/"):
+        return components_schemas.get(ref[len("#/components/schemas/"):], {})
+    return {}
+
+
+def _openapi_schema_to_fields(
+    schema: dict, components_schemas: dict
+) -> list[dict]:
+    """Convert an object schema into Conjure field dicts."""
+    schema = _openapi_resolve_ref(schema, components_schemas)
+    props = schema.get("properties", {})
+    if not props:
+        return []
+    required = set(schema.get("required", []))
+    fields = []
+    for name, prop in props.items():
+        # FastAPI emits nullable types as anyOf:[{...}, {type: "null"}].
+        # Unwrap to the non-null member so data_type isn't "text" by default.
+        choices = prop.get("anyOf") or prop.get("oneOf")
+        if choices:
+            non_null = [c for c in choices if c.get("type") != "null"]
+            if non_null:
+                prop = non_null[0]
+        prop = _openapi_resolve_ref(prop, components_schemas)
+        fields.append({
+            "name": name,
+            "data_type": _openapi_type_to_conjure(prop),
+            "nullable": name not in required,
+            "default": prop.get("default"),
+            "description": prop.get("description", ""),
+            "visibility": {},
+        })
+    return fields
+
+
+def _openapi_type_to_conjure(schema: dict) -> str:
+    """Map OpenAPI / JSON-Schema types to the Postgres-flavoured names
+    Conjure uses elsewhere in the catalog."""
+    t = schema.get("type")
+    fmt = schema.get("format", "")
+    if t == "integer":
+        return "integer"
+    if t == "number":
+        return "numeric"
+    if t == "boolean":
+        return "boolean"
+    if t == "string":
+        if fmt == "date":
+            return "date"
+        if fmt == "date-time":
+            return "timestamp with time zone"
+        if fmt == "uuid":
+            return "uuid"
+        return "text"
+    if t in ("array", "object") or "properties" in schema or "$ref" in schema:
+        return "jsonb"
+    return "text"
+
+
 INTROSPECTORS = {
     "postgres": introspect_postgres,
     "script": introspect_script,
+    "api": introspect_api,
 }
 
 
