@@ -233,6 +233,36 @@ window.Conjure.RichTextEditor — controlled React component (Quill-backed)
 for inline rich-text editing. Use it instead of writing your own editor —
 see the richTextEditor widget kind below for the full prop list and example.
 
+window.L — Leaflet 1.9.4, vendored into the runtime iframe along with its
+CSS. NEVER add <script src="https://unpkg.com/leaflet..."> or
+<link href="...leaflet.css"> tags — the iframe CSP blocks external script
+and stylesheet loads, and the lib is already loaded. Use the global `L`
+directly.
+
+  Mounting: render a plain <div ref={mapDivRef} style={{ width:'100%', height:'100%' }} />
+  and call L.map(mapDivRef.current).setView([lat,lng], zoom) inside a
+  useEffect. The container MUST have a non-zero computed height — Leaflet
+  silently renders nothing if height is 0. Conjure cell wrappers measure
+  correctly; if you nest inside extra wrappers, give each height:100%.
+
+  Cleanup: always return a cleanup that calls map.remove(). Without it,
+  re-renders leak map instances and you get "Map container is already
+  initialized" errors.
+
+  Tiles: OSM (https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png) and
+  Carto basemaps (https://{s}.basemaps.cartocdn.com/...) are the only
+  tile hosts allowed by the iframe img-src. Use one of those — other
+  providers will be silently CSP-blocked and you'll see a blank gray
+  canvas with markers floating on it. Always set the OSM attribution
+  string on the tile layer ('&copy; OpenStreetMap contributors').
+
+  Default markers work out of the box — leaflet-images/* are vendored
+  next to the CSS, and L.Icon.Default autodetects the path from the
+  CSS background-image hook (.leaflet-default-icon-path).
+
+  ALWAYS guard before using: if (!window.L) render a brief "Map library
+  not loaded" placeholder rather than crashing the page.
+
 --- Form submission ---
 
 This page runs inside a sandboxed iframe that BLOCKS native HTML form

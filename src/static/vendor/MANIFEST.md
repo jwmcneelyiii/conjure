@@ -31,6 +31,27 @@ shouldn't), this lets us notice.
 | `babel-standalone-7.25.6.min.js` | 7.25.6 | `unpkg.com/@babel/standalone@7.25.6/babel.min.js` | `692d01d309ec6830722df135ea1e0c0c23f57d015c732b1dd5858e715fa06c1a` |
 | `qrcode-generator-1.4.4.js` | 1.4.4 | `unpkg.com/qrcode-generator@1.4.4/qrcode.js` | `18ae399f81182bc9de916e9c77b195df20cc58d6f2d55a62b085a299f1bf1780` |
 | `tailwind-3.4.19.css` | 3.4.19 (kitchen-sink build) | `tools/tailwind/` — see below | `c5dd96531f7228fcd4e776aa7e26b9e60d5ee575308ce800dd98a131884b109f` |
+| `leaflet-1.9.4.js` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/leaflet.js` | `db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a` |
+| `leaflet-1.9.4.css` | 1.9.4 (patched) | `unpkg.com/leaflet@1.9.4/dist/leaflet.css` | `db588b86b5565264a776df14cad96f750f8aeff967b715b143e4767e241116c3` |
+| `leaflet-images/layers.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/layers.png` | `1dbbe9d028e292f36fcba8f8b3a28d5e8932754fc2215b9ac69e4cdecf5107c6` |
+| `leaflet-images/layers-2x.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/layers-2x.png` | `066daca850d8ffbef007af00b06eac0015728dee279c51f3cb6c716df7c42edf` |
+| `leaflet-images/marker-icon.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png` | `574c3a5cca85f4114085b6841596d62f00d7c892c7b03f28cbfa301deb1dc437` |
+| `leaflet-images/marker-icon-2x.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png` | `00179c4c1ee830d3a108412ae0d294f55776cfeb085c60129a39aa6fc4ae2528` |
+| `leaflet-images/marker-shadow.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png` | `264f5c640339f042dd729062cfc04c17f8ea0f29882b538e3848ed8f10edb4da` |
+
+## Leaflet CSS patch
+
+`leaflet-1.9.4.css` was modified after download: every `url(images/…)`
+reference was rewritten to `url(leaflet-images/…)`. Upstream Leaflet
+expects an `images/` sibling directory next to the CSS, but a generic
+`vendor/images/` would collide with future libraries. The recorded
+SHA-256 reflects the patched file we serve.
+
+Leaflet's `.leaflet-default-icon-path` class is the runtime hook the JS
+uses to autodetect marker image paths (`L.Icon.Default._detectIconPath`
+reads its CSS `background-image`). The rewrite keeps that mechanism
+working — the default-icon-path rule still points at
+`leaflet-images/marker-icon.png`.
 
 ## Tailwind kitchen-sink build
 

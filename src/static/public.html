@@ -270,9 +270,10 @@ window.Conjure = window.Conjure || {};
       // comment in index.html for the long version.
       const html = '<!DOCTYPE html>\n<html>\n<head>\n' +
         '<meta charset="UTF-8"/>\n' +
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\' \'unsafe-inline\' \'unsafe-eval\'; style-src \'self\' https://fonts.googleapis.com \'unsafe-inline\'; font-src \'self\' https://fonts.gstatic.com data:; img-src \'self\' data: blob:; connect-src \'self\'; form-action \'none\'; base-uri \'self\';"/>\n' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\' \'unsafe-inline\' \'unsafe-eval\'; style-src \'self\' https://fonts.googleapis.com \'unsafe-inline\'; font-src \'self\' https://fonts.gstatic.com data:; img-src \'self\' data: blob: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; connect-src \'self\'; form-action \'none\'; base-uri \'self\';"/>\n' +
         '<base href="' + origin + '/" />\n' +
         '<link rel="stylesheet" href="/static/vendor/tailwind-3.4.19.css"/>\n' +
+        '<link rel="stylesheet" href="/static/vendor/leaflet-1.9.4.css"/>\n' +
         '<script src="/static/vendor/react-18.3.1.min.js"><\/script>\n' +
         '<script src="/static/vendor/react-dom-18.3.1.min.js"><\/script>\n' +
         // Recharts UMD — exposes a global `Recharts` namespace with BarChart,
@@ -281,6 +282,7 @@ window.Conjure = window.Conjure || {};
         // `chart` widget kind (see WIREFRAME_PRIMER + chart prompt section).
         '<script src="/static/vendor/prop-types-15.8.1.min.js"><\/script>\n' +
         '<script src="/static/vendor/recharts-2.15.4.js"><\/script>\n' +
+        '<script src="/static/vendor/leaflet-1.9.4.js"><\/script>\n' +
         '<style>' + fontImport + brandCSS + 'body{margin:0;font-family:var(--brand-font-body,system-ui,sans-serif);background:var(--brand-bg);color:var(--brand-text);}</style>\n' +
         '</head>\n<body>\n<div id="app"></div>\n' +
         '<script>\n' +
