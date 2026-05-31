@@ -234,14 +234,6 @@ async def introspect_postgres(config: dict) -> dict:
                   AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
             """)
 
-        import logging
-        ident = await conn.fetchrow("SELECT current_user AS u, current_database() AS db")
-        logging.warning(
-            f"[introspect_postgres] user={ident['u']} db={ident['db']} "
-            f"rows={len(rows)} "
-            f"tables={sorted({r['table_name'] for r in rows})}"
-        )
-
         schemas = {}
         for row in rows:
             schema_name = row["table_schema"]

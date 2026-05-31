@@ -4199,6 +4199,8 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
 
     pool = await get_conjure_pool()
 
+    diagnostics: dict = {}
+
     page = await pool.fetchrow(
         "SELECT connection_ids, target_type, target_role_id FROM pages WHERE id = $1",
         page_id,
@@ -4208,8 +4210,9 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
 
     creator_roles = await get_user_roles(user_id)
     if not creator_roles:
-        return {"connections": []}
+        return {"connections": [], "_diagnostics": {"reason": "caller has no roles assigned", "user_id": user_id}}
     creator_role_names = [r["name"] for r in creator_roles]
+    diagnostics["creator_roles"] = creator_role_names
 
     target_role_names = None
     if (page["target_type"] or "self") == "role" and page["target_role_id"]:
@@ -4218,13 +4221,19 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
         )
         if target_role:
             target_role_names = [target_role["name"]]
+    diagnostics["target_type"] = page["target_type"]
+    diagnostics["target_role_names"] = target_role_names
 
     raw = page["connection_ids"]
+    diagnostics["raw_connection_ids"] = (
+        raw if not isinstance(raw, (bytes, bytearray)) else raw.decode("utf-8", "replace")
+    )
     if not raw:
-        return {"connections": []}
+        return {"connections": [], "_diagnostics": {**diagnostics, "reason": "page.connection_ids is empty/null in DB"}}
     allowed_conn_ids = set(_json.loads(raw) if isinstance(raw, str) else raw)
+    diagnostics["allowed_conn_ids"] = sorted(allowed_conn_ids)
     if not allowed_conn_ids:
-        return {"connections": []}
+        return {"connections": [], "_diagnostics": {**diagnostics, "reason": "page.connection_ids decoded to empty set"}}
 
     await _sync_uploads_catalog(pool)
 
@@ -4247,15 +4256,25 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
         return any(vis.get(rn, True) for rn in role_names)
 
     connections = await pool.fetch("SELECT id, name, conn_type, catalog FROM connections")
+    diagnostics["all_connections_in_tenant"] = [
+        {"id": str(c["id"]), "name": c["name"]} for c in connections
+    ]
+    diagnostics["per_connection"] = []
     out_connections = []
     for conn in connections:
+        conn_diag = {"id": str(conn["id"]), "name": conn["name"]}
         if str(conn["id"]) not in allowed_conn_ids:
+            conn_diag["dropped"] = "not in page.connection_ids"
+            diagnostics["per_connection"].append(conn_diag)
             continue
         catalog = conn["catalog"]
         if isinstance(catalog, str):
             catalog = _json.loads(catalog)
         if not catalog or not catalog.get("schemas"):
+            conn_diag["dropped"] = "catalog has no schemas"
+            diagnostics["per_connection"].append(conn_diag)
             continue
+        conn_diag["table_results"] = []
 
         out_schemas = []
         for schema in catalog.get("schemas", []):
@@ -4264,16 +4283,29 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
                 perms = table.get("permissions", {})
                 creator_can = _role_can(perms, creator_role_names)
                 if not creator_can["read"]:
+                    conn_diag["table_results"].append({
+                        "table": f"{schema['name']}.{table['name']}",
+                        "dropped": "creator role lacks read",
+                        "perm_keys_present": sorted(perms.keys()),
+                    })
                     continue
 
                 if target_role_names is not None:
                     target_can = _role_can(perms, target_role_names)
                     if not target_can["read"]:
+                        conn_diag["table_results"].append({
+                            "table": f"{schema['name']}.{table['name']}",
+                            "dropped": "target role lacks read",
+                        })
                         continue
                     effective = {op: creator_can[op] and target_can[op] for op in creator_can}
                     effective["read"] = True
                 else:
                     effective = creator_can
+                conn_diag["table_results"].append({
+                    "table": f"{schema['name']}.{table['name']}",
+                    "kept": True,
+                })
 
                 fields_out = []
                 for f in table.get("fields", []):
@@ -4345,7 +4377,13 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
                 "schemas": out_schemas,
                 "joins": out_joins,
             })
+            conn_diag["kept"] = True
+        else:
+            conn_diag.setdefault("dropped", "no tables survived role filter")
+        diagnostics["per_connection"].append(conn_diag)
 
+    if not out_connections:
+        return {"connections": [], "_diagnostics": diagnostics}
     return {"connections": out_connections}
 
 
@@ -4735,11 +4773,15 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
 
     # Reuse page_design_schema for the role-filtered, intersection-aware slice.
     # Same handler the design canvas's schema browser uses — single source of truth.
+    # Empty connections is fine: header / banner / decorative widgets don't need
+    # data, and the wireframe validator will still reject any binding the model
+    # invents against a connection that isn't in this page's allowlist.
     schema_data = await page_design_schema(page_id, user_id=user_id, caller_id=user_id)
     if not schema_data.get("connections"):
-        raise HTTPException(
-            status_code=400,
-            detail="No data connections attached to this page. Attach a connection in the Data tab before generating a design.",
+        import logging
+        logging.warning(
+            "wireframe-from-prose: page %s resolved to 0 schema connections. diagnostics=%s",
+            page_id, schema_data.get("_diagnostics"),
         )
 
     existing_wireframe = None

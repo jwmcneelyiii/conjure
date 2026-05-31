@@ -513,9 +513,11 @@ async def branding_icon():
 
 @app.get("/media/{media_id}")
 async def public_media(media_id: str):
-    """Serve media. S3-backed items redirect to a presigned URL; legacy base64 served inline."""
+    """Serve media. S3-backed items are PROXIED (not redirected) so the
+    runtime iframe's strict img-src CSP ('self' data: blob:) doesn't block
+    the cross-origin S3 hop. Legacy base64 served inline."""
     from src.db import get_conjure_pool
-    from fastapi.responses import Response, RedirectResponse
+    from fastapi.responses import Response, StreamingResponse
     pool = await get_conjure_pool()
     row = await pool.fetchrow(
         "SELECT s3_key, data_url, mime_type FROM media WHERE id = $1 AND deleted_at IS NULL",
@@ -524,11 +526,25 @@ async def public_media(media_id: str):
     if not row:
         raise HTTPException(status_code=404, detail="Media not found")
 
-    # S3-backed media — redirect to presigned URL
     if row["s3_key"]:
         from src import media_store
-        url = media_store.presigned_get_url(row["s3_key"])
-        return RedirectResponse(url=url, status_code=302)
+        obj = media_store.get_object(row["s3_key"])
+        body = obj["Body"]
+        headers = {"Cache-Control": "public, max-age=86400"}
+        content_length = obj.get("ContentLength")
+        if content_length is not None:
+            headers["Content-Length"] = str(content_length)
+        def iter_chunks():
+            try:
+                for chunk in body.iter_chunks(chunk_size=64 * 1024):
+                    yield chunk
+            finally:
+                body.close()
+        return StreamingResponse(
+            iter_chunks(),
+            media_type=obj.get("ContentType") or row["mime_type"] or "application/octet-stream",
+            headers=headers,
+        )
 
     # Legacy base64 fallback
     import base64 as b64

@@ -58,6 +58,14 @@ def presigned_get_url(s3_key: str) -> str:
     )
 
 
+def get_object(s3_key: str):
+    """Fetch an object from S3. Returns a dict with Body (StreamingBody),
+    ContentType, and ContentLength keys. Used by the proxying /media/{id}
+    endpoint so the runtime iframe's strict img-src CSP doesn't have to
+    allow cross-origin S3 redirects."""
+    return _s3().get_object(Bucket=_bucket(), Key=s3_key)
+
+
 def upload_object(s3_key: str, content: bytes, mime_type: str) -> None:
     """Upload bytes directly from the backend (used for migration and branding)."""
     _s3().put_object(
