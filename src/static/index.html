@@ -1757,9 +1757,25 @@ function collectBoundFields(wireframeDoc) {
       return;
     }
     // Visual / non-data primitives — nothing to record. (iconButton can have
-    // a state binding handled below.)
-    if (k === 'button' || k === 'text' || k === 'blockText' || k === 'image'
+    // a state binding handled below; text widgets are handled separately
+    // below to extract `{{field}}` tokens from comp.text.)
+    if (k === 'button' || k === 'blockText' || k === 'image'
         || k === 'divider' || k === 'verticalLine') return;
+    if (k === 'text') {
+      // Text widgets render comp.text with `{{field}}` tokens substituted at
+      // runtime. Pull the field names out so the SchemaBrowser knows which
+      // fields are already bound.
+      const src = comp.source;
+      if (src) {
+        const tokenRe = /\{\{([\w.]+)\}\}/g;
+        let m;
+        const text = String(comp.text || '');
+        while ((m = tokenRe.exec(text)) !== null) {
+          addField(src, m[1]);
+        }
+      }
+      return;
+    }
     if (k === 'iconButton') {
       // page-level iconButton has no data source today; row-template state
       // bindings are resolved against the row's table at Build, not here.
@@ -6608,7 +6624,7 @@ function _NotesField({ comp, onUpdateProp }) {
 // Covers size mode (H1-H5 or Normal+px), font family (heading vs body),
 // weight, italic, underline, alignment, text color, background. Was
 // _HeadingSettingsButton before the rename.
-function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+function _TextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const level = comp.level || 1;
@@ -6624,6 +6640,42 @@ function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
   const align = comp.align || 'center';
   const bg = comp.background || '';
   const textColor = comp.textColor || '';
+
+  // ── Bind to field (optional) ───────────────────────────────────────────
+  // Text widgets render comp.text literally; inside a Table row template, the
+  // runtime substitutes `{{field}}` tokens against each row. The settings
+  // panel below offers a source+field picker that writes the right token —
+  // so users don't have to know the dotted-ref syntax to display joined
+  // fields like `rss_source.name`. comp.source is stored only for round-trip
+  // of the picker on re-open; the runtime cares only about comp.text.
+  const tableOptions = _buildDataSourceOptions(pageSchema, 'read');
+  const boundSource = comp.source || null;
+  const currentBoundField = (() => {
+    const m = String(comp.text || '').match(/^\s*\{\{([\w.]+)\}\}\s*$/);
+    return m ? m[1] : '';
+  })();
+
+  const setBoundSource = (s) => {
+    if (!s) {
+      onUpdateProps && onUpdateProps({ source: null });
+    } else {
+      // Switching tables invalidates any current field binding.
+      onUpdateProps && onUpdateProps({ source: s, text: '' });
+    }
+  };
+
+  const setBoundField = (picked) => {
+    if (!picked) {
+      onUpdateProp('text', '');
+    } else {
+      const field = typeof picked === 'string' ? picked : (picked && picked.field);
+      if (field) onUpdateProp('text', '{{' + field + '}}');
+    }
+  };
+
+  const clearBinding = () => {
+    onUpdateProps && onUpdateProps({ source: null, text: '' });
+  };
 
   const levelBtnStyle = (active) => ({
     flex: 1, padding: '6px 0', fontSize: 11, fontWeight: 700,
@@ -6673,6 +6725,41 @@ function _TextSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
                  chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Bind to field (optional)</_SettingsSectionLabel>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                          marginBottom: 6, lineHeight: 1.4 }}>
+              Pick a field to display its value (writes a <code>{'{{field}}'}</code> token).
+              Leave unset to type literal text. Joined fields (e.g. <code>rss_source.name</code>)
+              appear under "Joined" once a source is picked.
+            </div>
+            <_DataSourceRow
+              source={boundSource}
+              options={tableOptions}
+              onSourceChange={setBoundSource}
+              emptyMessage="No readable tables on this page." />
+            {boundSource && (
+              <div style={{ marginTop: 6 }}>
+                <_FieldDropdown
+                  source={boundSource}
+                  options={tableOptions}
+                  currentField={currentBoundField}
+                  onPick={setBoundField}
+                  emptyMsg="No visible fields on this table." />
+              </div>
+            )}
+            {(boundSource || currentBoundField) && (
+              <div style={{ marginTop: 6, textAlign: 'right' }}>
+                <button onMouseDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => { ev.stopPropagation(); clearBinding(); }}
+                        style={{ fontSize: 10, padding: '3px 8px',
+                                 background: 'transparent', color: 'var(--brand-text-secondary)',
+                                 border: '1px solid var(--brand-border)', borderRadius: 3,
+                                 cursor: 'pointer' }}>
+                  Clear binding
+                </button>
+              </div>
+            )}
+
             <_SettingsSectionLabel>Style</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
               {[1, 2, 3, 4, 5].map(L => (
@@ -10185,6 +10272,8 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
       {comp.kind === 'text' && (
         <_TextSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
+          pageSchema={pageSchema}
           positionRight={8}
           openRef={settingsOpenRef} hideGear={true} />
       )}
