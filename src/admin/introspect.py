@@ -401,9 +401,14 @@ def _discover_joins(schemas: dict, fk_rows: list) -> list[dict]:
                     # Self-referential `id_id` or odd shapes — skip.
                     continue
 
-                # Try `base` first, then plural (`base + 's'`). Prefer same-schema.
+                # Try `base`, then plural (`base + 's'`), then `-y` → `-ies`
+                # plural (facility → facilities, category → categories).
+                # Prefer same-schema.
                 candidates: list[tuple[str, dict]] = []
-                for cand_name in (base, base + "s"):
+                candidate_names = [base, base + "s"]
+                if base.endswith("y") and len(base) > 1:
+                    candidate_names.append(base[:-1] + "ies")
+                for cand_name in candidate_names:
                     for sch, tbl in table_index.get(cand_name, []):
                         candidates.append((sch, tbl))
 
