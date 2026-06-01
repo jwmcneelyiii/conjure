@@ -3284,21 +3284,15 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
 
   // Build joined-fields blocks: each enabled join from this table, with the
   // right-side table's visible fields. Only render joins whose right table
-  // resolved to something the user can see.
-  //
-  // Catalog joins store schema + table separately and unqualified
-  // (left_schema='public', left_table='articles'); table.qualified is the
-  // qualified form ('public.articles'). Re-qualify before comparing.
+  // resolved to something the user can see. Server ships left_table and
+  // right_table pre-qualified, so equality against table.qualified works.
   const joinBlocks = [];
   if (conn && table) {
-    const joins = (conn.joins || []).filter(
-      j => (j.left_schema + '.' + j.left_table) === table.qualified
-    );
+    const joins = (conn.joins || []).filter(j => j.left_table === table.qualified);
     for (const j of joins) {
-      const rightQualified = j.right_schema + '.' + j.right_table;
       let rightTable = null;
       for (const sch of (conn.schemas || [])) {
-        const t = (sch.tables || []).find(t => t.qualified === rightQualified);
+        const t = (sch.tables || []).find(t => t.qualified === j.right_table);
         if (t) { rightTable = t; break; }
       }
       if (!rightTable) continue;
@@ -7029,26 +7023,22 @@ function _FieldDropdown({ source, options, currentField, typeRegex, onPick, empt
     ? (ctx.table.fields || []).filter(f => !typeRegex || typeRegex.test(f.data_type || ''))
     : [];
 
-  // For each enabled join whose left side is the current source table, list
-  // the right table's fields (filtered by type) prefixed with the join label.
-  // The server resolves the LEFT JOIN at query time when these dotted values
+  // For each enabled join with left_table === source.table, list the right
+  // table's fields (filtered by type) prefixed with the join label. The
+  // server resolves the LEFT JOIN at query time when these dotted values
   // ride along in ?fields=... .
   //
-  // Catalog joins store schema + table separately and unqualified
-  // (left_schema='public', left_table='articles'), whereas source.table is
-  // the qualified form ('public.articles'). Re-qualify before comparing or
-  // every comparison fails silently and the picker shows no dotted refs.
+  // Joins ship from the server with left_table and right_table already in
+  // qualified form ('public.articles'), so a direct equality against
+  // source.table / t.qualified is correct.
   const joinedBlocks = (() => {
     if (!ctx || directOnly) return [];
     const blocks = [];
-    const joins = (ctx.group.joins || []).filter(
-      j => (j.left_schema + '.' + j.left_table) === source.table
-    );
+    const joins = (ctx.group.joins || []).filter(j => j.left_table === source.table);
     for (const j of joins) {
-      const rightQualified = j.right_schema + '.' + j.right_table;
       let rightTable = null;
       for (const t of ctx.group.tables) {
-        if (t.qualified === rightQualified) { rightTable = t; break; }
+        if (t.qualified === j.right_table) { rightTable = t; break; }
       }
       if (!rightTable) continue;
       const rightFields = (rightTable.fields || []).filter(
