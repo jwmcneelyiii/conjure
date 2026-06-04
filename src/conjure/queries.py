@@ -228,36 +228,90 @@ async def get_page_by_id(pool: Pool, page_id: str):
 
 async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None,
                            label: str = None, notes: str = None, system_prompt: str = None,
-                           build_time_ms: int = None, user_id: str = None):
+                           build_time_ms: int = None, user_id: str = None,
+                           wireframe_doc: dict | None = None):
+    # A page_versions row stores what was *freshly* saved at this version:
+    # design-mode build (wireframe_doc passed) populates both code and wireframe;
+    # text/code-mode build (wireframe_doc omitted) populates code and leaves
+    # wireframe_doc NULL, and does NOT touch pages.wireframe_doc — the live
+    # canvas carries forward. Restore walks back per field to assemble the
+    # effective state at any version.
+    import json as _json
+    wf_payload = _json.dumps(wireframe_doc) if wireframe_doc is not None else None
     async with pool.acquire() as conn:
         async with conn.transaction():
             next_version = await conn.fetchval(
                 "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
                 page_id
             )
-            # Snapshot the wireframe alongside the code: the wireframe is the
-            # source of truth (per project_wireframe_is_product memory). When
-            # someone restores this version they should land back on the SAME
-            # design canvas that produced this build, not the current draft.
-            # The wireframe-doc PUT endpoint persists pages.wireframe_doc on
-            # every drag/drop, so reading from there at build time captures
-            # the layout that was sent to the AI for this build.
             await conn.execute(
                 """
                 INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt, build_time_ms, wireframe_doc, created_by)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-                        (SELECT wireframe_doc FROM pages WHERE id = $1), $9)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
                 """,
-                page_id, next_version, code, prompt, label, notes, system_prompt, build_time_ms, user_id
+                page_id, next_version, code, prompt, label, notes, system_prompt, build_time_ms,
+                wf_payload, user_id,
             )
+            if wireframe_doc is not None:
+                return await conn.fetchrow(
+                    """
+                    UPDATE pages SET code = $1, wireframe_doc = $2::jsonb, updated_at = now()
+                    WHERE id = $3
+                    RETURNING *
+                    """,
+                    code, wf_payload, page_id,
+                )
             return await conn.fetchrow(
                 """
                 UPDATE pages SET code = $1, updated_at = now()
                 WHERE id = $2
                 RETURNING *
                 """,
-                code, page_id
+                code, page_id,
             )
+
+
+async def save_design(pool: Pool, page_id: str, wireframe_doc: dict,
+                      label: str = None, user_id: str = None):
+    """User-gesture canvas save (Save / Save & Exit). Inserts a version row
+    with code=NULL and the new wireframe, and updates pages.wireframe_doc so
+    the live draft reflects what was saved."""
+    import json as _json
+    wf_payload = _json.dumps(wireframe_doc) if wireframe_doc is not None else None
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            next_version = await conn.fetchval(
+                "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
+                page_id
+            )
+            await conn.execute(
+                """
+                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc, created_by)
+                VALUES ($1, $2, NULL, $3, $4::jsonb, $5)
+                """,
+                page_id, next_version, label, wf_payload, user_id,
+            )
+            return await conn.fetchrow(
+                """
+                UPDATE pages SET wireframe_doc = $1::jsonb, updated_at = now()
+                WHERE id = $2
+                RETURNING *
+                """,
+                wf_payload, page_id,
+            )
+
+
+async def rename_version(pool: Pool, page_id: str, version_id: str, label: str):
+    """Update the human-facing label on a specific version row. Returns None
+    if the version doesn't belong to this page."""
+    return await pool.fetchrow(
+        """
+        UPDATE page_versions SET label = $1
+        WHERE id = $2 AND page_id = $3
+        RETURNING *
+        """,
+        label, version_id, page_id,
+    )
 
 
 async def set_landing_page(pool: Pool, user_id: str, page_id: str):
@@ -343,30 +397,50 @@ async def get_page_versions(pool: Pool, page_id: str):
 
 
 async def restore_version(pool: Pool, page_id: str, version_id: str, user_id: str = None):
-    """Restore a page to a previous version. Creates a new version labeled as
-    a restore. Restores BOTH the code and the wireframe — without restoring
-    the wireframe, the working draft sticks at whatever the user last
-    designed and the canvas no longer matches the running code, which
-    defeats the point of restore."""
+    """Restore a page to a previous version. Walks back per field: the
+    effective code is the latest non-NULL `code` from the target row or any
+    earlier row; the effective wireframe is the latest non-NULL
+    `wireframe_doc` from the target row or any earlier row. This always
+    yields a coherent (code, wireframe) state, even when the target row
+    only owns one of the two fields (a Save Design row or a text-mode
+    build row). Inserts a restore-marker row with both effective values
+    populated and updates pages to match."""
     async with pool.acquire() as conn:
         async with conn.transaction():
-            version = await conn.fetchrow(
-                "SELECT * FROM page_versions WHERE id = $1 AND page_id = $2",
+            target = await conn.fetchrow(
+                "SELECT version_num, label FROM page_versions WHERE id = $1 AND page_id = $2",
                 version_id, page_id
             )
-            if not version:
+            if not target:
                 return None
+            target_vnum = target["version_num"]
+            eff_code = await conn.fetchval(
+                """
+                SELECT code FROM page_versions
+                WHERE page_id = $1 AND version_num <= $2 AND code IS NOT NULL
+                ORDER BY version_num DESC LIMIT 1
+                """,
+                page_id, target_vnum,
+            )
+            eff_wireframe = await conn.fetchval(
+                """
+                SELECT wireframe_doc FROM page_versions
+                WHERE page_id = $1 AND version_num <= $2 AND wireframe_doc IS NOT NULL
+                ORDER BY version_num DESC LIMIT 1
+                """,
+                page_id, target_vnum,
+            )
             next_version = await conn.fetchval(
                 "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
                 page_id
             )
-            restore_label = f"Restore — {version['label'] or f'version {version['version_num']}'}"
+            restore_label = f"Restore — {target['label'] or f'version {target_vnum}'}"
             await conn.execute(
                 """
                 INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc, created_by)
                 VALUES ($1, $2, $3, $4, $5, $6)
                 """,
-                page_id, next_version, version["code"], restore_label, version["wireframe_doc"], user_id,
+                page_id, next_version, eff_code, restore_label, eff_wireframe, user_id,
             )
             return await conn.fetchrow(
                 """
@@ -374,7 +448,7 @@ async def restore_version(pool: Pool, page_id: str, version_id: str, user_id: st
                 WHERE id = $3
                 RETURNING *
                 """,
-                version["code"], version["wireframe_doc"], page_id,
+                eff_code, eff_wireframe, page_id,
             )
 
 

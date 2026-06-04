@@ -12240,6 +12240,9 @@ function App() {
   const [versions, setVersions]         = useState([]);
   const [expandedVersions, setExpandedVersions] = useState({});
   const [expandedVersionDetails, setExpandedVersionDetails] = useState({});
+  const [renamingVersion, setRenamingVersion] = useState(null); // {id, label} when inline-editing a version row's label
+  const [saveDesignStatus, setSaveDesignStatus] = useState(null); // null | 'saving' | 'saved' | 'error' — inline feedback for the Save button in design mode
+  const [designDirty, setDesignDirty] = useState(false); // true when canvas has unsaved edits since last Save (or since entering design mode); when false, exit button shows just "Exit" — no new version is created when nothing changed
   const [viewingPublished, setViewingPublished] = useState(false); // toggle: show published vs draft
   const [debugPrompt, setDebugPrompt]   = useState(null);
   const [debugUserPrompt, setDebugUserPrompt] = useState(null);
@@ -13291,6 +13294,11 @@ function App() {
         // stop being generic placeholders. Untouched if the user has manually
         // renamed.
         const shouldAutoRename = activePage && activePage.title === 'Untitled' && title;
+        // Design-mode builds send the canvas alongside the code so both
+        // update atomically in one version row. Text/code-mode builds omit
+        // wireframe_doc, leaving pages.wireframe_doc untouched on the server
+        // (the live canvas carries forward intact).
+        const designPayload = designMode && currentDocRef.current ? { wireframe_doc: currentDocRef.current } : {};
         r = await fetch(`/conjure/pages/${pageId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -13299,7 +13307,8 @@ function App() {
                                  build_time_ms: Date.now() - buildStart,
                                  embeds: pageEmbeds.length > 0 ? pageEmbeds : [],
                                  ...(wsToSend !== undefined ? { widget_settings: wsToSend } : {}),
-                                 ...(shouldAutoRename ? { title, ...(nav_path ? { nav_path } : {}) } : {}) })
+                                 ...(shouldAutoRename ? { title, ...(nav_path ? { nav_path } : {}) } : {}),
+                                 ...designPayload })
         });
       } else {
         r = await fetch('/conjure/pages', {
@@ -15103,6 +15112,7 @@ RULES FOR THIS REBUILD:
   const saveWireframeOnly = useCallback((nextDoc) => {
     currentDocRef.current = nextDoc;
     setWireframeDoc(nextDoc);
+    setDesignDirty(true);
     if (wireframeSaveTimer.current) clearTimeout(wireframeSaveTimer.current);
     const targetPageId = activePage && activePage.id;
     if (!targetPageId) return;
@@ -15116,6 +15126,39 @@ RULES FOR THIS REBUILD:
         setActive(prev => (prev && prev.id === targetPageId) ? { ...prev, wireframe_doc: nextDoc } : prev);
       }).catch(e => console.error('Failed to save wireframe', e));
     }, 500);
+  }, [activePage && activePage.id]);
+
+  // User-gesture canvas save — fires from Save / Save & Exit buttons in
+  // design mode. Creates a versioned snapshot row (kind = "Design") so the
+  // user can come back to this canvas later via the version history. The
+  // debounced wireframe-doc PUT above keeps the live draft fresh; this
+  // additionally pins it in history. Drives the inline button feedback
+  // via saveDesignStatus so the user gets an ack that something happened.
+  const saveDesignVersion = useCallback(async () => {
+    const pageId = activePage && activePage.id;
+    if (!pageId || !currentDocRef.current) return false;
+    setSaveDesignStatus('saving');
+    try {
+      const r = await fetch('/conjure/pages/' + pageId + '/save-design', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wireframe_doc: currentDocRef.current }),
+      });
+      if (r.ok) {
+        setDesignDirty(false);
+        setSaveDesignStatus('saved');
+        setTimeout(() => setSaveDesignStatus(prev => prev === 'saved' ? null : prev), 1500);
+        return true;
+      }
+      setSaveDesignStatus('error');
+      setTimeout(() => setSaveDesignStatus(prev => prev === 'error' ? null : prev), 2500);
+      return false;
+    } catch (e) {
+      console.error('Failed to save design', e);
+      setSaveDesignStatus('error');
+      setTimeout(() => setSaveDesignStatus(prev => prev === 'error' ? null : prev), 2500);
+      return false;
+    }
   }, [activePage && activePage.id]);
 
   const handleWireframeChange = useCallback((nextDoc, coalesceKey) => {
@@ -15994,14 +16037,63 @@ RULES FOR THIS REBUILD:
               >
                 {chatMode ? 'Exit chat' : 'Enter chat'}
               </button>
-              <button
-                onClick={() => { setDesignMode(!designMode); if (!designMode && chatMode) setChatMode(false); }}
-                className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
-                style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
-                title={designMode ? 'Return to build mode' : 'Design the page visually with a wireframe'}
-              >
-                {designMode ? 'Exit Design' : 'Enter Design'}
-              </button>
+              {designMode ? (
+                (designDirty || saveDesignStatus) ? (
+                  <>
+                    <button
+                      onClick={async () => { await saveDesignVersion(); }}
+                      disabled={saveDesignStatus === 'saving'}
+                      className={
+                        saveDesignStatus === 'saved' ? 'bg-green-600 text-white text-xs rounded transition-colors'
+                      : saveDesignStatus === 'error' ? 'bg-red-600 text-white text-xs rounded transition-colors'
+                      :                                'bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors'
+                      }
+                      style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 6, minWidth: 56 }}
+                      title="Save the current canvas as a new version"
+                    >
+                      {saveDesignStatus === 'saving' ? 'Saving…'
+                     : saveDesignStatus === 'saved'  ? 'Saved ✓'
+                     : saveDesignStatus === 'error'  ? 'Failed'
+                     :                                 'Save'}
+                    </button>
+                    <button
+                      onClick={async () => {
+                        if (designDirty) {
+                          const ok = await saveDesignVersion();
+                          if (ok) setDesignMode(false);
+                        } else {
+                          // Post-save flash window: nothing to save, just exit
+                          setDesignMode(false);
+                        }
+                      }}
+                      disabled={saveDesignStatus === 'saving'}
+                      className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
+                      style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
+                      title="Save the current canvas and return to build mode"
+                    >
+                      Save &amp; Exit
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => setDesignMode(false)}
+                    className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
+                    style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
+                    title="Return to build mode (no changes to save)"
+                  >
+                    Exit Design
+                  </button>
+                )
+              ) : (
+                <button
+                  onClick={() => { setDesignMode(true); setDesignDirty(false); setSaveDesignStatus(null); if (chatMode) setChatMode(false); }}
+                  className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
+                  style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
+                  title="Design the page visually with a wireframe"
+                >
+                  Enter Design
+                </button>
+              )}
               <span onClick={() => openDrawer('settings')}
                 style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
                 onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
@@ -16855,7 +16947,64 @@ RULES FOR THIS REBUILD:
                             <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', transition: 'transform 0.15s',
                                            transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', flexShrink: 0 }}>&#9654;</span>
                             <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontWeight: 600 }}>v{v.version_num}</span>
-                            <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>{v.label || 'No label'}</span>
+                            {renamingVersion && renamingVersion.id === v.id ? (
+                              <input
+                                type="text"
+                                autoFocus
+                                value={renamingVersion.label}
+                                onClick={e => e.stopPropagation()}
+                                onChange={e => setRenamingVersion({ id: v.id, label: e.target.value })}
+                                onBlur={async () => {
+                                  const label = renamingVersion.label.trim();
+                                  setRenamingVersion(null);
+                                  if (!label || label === v.label) return;
+                                  try {
+                                    const r = await fetch(`/conjure/pages/${activePage.id}/versions/${v.id}`, {
+                                      method: 'PATCH',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ label }),
+                                    });
+                                    if (r.ok) setVersions(prev => prev.map(x => x.id === v.id ? { ...x, label } : x));
+                                  } catch (err) { console.error('Failed to rename version', err); }
+                                }}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') e.target.blur();
+                                  else if (e.key === 'Escape') { setRenamingVersion(null); e.preventDefault(); }
+                                }}
+                                style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1, background: 'var(--brand-bg)',
+                                         border: '1px solid var(--brand-primary)', borderRadius: 3, padding: '1px 4px' }}
+                              />
+                            ) : (
+                              <span style={{ fontSize: 12, color: 'var(--brand-text)', flex: 1 }}>
+                                {v.label || (
+                                  v.code != null && v.wireframe_doc != null ? 'Build (with canvas)' :
+                                  v.code != null ? 'Build' :
+                                  v.wireframe_doc != null ? 'Design save' :
+                                  'Save'
+                                )}
+                              </span>
+                            )}
+                            <span
+                              onClick={e => { e.stopPropagation(); setRenamingVersion({ id: v.id, label: v.label || '' }); }}
+                              title="Rename"
+                              style={{ fontSize: 11, color: 'var(--brand-text-secondary)', cursor: 'pointer',
+                                       opacity: 0.5, flexShrink: 0, userSelect: 'none' }}
+                              onMouseEnter={e => e.currentTarget.style.opacity = 1}
+                              onMouseLeave={e => e.currentTarget.style.opacity = 0.5}
+                            >&#9998;</span>
+                            {(() => {
+                              const hasCode = v.code != null;
+                              const hasDesign = v.wireframe_doc != null;
+                              if (!hasCode && !hasDesign) return null;
+                              const badgeLabel = hasCode && hasDesign ? 'Design + Code' : hasCode ? 'Code' : 'Design';
+                              return (
+                                <span style={{ fontSize: 9, color: 'var(--brand-text-secondary)',
+                                               background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                                               padding: '1px 5px', borderRadius: 3, flexShrink: 0 }}>
+                                  {badgeLabel}
+                                </span>
+                              );
+                            })()}
                             {typeof v.build_tokens === 'number' && v.build_tokens > 0 && (() => {
                               const t = v.build_tokens;
                               const display = t >= 1_000_000 ? (t / 1_000_000).toFixed(2).replace(/\.?0+$/, '') + 'M'

@@ -2479,6 +2479,7 @@ class UpdatePageRequest(BaseModel):
     widget_settings: dict | None = None  # v1 widget protocol contract; only set when purpose='widget'
     title: str | None = None  # If provided, replaces the page title (used for auto-rename of drafts on first Build)
     nav_path: str | None = None  # If provided, replaces the page nav_path (deduplicated for the user); used alongside title auto-rename so the URL slug matches
+    wireframe_doc: dict | None = None  # Design-mode builds send the canvas alongside the code so both update atomically in one version row; text/code-mode builds omit this and the live canvas carries forward untouched
 
 
 # ── MFA-pending intermediate sessions ────────────────────────────────────
@@ -4672,7 +4673,7 @@ async def update_page(page_id: str, body: UpdatePageRequest, user_id: str = Depe
             raise HTTPException(status_code=400, detail="Widgets cannot embed other widgets. Embed widgets on a regular page instead.")
     # Pull stashed system prompt from the generate call (keyed by the caller)
     system_prompt = _pending_system_prompts.pop(f"{get_current_tenant()}:{user_id}", None)
-    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes, system_prompt, body.build_time_ms, user_id=user_id)
+    page = await q.update_page_code(pool, page_id, body.code, body.prompt, body.version_label, body.notes, system_prompt, body.build_time_ms, user_id=user_id, wireframe_doc=body.wireframe_doc)
     set_parts = ["embeds = $1::jsonb"]
     params = [_json.dumps(embeds)]
     if body.purpose is not None:
@@ -4777,6 +4778,42 @@ async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest, user_id:
     if not row:
         raise HTTPException(status_code=404, detail="Page not found")
     return {"status": "ok"}
+
+
+class SaveDesignRequest(BaseModel):
+    wireframe_doc: dict
+    label: str | None = None  # optional initial label; if omitted, UI displays auto-formatted from created_at
+
+
+@router.post("/pages/{page_id}/save-design")
+async def save_design(page_id: str, body: SaveDesignRequest, user_id: str = Depends(require_user)):
+    """User-gesture canvas save (Save / Save & Exit in design mode). Creates
+    a version row with code=NULL and the new wireframe, and updates
+    pages.wireframe_doc to match. Distinct from the debounced
+    /wireframe-doc PUT, which persists the live draft without versioning."""
+    pool = await get_conjure_pool()
+    await _assert_page_access(pool, page_id, user_id)
+    page = await q.save_design(pool, page_id, body.wireframe_doc, body.label, user_id=user_id)
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return dict(page)
+
+
+class RenameVersionRequest(BaseModel):
+    label: str
+
+
+@router.patch("/pages/{page_id}/versions/{version_id}")
+async def rename_version(page_id: str, version_id: str, body: RenameVersionRequest, user_id: str = Depends(require_user)):
+    """Rename the human-facing label on a specific version row. Used by the
+    history UI's inline rename action; the row's auto-formatted display
+    label gets overlaid by whatever the user types."""
+    pool = await get_conjure_pool()
+    await _assert_page_access(pool, page_id, user_id)
+    row = await q.rename_version(pool, page_id, version_id, body.label)
+    if not row:
+        raise HTTPException(status_code=404, detail="Version not found")
+    return dict(row)
 
 
 class WireframeFromProseRequest(BaseModel):
