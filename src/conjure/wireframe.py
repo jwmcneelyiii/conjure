@@ -21,6 +21,15 @@ draft mid-sketch (palette dropped, not yet bound) is valid; the validator
 flags missing sources at Build time.
 
 Storage columns are nullable: prose-only pages keep working unchanged.
+
+Responsive layouts — each Component carries `gridLayout` (24-col desktop,
+required), plus optional `tabletGridLayout` (12-col) and `mobileGridLayout`
+(4-col), plus `hiddenOnTablet` / `hiddenOnMobile` toggles. When a
+breakpoint override is None, the runtime falls back to the global auto-stack
+CSS in the iframe shell (single-column, document order). Author-managed via
+the design canvas viewport toggle — the AI generation prompt is instructed
+NOT to populate them. The three GridLayouts are independent coordinate
+spaces (different grids), not literal coordinate inheritance.
 """
 
 from typing import Annotated, Literal, Union, Callable, Optional
@@ -62,6 +71,10 @@ class TextComponent(BaseModel):
     kind: Literal['text'] = 'text'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     text: str
     # Size: 1-5 selects a heading level (h1-h5 with brand-pack font sizes);
     # 'normal' opts out of heading semantics and uses fontSize instead.
@@ -105,6 +118,10 @@ class BlockTextComponent(BaseModel):
     kind: Literal['blockText'] = 'blockText'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     text: str = ''                    # authored HTML (or legacy TipTap JSON)
     # Bound-mode binding (optional). When source+field are both set, the
@@ -134,6 +151,10 @@ class ImageComponent(BaseModel):
     kind: Literal['image'] = 'image'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     src: Optional[str] = None
     alt: Optional[str] = None
@@ -147,6 +168,10 @@ class DividerComponent(BaseModel):
     kind: Literal['divider'] = 'divider'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
     thickness: int = 1                # px
@@ -158,6 +183,10 @@ class VerticalLineComponent(BaseModel):
     kind: Literal['verticalLine'] = 'verticalLine'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
     thickness: int = 1                # px
@@ -191,6 +220,10 @@ class TabsComponent(BaseModel):
     kind: Literal['tabs'] = 'tabs'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     tabs: list[Tab] = []
     tabStyle: Literal['traditional', 'pills', 'underline'] = 'traditional'
@@ -228,6 +261,10 @@ class TableComponent(BaseModel):
     kind: Literal['table'] = 'table'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied heading rendered above the table. When None or
     # empty, the AI picks one at Build time from context (source table,
@@ -250,6 +287,10 @@ class CardGridComponent(BaseModel):
     kind: Literal['cardGrid'] = 'cardGrid'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the grid; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -267,6 +308,10 @@ class KanbanComponent(BaseModel):
     kind: Literal['kanban'] = 'kanban'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the board; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -308,6 +353,10 @@ class DetailComponent(BaseModel):
     kind: Literal['detail'] = 'detail'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the detail; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -338,6 +387,10 @@ class KpiComponent(BaseModel):
     kind: Literal['kpi'] = 'kpi'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     mode: Literal['simple', 'ratio', 'percentOfTotal', 'percentChange'] = 'simple'
@@ -382,6 +435,10 @@ class ChartComponent(BaseModel):
     kind: Literal['chart'] = 'chart'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied title rendered above the chart. When None or
     # empty, the AI picks a title from context at Build time. When set, the
@@ -418,6 +475,10 @@ class FilterBarComponent(BaseModel):
     kind: Literal['filterBar'] = 'filterBar'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # short label like "Filters"; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -433,6 +494,10 @@ class InputComponent(BaseModel):
     kind: Literal['input'] = 'input'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None
     textColor: Optional[str] = None
     mode: Literal['plain', 'dropdownSingle', 'dropdownMulti'] = 'plain'
@@ -473,6 +538,10 @@ class IconButtonComponent(BaseModel):
     kind: Literal['iconButton'] = 'iconButton'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # button bg
     icon: ICON_NAMES = 'star'
     iconColor: Optional[str] = None
@@ -494,6 +563,10 @@ class CheckboxComponent(BaseModel):
     kind: Literal['checkbox'] = 'checkbox'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None
     textColor: Optional[str] = None
     source: Optional[SourceRef] = None
@@ -527,6 +600,10 @@ class RichTextEditorComponent(BaseModel):
     kind: Literal['richTextEditor'] = 'richTextEditor'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the editor; AI fills if None/empty
     source: Optional[SourceRef] = None  # table containing the editable field
@@ -571,6 +648,10 @@ class AIPanelComponent(BaseModel):
     kind: Literal['aiPanel'] = 'aiPanel'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the panel; AI fills if None/empty
     prompt: str = ''             # user's natural-language description
@@ -713,6 +794,10 @@ class ButtonComponent(BaseModel):
     kind: Literal['button'] = 'button'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
     background: Optional[str] = None  # CSS color string, or None to use brand default
     textColor: Optional[str] = None   # CSS color, or None to use brand default
     label: str

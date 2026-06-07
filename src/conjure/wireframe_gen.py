@@ -208,6 +208,10 @@ DO NOT
   pick the closest real field or omit it — do not hallucinate columns.
 - Do NOT reference tables or connections that aren't in SCHEMA.
 - Do NOT emit any text response — only call `emit_wireframe`.
+- Do NOT populate `tabletGridLayout`, `mobileGridLayout`, `hiddenOnTablet`,
+  or `hiddenOnMobile` on any component — leave them at their defaults
+  (None / False). Per-breakpoint layouts are author-managed via the design
+  canvas viewport toggle; they are not part of generation.
 
 MODALS
 - Create a modal when the layout calls for one (e.g. an inline add/edit
@@ -458,3 +462,226 @@ async def generate_wireframe_from_prose(
         "model": model,
         "retried": retried,
     }
+
+
+# ── Per-viewport layout pre-fill ────────────────────────────────────────────
+# Given a wireframe (designed at desktop), ask Claude to propose per-component
+# placement decisions at a narrower viewport (tablet 12-col or mobile 4-col).
+# The canvas calls this when the author switches to tablet/mobile and wants
+# the AI's first guess as a starting point — they can then drag to adjust.
+
+_VIEWPORT_CONFIG = {
+    "mobile": {
+        "cols": 4,
+        "layout_field": "mobileGridLayout",
+        "hidden_field": "hiddenOnMobile",
+        "name": "phone (mobile)",
+    },
+    "tablet": {
+        "cols": 12,
+        "layout_field": "tabletGridLayout",
+        "hidden_field": "hiddenOnTablet",
+        "name": "tablet",
+    },
+}
+
+
+def _viewport_decisions_tool(viewport: str) -> dict:
+    cfg = _VIEWPORT_CONFIG[viewport]
+    cols = cfg["cols"]
+    return {
+        "name": "emit_viewport_layout",
+        "description": (
+            f"Emit per-component placement decisions for the {cfg['name']} viewport."
+        ),
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["decisions"],
+            "properties": {
+                "decisions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["id", "hidden"],
+                        "properties": {
+                            "id": {"type": "string"},
+                            "hidden": {"type": "boolean"},
+                            "layout": {
+                                "type": ["object", "null"],
+                                "additionalProperties": False,
+                                "required": ["col", "row", "colSpan", "rowSpan"],
+                                "properties": {
+                                    "col":     {"type": "integer", "minimum": 1, "maximum": cols},
+                                    "row":     {"type": "integer", "minimum": 1},
+                                    "colSpan": {"type": "integer", "minimum": 1, "maximum": cols},
+                                    "rowSpan": {"type": "integer", "minimum": 1},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    }
+
+
+def _viewport_system_prompt(viewport: str) -> str:
+    cfg = _VIEWPORT_CONFIG[viewport]
+    cols = cfg["cols"]
+    return f"""\
+You are designing the {cfg['name']}-viewport layout for a Conjure page. The
+desktop layout is fixed (24-column × 24-row grid). Decide, for every
+component on the page, where it sits on a {cols}-column {cfg['name']} grid
+(and whether to hide it entirely on this viewport).
+
+You will be given the page's WireframeDoc as JSON. Return decisions via the
+`emit_viewport_layout` tool. ONE decision object per top-level component in
+every section. For tab contents, table row templates, detail layouts, and
+modal inner grids, also include decisions for their children when they have
+a `gridLayout` — even though those nested grids aren't yet viewport-aware in
+the runtime, the data is preserved for when they become so.
+
+GRID
+- {cols} columns wide. Rows auto-size; place components in reading order
+  with their `row` values increasing top-to-bottom. Typical pages produce
+  15-40 rows of vertical scroll on a phone.
+- `layout.col` is 1..{cols}. `layout.colSpan` is 1..{cols}.
+  `col + colSpan - 1 ≤ {cols}`.
+
+PLACEMENT
+- Most data widgets (table, chart, detail, cardGrid, kpi, filterBar) should
+  be FULL WIDTH on {cfg['name']} (`col: 1, colSpan: {cols}`) — narrow viewports
+  don't have room for side-by-side data.
+- KPIs may pair up (colSpan: {cols // 2} each) when there are 2-4 of them
+  and they are simple number tiles. Otherwise stack them full-width.
+- Tables are usually the page's main artifact — place them near the TOP
+  after any header/KPIs, not at the bottom. Desktop reading-order (header
+  → KPIs → chart → table → footer) often puts the table last; on phone
+  the table is usually more important than the chart that preceded it on
+  desktop, so prefer table-above-chart unless the chart is clearly the
+  page's reason to exist.
+
+VISIBILITY
+- `hidden: true` for decorative elements that would be noise on this
+  viewport: footers, vertical-line dividers used purely as visual
+  separators between desktop side-by-sides, secondary nav strips,
+  background-decoration text. Don't hide anything carrying data or a
+  primary action.
+- `hidden: false` (default) for everything else.
+
+READING ORDER
+- Top of page first (header / title / nav), then primary data widget,
+  then secondary widgets, then footer/decorative.
+- Header strips with title+actions: stack the title above the actions on
+  narrow viewports (title at row 1, action buttons just below).
+- Side-by-side desktop widgets (chart + cards, two charts, etc.) become
+  vertical — pick the more important one to appear first.
+
+OUTPUT
+- Call `emit_viewport_layout` with `decisions: [{{id, hidden, layout}}, ...]`.
+- Cover EVERY component you can see in the wireframe — missing decisions
+  cause the canvas to auto-flow that component (acceptable but less
+  curated).
+- Do NOT modify anything else about the wireframe. You are not redesigning
+  the page; you are choosing where existing components sit on a narrower
+  grid.
+"""
+
+
+def _collect_all_component_ids(doc: dict) -> set:
+    """Walk the wireframe and collect every component id (top-level + nested
+    inside tabs, detail layouts, table row templates / header strips, modals)
+    so the endpoint can validate that the AI returned decisions matching
+    actual components."""
+    ids = set()
+
+    def walk(components):
+        for c in components or []:
+            cid = c.get("id")
+            if cid:
+                ids.add(cid)
+            # Nested containers.
+            if c.get("kind") == "tabs":
+                for t in c.get("tabs", []):
+                    walk(t.get("components"))
+            if c.get("kind") == "detail":
+                layout = c.get("layout") or {}
+                walk(layout.get("components"))
+            if c.get("kind") == "table":
+                walk(((c.get("headerStrip") or {}).get("components")))
+                walk(((c.get("rowTemplate") or {}).get("components")))
+
+    for section in doc.get("layout") or []:
+        walk(section.get("components"))
+    for modal in doc.get("modals") or []:
+        walk(modal.get("components"))
+    return ids
+
+
+async def generate_viewport_layout_decisions(
+    *,
+    claude_client,
+    model: str,
+    wireframe_doc: dict,
+    viewport: str,
+    pool=None,
+    user_id: Optional[str] = None,
+    page_id: Optional[str] = None,
+) -> list[dict]:
+    """Generate per-component placement decisions for a non-desktop viewport.
+
+    Returns a list of decisions: [{id, hidden, layout: {col,row,colSpan,rowSpan} | null}, ...]
+    The caller maps these onto the active wireframe (writing layout into
+    mobileGridLayout / tabletGridLayout and hidden into hiddenOnMobile /
+    hiddenOnTablet) and triggers a save via the normal wireframe save path.
+
+    Raises HTTPException(502) if Claude fails to call the tool. Decisions
+    referencing component ids not in the wireframe are silently dropped (the
+    AI sometimes hallucinates ids; better to skip than to crash).
+    """
+    from fastapi import HTTPException
+
+    if viewport not in _VIEWPORT_CONFIG:
+        raise HTTPException(status_code=400, detail=f"Unsupported viewport: {viewport}")
+
+    system_text = _viewport_system_prompt(viewport)
+    tool = _viewport_decisions_tool(viewport)
+
+    user_message = (
+        "Here is the page's WireframeDoc. Emit placement decisions for every "
+        "component you can see.\n\n"
+        f"{json.dumps(wireframe_doc, indent=2)}"
+    )
+
+    msg = await claude_client.messages.create(
+        model=model,
+        max_tokens=8000,
+        system=[{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}],
+        tools=[tool],
+        tool_choice={"type": "tool", "name": "emit_viewport_layout"},
+        messages=[{"role": "user", "content": user_message}],
+    )
+    if pool is not None and user_id is not None:
+        try:
+            from src import token_usage as _tu
+            await _tu.record(pool, user_id, model, msg.usage, page_id=page_id)
+        except Exception as _e:
+            print(f"[token_usage] viewport_layout record failed: {_e}")
+
+    decisions = None
+    for block in (msg.content or []):
+        if getattr(block, "type", None) == "tool_use":
+            decisions = (block.input or {}).get("decisions")
+            break
+    if decisions is None:
+        raise HTTPException(
+            status_code=502,
+            detail="AI did not call the emit_viewport_layout tool. Retry.",
+        )
+
+    # Drop decisions whose ids aren't in the wireframe (AI hallucination).
+    valid_ids = _collect_all_component_ids(wireframe_doc)
+    cleaned = [d for d in decisions if d.get("id") in valid_ids]
+    return cleaned

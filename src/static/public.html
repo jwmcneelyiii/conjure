@@ -308,6 +308,29 @@ window.Conjure = window.Conjure || {};
           '[style*="flex:1"][style*="display:grid"] {' +
             'flex: 0 0 auto !important;' +
           '}' +
+          // Text shrink — cap heading defaults and large inline
+          // font-sizes (KPI values, hero text, level='normal' overrides).
+          // Mirrors the block in index.html.
+          'html body h1 { font-size: 1.4em !important; }' +
+          'html body h2 { font-size: 1.2em !important; }' +
+          'html body h3 { font-size: 1.05em !important; }' +
+          '[style*="font-size: 24px"], [style*="font-size:24px"],' +
+          '[style*="font-size: 28px"], [style*="font-size:28px"],' +
+          '[style*="font-size: 30px"], [style*="font-size:30px"],' +
+          '[style*="font-size: 32px"], [style*="font-size:32px"],' +
+          '[style*="font-size: 36px"], [style*="font-size:36px"],' +
+          '[style*="font-size: 40px"], [style*="font-size:40px"],' +
+          '[style*="font-size: 44px"], [style*="font-size:44px"],' +
+          '[style*="font-size: 48px"], [style*="font-size:48px"],' +
+          '[style*="font-size: 52px"], [style*="font-size:52px"],' +
+          '[style*="font-size: 56px"], [style*="font-size:56px"],' +
+          '[style*="font-size: 60px"], [style*="font-size:60px"],' +
+          '[style*="font-size: 64px"], [style*="font-size:64px"],' +
+          '[style*="font-size: 72px"], [style*="font-size:72px"],' +
+          '[style*="font-size: 80px"], [style*="font-size:80px"],' +
+          '[style*="font-size: 96px"], [style*="font-size:96px"] {' +
+            'font-size: clamp(1rem, 5vw, 1.5rem) !important;' +
+          '}' +
         '}' +
         '</style>\n' +
         '</head>\n<body>\n<div id="app"></div>\n' +

@@ -460,6 +460,100 @@ GRAMMAR
 - Components NEVER overlap (the editor rejects overlap). Empty cells are
   intentional whitespace; do NOT fill them in.
 
+RESPONSIVE LAYOUT — per-breakpoint overrides (mobile / tablet)
+- Every Component may carry optional fields the designer set from the
+  canvas's viewport toggle:
+    tabletGridLayout: {{ col, row, colSpan, rowSpan }} | null
+    mobileGridLayout: {{ col, row, colSpan, rowSpan }} | null
+    hiddenOnTablet:   bool (default false)
+    hiddenOnMobile:   bool (default false)
+  None / false on every component → page is desktop-only; emit no responsive
+  CSS, skip the rest of this section.
+
+- The mobile coordinate space is 4 columns; tablet is 12 columns. Desktop is
+  the 24×24 grid you already render. Each space is independent: a value of
+  `colSpan: 4` means full-width on mobile, half-width on tablet, narrow-third
+  on desktop.
+
+- When ANY component on the page has a non-null tabletGridLayout or
+  mobileGridLayout, OR hiddenOnTablet / hiddenOnMobile is true, you MUST emit
+  per-breakpoint CSS that honors those overrides. The runtime iframe shell
+  includes a generic safety-net CSS that collapses every grid to one column
+  below 768px — your per-breakpoint rules must beat it via higher specificity
+  (id selectors) PLUS `!important`.
+
+- THE CONTRACT:
+
+  (1) Give each Section's grid div an `id` attribute:
+        id: 'cj-sec-' + section.id
+      Give each Component's outer wrapper div an `id` attribute:
+        id: 'cj-cmp-' + comp.id
+      These ids are the per-breakpoint CSS selectors. ID selectors have
+      specificity (1,0,0) which beats the safety-net's attribute selectors
+      (0,1,0), so your responsive rules always win.
+
+  (2) Emit a single <style> element as the FIRST child of the page's outer
+      App div, containing all responsive rules concatenated. Structure:
+
+        @media (max-width: 1023px) and (min-width: 768px) {{
+          /* TABLET — 12-col coordinate space */
+          #cj-sec-<sectionId> {{
+            grid-template-columns: repeat(12, 1fr) !important;
+            grid-template-rows: none !important;
+            grid-auto-rows: minmax(40px, auto) !important;
+            flex: 0 0 auto !important;
+          }}
+          #cj-cmp-<compId-A> {{
+            grid-column: <tabletGridLayout.col> / span <tabletGridLayout.colSpan> !important;
+            grid-row: <tabletGridLayout.row> / span <tabletGridLayout.rowSpan> !important;
+          }}
+          #cj-cmp-<compId-B> {{ display: none !important; }}  /* hiddenOnTablet */
+        }}
+        @media (max-width: 767px) {{
+          /* MOBILE — 4-col coordinate space */
+          #cj-sec-<sectionId> {{
+            grid-template-columns: repeat(4, 1fr) !important;
+            grid-template-rows: none !important;
+            grid-auto-rows: minmax(40px, auto) !important;
+            flex: 0 0 auto !important;
+          }}
+          #cj-cmp-<compId-A> {{
+            grid-column: <mobileGridLayout.col> / span <mobileGridLayout.colSpan> !important;
+            grid-row: <mobileGridLayout.row> / span <mobileGridLayout.rowSpan> !important;
+          }}
+          #cj-cmp-<compId-B> {{ display: none !important; }}  /* hiddenOnMobile */
+        }}
+
+      Render the <style> as a child element (NOT a sibling of the app div):
+        React.createElement('div', {{ style: {{ ...outerStyle }} }},
+          React.createElement('style', {{ dangerouslySetInnerHTML: {{ __html: '<the CSS string>' }} }}),
+          ...sections
+        )
+
+  (3) Only include a per-component rule when that component has a per-
+      breakpoint value at THAT breakpoint:
+        - tabletGridLayout set → emit a tablet grid-column/grid-row rule.
+        - mobileGridLayout set → emit a mobile grid-column/grid-row rule.
+        - hiddenOnTablet true  → emit a tablet `display: none !important` rule
+                                 (skip the placement rule entirely).
+        - hiddenOnMobile true  → emit a mobile `display: none !important` rule.
+      Components without an override at a given breakpoint inherit the
+      safety-net behavior at that breakpoint (full-width auto-flow in DOM
+      order) — do not emit explicit rules for them.
+
+  (4) Emit a per-section grid-template-columns rule at every breakpoint where
+      that section contains at least one explicit per-breakpoint placement.
+      Without this rule the safety-net forces the section to a single column
+      and your per-component column spans get clipped.
+
+  (5) Apply this to TOP-LEVEL section grids only. Inner grids (Tabs, Detail,
+      Modal, Table.rowTemplate) are not viewport-aware in this version; they
+      keep their original layout at every breakpoint and rely on the
+      safety-net's generic collapse for narrow-viewport behavior.
+
+  (6) Empty CSS is fine — if NO component has any per-breakpoint field set,
+      emit no <style> element at all (the safety-net handles everything).
+
 BACKGROUND FILL — per component
 - Every component may carry a `background` string field. Apply it as the cell
   wrapper's `style.background`. The string is a CSS color value (hex, rgb,
@@ -4823,6 +4917,10 @@ class WireframeFromProseRequest(BaseModel):
     image: str | None = None  # data URL: data:image/png;base64,... or data:application/pdf;base64,...
 
 
+class PrefillViewportLayoutRequest(BaseModel):
+    viewport: str  # 'mobile' | 'tablet'
+
+
 @router.post("/pages/{page_id}/wireframe-from-prose")
 async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
                                 user_id: str = Depends(require_user)):
@@ -4898,6 +4996,64 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
             yield _json.dumps({"error": e.detail, "wireframe_doc": None})
         except Exception as e:
             yield _json.dumps({"error": str(e), "wireframe_doc": None})
+
+    return StreamingResponse(stream(), media_type="application/json")
+
+
+@router.post("/pages/{page_id}/prefill-viewport-layout")
+async def prefill_viewport_layout(page_id: str, body: PrefillViewportLayoutRequest,
+                                    user_id: str = Depends(require_user)):
+    """Generate per-component placement decisions for a non-desktop viewport
+    (mobile or tablet). Returns a list of {id, hidden, layout} decisions;
+    the client applies them onto the active wireframe (writing layout into
+    mobileGridLayout/tabletGridLayout and hidden into hiddenOnMobile/
+    hiddenOnTablet) and saves via the normal wireframe save path.
+
+    Streams whitespace keepalive past the ALB 60s idle timeout per
+    [feedback_alb_streaming_required] — same shape as wireframe-from-prose.
+    """
+    from src.conjure.wireframe_gen import generate_viewport_layout_decisions
+    import json as _json
+
+    if body.viewport not in ("mobile", "tablet"):
+        raise HTTPException(status_code=400, detail="viewport must be 'mobile' or 'tablet'")
+
+    pool = await get_conjure_pool()
+    page = await _assert_page_access(pool, page_id, user_id)
+
+    wf_raw = page.get("wireframe_doc")
+    if not wf_raw:
+        raise HTTPException(status_code=400, detail="Page has no wireframe to pre-fill from")
+    wireframe_doc = _json.loads(wf_raw) if isinstance(wf_raw, str) else wf_raw
+    if not (wireframe_doc.get("layout") or []):
+        raise HTTPException(status_code=400, detail="Wireframe has no sections")
+
+    ai_model = await _get_ai_model()
+    await token_usage.check_caps(pool, user_id)
+
+    import asyncio
+    async def stream():
+        task = asyncio.create_task(generate_viewport_layout_decisions(
+            claude_client=_claude,
+            model=ai_model,
+            wireframe_doc=wireframe_doc,
+            viewport=body.viewport,
+            pool=pool,
+            user_id=user_id,
+            page_id=page_id,
+        ))
+        try:
+            while True:
+                try:
+                    decisions = await asyncio.wait_for(asyncio.shield(task), timeout=15.0)
+                    yield _json.dumps({"decisions": decisions})
+                    return
+                except asyncio.TimeoutError:
+                    yield " "
+        except HTTPException as e:
+            yield _json.dumps({"error": e.detail, "decisions": None})
+        except Exception as e:
+            yield _json.dumps({"error": str(e), "decisions": None})
 
     return StreamingResponse(stream(), media_type="application/json")
 
