@@ -462,7 +462,7 @@ async def public_branding():
     row = await admin_q.get_branding(pool)
     return JSONResponse(
         content=jsonable_encoder(dict(row) if row else {}),
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "public, max-age=60, s-maxage=300"},
     )
 
 
