@@ -283,7 +283,33 @@ window.Conjure = window.Conjure || {};
         '<script src="/static/vendor/prop-types-15.8.1.min.js"><\/script>\n' +
         '<script src="/static/vendor/recharts-2.15.4.js"><\/script>\n' +
         '<script src="/static/vendor/leaflet-1.9.4.js"><\/script>\n' +
-        '<style>' + fontImport + brandCSS + 'body{margin:0;font-family:var(--brand-font-body,system-ui,sans-serif);background:var(--brand-bg);color:var(--brand-text);}</style>\n' +
+        '<style>' + fontImport + brandCSS + 'body{margin:0;font-family:var(--brand-font-body,system-ui,sans-serif);background:var(--brand-bg);color:var(--brand-text);}' +
+        // Responsive safety net — until per-breakpoint layouts ship, collapse
+        // every designed grid into one column below 768px. Attribute selectors
+        // match the inline styles the AI emits (repeat(N, 1fr) grids and
+        // grid-column: X / span Y cells); !important is required because
+        // inline styles outrank external CSS. Viewport-share sections
+        // (flex: 1) become content-sized so they don't all fight for
+        // 1/N of phone height. Mirrors the block in index.html.
+        '@media (max-width: 767px) {' +
+          '[style*="display: grid"], [style*="display:grid"] {' +
+            'grid-template-columns: 1fr !important;' +
+            'grid-template-rows: none !important;' +
+            'grid-auto-rows: minmax(48px, auto) !important;' +
+            'gap: 8px !important;' +
+          '}' +
+          '[style*="grid-column"] {' +
+            'grid-column: 1 / -1 !important;' +
+            'grid-row: auto !important;' +
+          '}' +
+          '[style*="flex: 1"][style*="display: grid"],' +
+          '[style*="flex:1"][style*="display: grid"],' +
+          '[style*="flex: 1"][style*="display:grid"],' +
+          '[style*="flex:1"][style*="display:grid"] {' +
+            'flex: 0 0 auto !important;' +
+          '}' +
+        '}' +
+        '</style>\n' +
         '</head>\n<body>\n<div id="app"></div>\n' +
         '<script>\n' +
         'const _parentOrigin="' + origin + '";\n' +

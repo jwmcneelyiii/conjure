@@ -13500,6 +13500,32 @@ function App() {
     margin: 0.5em 0;
     font-style: italic;
   }
+  /* Responsive safety net — until per-breakpoint layouts ship, collapse every
+     designed grid into a single column on narrow viewports. Attribute selectors
+     match the inline styles the AI emits ('repeat(N, 1fr)' grids and
+     'grid-column: X / span Y' cells); !important is required because inline
+     styles outrank external CSS by spec. Below 768px: grids become single
+     column, every cell spans full width, viewport-share sections (flex: 1)
+     become content-sized so 5 sections don't each get 60px of viewport. */
+  @media (max-width: 767px) {
+    [style*="display: grid"],
+    [style*="display:grid"] {
+      grid-template-columns: 1fr !important;
+      grid-template-rows: none !important;
+      grid-auto-rows: minmax(48px, auto) !important;
+      gap: 8px !important;
+    }
+    [style*="grid-column"] {
+      grid-column: 1 / -1 !important;
+      grid-row: auto !important;
+    }
+    [style*="flex: 1"][style*="display: grid"],
+    [style*="flex:1"][style*="display: grid"],
+    [style*="flex: 1"][style*="display:grid"],
+    [style*="flex:1"][style*="display:grid"] {
+      flex: 0 0 auto !important;
+    }
+  }
   </style>
 </head>
 <body>
