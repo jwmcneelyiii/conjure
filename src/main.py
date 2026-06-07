@@ -140,7 +140,6 @@ async def lifespan(app: FastAPI):
 
 
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 from urllib.parse import urlparse
@@ -343,10 +342,12 @@ async def _pg_auth_failure_self_heal(request: Request, exc: Exception):
 app.add_middleware(TenantMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(PerTenantCORSMiddleware)
-# Outermost: compress responses on the way out. Biggest cold-load win is the
-# vendored frontend bundles under /static/* (babel-standalone alone is ~2.7MB
-# uncompressed). JSON responses benefit too. Added last → wraps everything.
-app.add_middleware(GZipMiddleware, minimum_size=500)
+# GZipMiddleware was here for /static/* cold-load wins, but its streaming-gzip
+# mode buffers ~32KB internally before emitting a deflate block — kills the
+# /conjure/generate (and chat/suggest/ai-panel/debug-prompt) token streams
+# because the browser sees zero bytes until ALB/CloudFront timeouts close the
+# connection. CloudFront's per-behavior Compress=True covers prod compression
+# for /static/* and other cacheable routes; localhost dev doesn't need it.
 
 # Serve vendored frontend libraries (and any future static files) under
 # /static/. Without this the iframe shells 404 on /static/vendor/react... etc.
