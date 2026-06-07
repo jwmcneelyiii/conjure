@@ -3877,34 +3877,74 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
     # response before we can inject the preamble into its `code` field.
     needs_splice = bool(ai_panel_preamble)
 
+    import asyncio
+
     async def stream():
-        chunks = []
-        async with _claude.messages.stream(
-            model=ai_model,
-            max_tokens=32000,
-            system=system_blocks,
-            messages=messages
-        ) as s:
-            async for text in s.text_stream:
-                if needs_splice:
-                    chunks.append(text)
-                else:
-                    yield text
-            try:
-                final = await s.get_final_message()
-                await token_usage.record(pool, user_id, ai_model, final.usage, page_id=body.page_id)
-            except Exception as _e:
-                print(f"[token_usage] generate record failed: {_e}")
-
+        # ── Live-stream path (no aiPanel preamble to splice) ──────────────
+        # Tokens flow straight to the client as Bedrock emits them — keeps
+        # the connection warm so the ALB never sees an idle window. This
+        # path has always worked; no change here.
         if not needs_splice:
+            async with _claude.messages.stream(
+                model=ai_model,
+                max_tokens=32000,
+                system=system_blocks,
+                messages=messages,
+            ) as s:
+                async for text in s.text_stream:
+                    yield text
+                try:
+                    final = await s.get_final_message()
+                    await token_usage.record(pool, user_id, ai_model, final.usage, page_id=body.page_id)
+                except Exception as _e:
+                    print(f"[token_usage] generate record failed: {_e}")
             return
-        full_text = "".join(chunks)
 
-        # Splice preamble into the JSON `code` field. If anything about the
-        # response shape is unexpected, fall back to yielding the raw text
-        # so the frontend's existing failure modes apply — better to lose
-        # the splice than break the build entirely.
-        #
+        # ── Splice path (aiPanel preamble must be injected into JSON) ─────
+        # We MUST buffer the full Bedrock response because the response is a
+        # JSON envelope and we need to inject the preamble into the `code`
+        # field before re-emitting. Buffering-without-keepalive is what
+        # silently broke this path: the ALB sees ~60s of no bytes and tears
+        # the connection down before Bedrock finishes (per
+        # [[alb-streaming-required]]). Fix: wrap the buffering in a task,
+        # yield a single ' ' byte every 10s while waiting. The frontend
+        # buffers the whole stream and parses with JSON.parse, which
+        # ignores leading whitespace — the keepalive bytes are invisible
+        # to the existing parser. Mirrors the wireframe-from-prose pattern.
+        async def collect_full_text():
+            chunks = []
+            async with _claude.messages.stream(
+                model=ai_model,
+                max_tokens=32000,
+                system=system_blocks,
+                messages=messages,
+            ) as s:
+                async for text in s.text_stream:
+                    chunks.append(text)
+                try:
+                    final = await s.get_final_message()
+                    await token_usage.record(pool, user_id, ai_model, final.usage, page_id=body.page_id)
+                except Exception as _e:
+                    print(f"[token_usage] generate record failed: {_e}")
+            return "".join(chunks)
+
+        task = asyncio.create_task(collect_full_text())
+        full_text = None
+        while True:
+            try:
+                full_text = await asyncio.wait_for(asyncio.shield(task), timeout=10.0)
+                break
+            except asyncio.TimeoutError:
+                yield " "
+            except Exception as e:
+                # Bedrock raised. Surface as raw text so the frontend's
+                # existing failure-mode handling kicks in (it slices for a
+                # JSON object and falls back to a "build failed" path when
+                # no valid JSON is present).
+                yield f"Error generating page: {e}"
+                return
+
+        # ── Splice logic — unchanged from the original buffered path ──────
         # Match the frontend's lenient JSON extraction: Claude occasionally
         # leaks a leading explanation or a trailing thought despite the
         # CRITICAL RULES, and the frontend already handles that by slicing
