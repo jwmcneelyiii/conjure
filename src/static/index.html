@@ -2198,7 +2198,14 @@ function gridOverlaps(a, b) {
 // Does a layout collide with any other component in this components array
 // (ignoring excludeId)? Works for section-level components OR tab-level
 // components — caller passes whichever array.
-function gridCollides(componentsArray, layout, excludeId) {
+//
+// placementsById (optional) — Map<componentId, layout> of effective
+// placements at the active viewport. Required for non-desktop section
+// collisions: each component's mobile/tablet position differs from its
+// gridLayout, and without the map we'd compare a mobile-coord proposed
+// drop against sibling desktop layouts and reject the drop as a phantom
+// collision.
+function gridCollides(componentsArray, layout, excludeId, placementsById) {
   // excludeId may be a single id, an array, or a Set — the "moving set"
   // that the collision check should ignore. Single-widget drags pass one
   // id; multi-widget drags pass the whole group so collisions among them
@@ -2212,7 +2219,8 @@ function gridCollides(componentsArray, layout, excludeId) {
   };
   for (const c of (componentsArray || [])) {
     if (isExcluded(c.id)) continue;
-    if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return true;
+    const cl = (placementsById && placementsById.get(c.id)) || c.gridLayout || DEFAULT_GRID_LAYOUT;
+    if (gridOverlaps(cl, layout)) return true;
   }
   return false;
 }
@@ -2224,7 +2232,7 @@ function gridCollides(componentsArray, layout, excludeId) {
 // shows its own ghost in inner-grid coordinates instead. This prevents the
 // "red forbidden" flash that always appeared when dragging onto a container.
 const _CONTAINER_KINDS = new Set(['tabs', 'detail', 'table']);
-function _firstContainerOverlap(componentsArray, layout, excludeId) {
+function _firstContainerOverlap(componentsArray, layout, excludeId, placementsById) {
   // excludeId may be a single id, an array, or a Set — same convention as
   // gridCollides. Without this, multi-widget moves that include a container
   // widget would treat the dragged container as "another container that
@@ -2244,7 +2252,8 @@ function _firstContainerOverlap(componentsArray, layout, excludeId) {
   for (const c of (componentsArray || [])) {
     if (isExcluded(c.id)) continue;
     if (!_CONTAINER_KINDS.has(c.kind)) continue;
-    if (gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, layout)) return c;
+    const cl = (placementsById && placementsById.get(c.id)) || c.gridLayout || DEFAULT_GRID_LAYOUT;
+    if (gridOverlaps(cl, layout)) return c;
   }
   return null;
 }
@@ -10856,11 +10865,20 @@ function SectionGrid({ section, sectionIndex, sectionCount,
         ? [...excludeIds, draggingAncestorContainerId]
         : (excludeIds ? [excludeIds, draggingAncestorContainerId] : draggingAncestorContainerId);
     }
-    if (_firstContainerOverlap(section.components, layout, containerExcludeIds)) {
+    // Build a Map<id, effective layout> so collision checks compare against
+    // each sibling's CURRENT viewport placement, not its desktop gridLayout.
+    // Without this, mobile/tablet drops phantom-collide against unrelated
+    // desktop positions and silently get rejected as invalid.
+    const placementsById = new Map();
+    section.components.forEach((c, i) => {
+      const p = componentPlacements[i];
+      if (p && p.layout) placementsById.set(c.id, p.layout);
+    });
+    if (_firstContainerOverlap(section.components, layout, containerExcludeIds, placementsById)) {
       setGhost(null);
       return;
     }
-    const collides = gridCollides(section.components, layout, excludeIds);
+    const collides = gridCollides(section.components, layout, excludeIds, placementsById);
     // Multi-move: also project ghosts for the OTHER selected widgets so the
     // user sees the whole group ghosting toward the drop position, not just
     // the one being dragged. Delta is taken from the dragged widget's old
@@ -11355,12 +11373,19 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
   };
 
   // Resize fires many times per drag (one per cell-boundary cross). Pass a
-  // coalesceKey so the entire drag becomes ONE undo entry, not dozens. The
-  // viewport-mapped layoutField directs the write to the active breakpoint's
-  // field (desktop gridLayout, mobileGridLayout, or tabletGridLayout).
+  // coalesceKey so the entire drag becomes ONE undo entry, not dozens.
+  //
+  // Per-breakpoint authoring only applies to top-level section widgets.
+  // Widgets nested inside container kinds (tabs, tables, detail) aren't
+  // viewport-aware — their renderers always read gridLayout. Routing a
+  // nested resize through mobileGridLayout/tabletGridLayout would write to
+  // a field the renderer never reads, so the resize would visually do
+  // nothing. Detect nested components and write to gridLayout for them.
   const handleResize = (componentId, newLayout) => {
-    onChange(updateComponentLayout(doc, componentId, newLayout, layoutField),
-             'resize:' + componentId + ':' + layoutField);
+    const nested = findAncestorContainerId(doc, componentId) !== null;
+    const field = nested ? 'gridLayout' : layoutField;
+    onChange(updateComponentLayout(doc, componentId, newLayout, field),
+             'resize:' + componentId + ':' + field);
   };
 
   // Inline-edit a scalar prop on a component (e.g. Heading/Text typed text).
