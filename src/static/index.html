@@ -10810,7 +10810,7 @@ function SectionGrid({ section, sectionIndex, sectionCount,
     // permits both.
     if (e.dataTransfer) e.dataTransfer.dropEffect = (e.altKey || _dndPaletteWidgetType) ? 'copy' : 'move';
     if (!sectionRef.current) return;
-    const cell = cellFromCursor(sectionRef.current, e.clientX, e.clientY);
+    const cell = cellFromCursor(sectionRef.current, e.clientX, e.clientY, sectionCols, sectionRows);
     // Palette drop → kind-specific default; widget move → keep current size.
     let baseSize = _dndPaletteWidgetType
       ? defaultGridLayoutForKind(_dndPaletteWidgetType)
@@ -10823,15 +10823,23 @@ function SectionGrid({ section, sectionIndex, sectionCount,
       excludeIds = (_dndMultiMoveIds && _dndMultiMoveIds.length > 1)
         ? _dndMultiMoveIds
         : draggingComponent.id;
-      baseSize = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+      // Use the widget's effective placement AT THIS VIEWPORT — the per-
+      // breakpoint override or auto-flow size — not its desktop gridLayout.
+      // On mobile a desktop-4-wide widget would otherwise be dragged as if
+      // still 4 cols, colliding with siblings in the 4-col grid and
+      // triggering cascade rearrangement.
+      const dragIdx = section.components.findIndex(c => c.id === draggingComponent.id);
+      const placement = dragIdx >= 0 ? componentPlacements[dragIdx] : null;
+      baseSize = (placement && placement.layout) || draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
     }
     // Apply the grab offset so a widget held by its middle still lands at the
-    // cursor's column intent, not 5 cells to the right of it.
+    // cursor's column intent, not 5 cells to the right of it. Clamp into the
+    // active viewport's bounds (24×24 desktop, 12×24 tablet, 4×24 mobile).
     const layout = clampGridLayout({
       col: cell.col - _dndDragOffset.col,
       row: cell.row - _dndDragOffset.row,
       colSpan: baseSize.colSpan, rowSpan: baseSize.rowSpan,
-    });
+    }, sectionCols, sectionRows);
     // If the cursor is over a container widget (Tabs/Form/Table), let the
     // container's inner-grid dragover own the placement preview. Suppressing
     // the section's ghost here avoids the "red forbidden" flash that the
