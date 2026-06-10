@@ -550,50 +550,34 @@ RESPONSIVE LAYOUT — per-breakpoint overrides (mobile / tablet)
       above. Inner grids (Tabs, Detail, Modal) keep their desktop layout at
       every breakpoint — the safety-net's generic collapse handles them.
 
-  (5b) TABLES — Table.rowTemplate cells DO need explicit mobile-collapse CSS,
-       or they overlap (each cell stays at its desktop grid coordinates
-       inside a now-much-narrower row, so multiple cells claim the same
-       space and render on top of each other — the exact bug you must
-       prevent). For EVERY Table component on the page, do all three:
+  (5b) TABLE CELLS — The designer (and the viewport-prefill AI) author each
+       cell explicitly. Render exactly what they put there; do not invent
+       responsive behavior that overrides their layout. Two requirements:
 
        (a) Give each <th> and <td> inside the table its component id:
              <th id={{'cj-cmp-' + headerCell.id}} ...>
              <td id={{'cj-cmp-' + rowCell.id}} ...>
-           These ids let per-cell hidden CSS land on the right element.
+           These ids let per-cell visibility CSS target the right element.
 
-       (b) Emit these responsive rules INSIDE the @media (max-width: 767px)
-           block, keyed off the Table component's own id:
-
-             #cj-cmp-<tableId> thead {{ display: none !important; }}
-             #cj-cmp-<tableId> tbody tr {{
-               display: grid !important;
-               grid-template-columns: 1fr !important;
-               grid-template-rows: none !important;
-               grid-auto-rows: auto !important;
-               height: auto !important;
-             }}
-             #cj-cmp-<tableId> tbody tr > td {{
-               grid-column: 1 / -1 !important;
-               grid-row: auto !important;
-             }}
-
-           This hides the column-header strip (labels don't make sense once
-           columns are stacked) and stacks every row's cells full-width in
-           DOM order.
-
-       (c) Honor `hiddenOnMobile` / `hiddenOnTablet` on individual table
+       (b) Honor `hiddenOnMobile` / `hiddenOnTablet` on individual table
            cells (both headerStrip and rowTemplate children). For each
-           cell with hiddenOnMobile true, emit:
+           cell with hiddenOnMobile true, emit inside the mobile @media:
              #cj-cmp-<cellId> {{ display: none !important; }}
-           inside the same mobile @media block. Same pattern for tablet.
-           The designer (and the viewport-prefill AI) will mark secondary
-           columns hidden on mobile so only the identifier + one action
-           remain.
+           Same pattern for tablet. The prefill AI uses these flags to
+           drop secondary columns on small screens; render that intent
+           faithfully and stop there.
+
+       Do NOT emit any rule that changes a cell's grid-column, grid-row,
+       grid-template-columns, or display values on mobile/tablet beyond
+       what the designer authored. Cells stay at their authored grid
+       coordinates at every breakpoint. The table will look narrower on
+       a phone — that is the designer's responsibility to handle by
+       hiding columns and authoring layouts that fit, not yours to
+       paper over with single-column-stack overrides.
 
   (6) Empty CSS is fine — if NO component has any per-breakpoint field set
-      AND there are no tables on the page, emit no <style> element at all
-      (the safety-net handles everything). If there IS a table, you still
-      need (5b)'s rules; tables always need the mobile-collapse CSS.
+      AND no table cell has hiddenOnMobile/hiddenOnTablet, emit no <style>
+      element at all (the safety-net handles everything).
 
 BACKGROUND FILL — per component
 - Every component may carry a `background` string field. Apply it as the cell
