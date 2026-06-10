@@ -4860,16 +4860,19 @@ function ImagePickerBody({ activePage, currentSrc, onPick, onClear, onPageMediaC
   );
 }
 
-function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChange, openSettings }) {
+function MockImage({ comp, isSelected, onUpdateProp, activePage, onPageMediaChange, openSettings, parentSource }) {
   const [dropOver, setDropOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const wrapperRef = useRef(null);
-  const isInput = !!(comp.source && comp.field);
+  // Input mode = has a bound field. Source may be on the comp itself or
+  // inherited from a parent Detail layout.
+  const effectiveSource = comp.source || (parentSource || null);
+  const isInput = !!(effectiveSource && comp.field);
   const hasImage = !!comp.src && !isInput;
   // Compact label for INPUT mode preview: "table.field" (or just the qualified
   // name if field is empty mid-configuration).
   const inputBindingLabel = isInput
-    ? (comp.source.table.split('.').slice(-1)[0] + '.' + comp.field)
+    ? (effectiveSource.table.split('.').slice(-1)[0] + '.' + comp.field)
     : '';
 
   // Open the unified settings popover (image picker + background fill in one
@@ -5569,7 +5572,8 @@ function MockTable({ comp, isSelected, tableHandlers, detailHandlers, draggingCo
         parentCols={cols}
         parentRows={rows}
         pageSchema={pageSchema}
-        inRowTemplate={isRowTemplate} />
+        inRowTemplate={isRowTemplate}
+        parentSource={isRowTemplate ? (comp.source || null) : undefined} />
     ))
   );
 
@@ -5897,7 +5901,8 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
           parentCols={innerCols}
           parentRows={innerRows}
           pageSchema={pageSchema}
-          inDetail={true} />
+          inDetail={true}
+          parentSource={comp.source || null} />
       ))}
       {components.length === 0 && !ghost && (
         <div style={{ position: 'absolute', inset: 0,
@@ -6230,8 +6235,13 @@ const _RTE_FEATURE_ORDER = [
   'textColor', 'backgroundColor', 'clearFormatting',
 ];
 
-function MockRichTextEditor({ comp }) {
-  const bound = !!comp.source && !!comp.field;
+function MockRichTextEditor({ comp, parentSource }) {
+  // Bound when the editor has a field, regardless of whether the source is
+  // on the comp itself or inherited from a parent Detail.
+  const ownBound = !!comp.source && !!comp.field;
+  const inheritedBound = !comp.source && !!parentSource && !!comp.field;
+  const bound = ownBound || inheritedBound;
+  const labelSource = comp.source || parentSource || null;
   const toolbar = comp.toolbar || [];
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column',
@@ -6264,7 +6274,7 @@ function MockRichTextEditor({ comp }) {
         {bound ? (
           <>
             <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
-              {comp.source.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
+              {labelSource.table}<span style={{ color: 'var(--brand-primary)' }}>.{comp.field}</span>
             </div>
             <div style={_placeholderLine('80%', 0.4)} />
             <div style={_placeholderLine('60%', 0.3)} />
@@ -6341,12 +6351,26 @@ function MockAIPanel({ comp }) {
 
 // MockInput — pixel-honest preview: just the input/dropdown as it will
 // render. Binding info lives behind the gear / right-click; nothing on the
-// canvas besides what the rendered page will actually show.
-function MockInput({ comp }) {
+// canvas besides what the rendered page will actually show — EXCEPT when
+// the input has a bound `field`, which we surface on the canvas so the
+// author can see which column each cell maps to without opening settings.
+function MockInput({ comp, parentSource }) {
   const mode = comp.mode || 'plain';
   const isReadOnly = !!comp.readOnly;
+  // Resolved binding label: prefer the input's own source.table, fall back
+  // to the parent Detail's table when the input inherits its source.
+  const boundField = comp.field || '';
+  const boundTable = comp.source
+    ? (comp.source.table || '').split('.').slice(-1)[0]
+    : (parentSource && parentSource.table
+        ? (parentSource.table || '').split('.').slice(-1)[0]
+        : '');
+  const bindingLabel = boundField
+    ? (boundTable ? boundTable + '.' + boundField : boundField)
+    : '';
   const placeholder = comp.placeholder || (
-    isReadOnly ? '— field value —' :
+    bindingLabel ? bindingLabel :
+    isReadOnly ? '— unbound —' :
     mode === 'plain' ? 'text input…' :
     mode === 'dropdownSingle' ? 'choose one…' :
     'choose multiple…'
@@ -6422,9 +6446,24 @@ function MockIconButton({ comp }) {
 
 // MockCheckbox — pixel-honest preview: just the checkbox (or switch) and
 // its optional label. Binding info lives behind the gear / right-click.
-function MockCheckbox({ comp }) {
+function MockCheckbox({ comp, parentSource }) {
   const isSwitch = comp.style === 'switch';
   const color = comp.textColor || 'var(--brand-text)';
+  // Resolve a binding label so the author can see which boolean column this
+  // checkbox toggles, without opening settings. Falls back to parent Detail's
+  // table when the checkbox inherits its source from the parent.
+  const boundField = comp.field || '';
+  const boundTable = comp.source
+    ? (comp.source.table || '').split('.').slice(-1)[0]
+    : (parentSource && parentSource.table
+        ? (parentSource.table || '').split('.').slice(-1)[0]
+        : '');
+  const bindingLabel = boundField
+    ? (boundTable ? boundTable + '.' + boundField : boundField)
+    : '';
+  // If the author set a label, show it. Otherwise show the binding label so
+  // the canvas never displays a mute, unidentifiable checkbox.
+  const visibleLabel = comp.label || bindingLabel;
   return (
     <div style={{ height: '100%', display: 'flex', alignItems: 'center',
                    gap: 8, minHeight: 0 }}>
@@ -6442,8 +6481,11 @@ function MockCheckbox({ comp }) {
                        border: '1.5px solid var(--brand-text-secondary)',
                        background: 'transparent', flexShrink: 0 }} />
       )}
-      {comp.label && (
-        <span style={{ fontSize: 12, color }}>{comp.label}</span>
+      {visibleLabel && (
+        <span style={{ fontSize: 12, color: comp.label ? color : 'var(--brand-text-secondary)',
+                        fontStyle: comp.label ? 'normal' : 'italic' }}>
+          {visibleLabel}
+        </span>
       )}
     </div>
   );
@@ -8068,11 +8110,18 @@ function _FilterBarSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
 }
 
 // Input widget settings — Mode + Source/Field + (dropdown) Options + Background.
-function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, parentSource, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const mode = comp.mode || 'plain';
   const source = comp.source || null;
+  // Inputs inside a Detail layout (or a table row template) inherit the
+  // parent's source at runtime, so they normally don't carry their own
+  // `source`. The container hands us its source via parentSource; the
+  // inspector renders the field picker against it so the binding stays
+  // editable without forcing the input to re-declare the source.
+  const inheritedSource = (!source && parentSource) ? parentSource : null;
+  const effectiveSource = source || inheritedSource;
   const field = comp.field || '';
   const placeholder = comp.placeholder || '';
   const optionsSource = comp.optionsSource || null;
@@ -8095,6 +8144,11 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   const sourceOptions = _buildDataSourceOptions(pageSchema, 'update');
   // Tables the audience has read on (for dropdown options).
   const optionsTableOptions = _buildDataSourceOptions(pageSchema, 'read');
+  // Field dropdown needs the column list for the bound table. When the source
+  // is inherited from a parent Detail in 'view' mode, the parent's table may
+  // only have read permission, so look up the field list against the broader
+  // read-permitted set.
+  const fieldLookupOptions = (inheritedSource && !source) ? optionsTableOptions : sourceOptions;
 
   const setSource = (next) => {
     // Atomic: changing tables also clears the field (it doesn't exist on the
@@ -8170,16 +8224,25 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
             </label>
 
             <_SettingsSectionLabel>Bind to (optional)</_SettingsSectionLabel>
-            <_DataSourceRow
-              source={source}
-              options={sourceOptions}
-              onSourceChange={setSource}
-              emptyMessage="No update-allowed tables — leave unbound for ephemeral inputs (search, filter)." />
-            {source && (
+            {inheritedSource && !source ? (
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic', padding: '4px 0' }}>
+                Bound to parent Detail: <span style={{ color: 'var(--brand-primary)', fontStyle: 'normal' }}>
+                  {inheritedSource.table}
+                </span>
+              </div>
+            ) : (
+              <_DataSourceRow
+                source={source}
+                options={sourceOptions}
+                onSourceChange={setSource}
+                emptyMessage="No update-allowed tables — leave unbound for ephemeral inputs (search, filter)." />
+            )}
+            {effectiveSource && (
               <div style={{ marginTop: 6 }}>
                 <_FieldDropdown
-                  source={source}
-                  options={sourceOptions}
+                  source={effectiveSource}
+                  options={fieldLookupOptions}
                   currentField={field}
                   typeRegex={null}
                   onPick={(v) => onUpdateProp('field', v)}
@@ -8657,10 +8720,14 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
 }
 
 // Checkbox settings — bind-to (table+field), label, style, colors.
-function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, parentSource, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const source = comp.source || null;
+  // Inherit source from a parent container (Detail layout, row template) when
+  // the checkbox doesn't carry its own.
+  const inheritedSource = (!source && parentSource) ? parentSource : null;
+  const effectiveSource = source || inheritedSource;
   const field = comp.field || '';
   const label = comp.label || '';
   const style = comp.style || 'box';
@@ -8668,6 +8735,8 @@ function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
   const textColor = comp.textColor || '';
 
   const sourceOptions = _buildDataSourceOptions(pageSchema, 'update');
+  const readOptions = _buildDataSourceOptions(pageSchema, 'read');
+  const fieldLookupOptions = (inheritedSource && !source) ? readOptions : sourceOptions;
   const BOOLEAN_TYPES = /^(boolean|bool)/i;
 
   const setSource = (next) => {
@@ -8710,18 +8779,28 @@ function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
               Leave unbound for row-selection / bulk-select. Bind to a boolean
               field to toggle that field's value in place.
             </span>
-            <div style={{ marginTop: 6 }}>
-              <_DataSourceRow
-                source={source}
-                options={sourceOptions}
-                onSourceChange={setSource}
-                emptyMessage="No update-allowed tables — leave unbound for selection state." />
-            </div>
-            {source && (
+            {inheritedSource && !source ? (
+              <div style={{ marginTop: 6, fontSize: 10,
+                              color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic', padding: '4px 0' }}>
+                Bound to parent Detail: <span style={{ color: 'var(--brand-primary)', fontStyle: 'normal' }}>
+                  {inheritedSource.table}
+                </span>
+              </div>
+            ) : (
               <div style={{ marginTop: 6 }}>
-                <_FieldDropdown
+                <_DataSourceRow
                   source={source}
                   options={sourceOptions}
+                  onSourceChange={setSource}
+                  emptyMessage="No update-allowed tables — leave unbound for selection state." />
+              </div>
+            )}
+            {effectiveSource && (
+              <div style={{ marginTop: 6 }}>
+                <_FieldDropdown
+                  source={effectiveSource}
+                  options={fieldLookupOptions}
                   currentField={field}
                   typeRegex={BOOLEAN_TYPES}
                   onPick={(v) => onUpdateProp('field', v)}
@@ -8918,26 +8997,30 @@ function _AIPanelSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRig
 // chooser pattern). Field is filtered to text-shaped fields on the chosen
 // table where the page's target audience has UPDATE permission. Toolbar is a
 // checkbox list of supported Quill features.
-function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, parentSource, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const source = comp.source || null;
+  // Inherit source from a parent container (Detail layout, row template) when
+  // the RTE doesn't carry its own.
+  const inheritedSource = (!source && parentSource) ? parentSource : null;
+  const effectiveSource = source || inheritedSource;
   const fieldName = comp.field || '';
   const placeholder = comp.placeholder || '';
   const toolbar = comp.toolbar || [];
   const bg = comp.background || '';
 
-  // Tables where the target audience has UPDATE permission. Editing a record
-  // requires update; create-only tables are excluded since RTE writes back to
-  // an existing row.
-  const tableOptions = (() => {
+  // Build options per permission level. The source picker uses UPDATE (writes
+  // require update). The field dropdown can fall back to READ when the source
+  // is inherited from a view-mode Detail.
+  const buildTables = (permKey) => {
     const conns = (pageSchema && pageSchema.connections) || [];
     const groups = [];
     for (const conn of conns) {
       const tables = [];
       for (const sch of (conn.schemas || [])) {
         for (const t of (sch.tables || [])) {
-          if (t.permissions && t.permissions.update) {
+          if (t.permissions && t.permissions[permKey]) {
             tables.push({ qualified: t.qualified, fields: t.fields || [] });
           }
         }
@@ -8945,16 +9028,19 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
       if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
     }
     return groups;
-  })();
+  };
+  const tableOptions = buildTables('update');
+  const readTableOptions = buildTables('read');
+  const fieldLookupGroups = (inheritedSource && !source) ? readTableOptions : tableOptions;
 
-  // Resolve the selected table's field list (for the field dropdown).
+  // Resolve the bound table's field list (for the field dropdown).
   const TEXT_TYPES = /^(text|jsonb|character varying|varchar|character|char)/i;
   const fieldOptions = (() => {
-    if (!source) return [];
-    for (const g of tableOptions) {
-      if (g.id !== source.connectionId) continue;
+    if (!effectiveSource) return [];
+    for (const g of fieldLookupGroups) {
+      if (g.id !== effectiveSource.connectionId) continue;
       for (const t of g.tables) {
-        if (t.qualified !== source.table) continue;
+        if (t.qualified !== effectiveSource.table) continue;
         return t.fields.filter(f => TEXT_TYPES.test(f.data_type || ''));
       }
     }
@@ -8998,7 +9084,14 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
               placeholder="e.g. Article Body" />
 
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
-            {tableOptions.length === 0 ? (
+            {inheritedSource && !source ? (
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic', padding: '4px 0' }}>
+                Bound to parent Detail: <span style={{ color: 'var(--brand-primary)', fontStyle: 'normal' }}>
+                  {inheritedSource.table}
+                </span>
+              </div>
+            ) : tableOptions.length === 0 ? (
               <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
                               fontStyle: 'italic', padding: '8px 10px',
                               border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
@@ -9027,7 +9120,7 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
             )}
 
             <_SettingsSectionLabel>Field</_SettingsSectionLabel>
-            {!source ? (
+            {!effectiveSource ? (
               <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                               fontStyle: 'italic' }}>Pick a table first.</div>
             ) : fieldOptions.length === 0 ? (
@@ -9488,14 +9581,18 @@ function _LineSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
 // a click-to-pick control bound to a row's column; the runtime calls
 // Conjure.openMediaPicker and PATCHes the chosen URL into the bound field.
 function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, openRef, hideGear,
-                                  activePage, onPageMediaChange, pageSchema }) {
+                                  activePage, onPageMediaChange, pageSchema, parentSource }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const bg = comp.background || '';
   const hasImage = !!comp.src;
   const source = comp.source || null;
+  // Inherit source from a parent container (Detail layout, row template) when
+  // the image input doesn't carry its own.
+  const inheritedSource = (!source && parentSource) ? parentSource : null;
+  const effectiveSource = source || inheritedSource;
   const fieldName = comp.field || '';
-  const isBound = !!source && !!fieldName;
+  const isBound = (!!source || !!inheritedSource) && !!fieldName;
   const [mode, setMode] = useState(isBound ? 'input' : 'decorative');
   // Sync local mode if the comp updates externally (e.g. AI rebuild).
   useEffect(() => { setMode(isBound ? 'input' : 'decorative'); }, [isBound]);
@@ -9503,15 +9600,14 @@ function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   // Tables eligible for INPUT binding need write permission (we PATCH back
   // the chosen URL). Filter by update OR create — either capability lets
   // the bound row accept the URL write.
-  const tableOptions = (() => {
+  const buildTables = (filter) => {
     const conns = (pageSchema && pageSchema.connections) || [];
     const groups = [];
     for (const conn of conns) {
       const tables = [];
       for (const sch of (conn.schemas || [])) {
         for (const t of (sch.tables || [])) {
-          const p = t.permissions || {};
-          if (p.read && (p.update || p.create)) {
+          if (filter(t.permissions || {})) {
             tables.push({ qualified: t.qualified, fields: t.fields || [] });
           }
         }
@@ -9519,18 +9615,21 @@ function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
       if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
     }
     return groups;
-  })();
+  };
+  const tableOptions = buildTables(p => p.read && (p.update || p.create));
+  const readTableOptions = buildTables(p => !!p.read);
+  const fieldLookupGroups = (inheritedSource && !source) ? readTableOptions : tableOptions;
 
   // The bound column must be a string-ish type — the runtime stores a URL
   // (e.g. /media/<id>) into it. Accept text/varchar/char/citext/uuid as
   // common shapes; reject numeric/boolean/json types (a URL doesn't fit).
   const TEXT_TYPES = /^(text|character varying|varchar|character|char|citext)/i;
   const fieldOptions = (() => {
-    if (!source) return [];
-    for (const g of tableOptions) {
-      if (g.id !== source.connectionId) continue;
+    if (!effectiveSource) return [];
+    for (const g of fieldLookupGroups) {
+      if (g.id !== effectiveSource.connectionId) continue;
       for (const t of g.tables) {
-        if (t.qualified !== source.table) continue;
+        if (t.qualified !== effectiveSource.table) continue;
         return t.fields.filter(f => TEXT_TYPES.test(f.data_type || ''));
       }
     }
@@ -9607,7 +9706,14 @@ function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
             {mode === 'input' && (
               <>
                 <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
-                {tableOptions.length === 0 ? (
+                {inheritedSource && !source ? (
+                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                  fontStyle: 'italic', padding: '4px 0' }}>
+                    Bound to parent Detail: <span style={{ color: 'var(--brand-primary)', fontStyle: 'normal' }}>
+                      {inheritedSource.table}
+                    </span>
+                  </div>
+                ) : tableOptions.length === 0 ? (
                   <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
                                   fontStyle: 'italic', padding: '8px 10px',
                                   border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
@@ -9636,7 +9742,7 @@ function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
                 )}
 
                 <_SettingsSectionLabel>Field (URL column)</_SettingsSectionLabel>
-                {!source ? (
+                {!effectiveSource ? (
                   <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                                   fontStyle: 'italic' }}>Pick a table first.</div>
                 ) : fieldOptions.length === 0 ? (
@@ -10057,6 +10163,14 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
                           tabsHandlers, tableHandlers, detailHandlers,
                           draggingComponent, selectedNodeId,
                           parentCols, parentRows, pageSchema, inRowTemplate, inDetail,
+                          // Source inherited from a parent container (currently
+                          // only Detail layouts pass this). Field-bound child
+                          // widgets (input/checkbox/richTextEditor/image) use it
+                          // as the fallback source for their field picker AND
+                          // for rendering "table.field" labels on the canvas,
+                          // since these children typically don't carry their own
+                          // `source` — they bind to the parent's row.
+                          parentSource,
                           // Viewport-aware placement (Bundle 1+2). effectiveLayout
                           // overrides comp.gridLayout for placement at non-desktop
                           // viewports — either an explicit per-breakpoint override
@@ -10468,6 +10582,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
           pageSchema={pageSchema}
+          parentSource={parentSource}
           openRef={settingsOpenRef} hideGear={true} />
       )}
       {(comp.kind === 'divider' || comp.kind === 'verticalLine') && (
@@ -10491,6 +10606,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
+          parentSource={parentSource}
           openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'aiPanel' && (
@@ -10516,6 +10632,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
+          parentSource={parentSource}
           openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'iconButton' && (
@@ -10534,6 +10651,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
+          parentSource={parentSource}
           openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'kpi' && (
@@ -10676,6 +10794,10 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
       <Renderer
         comp={comp}
         isSelected={isSelected}
+        // Source inherited from the parent container (Detail layout). Mock
+        // renderers for field-bound child widgets use it to label the canvas
+        // chip with "table.field" even when the child itself has no `source`.
+        parentSource={parentSource}
         // Scoped to this component (existing convenience for the renderer's own component).
         onOpenFieldPicker={(slot, index, mode, anchor) =>
           onOpenFieldPicker(comp.id, slot, index, mode, anchor)}

@@ -551,11 +551,12 @@ GRID
   `col + colSpan - 1 ≤ {cols}`.
 
 PLACEMENT
-- Most data widgets (table, chart, detail, cardGrid, kpi, filterBar) should
-  be FULL WIDTH on {cfg['name']} (`col: 1, colSpan: {cols}`) — narrow viewports
-  don't have room for side-by-side data.
-- KPIs may pair up (colSpan: {cols // 2} each) when there are 2-4 of them
-  and they are simple number tiles. Otherwise stack them full-width.
+- Fewer-bigger beats more-smaller. A {cfg['name']} viewport has no budget
+  for cramming every desktop widget in. Trying to honor them all produces
+  unreadable overlap, 3-line cells, and truncated labels nobody can parse.
+- Data widgets (table, chart, detail, cardGrid, kpi, filterBar) go FULL
+  WIDTH (`col: 1, colSpan: {cols}`) by default. Side-by-side layouts only
+  work for simple paired KPIs (colSpan: {cols // 2} each, 2-4 total).
 - Tables are usually the page's main artifact — place them near the TOP
   after any header/KPIs, not at the bottom. Desktop reading-order (header
   → KPIs → chart → table → footer) often puts the table last; on phone
@@ -563,13 +564,48 @@ PLACEMENT
   desktop, so prefer table-above-chart unless the chart is clearly the
   page's reason to exist.
 
-VISIBILITY
-- `hidden: true` for decorative elements that would be noise on this
-  viewport: footers, vertical-line dividers used purely as visual
-  separators between desktop side-by-sides, secondary nav strips,
-  background-decoration text. Don't hide anything carrying data or a
-  primary action.
-- `hidden: false` (default) for everything else.
+VISIBILITY — be aggressive
+- Default to HIDING components on this viewport unless they earn their
+  inclusion. The wrong failure mode is "everything visible but unreadable";
+  the right failure mode is "the user sees less but every pixel they see is
+  legible." When unsure whether a component is worth its rows on a
+  {cfg['name']} screen, set `hidden: true`.
+- KEEP visible:
+    * The page title / heading
+    * One primary KPI (the most important number on the page) if present
+    * The page's main data list (one Table or CardGrid)
+    * One primary action (top-level button / aiPanel) if the page has one
+    * Filters that gate the main data list (single compact row)
+- HIDE (`hidden: true`):
+    * Decorative dividers, vertical lines, footers, background text
+    * Secondary nav strips, breadcrumbs
+    * SECONDARY charts when a primary data widget is already on the page —
+      keep at most ONE chart on {cfg['name']}; pick the most informative
+      and hide the rest.
+    * Duplicate / redundant widgets (two KPIs of the same metric, two
+      charts of the same dataset, side-by-side widgets repeating data)
+    * Any widget you would otherwise place at colSpan 1-2 (out of {cols})
+      to fit beside another — at that width there's no meaningful content;
+      hide it instead of squeezing it.
+
+TABLE COLUMN TRIAGE
+A {cols}-column grid fits at most ONE identifier column plus, optionally,
+one icon-sized action column inside a table row. Apply triage to both
+`headerStrip.components` and `rowTemplate.components`:
+- KEEP one IDENTIFIER cell: whichever column lets the user recognize the
+  row (title, name, label). When there's no obvious identifier, keep the
+  leftmost non-action cell.
+- KEEP one ACTION cell — a row-level open/view iconButton or button that
+  navigates to the record detail — IF the table has one.
+- HIDE (`hidden: true`) every other cell in both headerStrip and
+  rowTemplate.
+- Long-text columns (summary, description, body, notes) are NEVER worth
+  showing on {cfg['name']}: they wrap to 4-6 lines and bury the row.
+  Hide them. The identifier column doubles as the link to the detail view
+  where the long text lives.
+- PAIR header and row cells: if you hide the rowTemplate cell at column N,
+  hide the matching headerStrip cell at column N too. Labels and cells
+  must stay in sync.
 
 READING ORDER
 - Top of page first (header / title / nav), then primary data widget,
