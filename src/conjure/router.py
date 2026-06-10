@@ -967,6 +967,31 @@ richTextEditor / aiPanel / chart)
                         </tbody>
                       </table>
 
+                  HARD RULES — WIREFRAME FIDELITY (read this twice)
+
+                  STRUCTURE. Use the <table>/<thead>/<tbody>/<tr>/<th>/<td>
+                  DOM shown above for every Table widget, at every viewport.
+                  Do NOT generate parallel structures such as
+                  <div class="mobile-article-row"> or any <div>-based row
+                  tree. There is ONE DOM. Mobile differences come from CSS
+                  (@media rules on the table's id), never from a separate
+                  HTML tree. If a previous build emitted a div-based mobile
+                  structure, REPLACE it with the <table> structure on this
+                  build; do not preserve incorrect prior output.
+
+                  CONTENT. Render EXACTLY the cells listed in
+                  comp.headerStrip.components and comp.rowTemplate.components.
+                  No additional fields, no inferred columns, no "secondary
+                  info" sub-rows, no metadata div under the title, no date
+                  pills, no author bylines, no status chips — UNLESS the
+                  wireframe contains a cell for that data. If the row's
+                  underlying record has a `published_at` column and the
+                  wireframe has no cell bound to it, that date does not
+                  appear in the rendered output. The schema is what's
+                  available; the wireframe is what's used. "Would-be-helpful
+                  context" the user didn't author is hallucination and
+                  destroys their trust in the canvas.
+
                   CELL CONTEXT BINDING — when a cell's `source` matches the
                   parent table's `comp.source`, resolve the cell's `field`
                   (or relevant field property) against the CURRENT ROW
