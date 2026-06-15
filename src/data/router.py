@@ -377,7 +377,7 @@ async def create_row(
     request: Request,
     user_id: str = Depends(require_user_or_public),
 ):
-    handler, config, visible, table_meta, _catalog, _roles, _ctype = \
+    handler, config, visible, table_meta, _catalog, _roles, conn_type = \
         await _resolve_request(connection_id, schema, table, user_id, "create")
     source_fields, annotation_fields = _split_fields(table_meta)
     body = await request.json()
@@ -434,7 +434,7 @@ async def update_row(
     # Source field updates require "update" permission
 
     # First resolve with "read" — minimum needed for annotations
-    handler, config, visible, table_meta, _, _, _ = await _resolve_request(connection_id, schema, table, user_id, "read")
+    handler, config, visible, table_meta, _, _, conn_type = await _resolve_request(connection_id, schema, table, user_id, "read")
     source_fields, annotation_fields = _split_fields(table_meta)
 
     source_data = {k: v for k, v in body.items() if k not in annotation_fields and k in source_fields}

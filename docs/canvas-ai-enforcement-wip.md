@@ -103,6 +103,78 @@ The page already declares its subject via its connection(s):
 - Truly cross-subject pages = separate pages. If you think you have two
   subjects on one page, you really have two pages.
 
+### Status: PHASE 2 SHIPPED on branch `page_data_context` (2026-06-15)
+
+All Phase 2 work landed in one session: runtime selection store + token
+resolver, Build-AI PAGE_CONTRACT updates, canvas-creation AI prompt
+allowing tokens again with validator coverage, and the _TokenFieldPicker
+UI integrated into both Text and BlockText gear popovers. The vestigial
+single-bind-field UI in TextSettingsButton was removed (also a 422 trap
+under Phase 1's PUT validation — it was writing comp.source to a field
+TextComponent's Pydantic doesn't declare).
+
+One bug shipped + patched in-session: _TokenFieldPicker used bare
+`useMemo` but the canvas only destructures useState/useEffect/useRef/
+useCallback from React at index.html:178. Patched to React.useMemo.
+
+### Open follow-up identified during testing (2026-06-15)
+
+**Shorthand token syntax inside data containers.** Jim flagged that
+full-form tokens `{{module_cj_projects.projects.name}}` clutter the
+canvas when every Text on a Projects page references the same table.
+Proposal: allow `{{name}}` / `{{owner.name}}` shorthand inside data
+containers (Table.rowTemplate, CardGrid, Kanban, Detail.layout, Modal
+with Detail). Full form keeps working everywhere; top-level Text still
+requires full form (no page-level primary-entity inference, per the
+earlier conversation).
+
+Implementation surface:
+- Runtime: `Conjure.renderTokens(text, ctx, parentTable?)` accepts an
+  optional default-table for 1-2-segment tokens.
+- Validator: thread `parent_source` through container recursion;
+  validate shorthand against the parent's table.
+- Build-AI prompt: document shorthand + emit `renderTokens(..., '<parent.table>')`
+  inside containers.
+- Canvas-creation AI prompt: prefer shorthand inside data containers.
+- Picker UI: when invoked inside a container, prominently show
+  "Fields on `<parent.table>`" with shorthand insertion at the top,
+  then "Other tables (full form)" below.
+
+Risk: low — additive. Full form is always valid. Estimated 1-2 hours.
+Decision (2026-06-15): defer until Phase 2 is verified working
+end-to-end on a real page; then layer shorthand on top.
+
+### Architectural refinements added 2026-06-15
+
+**Named selection slots (forward-compat for comparison views).** Selection
+store is modeled as `selection[table][slot] = recordId` from day one, where
+`slot` defaults to `"primary"`. In the 99% case everything reads/writes the
+default slot and the word "slot" never surfaces in the UI. A future
+comparison-view feature (left project / right project on one page) adds an
+optional `selectionSlot: str = "primary"` field to list components and
+their consumers (Detail, Table, etc.) — additive, no migration. Token
+syntax may later get a `:slot` suffix (e.g. `{{projects:left.name}}`) but
+we defer that until needed.
+
+The kanban is the reference for what's NOT a slot: kanban columns are
+visual splits of ONE selection, not multiple selections. All columns write
+to `selection.projects.primary`.
+
+**Catalog completeness is assumed; degraded behavior is graceful.**
+`page_data_context` builds on whatever joins the catalog currently has.
+Better FK introspection and manual relationship creation are separate
+workstreams ([[project_db_relationships_v1]]). When joins are missing:
+- Child-table auto-filter (Tasks-on-Projects-page): if no
+  `tasks.project_id → projects.id` join exists, the Tasks Table shows
+  ALL tasks unfiltered, with an author-visible chip in the canvas chrome
+  ("🔗 no Project→Task relationship found; showing all rows"). Hidden
+  in the rendered page.
+- Dotted mail-merge tokens (`{{tasks.project.name}}`): validator rejects
+  at save time if the relation isn't in the catalog. The picker only
+  offers relations that exist.
+- Detail auto-binding: depends on selection, not relationships —
+  unaffected.
+
 ### Build order when this branch starts
 
 1. **Page data context model** — formalize page→connections→table-web

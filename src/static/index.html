@@ -6839,40 +6839,18 @@ function _TextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight,
   const bg = comp.background || '';
   const textColor = comp.textColor || '';
 
-  // ── Bind to field (optional) ───────────────────────────────────────────
-  // Text widgets render comp.text literally; inside a Table row template, the
-  // runtime substitutes `{{field}}` tokens against each row. The settings
-  // panel below offers a source+field picker that writes the right token —
-  // so users don't have to know the dotted-ref syntax to display joined
-  // fields like `rss_source.name`. comp.source is stored only for round-trip
-  // of the picker on re-open; the runtime cares only about comp.text.
-  const tableOptions = _buildDataSourceOptions(pageSchema, 'read');
-  const boundSource = comp.source || null;
-  const currentBoundField = (() => {
-    const m = String(comp.text || '').match(/^\s*\{\{([\w.]+)\}\}\s*$/);
-    return m ? m[1] : '';
-  })();
-
-  const setBoundSource = (s) => {
-    if (!s) {
-      onUpdateProps && onUpdateProps({ source: null });
-    } else {
-      // Switching tables invalidates any current field binding.
-      onUpdateProps && onUpdateProps({ source: s, text: '' });
-    }
-  };
-
-  const setBoundField = (picked) => {
-    if (!picked) {
-      onUpdateProp('text', '');
-    } else {
-      const field = typeof picked === 'string' ? picked : (picked && picked.field);
-      if (field) onUpdateProp('text', '{{' + field + '}}');
-    }
-  };
-
-  const clearBinding = () => {
-    onUpdateProps && onUpdateProps({ source: null, text: '' });
+  // ── Insert dynamic field (mail-merge) ──────────────────────────────────
+  // Text content is plain literal characters PLUS optional mail-merge tokens
+  // written as {{schema.table.field}} (or {{schema.table.relation.field}}
+  // for one-hop relations). The runtime resolves each token at render time
+  // against the page's current selection for that table — the picker below
+  // appends a well-formed token to comp.text so authors don't have to type
+  // the syntax. The author can reposition or delete the inserted token by
+  // editing the text directly on the canvas.
+  const insertToken = (token) => {
+    const cur = String(comp.text || '');
+    const next = cur ? cur + ' ' + token : token;
+    onUpdateProp('text', next);
   };
 
   const levelBtnStyle = (active) => ({
@@ -6923,40 +6901,15 @@ function _TextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight,
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
                  chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
-            <_SettingsSectionLabel>Bind to field (optional)</_SettingsSectionLabel>
+            <_SettingsSectionLabel>Insert dynamic field</_SettingsSectionLabel>
             <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                           marginBottom: 6, lineHeight: 1.4 }}>
-              Pick a field to display its value (writes a <code>{'{{field}}'}</code> token).
-              Leave unset to type literal text. Joined fields (e.g. <code>rss_source.name</code>)
-              appear under "Joined" once a source is picked.
+              Pick a field to insert it as a <code>{'{{table.field}}'}</code> token
+              into the text above. The token shows the current row's value at
+              runtime, resolving against the page's selection (or row context
+              when inside a list).
             </div>
-            <_DataSourceRow
-              source={boundSource}
-              options={tableOptions}
-              onSourceChange={setBoundSource}
-              emptyMessage="No readable tables on this page." />
-            {boundSource && (
-              <div style={{ marginTop: 6 }}>
-                <_FieldDropdown
-                  source={boundSource}
-                  options={tableOptions}
-                  currentField={currentBoundField}
-                  onPick={setBoundField}
-                  emptyMsg="No visible fields on this table." />
-              </div>
-            )}
-            {(boundSource || currentBoundField) && (
-              <div style={{ marginTop: 6, textAlign: 'right' }}>
-                <button onMouseDown={(ev) => ev.stopPropagation()}
-                        onClick={(ev) => { ev.stopPropagation(); clearBinding(); }}
-                        style={{ fontSize: 10, padding: '3px 8px',
-                                 background: 'transparent', color: 'var(--brand-text-secondary)',
-                                 border: '1px solid var(--brand-border)', borderRadius: 3,
-                                 cursor: 'pointer' }}>
-                  Clear binding
-                </button>
-              </div>
-            )}
+            <_TokenFieldPicker pageSchema={pageSchema} onPick={insertToken} />
 
             <_SettingsSectionLabel>Style</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
@@ -7297,6 +7250,153 @@ function _FieldDropdown({ source, options, currentField, typeRegex, onPick, empt
         </optgroup>
       ))}
     </select>
+  );
+}
+
+// Reusable mail-merge token picker. Shows ALL tables visible to the
+// page (read-permitted), each expandable into its direct fields plus
+// one-hop relations. Clicking a field calls onPick with the fully
+// qualified token string: {{schema.table.field}} or
+// {{schema.table.relation.field}}. The wireframe validator enforces
+// that emitted tokens reference fields/relations the catalog knows
+// about, so this picker only ever offers valid choices.
+function _TokenFieldPicker({ pageSchema, onPick }) {
+  const [expanded, setExpanded] = useState({});      // qualified -> bool
+  const [expandedRel, setExpandedRel] = useState({}); // "qualified|relation" -> bool
+
+  // Reuse the existing connection/table/field/joins shape.
+  const groups = _buildDataSourceOptions(pageSchema, 'read');
+
+  // Build an index of qualified -> { direct fields, relations -> right-fields }.
+  const tableIndex = React.useMemo(() => {
+    const out = {};
+    for (const g of groups) {
+      for (const t of g.tables) {
+        const directFields = (t.fields || []).map(f => f.name);
+        const relations = {};
+        const outgoing = (g.joins || []).filter(j => j.left_table === t.qualified);
+        for (const j of outgoing) {
+          const right = g.tables.find(tt => tt.qualified === j.right_table);
+          if (!right) continue;
+          relations[j.label] = {
+            rightTable: j.right_table,
+            fields: (right.fields || []).map(f => f.name),
+          };
+        }
+        out[t.qualified] = { directFields, relations };
+      }
+    }
+    return out;
+  }, [pageSchema]);
+
+  const qualifiedTables = Object.keys(tableIndex).sort();
+
+  if (qualifiedTables.length === 0) {
+    return (
+      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                    fontStyle: 'italic', padding: '8px 10px',
+                    border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+        No tables visible on this page — attach a connection in page settings first.
+      </div>
+    );
+  }
+
+  const fieldRowStyle = {
+    padding: '3px 6px', fontSize: 12, cursor: 'pointer',
+    borderRadius: 3, color: 'var(--brand-text)', userSelect: 'none',
+  };
+  const tableHeaderStyle = {
+    padding: '4px 6px', fontSize: 12, fontWeight: 600, cursor: 'pointer',
+    color: 'var(--brand-text)', userSelect: 'none',
+    borderRadius: 3,
+  };
+
+  return (
+    <div style={{ maxHeight: 280, overflowY: 'auto',
+                  border: '1px solid var(--brand-border)', borderRadius: 4,
+                  background: 'var(--brand-bg)' }}>
+      {qualifiedTables.map(qt => {
+        const info = tableIndex[qt];
+        const isExp = !!expanded[qt];
+        const rels = Object.keys(info.relations).sort();
+        return (
+          <div key={qt}>
+            <div
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setExpanded(prev => ({ ...prev, [qt]: !prev[qt] }));
+              }}
+              style={tableHeaderStyle}>
+              <span style={{ display: 'inline-block', width: 12 }}>
+                {isExp ? '▼' : '▶'}
+              </span>{' '}
+              {qt}
+            </div>
+            {isExp && (
+              <div style={{ paddingLeft: 18, paddingBottom: 4 }}>
+                {info.directFields.map(f => {
+                  const token = '{{' + qt + '.' + f + '}}';
+                  return (
+                    <div key={f}
+                      title={'Insert ' + token}
+                      onMouseDown={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => { ev.stopPropagation(); onPick(token); }}
+                      style={fieldRowStyle}
+                      onMouseEnter={(ev) => ev.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 8%, transparent 92%)'}
+                      onMouseLeave={(ev) => ev.currentTarget.style.background = 'transparent'}>
+                      {f}
+                    </div>
+                  );
+                })}
+                {rels.map(rel => {
+                  const info2 = info.relations[rel];
+                  const key = qt + '|' + rel;
+                  const isExp2 = !!expandedRel[key];
+                  return (
+                    <div key={rel}>
+                      <div
+                        onMouseDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setExpandedRel(prev => ({ ...prev, [key]: !prev[key] }));
+                        }}
+                        style={{ ...fieldRowStyle, fontStyle: 'italic',
+                                 color: 'var(--brand-text-secondary)' }}>
+                        <span style={{ display: 'inline-block', width: 12 }}>
+                          {isExp2 ? '▼' : '▶'}
+                        </span>{' '}
+                        {rel} → {info2.rightTable}
+                      </div>
+                      {isExp2 && info2.fields.map(f => {
+                        const token = '{{' + qt + '.' + rel + '.' + f + '}}';
+                        return (
+                          <div key={f}
+                            title={'Insert ' + token}
+                            onMouseDown={(ev) => ev.stopPropagation()}
+                            onClick={(ev) => { ev.stopPropagation(); onPick(token); }}
+                            style={{ ...fieldRowStyle, paddingLeft: 24 }}
+                            onMouseEnter={(ev) => ev.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 8%, transparent 92%)'}
+                            onMouseLeave={(ev) => ev.currentTarget.style.background = 'transparent'}>
+                            {f}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+                {info.directFields.length === 0 && rels.length === 0 && (
+                  <div style={{ fontSize: 10, fontStyle: 'italic',
+                                color: 'var(--brand-text-secondary)', padding: '2px 6px' }}>
+                    No visible fields.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -9881,6 +9981,16 @@ function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
     }
   };
 
+  // Append a mail-merge token to the authored content. comp.text is HTML
+  // (Quill output); appending a plain {{token}} at the end is harmless —
+  // the runtime resolver finds and replaces it wherever it sits. The
+  // author can move it inside the Quill editor on the canvas afterward.
+  const insertToken = (token) => {
+    const cur = String(comp.text || '');
+    const next = cur ? cur + ' ' + token : token;
+    onUpdateProp('text', next);
+  };
+
   return (
     <>
       {!hideGear && (
@@ -9915,6 +10025,19 @@ function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
                 );
               })}
             </div>
+
+            {mode === 'authored' && (
+              <>
+                <_SettingsSectionLabel>Insert dynamic field</_SettingsSectionLabel>
+                <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                              marginBottom: 6, lineHeight: 1.4 }}>
+                  Pick a field to insert a <code>{'{{table.field}}'}</code> token
+                  into the authored content. The runtime swaps the token for the
+                  current row's value at render time.
+                </div>
+                <_TokenFieldPicker pageSchema={pageSchema} onPick={insertToken} />
+              </>
+            )}
 
             {mode === 'bound' && (
               <>
@@ -14294,6 +14417,205 @@ function App() {
           };
         }
       };
+
+      // ── Conjure.selection ─────────────────────────────────────────────────
+      // Per-entity-type shared selection state for a page. Keyed by qualified
+      // table name (e.g. "module_cj_crm.projects") and a slot name ("primary"
+      // by default). Components that emit selection (Table, CardGrid, Kanban
+      // row clicks) call set(); components that consume selection (Detail
+      // bound to the same entity, mail-merge tokens, child tables) call get()
+      // or use the useSelection hook for reactive reads.
+      //
+      // Each slot holds { id, record } — the record is cached at the moment
+      // of selection so consumers can read fields without re-fetching.
+      //
+      // Forward-compat: the slot dimension exists from day one to enable
+      // future comparison views (left project / right project on one page)
+      // without schema migration. In the 99% case, only the default "primary"
+      // slot is used and authors never see "slot" anywhere.
+      (function() {
+        var store = {}; // table -> { slot -> { id, record } | null }
+        var subscribers = new Set();
+
+        function get(table, slot) {
+          var slots = store[table];
+          if (!slots) return null;
+          return slots[slot || 'primary'] || null;
+        }
+
+        function set(table, slot, value) {
+          if (!store[table]) store[table] = {};
+          var s = slot || 'primary';
+          var prev = store[table][s];
+          var next = value
+            ? { id: value.id, record: value.record == null ? null : value.record }
+            : null;
+          // Skip no-op writes (same id AND same record reference) — avoids
+          // pointless React re-renders when a list re-publishes its current
+          // selection on mount.
+          if (prev && next && prev.id === next.id && prev.record === next.record) return;
+          store[table][s] = next;
+          subscribers.forEach(function(fn) {
+            try { fn(table, s, next); } catch(e) {
+              console.warn('Conjure.selection subscriber error', e);
+            }
+          });
+          // Mirror to the cross-widget bus so sibling embeds can react to
+          // selection changes without subscribing to this iframe's store
+          // directly. Bus 'select' vocabulary: entity_type + id.
+          if (next && window.Conjure && window.Conjure.bus) {
+            try {
+              window.Conjure.bus.publish('select', {
+                entity_type: table, id: next.id, slot: s, record: next.record
+              });
+            } catch(e) {}
+          }
+        }
+
+        function clear(table, slot) {
+          if (!store[table]) return;
+          var s = slot || 'primary';
+          if (!(s in store[table])) return;
+          delete store[table][s];
+          subscribers.forEach(function(fn) {
+            try { fn(table, s, null); } catch(e) {}
+          });
+        }
+
+        function subscribe(fn) {
+          subscribers.add(fn);
+          return function() { subscribers.delete(fn); };
+        }
+
+        window.Conjure.selection = {
+          get: get,
+          set: set,
+          clear: clear,
+          subscribe: subscribe,
+        };
+
+        // React hook for generated page code. Returns [value, setter] where
+        // value is { id, record } | null. The consuming component re-renders
+        // when THIS slot changes (not on every selection change anywhere).
+        window.Conjure.useSelection = function(table, slot) {
+          var s = slot || 'primary';
+          // Prefer React 18's useSyncExternalStore (correct across concurrent
+          // rendering). Fall back to useState+useEffect on older React.
+          if (window.React && React.useSyncExternalStore) {
+            var value = React.useSyncExternalStore(
+              function(cb) {
+                return subscribe(function(t, sl) {
+                  if (t === table && sl === s) cb();
+                });
+              },
+              function() { return get(table, s); },
+              function() { return null; }
+            );
+            var setter = React.useCallback
+              ? React.useCallback(function(v) { set(table, s, v); }, [table, s])
+              : function(v) { set(table, s, v); };
+            return [value, setter];
+          }
+          if (window.React) {
+            var stateHook = React.useState(get(table, s));
+            var v = stateHook[0], setV = stateHook[1];
+            React.useEffect(function() {
+              return subscribe(function(t, sl, value) {
+                if (t === table && sl === s) setV(value);
+              });
+            }, [table, s]);
+            return [v, function(value) { set(table, s, value); }];
+          }
+          throw new Error('Conjure.useSelection requires React on window.React');
+        };
+      })();
+
+      // ── Conjure.renderTokens / useRenderedTokens ──────────────────────────
+      // Mail-merge token resolution. Tokens are written as
+      //   {{schema.table.field}}                  → direct field
+      //   {{schema.table.relation.field}}          → one-hop via catalog join
+      // The first two dot-segments name the table (schema-qualified); the
+      // remainder is the field path. Tokens with fewer than 3 segments are
+      // malformed and resolve to empty string.
+      //
+      // Resolution order for each token's "current record":
+      //   1. ctx.rowRecords[table]    — current iteration of a Table rowTemplate
+      //   2. ctx.detailRecords[table] — record bound to an enclosing Detail
+      //   3. Conjure.selection.get(table).record — page-wide selection
+      //   4. null → token resolves to empty string
+      //
+      // Build-AI emits useRenderedTokens for text-containing components so
+      // the consumer re-renders when selection changes. renderTokens is the
+      // pure utility — fine for unit tests or one-shot resolution.
+      (function() {
+        var TOKEN_RE = /\{\{([^{}]+)\}\}/g;
+
+        function _resolveOne(tokenBody, ctx) {
+          var parts = String(tokenBody || '').trim().split('.');
+          if (parts.length < 3) return '';
+          var table = parts[0] + '.' + parts[1];
+          var fieldPath = parts.slice(2);
+
+          var record = null;
+          if (ctx && ctx.rowRecords && ctx.rowRecords[table]) {
+            record = ctx.rowRecords[table];
+          } else if (ctx && ctx.detailRecords && ctx.detailRecords[table]) {
+            record = ctx.detailRecords[table];
+          } else {
+            var sel = window.Conjure.selection.get(table);
+            record = sel ? sel.record : null;
+          }
+          if (!record) return '';
+
+          var val = record;
+          for (var i = 0; i < fieldPath.length; i++) {
+            if (val == null) return '';
+            val = val[fieldPath[i]];
+          }
+          if (val == null) return '';
+          return String(val);
+        }
+
+        window.Conjure.renderTokens = function(text, ctx) {
+          if (text == null) return '';
+          var s = String(text);
+          if (s.indexOf('{{') < 0) return s; // fast path — no tokens
+          return s.replace(TOKEN_RE, function(_, body) {
+            try { return _resolveOne(body, ctx); }
+            catch(e) { return ''; }
+          });
+        };
+
+        // React hook — re-renders when ANY selection change would produce
+        // a different rendered string. useSyncExternalStore short-circuits
+        // when the snapshot is unchanged, so unrelated selection changes
+        // don't cause re-renders.
+        window.Conjure.useRenderedTokens = function(text, ctx) {
+          if (text == null || String(text).indexOf('{{') < 0) {
+            return text == null ? '' : String(text);
+          }
+          if (!window.React) {
+            throw new Error('Conjure.useRenderedTokens requires React on window.React');
+          }
+          var getSnap = function() { return window.Conjure.renderTokens(text, ctx); };
+          var subscribe = function(cb) {
+            return window.Conjure.selection.subscribe(function() { cb(); });
+          };
+          if (React.useSyncExternalStore) {
+            return React.useSyncExternalStore(subscribe, getSnap, getSnap);
+          }
+          // Fallback for older React
+          var stateHook = React.useState(getSnap());
+          var v = stateHook[0], setV = stateHook[1];
+          React.useEffect(function() {
+            return subscribe(function() {
+              var next = getSnap();
+              setV(function(prev) { return prev === next ? prev : next; });
+            });
+          }, [text, ctx]);
+          return v;
+        };
+      })();
 
       // ── Conjure.RichTextEditor ────────────────────────────────────────────
       // Quill-backed rich text editor as a controlled React component. The AI

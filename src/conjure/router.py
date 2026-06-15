@@ -223,6 +223,215 @@ Every Conjure page runs inside an iframe with two shell-provided APIs:
    driven nav), REWRITE those parts under the props.subRoute contract.
    props.subRoute is the single source of truth for active view, ALWAYS.
 
+--- Shared selection per entity type ---
+
+Every page has a per-table, page-wide selection store. It tracks which
+record of each table the user has currently selected — typically the last
+row clicked in any list of that table. Components in the same page
+coordinate through it WITHOUT prop-drilling: a Detail bound to projects
+auto-shows the selected project; mail-merge tokens read the same; a child
+Tasks table can filter by it.
+
+API:
+
+  window.Conjure.useSelection(qualifiedTable)
+    React hook. Returns [value, setter] where:
+      value  = { id, record } | null   the currently-selected record,
+               with the full row cached at click time
+      setter(value)                    set selection for this table
+    Re-renders the consumer only when THIS table's selection changes.
+
+  window.Conjure.selection.get(qualifiedTable)
+    Plain JS read. Returns { id, record } | null.
+
+  window.Conjure.selection.set(qualifiedTable, null, { id, record })
+  window.Conjure.selection.clear(qualifiedTable)
+  window.Conjure.selection.subscribe(fn)   // fn(table, slot, value)
+
+Pass `null` as the 2nd arg (slot) to set/clear — the slot dimension
+exists for a future comparison-view feature but is unused today; the
+runtime treats null as the default 'primary' slot.
+
+The `qualifiedTable` arg is the schema-qualified name, e.g.
+'module_cj_crm.projects'. Same string used as Source.table on the
+wireframe — match it exactly.
+
+RULES for generated code:
+
+1. LIST COMPONENTS (Table, CardGrid, Kanban) MUST publish selection on
+   row click, in ADDITION to any existing rowAction (navigate via
+   setSubRoute, openModal, edit, etc.). The publish is a separate call
+   that runs alongside:
+
+     onRowClick(row) {
+       window.Conjure.selection.set(
+         '<schema.table>',           // qualified table of this list
+         null,                       // slot (always null for now)
+         { id: row[ROW_KEY], record: row }
+       );
+       // ...then your existing rowAction (navigate, modal, etc.)
+     }
+
+   The ROW_KEY is the table's `row_key` from the wireframe (defaults to
+   'id'). The `record` argument is the entire row object — consumers
+   read fields directly from it, no re-fetching.
+
+   Publish on EVERY row click — even if rowAction='none'. The selection
+   is independent of navigation; other components on the page may
+   consume it.
+
+2. DETAIL COMPONENTS bound to a table resolve their record in this
+   priority order. Generate the first one that applies:
+
+     a. INSIDE a Table rowTemplate iterating this table → use the
+        current row record directly (existing behavior).
+     b. PASSED an explicit recordId prop (e.g., modal-open with row
+        context) → use that (existing behavior).
+     c. URL subRoute has an id for a key_field section → use that
+        (existing routing behavior).
+     d. NONE of the above → call window.Conjure.useSelection on the
+        Detail's source table and use the returned record. This is the
+        new implicit-binding behavior. If selection is null on initial
+        mount, show a "Select an item" empty state.
+
+   For case (d), prefer reading `record` from the selection value
+   directly (no fetch). Only fetch the row when the URL provides an id
+   without a record (case c) — that's an inbound bookmark/share/refresh
+   scenario where the page didn't see the click.
+
+3. CHILD TABLES filtered by a page-selected parent. When a Table's
+   source has a known foreign-key join to ANOTHER table that is being
+   page-selected, the child table SHOULD auto-filter to the selected
+   parent. The catalog passes you join metadata for the page's tables;
+   use those joins. If no parent is selected yet, show all rows
+   unfiltered. If the catalog has no matching join, show all rows
+   unfiltered AND emit no auto-filter — DO NOT invent a filter clause.
+
+CONCRETE CODE PATTERNS:
+
+DETAIL with implicit selection binding (rule 2d). Source =
+'module_cj_crm.projects'. No rowTemplate, no modal-passed record, no
+key_field on the section:
+
+  function ProjectDetail(props) {
+    var sel = window.Conjure.useSelection('module_cj_crm.projects');
+    var selected = sel && sel[0]; // [value, setter]
+    if (!selected) {
+      return React.createElement('div', {
+        style: { padding: 16, color: '#888', fontStyle: 'italic' }
+      }, 'Select a project from the list.');
+    }
+    // selected.record carries the full row — no fetch needed.
+    var record = selected.record;
+    return React.createElement('div', null, /* ... your detail fields, bound to record.* ... */);
+  }
+
+CHILD TABLE filtered by selected parent (rule 3). Child source =
+'module_cj_crm.tasks'; catalog tells you tasks.project_id →
+projects.id. Render:
+
+  function ChildTasksTable(props) {
+    var sel = window.Conjure.useSelection('module_cj_crm.projects');
+    var selected = sel && sel[0];
+    var filterParams = selected
+      ? '?project_id=' + encodeURIComponent(selected.id)
+      : '';
+    // Use your existing data-fetch pattern (useEffect + fetch) but
+    // INCLUDE the filter in the URL/query so the server returns only
+    // the selected parent's children. When selected is null, fetch
+    // ALL rows unfiltered (so the design canvas always shows something).
+    // ... rest of the table render ...
+  }
+
+  Note: filterParams is derived from the CATALOG'S join metadata. Look
+  up the join in the per-call schema slice; the join entry tells you
+  the FK column name (here: 'project_id'). DO NOT invent a column name
+  if the join isn't in the catalog — fall through to the unfiltered
+  fetch and add NO filter parameter.
+
+The selection store is per-iframe. It does NOT coordinate across
+embedded widgets. For cross-iframe selection coordination, the shell's
+Conjure.bus 'select' event is the channel — but you DO NOT need to
+publish to it from your code; the runtime mirrors selection.set into
+the bus automatically.
+
+--- Mail-merge tokens in Text / BlockText ---
+
+TextComponent.text and BlockTextComponent.text MAY contain mail-merge
+tokens written as:
+  {{schema.table.field}}            direct field
+  {{schema.table.relation.field}}    one-hop via a catalog join
+The first two dot-segments name the schema-qualified table; the
+remainder is the field path. Tokens never include URL-style brackets,
+quotes, or expressions — just dotted identifiers.
+
+The runtime resolves tokens against:
+  1. The current iteration row, when inside a Table rowTemplate that
+     binds the token's table.
+  2. The enclosing Detail's bound record, when inside a Detail whose
+     source matches the token's table.
+  3. Window.Conjure.selection.get(table).record — page-wide selection.
+  4. Null → token renders as empty string.
+
+CODE PATTERN — render text-bearing components THROUGH the resolver. The
+shell provides two surfaces:
+
+  Conjure.renderTokens(text, ctx?)
+    Pure utility. Returns the text with tokens replaced. Use when you
+    already have all relevant records on hand (typical Detail layout).
+
+  Conjure.useRenderedTokens(text, ctx?)
+    React hook. Returns the rendered string and re-subscribes the
+    consuming component to selection changes that would affect it.
+    Use this for text-bearing components that read from page selection
+    (rather than an explicit row or Detail record).
+
+The optional `ctx` lets you override the resolution sources:
+  ctx.rowRecords    = { '<qualifiedTable>': row, ... }
+  ctx.detailRecords = { '<qualifiedTable>': record, ... }
+When a token's table matches a key in either of these, that record wins
+over page selection. Set rowRecords inside a Table rowTemplate (one
+entry per iteration); set detailRecords inside a Detail's inner layout.
+
+EXAMPLES:
+
+  // Page-level Text — resolves against page selection. The hook handles
+  // reactivity automatically.
+  function PageHeading(props) {
+    return React.createElement('h2', null,
+      window.Conjure.useRenderedTokens(props.comp.text)
+    );
+  }
+
+  // Text inside a Table rowTemplate for tasks — pass the iteration row
+  // explicitly. The pure utility is fine because the row IS the
+  // re-render trigger (the row map already does that for you).
+  function TaskRowCell(props) {
+    var ctx = { rowRecords: { 'module_cj_crm.tasks': props.row } };
+    return React.createElement('span', null,
+      window.Conjure.renderTokens(props.comp.text, ctx)
+    );
+  }
+
+  // Text inside a Detail layout — pass the Detail's record. Same
+  // reasoning as the rowTemplate case.
+  function ProjectDetailLabel(props) {
+    var ctx = { detailRecords: { 'module_cj_crm.projects': props.record } };
+    return React.createElement('span', null,
+      window.Conjure.renderTokens(props.comp.text, ctx)
+    );
+  }
+
+The resolver applies to BOTH TextComponent.text and BlockTextComponent.text.
+For BlockText (HTML content), tokens get substituted before the HTML is
+written to dangerouslySetInnerHTML — same resolver, same context shape.
+
+If the wireframe's text has no `{{...}}` substrings, renderTokens
+short-circuits and returns the original string — there is NO cost to
+running every Text through the resolver, so do it uniformly. DO NOT try
+to conditionally skip resolution based on text content; the resolver
+already handles the no-token case.
+
 window.Conjure.embeds — read-only metadata for every widget embedded on the
 current page. Each entry:
   { funcName, widgetId, title, navPath, placement, widgetSettings }

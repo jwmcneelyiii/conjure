@@ -32,6 +32,7 @@ NOT to populate them. The three GridLayouts are independent coordinate
 spaces (different grids), not literal coordinate inheritance.
 """
 
+import re
 from typing import Annotated, Literal, Union, Callable, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -945,6 +946,89 @@ READ_DOTTED_OK = {'table', 'cardGrid', 'kanban', 'detail', 'kpi', 'chart', 'filt
 WRITE_DOT_FORBIDDEN: set[str] = set()
 
 
+_TOKEN_RE = re.compile(r'\{\{([^{}]+)\}\}')
+
+
+def _validate_text_tokens(
+    text: str,
+    allowed_connection_ids: set,
+    catalog_lookup: 'CatalogLookup',
+    path: str,
+    result: 'ValidationResult',
+) -> None:
+    """Parse {{schema.table.field}} and {{schema.table.relation.field}}
+    tokens out of `text` and validate each against the page's catalog.
+
+    Token grammar:
+      - First two dot-segments form the qualified table (schema.table).
+      - Remaining segments form the field path:
+          1 segment  → direct field on the table.
+          2 segments → one-hop via a relation (relation.field on the
+                       right-side table).
+          >2         → rejected (no multi-hop traversal in this grammar).
+      - <3 total dot-segments → rejected as malformed.
+
+    Errors are appended to `result` with the given path prefix; this
+    function never raises.
+    """
+    if not text:
+        return
+    for m in _TOKEN_RE.finditer(text):
+        body = m.group(1).strip()
+        token_display = '{{' + body + '}}'
+        parts = body.split('.')
+        if len(parts) < 3:
+            result.add(path, f"Malformed token {token_display}: need at least schema.table.field")
+            continue
+        if len(parts) > 4:
+            result.add(
+                path,
+                f"Token {token_display}: more than one relationship hop "
+                "(only schema.table.field and schema.table.relation.field are supported)",
+            )
+            continue
+        qualified_table = parts[0] + '.' + parts[1]
+        cat = None
+        for conn_id in allowed_connection_ids:
+            cat = catalog_lookup(conn_id, qualified_table)
+            if cat is not None:
+                break
+        if cat is None:
+            result.add(
+                path,
+                f"Token {token_display}: table {qualified_table!r} not found in any page connection",
+            )
+            continue
+        if len(parts) == 3:
+            field_name = parts[2]
+            if field_name not in cat['fields']:
+                result.add(
+                    path,
+                    f"Token {token_display}: field {field_name!r} not found on {qualified_table}",
+                )
+        else:  # one-hop
+            relation = parts[2]
+            field_name = parts[3]
+            joins = cat.get('joins') or {}
+            join = joins.get(relation)
+            if not join:
+                avail = sorted(joins.keys())
+                hint = f" (known relations: {', '.join(avail)})" if avail else \
+                       " (no relationships configured on this table)"
+                result.add(
+                    path,
+                    f"Token {token_display}: no relation {relation!r} on {qualified_table}{hint}",
+                )
+                continue
+            right_fields = join.get('fields') or set()
+            if field_name not in right_fields:
+                result.add(
+                    path,
+                    f"Token {token_display}: field {field_name!r} not found on "
+                    f"joined table {join.get('right_table', '?')!r}",
+                )
+
+
 CatalogLookup = Callable[[str, str], Optional[dict]]
 """Callable signature: (connection_id, 'schema.table') -> dict | None.
 
@@ -1076,10 +1160,32 @@ def validate_wireframe_doc(
 
         kind = comp.kind
 
-        if kind in ('text', 'blockText', 'divider', 'verticalLine', 'aiPanel'):
-            # Source-less kinds: literal authored content (text/blockText/
-            # dividers) or AI-generated content (aiPanel). No data references
-            # to validate against the catalog.
+        if kind in ('divider', 'verticalLine', 'aiPanel'):
+            # Truly source-less kinds with no data references in their text.
+            return
+
+        if kind == 'text':
+            # Text content may contain mail-merge tokens. Tokens reference
+            # any allowed table on the page; validate them against the catalog.
+            if hasattr(comp, 'text') and comp.text:
+                _validate_text_tokens(
+                    comp.text, allowed_connection_ids, catalog_lookup,
+                    f'{path}.text', result,
+                )
+            return
+
+        if kind == 'blockText':
+            # BlockText: authored HTML may contain mail-merge tokens; bound
+            # mode (source+field set) shows one record's full HTML field.
+            if comp.text:
+                _validate_text_tokens(
+                    comp.text, allowed_connection_ids, catalog_lookup,
+                    f'{path}.text', result,
+                )
+            if comp.source is not None:
+                cat = validate_source(comp.source, f'{path}.source')
+                if comp.field:
+                    validate_field(comp.field, cat, f'{path}.field', dotted_ok=True)
             return
 
         if kind == 'image':

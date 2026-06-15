@@ -333,15 +333,46 @@ DO NOT
   pick the closest real field or omit it — do not hallucinate columns.
 - Do NOT reference tables or connections that aren't in SCHEMA.
 - Do NOT emit any text response — only call `emit_wireframe`.
-- Do NOT use `{{table.field}}` or `{{field}}` mail-merge template syntax
-  inside `TextComponent.text` or `BlockTextComponent.text`. Both kinds
-  must contain ONLY literal author-facing text. Mail-merge will land as
-  a separate runtime feature; until then tokens render as literal
-  characters and produce broken pages. If the user's request implies
-  dynamic data display, use the right structured widget instead:
-  Detail (mode='view') to show one record's fields, KPI for a single
-  number, BlockText with `source`+`field` to render one record's HTML
-  field, or a row-template binding for repeated rows.
+MAIL-MERGE TOKENS in Text and BlockText
+TextComponent.text and BlockTextComponent.text MAY contain mail-merge
+tokens that the runtime resolves to live data at render time. Token
+syntax — exactly this form, no variations:
+
+  {{schema.table.field}}             a direct field on a table
+  {{schema.table.relation.field}}    one-hop via a relation in the catalog
+
+The first two dot-segments name a SCHEMA-QUALIFIED table (matching
+exactly what SCHEMA below shows — e.g. `module_cj_crm.projects`). The
+remaining segments are the field path. Multi-hop (more than one
+relation) is rejected. Tokens with fewer than three dot-segments are
+malformed and rejected.
+
+Resolution at runtime walks: current row in a Table rowTemplate →
+enclosing Detail's bound record → page-wide selection for that table.
+The "page-wide selection" is the record the user last clicked in any
+list of that table. So `{{module_cj_crm.projects.name}}` placed in a
+top-level Text on a page that has a Projects list will display the
+name of whichever project the user clicked, automatically.
+
+WHEN to use tokens:
+- Headings, greetings, summary text that references the selected
+  record: "Welcome to {{module_cj_crm.projects.name}}".
+- Inline labels in a Table rowTemplate that reference fields from a
+  related table via one-hop: "Owned by {{module_cj_crm.tasks.project.name}}".
+- Static prose with embedded data: "Status: {{...status}}; due
+  {{...due_date}}".
+
+WHEN NOT to use tokens:
+- For a structured display of MANY fields of one record → emit a
+  Detail in mode='view', not a Text full of tokens.
+- For a single number with formatting → emit a KPI.
+- For rendering a full HTML body from one record → BlockText with
+  `source`+`field` (the existing single-bound-field path), NOT a text
+  with one big token.
+
+The validator rejects tokens that reference unknown tables, unknown
+fields, or unknown one-hop relations. Pick fields by exact match to
+SCHEMA, same rules as any other binding.
 
 MODALS
 - Create a modal when the layout calls for one (e.g. an inline add/edit
