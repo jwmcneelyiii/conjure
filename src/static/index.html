@@ -4197,8 +4197,79 @@ function resolveTextStyle(comp) {
   };
 }
 
-function MockText({ comp, onUpdateProp }) {
+function MockText({ comp, onUpdateProp, pageSchema, parentSource }) {
   const styled = resolveTextStyle(comp);
+  const inputRef = useRef(null);
+  // Slash-command popover state. When non-null, _SlashCommandPopover
+  // renders at `anchor` (viewport coords). selStart/selEnd are the
+  // caret position(s) where the user pressed '/' — the picked token
+  // gets inserted there (replacing any selected range).
+  const [slashPop, setSlashPop] = useState(null);
+
+  // Intercept '/' at a word boundary: open the slash popover instead
+  // of inserting '/' into the text. Other keys flow normally.
+  const handleKeyDown = (e) => {
+    if (e.key !== '/') return;
+    const input = e.currentTarget;
+    const selStart = input.selectionStart || 0;
+    const selEnd = input.selectionEnd || 0;
+    const value = String(comp.text || '');
+    const prevChar = selStart > 0 ? value.charAt(selStart - 1) : '';
+    // Only trigger when the '/' starts a new "word" — beginning, after
+    // whitespace, or after light punctuation. This avoids hijacking '/'
+    // inside URLs and prose like "and/or".
+    if (prevChar !== '' && !/\s|[.,;:!?"'(]/.test(prevChar)) return;
+    e.preventDefault();
+    const rect = input.getBoundingClientRect();
+    // Caret x is hard to compute exactly inside a styled <input>. Use a
+    // mirror-canvas measure of the text up to the cursor in the same
+    // computed font, which is close enough that the popover lands at
+    // the caret. Fall back to right edge if measurement fails.
+    let caretX = rect.left + 4;
+    try {
+      const cs = window.getComputedStyle(input);
+      const c = document.createElement('canvas');
+      const ctx = c.getContext('2d');
+      ctx.font = (cs.fontStyle || '') + ' ' + (cs.fontVariant || '') + ' '
+                + (cs.fontWeight || '') + ' ' + (cs.fontSize || '14px') + ' '
+                + (cs.fontFamily || 'sans-serif');
+      const before = value.slice(0, selStart);
+      const w = ctx.measureText(before).width;
+      const align = cs.textAlign || styled.textAlign || 'left';
+      // Default: anchor to left edge + measured width
+      if (align === 'left') {
+        caretX = rect.left + w + 4;
+      } else if (align === 'right') {
+        const fullW = ctx.measureText(value).width;
+        caretX = rect.right - (fullW - w) - 4;
+      } else { // center
+        const fullW = ctx.measureText(value).width;
+        const startX = rect.left + (rect.width - fullW) / 2;
+        caretX = startX + w;
+      }
+      // Clamp within input bounds
+      caretX = Math.max(rect.left + 4, Math.min(rect.right - 4, caretX));
+    } catch (_) {}
+    const caretY = rect.bottom;
+    setSlashPop({ anchor: { x: caretX, y: caretY }, selStart, selEnd });
+  };
+
+  const handlePick = (token) => {
+    const text = String(comp.text || '');
+    const { selStart, selEnd } = slashPop;
+    const next = text.slice(0, selStart) + token + text.slice(selEnd);
+    onUpdateProp('text', next);
+    setSlashPop(null);
+    // Restore focus and put the caret just after the inserted token.
+    requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (!input) return;
+      input.focus();
+      const pos = selStart + token.length;
+      try { input.setSelectionRange(pos, pos); } catch (_) {}
+    });
+  };
+
   // Wrap in a flex container that centers the input vertically and applies
   // alignment horizontally — same as the rendered page's expected layout.
   // Background and borderRadius are applied at the ComponentCard wrapper
@@ -4214,10 +4285,12 @@ function MockText({ comp, onUpdateProp }) {
       minWidth: 0, minHeight: 0,
     }}>
       <input
+        ref={inputRef}
         {..._editableProps}
         value={comp.text || ''}
         onChange={(e) => onUpdateProp('text', e.target.value)}
-        placeholder="Text"
+        onKeyDown={handleKeyDown}
+        placeholder="Text — type / for fields"
         style={{
           ...styled,
           width: '100%',
@@ -4226,6 +4299,14 @@ function MockText({ comp, onUpdateProp }) {
           // Override the input's default text-align so alignment matches.
           textAlign: styled.textAlign,
         }} />
+      {slashPop && (
+        <_SlashCommandPopover
+          pageSchema={pageSchema}
+          parentSource={parentSource}
+          anchor={slashPop.anchor}
+          onPick={handlePick}
+          onClose={() => setSlashPop(null)} />
+      )}
     </div>
   );
 }
@@ -4320,12 +4401,17 @@ function _BlockTextColorButton({ quillRef }) {
 // Toolbar is portal'd to body and floats above the cell when the widget
 // is selected, flipping below when there isn't headroom. Keeps small
 // cells fully usable: the editor area is no longer eaten by the toolbar.
-function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
+function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml, pageSchema, parentSource }) {
   const wrapperRef = useRef(null);
   const containerRef = useRef(null);
   const toolbarRef = useRef(null);
   const quillRef = useRef(null);
   const lastEmittedRef = useRef(initialHtml || '');
+  // Slash-command popover state: { anchor: {x, y}, insertIdx } | null.
+  // insertIdx is the position (in Quill text indices) where the user
+  // typed '/'. We delete that '/' silently and remember the position so
+  // the picked token gets inserted exactly where the trigger was.
+  const [slashPop, setSlashPop] = useState(null);
   // Floating toolbar position. null until first measurement; set to
   // {top, left} in viewport coords. Driven by the wrapper's bounding rect
   // and re-measured on scroll/resize so the toolbar tracks the cell.
@@ -4367,10 +4453,44 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
       if (html === '<p><br></p>') html = '';  // normalize empty
       lastEmittedRef.current = html;
       if (onChangeRef.current) onChangeRef.current(html);
+
+      // Slash-command trigger: if a single '/' was just typed at a word
+      // boundary, swallow it (delete from the document) and open the
+      // floating field picker at the caret. The picked token is
+      // inserted at the same position so the user's flow is uninterrupted.
+      try {
+        const range = q.getSelection();
+        if (!range || range.length > 0) return;
+        const idx = range.index;
+        if (idx === 0) return;
+        const text = q.getText();
+        if (text.charAt(idx - 1) !== '/') return;
+        const prevChar = idx >= 2 ? text.charAt(idx - 2) : '';
+        if (prevChar !== '' && !/\s|[.,;:!?"'(]/.test(prevChar)) return;
+        // Remove the '/' silently so it never appears in saved HTML.
+        q.deleteText(idx - 1, 1, 'silent');
+        const bounds = q.getBounds(idx - 1);
+        const editorRect = q.root.getBoundingClientRect();
+        const x = editorRect.left + bounds.left;
+        const y = editorRect.top + bounds.bottom;
+        setSlashPop({ anchor: { x, y }, insertIdx: idx - 1 });
+      } catch (_) { /* swallow — slash command is best-effort */ }
     });
     quillRef.current = q;
     return () => { quillRef.current = null; };
   }, []);
+
+  // Insert the picked token at the position the user typed '/'. The
+  // selection moves to immediately after the token so typing continues
+  // naturally.
+  const handleSlashPick = (token) => {
+    const q = quillRef.current;
+    if (!q || !slashPop) { setSlashPop(null); return; }
+    const { insertIdx } = slashPop;
+    q.insertText(insertIdx, token, 'user');
+    q.setSelection(insertIdx + token.length, 0);
+    setSlashPop(null);
+  };
 
   // Position the floating toolbar. Defaults above the cell with a small
   // gap; flips below when there isn't room above. Horizontal: anchored
@@ -4491,6 +4611,14 @@ function _BlockTextQuillEditor({ initialHtml, isSelected, onChangeHtml }) {
          style={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {ReactDOM.createPortal(toolbar, document.body)}
       <div ref={containerRef} style={{ flex: 1, minHeight: 0, overflow: 'auto' }} />
+      {slashPop && (
+        <_SlashCommandPopover
+          pageSchema={pageSchema}
+          parentSource={parentSource}
+          anchor={slashPop.anchor}
+          onPick={handleSlashPick}
+          onClose={() => setSlashPop(null)} />
+      )}
     </div>
   );
 }
@@ -4633,7 +4761,7 @@ function ColorSwatchPicker({ currentColor, onPick, onClear, onCommit, clearLabel
 // blog post bodies). Bound mode (comp.source + comp.field set) reads from a
 // row's HTML field at runtime; in the design canvas we show the literal
 // content for authoring or a binding placeholder when bound.
-function MockBlockText({ comp, isSelected, onUpdateProp }) {
+function MockBlockText({ comp, isSelected, onUpdateProp, pageSchema, parentSource }) {
   // Bound mode: comp.source + comp.field set → render a placeholder showing
   // the binding instead of an editor. The runtime page does the actual fetch
   // and dangerouslySetInnerHTML render; the canvas just signals the shape.
@@ -4665,6 +4793,8 @@ function MockBlockText({ comp, isSelected, onUpdateProp }) {
         key={comp.id}
         initialHtml={initialHtml}
         isSelected={isSelected}
+        pageSchema={pageSchema}
+        parentSource={parentSource}
         onChangeHtml={(html) => onUpdateProp('text', html)} />
     </BlockTextErrorBoundary>
   );
@@ -6822,7 +6952,7 @@ function _NotesField({ comp, onUpdateProp }) {
 // Covers size mode (H1-H5 or Normal+px), font family (heading vs body),
 // weight, italic, underline, alignment, text color, background. Was
 // _HeadingSettingsButton before the rename.
-function _TextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+function _TextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, parentSource, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const level = comp.level || 1;
@@ -6904,12 +7034,11 @@ function _TextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight,
             <_SettingsSectionLabel>Insert dynamic field</_SettingsSectionLabel>
             <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                           marginBottom: 6, lineHeight: 1.4 }}>
-              Pick a field to insert it as a <code>{'{{table.field}}'}</code> token
-              into the text above. The token shows the current row's value at
-              runtime, resolving against the page's selection (or row context
-              when inside a list).
+              Pick a field to insert it as a token in the text above. The token
+              shows the current row's value at runtime, resolving against the
+              page's selection (or row context when inside a list).
             </div>
-            <_TokenFieldPicker pageSchema={pageSchema} onPick={insertToken} />
+            <_TokenFieldPicker pageSchema={pageSchema} parentSource={parentSource} onPick={insertToken} />
 
             <_SettingsSectionLabel>Style</_SettingsSectionLabel>
             <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
@@ -7253,16 +7382,26 @@ function _FieldDropdown({ source, options, currentField, typeRegex, onPick, empt
   );
 }
 
-// Reusable mail-merge token picker. Shows ALL tables visible to the
-// page (read-permitted), each expandable into its direct fields plus
-// one-hop relations. Clicking a field calls onPick with the fully
-// qualified token string: {{schema.table.field}} or
-// {{schema.table.relation.field}}. The wireframe validator enforces
-// that emitted tokens reference fields/relations the catalog knows
-// about, so this picker only ever offers valid choices.
-function _TokenFieldPicker({ pageSchema, onPick }) {
+// Reusable mail-merge token picker. Shows tables visible to the page
+// (read-permitted), each expandable into its direct fields plus one-hop
+// relations. Clicking a field calls onPick with a token string.
+//
+// When `parentSource` is set (because the component being edited lives
+// inside a Detail.layout, Table.rowTemplate, or other data container),
+// the picker shows a prominent "Fields on <parent.table>" section at
+// the top whose entries insert SHORTHAND tokens — {{name}} or
+// {{relation.field}} — that omit the schema.table prefix. The runtime
+// resolves shorthand against the parent's table automatically. Other
+// tables still appear below, inserting full-form tokens
+// {{schema.table.field}} for cross-table references.
+//
+// When parentSource is unset (top-level Text), only the full-form
+// section is shown — shorthand would be ambiguous at the page level
+// and the validator would reject it on save.
+function _TokenFieldPicker({ pageSchema, parentSource, onPick }) {
   const [expanded, setExpanded] = useState({});      // qualified -> bool
   const [expandedRel, setExpandedRel] = useState({}); // "qualified|relation" -> bool
+  const [parentRelExpanded, setParentRelExpanded] = useState({}); // parent's relation -> bool
 
   // Reuse the existing connection/table/field/joins shape.
   const groups = _buildDataSourceOptions(pageSchema, 'read');
@@ -7311,11 +7450,90 @@ function _TokenFieldPicker({ pageSchema, onPick }) {
     borderRadius: 3,
   };
 
+  // Parent (container) table — when set, the picker shows fields on this
+  // table prominently at the top, inserting SHORTHAND tokens that omit
+  // the schema.table prefix. The other tables still appear below for
+  // cross-table references, inserting full-form tokens.
+  const parentTable = (parentSource && parentSource.table) || null;
+  const parentInfo = parentTable ? tableIndex[parentTable] : null;
+  const otherTables = parentInfo
+    ? qualifiedTables.filter(qt => qt !== parentTable)
+    : qualifiedTables;
+
   return (
-    <div style={{ maxHeight: 280, overflowY: 'auto',
+    <div style={{ maxHeight: 320, overflowY: 'auto',
                   border: '1px solid var(--brand-border)', borderRadius: 4,
                   background: 'var(--brand-bg)' }}>
-      {qualifiedTables.map(qt => {
+      {parentInfo && (
+        <div style={{ borderBottom: '1px solid var(--brand-border)',
+                      background: 'color-mix(in srgb, var(--brand-primary) 4%, transparent 96%)' }}>
+          <div style={{ padding: '6px 8px', fontSize: 10, fontWeight: 600,
+                        textTransform: 'uppercase', letterSpacing: '0.04em',
+                        color: 'var(--brand-text-secondary)' }}>
+            Fields on {parentTable}
+          </div>
+          <div style={{ paddingBottom: 4 }}>
+            {parentInfo.directFields.map(f => {
+              const token = '{{' + f + '}}';
+              return (
+                <div key={f}
+                  title={'Insert ' + token + '  (shorthand for ' + parentTable + '.' + f + ')'}
+                  onMouseDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => { ev.stopPropagation(); onPick(token); }}
+                  style={{ ...fieldRowStyle, paddingLeft: 18 }}
+                  onMouseEnter={(ev) => ev.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)'}
+                  onMouseLeave={(ev) => ev.currentTarget.style.background = 'transparent'}>
+                  {f}
+                </div>
+              );
+            })}
+            {Object.keys(parentInfo.relations).sort().map(rel => {
+              const r2 = parentInfo.relations[rel];
+              const isExpR = !!parentRelExpanded[rel];
+              return (
+                <div key={rel}>
+                  <div
+                    onMouseDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setParentRelExpanded(prev => ({ ...prev, [rel]: !prev[rel] }));
+                    }}
+                    style={{ ...fieldRowStyle, paddingLeft: 18, fontStyle: 'italic',
+                             color: 'var(--brand-text-secondary)' }}>
+                    <span style={{ display: 'inline-block', width: 12 }}>
+                      {isExpR ? '▼' : '▶'}
+                    </span>{' '}
+                    {rel} → {r2.rightTable}
+                  </div>
+                  {isExpR && r2.fields.map(f => {
+                    const token = '{{' + rel + '.' + f + '}}';
+                    return (
+                      <div key={f}
+                        title={'Insert ' + token}
+                        onMouseDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => { ev.stopPropagation(); onPick(token); }}
+                        style={{ ...fieldRowStyle, paddingLeft: 36 }}
+                        onMouseEnter={(ev) => ev.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)'}
+                        onMouseLeave={(ev) => ev.currentTarget.style.background = 'transparent'}>
+                        {f}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {parentInfo && otherTables.length > 0 && (
+        <div style={{ padding: '6px 8px', fontSize: 10, fontWeight: 600,
+                      textTransform: 'uppercase', letterSpacing: '0.04em',
+                      color: 'var(--brand-text-secondary)',
+                      borderBottom: '1px solid var(--brand-border)' }}>
+          Other tables (full form)
+        </div>
+      )}
+      {otherTables.map(qt => {
         const info = tableIndex[qt];
         const isExp = !!expanded[qt];
         const rels = Object.keys(info.relations).sort();
@@ -7397,6 +7615,223 @@ function _TokenFieldPicker({ pageSchema, onPick }) {
         );
       })}
     </div>
+  );
+}
+
+// Build a flat, filterable list of fields for the slash-command popover.
+// When parentSource is set, the parent table's fields appear FIRST as
+// shorthand tokens ({{name}}); other tables appear after as full-form
+// tokens ({{schema.table.field}}). One-hop relations expand inline.
+//
+// Each entry: { token, primary, secondary, sortKey, group, ranks }
+//   token     — what gets inserted on pick
+//   primary   — main label shown in the row (field name)
+//   secondary — light-text suffix (table or relation source)
+//   group     — 'parent' or 'other' (used to render section headers)
+function _buildSlashFieldList(pageSchema, parentSource) {
+  const groups = _buildDataSourceOptions(pageSchema, 'read');
+  const out = [];
+  const parentTable = (parentSource && parentSource.table) || null;
+  for (const g of groups) {
+    for (const t of g.tables) {
+      const isParent = t.qualified === parentTable;
+      const groupKey = isParent ? 'parent' : 'other';
+      // Direct fields
+      for (const f of (t.fields || [])) {
+        if (isParent) {
+          out.push({
+            token: '{{' + f.name + '}}',
+            primary: f.name,
+            secondary: 'on ' + parentTable,
+            group: groupKey,
+          });
+        } else {
+          out.push({
+            token: '{{' + t.qualified + '.' + f.name + '}}',
+            primary: f.name,
+            secondary: t.qualified,
+            group: groupKey,
+          });
+        }
+      }
+      // One-hop relations
+      const joins = (g.joins || []).filter(j => j.left_table === t.qualified);
+      for (const j of joins) {
+        const right = g.tables.find(tt => tt.qualified === j.right_table);
+        if (!right) continue;
+        for (const rf of (right.fields || [])) {
+          if (isParent) {
+            out.push({
+              token: '{{' + j.label + '.' + rf.name + '}}',
+              primary: j.label + '.' + rf.name,
+              secondary: 'via ' + j.right_table,
+              group: groupKey,
+            });
+          } else {
+            out.push({
+              token: '{{' + t.qualified + '.' + j.label + '.' + rf.name + '}}',
+              primary: j.label + '.' + rf.name,
+              secondary: t.qualified + ' → ' + j.right_table,
+              group: groupKey,
+            });
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// Floating slash-command popover. Activated by typing '/' in MockText
+// or in BlockText's Quill editor. The trigger character is consumed
+// (never appears in the text), the popover opens at the caret coords,
+// a search input auto-focuses for typing-to-filter, arrow keys
+// navigate, Enter or click picks a field. Escape closes without
+// inserting anything.
+//
+// On pick, `onPick(token)` is called with the token string; the
+// caller is responsible for inserting it into its editor at the
+// position where '/' was pressed.
+//
+// `anchor` is a viewport-coords {x, y} (the caret position). The
+// popover renders fixed at those coords and flips above if it would
+// overflow the viewport below.
+function _SlashCommandPopover({ pageSchema, parentSource, anchor, onPick, onClose }) {
+  const inputRef = useRef(null);
+  const [filter, setFilter] = useState('');
+  const [highlightIdx, setHighlightIdx] = useState(0);
+
+  const allFields = React.useMemo(
+    () => _buildSlashFieldList(pageSchema, parentSource),
+    [pageSchema, parentSource],
+  );
+
+  const filtered = React.useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    let results;
+    if (!q) {
+      results = allFields;
+    } else {
+      // Score: prefix on primary wins, then contains on primary, then
+      // contains on secondary. Sort stable within tiers.
+      const ranked = allFields.map(f => {
+        const p = f.primary.toLowerCase();
+        const s = f.secondary.toLowerCase();
+        let score = 0;
+        if (p.startsWith(q)) score = 100;
+        else if (p.indexOf(q) >= 0) score = 50;
+        else if (s.indexOf(q) >= 0) score = 10;
+        return { f, score };
+      }).filter(x => x.score > 0);
+      ranked.sort((a, b) => b.score - a.score);
+      results = ranked.map(x => x.f);
+    }
+    // Cap at 30 so a giant catalog doesn't render thousands of rows
+    return results.slice(0, 30);
+  }, [allFields, filter]);
+
+  // Reset highlight to top when filter changes (so first result is
+  // always selected by default — typing more characters keeps the
+  // best match highlighted).
+  useEffect(() => { setHighlightIdx(0); }, [filter]);
+
+  // Focus search input on mount.
+  useEffect(() => {
+    if (inputRef.current) inputRef.current.focus();
+  }, []);
+
+  // Click-outside dismiss.
+  useEffect(() => {
+    const onDocClick = (e) => {
+      const el = inputRef.current && inputRef.current.closest('[data-slash-popover]');
+      if (el && !el.contains(e.target)) onClose();
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [onClose]);
+
+  const handleKey = (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightIdx(i => Math.min(filtered.length - 1, i + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightIdx(i => Math.max(0, i - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (filtered[highlightIdx]) onPick(filtered[highlightIdx].token);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+    }
+  };
+
+  // Position: fixed at (anchor.y, anchor.x). Flip above if no room
+  // below. Width capped so it fits in narrow viewports.
+  const WIDTH = 340;
+  const ESTIMATED_HEIGHT = Math.min(360, 60 + filtered.length * 32);
+  const vh = window.innerHeight, vw = window.innerWidth;
+  let top = anchor.y + 18;  // small gap below caret
+  if (top + ESTIMATED_HEIGHT > vh - 8) {
+    top = Math.max(8, anchor.y - ESTIMATED_HEIGHT - 8);
+  }
+  let left = anchor.x;
+  if (left + WIDTH > vw - 8) left = Math.max(8, vw - WIDTH - 8);
+  if (left < 8) left = 8;
+
+  // Render via portal so the popover escapes any overflow:hidden
+  // canvas chrome.
+  return ReactDOM.createPortal(
+    <div data-slash-popover
+      style={{ position: 'fixed', top, left, width: WIDTH,
+               maxHeight: 360, zIndex: 9999,
+               background: 'var(--brand-bg)',
+               border: '1px solid var(--brand-border)',
+               borderRadius: 6, boxShadow: '0 6px 24px rgba(0,0,0,0.18)',
+               display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--brand-border)',
+                    background: 'color-mix(in srgb, var(--brand-primary) 6%, transparent 94%)' }}>
+        <input ref={inputRef}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={handleKey}
+          placeholder="Search fields…"
+          style={{ width: '100%', padding: '4px 6px', fontSize: 13,
+                   border: 'none', outline: 'none', background: 'transparent',
+                   color: 'var(--brand-text)' }} />
+      </div>
+      <div style={{ overflowY: 'auto', flex: 1 }}>
+        {filtered.length === 0 ? (
+          <div style={{ padding: '14px', fontSize: 12, fontStyle: 'italic',
+                        color: 'var(--brand-text-secondary)', textAlign: 'center' }}>
+            No matching fields.
+          </div>
+        ) : (
+          filtered.map((f, i) => {
+            const isHi = i === highlightIdx;
+            return (
+              <div key={f.token + '|' + i}
+                onMouseDown={(ev) => ev.preventDefault()}
+                onMouseEnter={() => setHighlightIdx(i)}
+                onClick={() => onPick(f.token)}
+                style={{ padding: '6px 10px', fontSize: 12, cursor: 'pointer',
+                         background: isHi ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+                         color: 'var(--brand-text)',
+                         display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {f.primary}
+                </span>
+                <span style={{ color: 'var(--brand-text-secondary)', fontSize: 11,
+                               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {f.secondary}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>,
+    document.body
   );
 }
 
@@ -9920,7 +10355,7 @@ function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
 // Bound, and Background fill. Authored mode keeps editing inline via the
 // Quill toolbar; Bound mode drives the runtime to fetch a row's HTML field
 // instead. Switching modes does NOT discard the other mode's values.
-function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, openRef, hideGear }) {
+function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, parentSource, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const bg = comp.background || '';
@@ -10031,11 +10466,11 @@ function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
                 <_SettingsSectionLabel>Insert dynamic field</_SettingsSectionLabel>
                 <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                               marginBottom: 6, lineHeight: 1.4 }}>
-                  Pick a field to insert a <code>{'{{table.field}}'}</code> token
-                  into the authored content. The runtime swaps the token for the
-                  current row's value at render time.
+                  Pick a field to insert a token into the authored content. The
+                  runtime swaps the token for the current row's value at render
+                  time.
                 </div>
-                <_TokenFieldPicker pageSchema={pageSchema} onPick={insertToken} />
+                <_TokenFieldPicker pageSchema={pageSchema} parentSource={parentSource} onPick={insertToken} />
               </>
             )}
 
@@ -10711,6 +11146,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           pageSchema={pageSchema}
+          parentSource={parentSource}
           positionRight={8}
           openRef={settingsOpenRef} hideGear={true} />
       )}
@@ -10720,6 +11156,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           onUpdateProps={(updates) => onUpdateProps(comp.id, updates)}
           positionRight={8}
           pageSchema={pageSchema}
+          parentSource={parentSource}
           openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'image' && (
@@ -14532,11 +14969,15 @@ function App() {
 
       // ── Conjure.renderTokens / useRenderedTokens ──────────────────────────
       // Mail-merge token resolution. Tokens are written as
-      //   {{schema.table.field}}                  → direct field
+      //   {{schema.table.field}}                  → direct field (full form)
       //   {{schema.table.relation.field}}          → one-hop via catalog join
-      // The first two dot-segments name the table (schema-qualified); the
-      // remainder is the field path. Tokens with fewer than 3 segments are
-      // malformed and resolve to empty string.
+      //   {{field}}                                → shorthand direct (requires ctx.parentTable)
+      //   {{relation.field}}                       → shorthand one-hop (requires ctx.parentTable)
+      // The full form's first two dot-segments name the qualified table;
+      // the remainder is the field path. Shorthand forms have 1–2 segments
+      // and resolve against ctx.parentTable when set (typically the source of
+      // an enclosing Table.rowTemplate, Detail, or CardGrid). Tokens with
+      // <3 segments AND no parentTable resolve to empty string.
       //
       // Resolution order for each token's "current record":
       //   1. ctx.rowRecords[table]    — current iteration of a Table rowTemplate
@@ -14552,9 +14993,20 @@ function App() {
 
         function _resolveOne(tokenBody, ctx) {
           var parts = String(tokenBody || '').trim().split('.');
-          if (parts.length < 3) return '';
-          var table = parts[0] + '.' + parts[1];
-          var fieldPath = parts.slice(2);
+          if (parts.length === 0 || (parts.length === 1 && parts[0] === '')) return '';
+          var table, fieldPath;
+          if (parts.length >= 3) {
+            // Full form
+            if (parts.length > 4) return ''; // multi-hop rejected
+            table = parts[0] + '.' + parts[1];
+            fieldPath = parts.slice(2);
+          } else {
+            // Shorthand: needs ctx.parentTable
+            var parentTable = ctx && ctx.parentTable;
+            if (!parentTable) return '';
+            table = parentTable;
+            fieldPath = parts;
+          }
 
           var record = null;
           if (ctx && ctx.rowRecords && ctx.rowRecords[table]) {

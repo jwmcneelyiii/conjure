@@ -358,12 +358,20 @@ the bus automatically.
 --- Mail-merge tokens in Text / BlockText ---
 
 TextComponent.text and BlockTextComponent.text MAY contain mail-merge
-tokens written as:
-  {{schema.table.field}}            direct field
-  {{schema.table.relation.field}}    one-hop via a catalog join
-The first two dot-segments name the schema-qualified table; the
-remainder is the field path. Tokens never include URL-style brackets,
-quotes, or expressions — just dotted identifiers.
+tokens written in one of four forms:
+  {{schema.table.field}}            full form, direct field
+  {{schema.table.relation.field}}    full form, one-hop via catalog join
+  {{field}}                          SHORTHAND direct (only inside a data container)
+  {{relation.field}}                 SHORTHAND one-hop (only inside a data container)
+
+Full form names the schema-qualified table explicitly (first two dot
+segments). Shorthand (1–2 segments) resolves against the ENCLOSING
+container's bound table — Table.rowTemplate iterating tasks → tasks,
+Detail bound to projects → projects, etc. Shorthand is REJECTED at the
+page level (no enclosing container), where the table is ambiguous.
+
+Tokens never include URL-style brackets, quotes, or expressions — just
+dotted identifiers.
 
 The runtime resolves tokens against:
   1. The current iteration row, when inside a Table rowTemplate that
@@ -389,9 +397,14 @@ shell provides two surfaces:
 The optional `ctx` lets you override the resolution sources:
   ctx.rowRecords    = { '<qualifiedTable>': row, ... }
   ctx.detailRecords = { '<qualifiedTable>': record, ... }
-When a token's table matches a key in either of these, that record wins
-over page selection. Set rowRecords inside a Table rowTemplate (one
-entry per iteration); set detailRecords inside a Detail's inner layout.
+  ctx.parentTable   = '<qualifiedTable>'    (enables shorthand resolution)
+When a token's table matches a key in either record map, that record
+wins over page selection. Set rowRecords inside a Table rowTemplate
+(one entry per iteration); set detailRecords inside a Detail's inner
+layout. Set parentTable to the SAME qualified table whenever you set
+rowRecords or detailRecords for that table — this is what makes
+shorthand `{{field}}` and `{{relation.field}}` resolve. Without
+parentTable, shorthand tokens render as empty string.
 
 EXAMPLES:
 
@@ -404,19 +417,27 @@ EXAMPLES:
   }
 
   // Text inside a Table rowTemplate for tasks — pass the iteration row
-  // explicitly. The pure utility is fine because the row IS the
-  // re-render trigger (the row map already does that for you).
+  // explicitly, and set parentTable so shorthand {{title}} resolves.
+  // The pure utility is fine because the row IS the re-render trigger
+  // (the row map already does that for you).
   function TaskRowCell(props) {
-    var ctx = { rowRecords: { 'module_cj_crm.tasks': props.row } };
+    var ctx = {
+      rowRecords: { 'module_cj_crm.tasks': props.row },
+      parentTable: 'module_cj_crm.tasks',
+    };
     return React.createElement('span', null,
       window.Conjure.renderTokens(props.comp.text, ctx)
     );
   }
 
-  // Text inside a Detail layout — pass the Detail's record. Same
-  // reasoning as the rowTemplate case.
+  // Text inside a Detail layout — pass the Detail's record AND
+  // parentTable. Tokens written as {{name}} or {{owner.name}} resolve
+  // against the Detail's record without the schema.table prefix.
   function ProjectDetailLabel(props) {
-    var ctx = { detailRecords: { 'module_cj_crm.projects': props.record } };
+    var ctx = {
+      detailRecords: { 'module_cj_crm.projects': props.record },
+      parentTable: 'module_cj_crm.projects',
+    };
     return React.createElement('span', null,
       window.Conjure.renderTokens(props.comp.text, ctx)
     );

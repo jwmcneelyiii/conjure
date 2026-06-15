@@ -955,18 +955,21 @@ def _validate_text_tokens(
     catalog_lookup: 'CatalogLookup',
     path: str,
     result: 'ValidationResult',
+    parent_source: 'Optional[SourceRef]' = None,
 ) -> None:
-    """Parse {{schema.table.field}} and {{schema.table.relation.field}}
-    tokens out of `text` and validate each against the page's catalog.
+    """Parse {{...}} tokens out of `text` and validate each against the
+    page's catalog.
 
     Token grammar:
-      - First two dot-segments form the qualified table (schema.table).
-      - Remaining segments form the field path:
-          1 segment  → direct field on the table.
-          2 segments → one-hop via a relation (relation.field on the
-                       right-side table).
-          >2         → rejected (no multi-hop traversal in this grammar).
-      - <3 total dot-segments → rejected as malformed.
+      - Full form (always valid):
+          {{schema.table.field}}            direct field — 3 segments
+          {{schema.table.relation.field}}   one-hop      — 4 segments
+      - Shorthand (only valid when `parent_source` is set, e.g. inside a
+        Table rowTemplate, Detail layout, or other data container):
+          {{field}}            direct field on parent_source — 1 segment
+          {{relation.field}}   one-hop on parent_source      — 2 segments
+
+    Shorthand at the page level (no parent_source) is rejected.
 
     Errors are appended to `result` with the given path prefix; this
     function never raises.
@@ -976,18 +979,38 @@ def _validate_text_tokens(
     for m in _TOKEN_RE.finditer(text):
         body = m.group(1).strip()
         token_display = '{{' + body + '}}'
+        if not body:
+            result.add(path, f"Malformed token {token_display}: empty token body")
+            continue
         parts = body.split('.')
-        if len(parts) < 3:
-            result.add(path, f"Malformed token {token_display}: need at least schema.table.field")
-            continue
-        if len(parts) > 4:
-            result.add(
-                path,
-                f"Token {token_display}: more than one relationship hop "
-                "(only schema.table.field and schema.table.relation.field are supported)",
-            )
-            continue
-        qualified_table = parts[0] + '.' + parts[1]
+
+        qualified_table = None
+        field_path = None
+
+        if len(parts) >= 3:
+            # Full form
+            if len(parts) > 4:
+                result.add(
+                    path,
+                    f"Token {token_display}: more than one relationship hop "
+                    "(only schema.table.field and schema.table.relation.field are supported)",
+                )
+                continue
+            qualified_table = parts[0] + '.' + parts[1]
+            field_path = parts[2:]
+        else:
+            # Shorthand — needs parent_source
+            if parent_source is None:
+                result.add(
+                    path,
+                    f"Token {token_display}: shorthand syntax requires the component to be "
+                    "inside a data container (Detail layout, Table row template, etc.). "
+                    "At the page level, use full form {{schema.table.field}}.",
+                )
+                continue
+            qualified_table = parent_source.table
+            field_path = parts
+
         cat = None
         for conn_id in allowed_connection_ids:
             cat = catalog_lookup(conn_id, qualified_table)
@@ -999,16 +1022,16 @@ def _validate_text_tokens(
                 f"Token {token_display}: table {qualified_table!r} not found in any page connection",
             )
             continue
-        if len(parts) == 3:
-            field_name = parts[2]
+
+        if len(field_path) == 1:
+            field_name = field_path[0]
             if field_name not in cat['fields']:
                 result.add(
                     path,
                     f"Token {token_display}: field {field_name!r} not found on {qualified_table}",
                 )
-        else:  # one-hop
-            relation = parts[2]
-            field_name = parts[3]
+        elif len(field_path) == 2:
+            relation, field_name = field_path
             joins = cat.get('joins') or {}
             join = joins.get(relation)
             if not join:
@@ -1027,6 +1050,8 @@ def _validate_text_tokens(
                     f"Token {token_display}: field {field_name!r} not found on "
                     f"joined table {join.get('right_table', '?')!r}",
                 )
+        else:
+            result.add(path, f"Malformed token {token_display}: invalid field path")
 
 
 CatalogLookup = Callable[[str, str], Optional[dict]]
@@ -1153,7 +1178,13 @@ def validate_wireframe_doc(
             if cat is not None and field not in cat['fields']:
                 result.add(path, f"Field {field!r} not found on {cat.get('table_name', 'table')}")
 
-    def validate_component(comp, path: str, max_cols: int = 24, max_rows: int = 24) -> None:
+    def validate_component(
+        comp,
+        path: str,
+        max_cols: int = 24,
+        max_rows: int = 24,
+        parent_source: Optional[SourceRef] = None,
+    ) -> None:
         check_id(comp.id, f'{path}.id')
         if hasattr(comp, 'gridLayout') and comp.gridLayout is not None:
             check_grid_bounds(comp.gridLayout, f'{path}.gridLayout', max_cols, max_rows)
@@ -1165,12 +1196,13 @@ def validate_wireframe_doc(
             return
 
         if kind == 'text':
-            # Text content may contain mail-merge tokens. Tokens reference
-            # any allowed table on the page; validate them against the catalog.
+            # Text content may contain mail-merge tokens. Full form tokens
+            # name their own table; shorthand tokens (1-2 segments) resolve
+            # against parent_source (the enclosing container's bound table).
             if hasattr(comp, 'text') and comp.text:
                 _validate_text_tokens(
                     comp.text, allowed_connection_ids, catalog_lookup,
-                    f'{path}.text', result,
+                    f'{path}.text', result, parent_source=parent_source,
                 )
             return
 
@@ -1180,7 +1212,7 @@ def validate_wireframe_doc(
             if comp.text:
                 _validate_text_tokens(
                     comp.text, allowed_connection_ids, catalog_lookup,
-                    f'{path}.text', result,
+                    f'{path}.text', result, parent_source=parent_source,
                 )
             if comp.source is not None:
                 cat = validate_source(comp.source, f'{path}.source')
@@ -1205,6 +1237,9 @@ def validate_wireframe_doc(
         if kind == 'tabs':
             # Inner-grid bounds are auto-derived: tab strip claims row 1, the
             # remaining (rowSpan-1) rows × colSpan cols form the tab canvas.
+            # Tabs has no source itself — pass parent_source through so
+            # shorthand tokens inside a Tab inside a Detail still resolve
+            # against the Detail.
             cgl = comp.gridLayout or GridLayout()
             inner_cols = cgl.colSpan
             inner_rows = max(1, cgl.rowSpan - 1)
@@ -1216,6 +1251,7 @@ def validate_wireframe_doc(
                         f'{path}.tabs[{i}].components[{j}]',
                         max_cols=inner_cols,
                         max_rows=inner_rows,
+                        parent_source=parent_source,
                     )
             return
 
@@ -1242,6 +1278,10 @@ def validate_wireframe_doc(
         if kind == 'table':
             # Header strip — components placed in a 12×1 grid; recurse with
             # those bounds so cell gridLayouts are checked.
+            # Row template iterates the table's source one record at a time,
+            # so cells inside it inherit comp.source as their parent_source
+            # for shorthand token resolution. Header cells follow the same
+            # rule (a column heading might say "{{name}}" using shorthand).
             if comp.headerStrip is not None:
                 hs = comp.headerStrip
                 for j, child in enumerate(hs.components):
@@ -1249,6 +1289,7 @@ def validate_wireframe_doc(
                         child,
                         f'{path}.headerStrip.components[{j}]',
                         max_cols=hs.cols, max_rows=1,
+                        parent_source=comp.source,
                     )
             # Row template — components placed in a cols × rows grid.
             rt = comp.rowTemplate
@@ -1257,6 +1298,7 @@ def validate_wireframe_doc(
                     child,
                     f'{path}.rowTemplate.components[{j}]',
                     max_cols=rt.cols, max_rows=rt.rows,
+                    parent_source=comp.source,
                 )
         elif kind == 'cardGrid':
             if comp.titleField:
@@ -1275,6 +1317,9 @@ def validate_wireframe_doc(
         elif kind == 'detail':
             # Layout grid: recurse into placed components. Inner grid bounds
             # mirror the detail's outer placement (Tabs-style auto-derive).
+            # Detail's source is the parent_source for its inner components;
+            # a Text inside a project Detail can use shorthand {{name}} to
+            # mean projects.name.
             cgl = comp.gridLayout or GridLayout()
             inner_cols = cgl.colSpan
             inner_rows = max(1, cgl.rowSpan)
@@ -1283,6 +1328,7 @@ def validate_wireframe_doc(
                     child,
                     f'{path}.layout.components[{j}]',
                     max_cols=inner_cols, max_rows=inner_rows,
+                    parent_source=comp.source,
                 )
         elif kind == 'kpi':
             if comp.metric:

@@ -335,17 +335,29 @@ DO NOT
 - Do NOT emit any text response — only call `emit_wireframe`.
 MAIL-MERGE TOKENS in Text and BlockText
 TextComponent.text and BlockTextComponent.text MAY contain mail-merge
-tokens that the runtime resolves to live data at render time. Token
-syntax — exactly this form, no variations:
+tokens that the runtime resolves to live data at render time. Two
+syntactic forms:
 
-  {{schema.table.field}}             a direct field on a table
-  {{schema.table.relation.field}}    one-hop via a relation in the catalog
+  FULL FORM (works anywhere):
+    {{schema.table.field}}            direct field on a table
+    {{schema.table.relation.field}}   one-hop via a catalog relation
 
-The first two dot-segments name a SCHEMA-QUALIFIED table (matching
-exactly what SCHEMA below shows — e.g. `module_cj_crm.projects`). The
-remaining segments are the field path. Multi-hop (more than one
-relation) is rejected. Tokens with fewer than three dot-segments are
-malformed and rejected.
+  SHORTHAND (only INSIDE a data container — Table.rowTemplate,
+  Detail.layout, CardGrid, Kanban, or a Tabs/Modal nested inside one):
+    {{field}}            direct field on the container's bound table
+    {{relation.field}}   one-hop on the container's bound table
+
+PREFER SHORTHAND when emitting Text or BlockText INSIDE a data
+container. The container's source is unambiguous; repeating the
+schema-table prefix on every token clutters the wireframe and makes
+the canvas hard to read. USE FULL FORM at the page level (Text NOT
+inside a data container) — there is no implicit container to infer
+from, and the validator REJECTS shorthand outside containers.
+
+In both forms, schema/table identifiers must match exactly what the
+SCHEMA section below shows (e.g. `module_cj_crm.projects`). The
+remaining segment(s) are the field path. Multi-hop (more than one
+relation) is rejected. Empty tokens are rejected.
 
 Resolution at runtime walks: current row in a Table rowTemplate →
 enclosing Detail's bound record → page-wide selection for that table.
@@ -354,13 +366,16 @@ list of that table. So `{{module_cj_crm.projects.name}}` placed in a
 top-level Text on a page that has a Projects list will display the
 name of whichever project the user clicked, automatically.
 
-WHEN to use tokens:
-- Headings, greetings, summary text that references the selected
-  record: "Welcome to {{module_cj_crm.projects.name}}".
-- Inline labels in a Table rowTemplate that reference fields from a
-  related table via one-hop: "Owned by {{module_cj_crm.tasks.project.name}}".
-- Static prose with embedded data: "Status: {{...status}}; due
-  {{...due_date}}".
+EXAMPLES:
+- Top-level page heading (full form required):
+    "Welcome to {{module_cj_crm.projects.name}}"
+- Inside a Detail bound to projects (shorthand preferred):
+    "Welcome to {{name}}"     same result, much cleaner
+- Inside a Tasks rowTemplate (shorthand preferred):
+    "{{title}} — assigned to {{owner.name}}"
+- Mixed: a Text inside a project Detail that references a task title
+  uses FULL FORM for the cross-table reference:
+    "Project {{name}} has task: {{module_cj_crm.tasks.title}}"
 
 WHEN NOT to use tokens:
 - For a structured display of MANY fields of one record → emit a
