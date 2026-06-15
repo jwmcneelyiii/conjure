@@ -34,7 +34,101 @@ def _strip_discriminator(node):
     return node
 
 
-_WIREFRAME_TOOL_SCHEMA = _strip_discriminator(WireframeDoc.model_json_schema())
+# Fields the canvas-creation AI must not be able to populate. Stripped from
+# the tool schema entirely — the model never sees these keys in its menu, so
+# it cannot emit them. Pydantic keeps the fields defined (defaults apply when
+# the model omits them), and the runtime/canvas/validator that read them keep
+# working unchanged.
+#
+# The principle: AI tool schema = strict subset of what the canvas inspector
+# exposes for human editing. Any field the inspector can't edit, the AI
+# can't set.
+#
+# Responsive layout fields are author-managed via the viewport toggle and
+# the separate emit_viewport_layout flow.
+# Input.readOnly produces "looks like a label but is actually a bound input"
+# confusion — force editable at generation.
+# AIPanel.image_url is an internal vision-input field, not author-facing.
+# Section/Modal/Tabs `notes` have no inspector affordance — drop from AI menu.
+# Table inner-grid fields (headerStrip.cols, rowTemplate.cols/rows/rowHeightPx)
+# have no inspector affordance; defaults render correct tables.
+_FORBIDDEN_FIELDS_GLOBAL = {
+    "tabletGridLayout", "mobileGridLayout",
+    "hiddenOnTablet", "hiddenOnMobile",
+}
+_FORBIDDEN_FIELDS_BY_KIND = {
+    "aiPanel": {"image_url"},
+    "input":   {"readOnly"},
+    "section": {"notes"},
+    "modal":   {"notes"},
+    "tabs":    {"notes"},
+}
+# For nested objects without a `kind` discriminator (Pydantic emits them as
+# named $defs entries). Targeted by definition name.
+_FORBIDDEN_FIELDS_BY_DEFNAME = {
+    "TableHeaderStrip": {"cols"},
+    "TableRowTemplate": {"cols", "rows", "rowHeightPx"},
+}
+
+
+def _strip_forbidden_fields(node, kind_stack=None):
+    """Walk the schema and pop forbidden fields. Tracks the active component
+    `kind` const as we descend so per-kind forbids apply only inside their
+    own component."""
+    if kind_stack is None:
+        kind_stack = []
+    if isinstance(node, dict):
+        local_kind = None
+        props = node.get("properties")
+        if isinstance(props, dict):
+            kind_prop = props.get("kind")
+            if isinstance(kind_prop, dict) and isinstance(kind_prop.get("const"), str):
+                local_kind = kind_prop["const"]
+            if local_kind is not None:
+                kind_stack = kind_stack + [local_kind]
+
+            forbidden = set(_FORBIDDEN_FIELDS_GLOBAL)
+            for k in kind_stack:
+                forbidden |= _FORBIDDEN_FIELDS_BY_KIND.get(k, set())
+            for f in forbidden:
+                props.pop(f, None)
+
+            req = node.get("required")
+            if isinstance(req, list):
+                node["required"] = [r for r in req if r not in forbidden]
+
+        for v in node.values():
+            _strip_forbidden_fields(v, kind_stack)
+    elif isinstance(node, list):
+        for v in node:
+            _strip_forbidden_fields(v, kind_stack)
+    return node
+
+
+def _strip_forbidden_defs(schema):
+    """Strip fields from named $defs entries. Used for nested non-component
+    objects (TableHeaderStrip, TableRowTemplate) whose forbidden fields can't
+    be detected by kind."""
+    defs = schema.get("$defs") or {}
+    for defname, forbidden in _FORBIDDEN_FIELDS_BY_DEFNAME.items():
+        d = defs.get(defname)
+        if not isinstance(d, dict):
+            continue
+        props = d.get("properties")
+        if isinstance(props, dict):
+            for f in forbidden:
+                props.pop(f, None)
+        req = d.get("required")
+        if isinstance(req, list):
+            d["required"] = [r for r in req if r not in forbidden]
+    return schema
+
+
+_WIREFRAME_TOOL_SCHEMA = _strip_forbidden_defs(
+    _strip_forbidden_fields(
+        _strip_discriminator(WireframeDoc.model_json_schema())
+    )
+)
 
 WIREFRAME_TOOL = {
     "name": "emit_wireframe",
@@ -161,6 +255,29 @@ Escape:    aiPanel (use sparingly — only when no standard component fits)
 Do NOT emit any other `kind`. There is no separate "form" kind — Detail
 with mode='edit' or mode='create' is the form surface.
 
+INNER GRIDS — read this carefully, it's the #1 source of bad output
+Containers carry their own coordinate space for nested components. The
+24×24 grid is the OUTER page grid only. Components placed inside a
+container use the CONTAINER'S inner grid, NOT 24×24:
+
+- Inside `Table.headerStrip.components`: inner grid is **12 columns × 1
+  row**. Every component MUST have row=1, rowSpan=1, col+colSpan ≤ 13.
+- Inside `Table.rowTemplate.components`: inner grid is **12 columns × 1
+  row**. Every component MUST have row=1, rowSpan=1, col+colSpan ≤ 13.
+- Inside `Detail.layout.components`: inner grid is `detail.colSpan` ×
+  `detail.rowSpan` (matches the Detail's outer placement on the page).
+  Components MUST satisfy col+colSpan ≤ detail.colSpan+1 and
+  row+rowSpan ≤ detail.rowSpan+1.
+- Inside `Modal.components`: inner grid is `modal.gridCols` ×
+  `modal.gridRows`. Default is 12×12. Components MUST satisfy
+  col+colSpan ≤ gridCols+1 and row+rowSpan ≤ gridRows+1.
+- Inside `Tab.components` (one of the tabs of a `tabs` component): inner
+  grid is `tabs.colSpan` × `(tabs.rowSpan - 1)`. Components MUST satisfy
+  col+colSpan ≤ tabs.colSpan+1 and row+rowSpan ≤ tabs.rowSpan.
+
+Violating these is the most common failure mode and gets the entire
+wireframe rejected. When in doubt, use smaller colSpans inside containers.
+
 DETAIL — design the inner layout
 The Detail widget shows ONE record. Modes:
   view   — read-only display
@@ -168,8 +285,8 @@ The Detail widget shows ONE record. Modes:
   create — editable, blank record for a new row
 
 Set `layout.components` with components placed on the detail's inner grid
-(innerCols = detail.colSpan, innerRows = detail.rowSpan). The inner layout
-is composed from the same component palette:
+(innerCols = detail.colSpan, innerRows = detail.rowSpan — see INNER GRIDS
+above). The inner layout is composed from the same component palette:
   - text components for headings and field labels
   - input components (mode='plain' / 'dropdownSingle' / 'dropdownMulti')
     for editable fields
@@ -184,6 +301,14 @@ TABLES — use the row template
 Place components inside `rowTemplate.components` for each cell, with
 `headerStrip.components` for column labels. Cells are full components
 (text, input, iconButton, image, etc.) bound to row fields.
+
+CRITICAL: both `headerStrip` and `rowTemplate` are 12-column × 1-row
+grids (see INNER GRIDS above). Every cell MUST satisfy row=1, rowSpan=1,
+col+colSpan ≤ 13. Typical cell sizes: action icon (colSpan=1), short
+field (colSpan=2-3), wider text (colSpan=4-6). Pair header and row cells
+by column position — the header cell at col=3 labels the row cell at
+col=3. Do NOT use col or colSpan values appropriate for the 24-wide
+outer page grid here.
 
 DATA BINDINGS
 - Every data widget (table, cardGrid, kanban, detail, kpi, chart, filterBar,
@@ -208,10 +333,15 @@ DO NOT
   pick the closest real field or omit it — do not hallucinate columns.
 - Do NOT reference tables or connections that aren't in SCHEMA.
 - Do NOT emit any text response — only call `emit_wireframe`.
-- Do NOT populate `tabletGridLayout`, `mobileGridLayout`, `hiddenOnTablet`,
-  or `hiddenOnMobile` on any component — leave them at their defaults
-  (None / False). Per-breakpoint layouts are author-managed via the design
-  canvas viewport toggle; they are not part of generation.
+- Do NOT use `{{table.field}}` or `{{field}}` mail-merge template syntax
+  inside `TextComponent.text` or `BlockTextComponent.text`. Both kinds
+  must contain ONLY literal author-facing text. Mail-merge will land as
+  a separate runtime feature; until then tokens render as literal
+  characters and produce broken pages. If the user's request implies
+  dynamic data display, use the right structured widget instead:
+  Detail (mode='view') to show one record's fields, KPI for a single
+  number, BlockText with `source`+`field` to render one record's HTML
+  field, or a row-template binding for repeated rows.
 
 MODALS
 - Create a modal when the layout calls for one (e.g. an inline add/edit
@@ -219,7 +349,8 @@ MODALS
   `WireframeDoc.modals` with a unique id; buttons trigger it via
   `openModal` or `rowOpenModal` actions targeting that id. A modal's
   components have their own gridLayout on the modal's inner gridCols ×
-  gridRows. Don't speculate modals that the request doesn't need.
+  gridRows (default 12 × 12 — see INNER GRIDS above). Don't speculate
+  modals that the request doesn't need.
 
 ACTIONS
 - Buttons / IconButtons inside a Table.rowTemplate use row-context actions
@@ -456,6 +587,26 @@ async def generate_wireframe_from_prose(
             wireframe = wireframe2
             result = validate_wireframe_doc(wireframe, allowed_conn_ids, catalog_lookup)
 
+    # Enforcement gate: a wireframe that still fails validation after one
+    # retry is not allowed to land on the canvas. The streaming endpoint at
+    # router.py:5014 catches HTTPException and surfaces the error to the
+    # client as {"error": ..., "wireframe_doc": null} — author sees a toast,
+    # nothing weird lands in the doc.
+    if not result.ok:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "error": "schema_violation",
+                "message": (
+                    "The AI returned a wireframe that violates the schema. "
+                    "This is enforced to prevent unsupported components from "
+                    "landing on the canvas. Please retry, or rephrase the prompt."
+                ),
+                "errors": [e.model_dump() for e in result.errors],
+                "retried": retried,
+            },
+        )
+
     return {
         "wireframe_doc": wireframe,
         "validation": result.model_dump(),
@@ -486,7 +637,10 @@ _VIEWPORT_CONFIG = {
 }
 
 
-def _viewport_decisions_tool(viewport: str) -> dict:
+def _viewport_decisions_tool(viewport: str, valid_ids: list[str]) -> dict:
+    """Per-call schema. `id` is a closed enum of the actual component IDs
+    in this wireframe — the model literally cannot emit an ID that isn't
+    a real component."""
     cfg = _VIEWPORT_CONFIG[viewport]
     cols = cfg["cols"]
     return {
@@ -506,7 +660,7 @@ def _viewport_decisions_tool(viewport: str) -> dict:
                         "additionalProperties": False,
                         "required": ["id", "hidden"],
                         "properties": {
-                            "id": {"type": "string"},
+                            "id": {"type": "string", "enum": sorted(valid_ids)},
                             "hidden": {"type": "boolean"},
                             "layout": {
                                 "type": ["object", "null"],
@@ -682,8 +836,17 @@ async def generate_viewport_layout_decisions(
     if viewport not in _VIEWPORT_CONFIG:
         raise HTTPException(status_code=400, detail=f"Unsupported viewport: {viewport}")
 
+    # Component IDs are passed to the tool schema as a closed enum so the
+    # model cannot emit an ID that isn't a real component in this wireframe.
+    valid_ids = _collect_all_component_ids(wireframe_doc)
+    if not valid_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="Wireframe has no components to lay out.",
+        )
+
     system_text = _viewport_system_prompt(viewport)
-    tool = _viewport_decisions_tool(viewport)
+    tool = _viewport_decisions_tool(viewport, list(valid_ids))
 
     user_message = (
         "Here is the page's WireframeDoc. Emit placement decisions for every "
@@ -717,7 +880,22 @@ async def generate_viewport_layout_decisions(
             detail="AI did not call the emit_viewport_layout tool. Retry.",
         )
 
-    # Drop decisions whose ids aren't in the wireframe (AI hallucination).
-    valid_ids = _collect_all_component_ids(wireframe_doc)
-    cleaned = [d for d in decisions if d.get("id") in valid_ids]
-    return cleaned
+    # Enforcement: the schema's closed-enum on `id` should make this
+    # impossible, but defense in depth. Any decision pointing at a
+    # non-existent component is treated as a schema violation and the
+    # whole call is rejected — the canvas never receives a partial set.
+    bad = [d.get("id") for d in decisions if d.get("id") not in valid_ids]
+    if bad:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "error": "viewport_id_hallucination",
+                "message": (
+                    "The AI emitted placement decisions for component IDs "
+                    "that don't exist in this wireframe."
+                ),
+                "unknown_ids": bad,
+            },
+        )
+
+    return decisions

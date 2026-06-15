@@ -33,19 +33,32 @@ spaces (different grids), not literal coordinate inheritance.
 """
 
 from typing import Annotated, Literal, Union, Callable, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 # ───── Grid placement ───────────────────────────────────────────────────────
 
 class GridLayout(BaseModel):
     """Where on the section's 24×24 grid this component sits. 1-indexed.
-    col+colSpan must be ≤ 25; row+rowSpan must be ≤ 25."""
+    col+colSpan must be ≤ 25; row+rowSpan must be ≤ 25.
+
+    Tighter bounds for tablet (12-col) and mobile (4-col) viewports are
+    enforced contextually by validate_wireframe_doc; the structural cap
+    here covers the desktop grid (the loosest case) so out-of-bounds
+    values are rejected at construction time."""
     model_config = ConfigDict(extra='forbid')
-    col: int = 1
-    row: int = 1
-    colSpan: int = 2
-    rowSpan: int = 1
+    col: int = Field(default=1, ge=1, le=24)
+    row: int = Field(default=1, ge=1, le=24)
+    colSpan: int = Field(default=2, ge=1, le=24)
+    rowSpan: int = Field(default=1, ge=1, le=24)
+
+    @model_validator(mode='after')
+    def _within_grid(self):
+        if self.col + self.colSpan - 1 > 24:
+            raise ValueError(f'col+colSpan exceeds grid width (col={self.col}, colSpan={self.colSpan})')
+        if self.row + self.rowSpan - 1 > 24:
+            raise ValueError(f'row+rowSpan exceeds grid height (row={self.row}, rowSpan={self.rowSpan})')
+        return self
 
 
 # ───── Bindings ─────────────────────────────────────────────────────────────

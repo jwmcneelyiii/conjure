@@ -8280,6 +8280,19 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
                           onPick={(v) => onUpdateProp('optionsLabelField', v)} />
                       </div>
                     )}
+                    {optionsSource && (
+                      <div style={{ marginTop: 6 }}>
+                        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                          Field stored as the value (defaults to id):
+                        </span>
+                        <_FieldDropdown
+                          source={optionsSource}
+                          options={optionsTableOptions}
+                          currentField={comp.optionsValueField || ''}
+                          typeRegex={null}
+                          onPick={(v) => onUpdateProp('optionsValueField', v || null)} />
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>
@@ -9776,6 +9789,18 @@ function _ImageSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
                 </div>
               </>
             )}
+
+            <_SettingsSectionLabel>Alt text (accessibility)</_SettingsSectionLabel>
+            <input
+              type="text"
+              value={comp.alt || ''}
+              onChange={(e) => onUpdateProp('alt', e.target.value)}
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              placeholder="Describe the image for screen readers"
+              style={{ padding: '6px 8px', fontSize: 12, width: '100%', boxSizing: 'border-box',
+                        border: '1px solid var(--brand-border)', borderRadius: 4,
+                        background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow
@@ -13476,6 +13501,32 @@ function App() {
     setChatStreaming(false);
   }
 
+  // Format a structured generation error for display. The server returns
+  // either a plain string detail or, on schema-violation rejection, a
+  // structured shape: { error, message, errors: [{path, message}, ...] }.
+  // Concatenating the object directly produces "[object Object]" — this
+  // helper extracts the human-readable parts.
+  function _formatGenError(err) {
+    if (err == null) return '';
+    if (typeof err === 'string') return err;
+    if (typeof err !== 'object') return String(err);
+    const parts = [];
+    if (err.message) parts.push(err.message);
+    if (Array.isArray(err.errors) && err.errors.length) {
+      parts.push('');
+      parts.push('Validation errors:');
+      err.errors.slice(0, 8).forEach(e => {
+        const path = (e && e.path) ? e.path : '?';
+        const msg = (e && e.message) ? e.message : String(e);
+        parts.push('  • ' + path + ': ' + msg);
+      });
+      if (err.errors.length > 8) {
+        parts.push('  …and ' + (err.errors.length - 8) + ' more.');
+      }
+    }
+    return parts.join('\n') || JSON.stringify(err);
+  }
+
   // Generate (or amend) a WireframeDoc from prose. Lands in Design Mode with
   // the new wireframe loaded onto the canvas. Code generation does NOT happen
   // here — the user hits Code (Build) afterward to render. v1: requires an
@@ -13488,6 +13539,7 @@ function App() {
     setPromptImage(null);
     setBuilderNotes(null);
 
+    let _rawGenError = null;
     try {
       const res = await fetch('/conjure/pages/' + activePage.id + '/wireframe-from-prose', {
         method: 'POST',
@@ -13496,7 +13548,8 @@ function App() {
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.detail || ('Generation failed (' + res.status + ')'));
+        _rawGenError = errBody.detail;
+        throw new Error(_formatGenError(errBody.detail) || ('Generation failed (' + res.status + ')'));
       }
       const data = await res.json();
       // The server streams keepalive whitespace before yielding the final
@@ -13504,7 +13557,8 @@ function App() {
       // is { error, wireframe_doc: null } (status is already 200). Surface
       // it instead of silently overwriting state with null.
       if (!data.wireframe_doc) {
-        throw new Error(data.error || 'Design generation returned no wireframe');
+        _rawGenError = data.error;
+        throw new Error(_formatGenError(data.error) || 'Design generation returned no wireframe');
       }
 
       // Persist the new wireframe. Fire-and-forget so the canvas updates
@@ -13528,7 +13582,15 @@ function App() {
       }
     } catch (e) {
       console.error('Design generation failed:', e);
-      alert('Design generation failed: ' + e.message);
+      if (_rawGenError && typeof _rawGenError === 'object') {
+        // Log the raw structured detail as a real JS object so DevTools
+        // shows it expandable + copyable (right-click → Copy object).
+        console.error('Structured error detail:', _rawGenError);
+      }
+      alert(
+        'Design generation failed:\n\n' + e.message +
+        '\n\n(Full structured detail also in browser console — F12 → Console tab.)'
+      );
     } finally {
       setGen(false);
     }

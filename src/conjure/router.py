@@ -4945,12 +4945,49 @@ class SetWireframeDocRequest(BaseModel):
     wireframe_doc: dict | None  # full doc, or null to clear
 
 
+def _validate_wireframe_shape(doc: dict | None) -> None:
+    """Pydantic shape check for save endpoints. Rejects unknown kinds, extra
+    properties, wrong types, and out-of-bounds GridLayout values. Does NOT
+    check bindings against the catalog — drafts can have unbound widgets or
+    partial structure mid-edit. Pure shape only.
+
+    Raises HTTPException(422) on failure; returns None on success or None
+    input (None = clear the doc, no shape to check)."""
+    if doc is None:
+        return
+    from src.conjure.wireframe import WireframeDoc
+    from pydantic import ValidationError
+    try:
+        WireframeDoc(**doc)
+    except ValidationError as ve:
+        errors = [
+            {"path": ".".join(str(p) for p in e["loc"]), "message": e["msg"]}
+            for e in ve.errors()
+        ]
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "wireframe_shape_violation",
+                "message": (
+                    "The wireframe document failed shape validation. "
+                    "This prevents unsupported components or invalid layouts "
+                    "from being saved."
+                ),
+                "errors": errors,
+            },
+        )
+
+
 @router.put("/pages/{page_id}/wireframe-doc")
 async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest, user_id: str = Depends(require_user)):
     """Persist the working WireframeDoc draft on the page row. Called by the
-    Design Mode canvas on every edit (debounced client-side). No validation
-    here — drafts can be incomplete (missing bindings, partial structure).
-    Validation happens at Build time, not at save."""
+    Design Mode canvas on every edit (debounced client-side).
+
+    Shape validation (Pydantic) runs here so unknown kinds, extra properties,
+    and out-of-bounds GridLayout values never reach the DB. Catalog
+    validation (does this binding resolve?) is deferred to Build — drafts
+    can still have unbound widgets or partial bindings mid-edit."""
+    _validate_wireframe_shape(body.wireframe_doc)
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     import json as _json
@@ -4974,7 +5011,11 @@ async def save_design(page_id: str, body: SaveDesignRequest, user_id: str = Depe
     """User-gesture canvas save (Save / Save & Exit in design mode). Creates
     a version row with code=NULL and the new wireframe, and updates
     pages.wireframe_doc to match. Distinct from the debounced
-    /wireframe-doc PUT, which persists the live draft without versioning."""
+    /wireframe-doc PUT, which persists the live draft without versioning.
+
+    Shape validation runs first — a versioned save with a structurally
+    invalid wireframe would freeze a bug into the version history."""
+    _validate_wireframe_shape(body.wireframe_doc)
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     page = await q.save_design(pool, page_id, body.wireframe_doc, body.label, user_id=user_id)
