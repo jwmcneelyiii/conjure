@@ -117,32 +117,77 @@ One bug shipped + patched in-session: _TokenFieldPicker used bare
 `useMemo` but the canvas only destructures useState/useEffect/useRef/
 useCallback from React at index.html:178. Patched to React.useMemo.
 
-### Open follow-up identified during testing (2026-06-15)
+### Shorthand syntax SHIPPED (2026-06-15)
 
-**Shorthand token syntax inside data containers.** Jim flagged that
-full-form tokens `{{module_cj_projects.projects.name}}` clutter the
-canvas when every Text on a Projects page references the same table.
-Proposal: allow `{{name}}` / `{{owner.name}}` shorthand inside data
-containers (Table.rowTemplate, CardGrid, Kanban, Detail.layout, Modal
-with Detail). Full form keeps working everywhere; top-level Text still
-requires full form (no page-level primary-entity inference, per the
-earlier conversation).
+Phase 2 verified on a real Projects page; shorthand layered on the same
+day on branch `page_data_context`.
 
-Implementation surface:
-- Runtime: `Conjure.renderTokens(text, ctx, parentTable?)` accepts an
-  optional default-table for 1-2-segment tokens.
-- Validator: thread `parent_source` through container recursion;
-  validate shorthand against the parent's table.
-- Build-AI prompt: document shorthand + emit `renderTokens(..., '<parent.table>')`
-  inside containers.
-- Canvas-creation AI prompt: prefer shorthand inside data containers.
-- Picker UI: when invoked inside a container, prominently show
-  "Fields on `<parent.table>`" with shorthand insertion at the top,
-  then "Other tables (full form)" below.
+- **Runtime**: `Conjure.renderTokens(text, ctx)` accepts `ctx.parentTable`.
+  1- and 2-segment tokens (`{{field}}`, `{{relation.field}}`) resolve
+  against it. Full form (3-4 segments) unchanged.
+- **Validator**: `_validate_text_tokens` accepts `parent_source` arg;
+  shorthand rejected at page level with an actionable error.
+  `validate_component` threads `parent_source` through Tabs (pass-through),
+  Table.headerStrip + rowTemplate (from `comp.source`), Detail.layout
+  (from `comp.source`), Modal (None — its inner Detail re-sets it).
+- **Build-AI prompt**: documents both forms, `ctx.parentTable` in the
+  context object, when-to-prefer-shorthand guidance, with updated code
+  examples for rowTemplate and Detail.layout cases.
+- **Canvas-creation AI prompt**: explicit "PREFER SHORTHAND inside data
+  containers, USE FULL FORM at page level" with mixed-context examples.
+- **Gear-popover picker** (`_TokenFieldPicker`): accepts `parentSource`
+  prop. When set, shows a tinted "Fields on `<parent.table>`" section
+  expanded at top with shorthand insertion; "Other tables (full form)"
+  follows below (parent excluded from that list).
+- **Threading**: `parentSource` was already piped from `MockTable` and
+  `MockDetail` through `ComponentCard` to children's renderers; just
+  added it to the call sites for `_TextSettingsButton` /
+  `_BlockTextSettingsButton`.
 
-Risk: low — additive. Full form is always valid. Estimated 1-2 hours.
-Decision (2026-06-15): defer until Phase 2 is verified working
-end-to-end on a real page; then layer shorthand on top.
+### Slash-command insertion SHIPPED (2026-06-15)
+
+Author types `/` at a word boundary inside Text or BlockText editor →
+floating field picker opens at the caret with auto-focused search +
+filter-as-you-type + keyboard nav → pick → token inserted at cursor
+position. The gear-popover picker stays as the discoverability and
+editing fallback.
+
+In [src/static/index.html](../src/static/index.html):
+
+- **`_buildSlashFieldList(pageSchema, parentSource)`**: flat list of
+  every available field as `{token, primary, secondary, group}`. Parent
+  table's fields get shorthand `{{field}}` tokens; others get full-form
+  `{{schema.table.field}}`. Same logic for one-hop relations.
+- **`_SlashCommandPopover`**: portal-rendered floating panel positioned
+  at viewport coords. Search input auto-focuses. Filter ranking is
+  prefix-on-primary > substring-on-primary > substring-on-secondary.
+  ↑/↓/Enter/Escape keyboard, click-outside dismiss, auto-flip-above on
+  bottom overflow. Capped at top 30 results.
+- **BlockText / Quill** (`_BlockTextQuillEditor`): `text-change`
+  listener detects `/` at word boundary, silently deletes it via
+  `q.deleteText(idx, 1, 'silent')`, opens popover at `q.getBounds(idx)`.
+  On pick: `q.insertText(insertIdx, token, 'user')` +
+  `q.setSelection(insertIdx + token.length, 0)`. The `/` never appears
+  in saved HTML.
+- **MockText / native input**: `onKeyDown` intercepts `/` with
+  `e.preventDefault()`. Caret-x computed via canvas-measured text width
+  in the input's computed font, accounting for left/right/center
+  alignment. On pick: replace saved selection range with token,
+  restore focus, place caret after token via
+  `setSelectionRange(pos, pos)`.
+- **Word-boundary trigger** (`[.,;:!?"'(]` or whitespace or start): URLs
+  (`https://`, `path/to/file`) and prose like "and/or" don't accidentally
+  trigger.
+
+Both surfaces (slash command + gear popover) call the same `onPick`
+callback in their parent. Token resolution semantics are identical.
+
+### Status as of session end
+
+`page_data_context` branch unmerged. Single coherent change set covering
+Phase 2 runtime + Build-AI prompts + canvas-creation prompts + validator
++ inspector adds + shorthand syntax + slash command. Verified end-to-end
+working on a real Projects page during session.
 
 ### Architectural refinements added 2026-06-15
 
