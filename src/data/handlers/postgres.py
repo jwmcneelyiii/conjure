@@ -68,10 +68,34 @@ def _build_select(schema: str, table: str, visible_fields: list[str],
             j = joins_by_label[label]
             alias = f'_jl_{label}'
             aliased_labels[label] = alias
-            join_clauses.append(
-                f'LEFT JOIN "{j["right_schema"]}"."{j["right_table"]}" AS "{alias}" '
-                f'ON {parent}."{j["left_column"]}" = "{alias}"."{j["right_column"]}"'
-            )
+            # Composite-key joins are represented as parallel column lists; the
+            # legacy single-col case falls back to the scalar left_column /
+            # right_column shapes still in old catalogs.
+            left_cols  = j.get("left_columns")  or [j["left_column"]]
+            right_cols = j.get("right_columns") or [j["right_column"]]
+            right_q = f'"{j["right_schema"]}"."{j["right_table"]}"'
+            if j.get("cardinality", "to_one") == "to_many":
+                # Dotted refs are single-value, so a to_many side has to collapse.
+                # LATERAL ... LIMIT 1 picks one arbitrary related row without
+                # duplicating the parent's row count the way a plain LEFT JOIN
+                # would. Authors who need a specific row should switch to an
+                # aggregation (planned) or filter the relationship at the DB.
+                where_clause = " AND ".join(
+                    f'"r"."{rc}" = {parent}."{lc}"'
+                    for lc, rc in zip(left_cols, right_cols)
+                )
+                join_clauses.append(
+                    f'LEFT JOIN LATERAL (SELECT * FROM {right_q} AS "r" '
+                    f'WHERE {where_clause} LIMIT 1) AS "{alias}" ON true'
+                )
+            else:
+                on_clause = " AND ".join(
+                    f'{parent}."{lc}" = "{alias}"."{rc}"'
+                    for lc, rc in zip(left_cols, right_cols)
+                )
+                join_clauses.append(
+                    f'LEFT JOIN {right_q} AS "{alias}" ON {on_clause}'
+                )
         alias = aliased_labels[label]
         select_parts.append(f'"{alias}"."{tail}" AS "{f}"')
 

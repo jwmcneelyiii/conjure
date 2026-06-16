@@ -118,16 +118,22 @@ def _get_table_meta(catalog: dict, schema: str, table: str) -> dict:
 
 
 def _joins_for_table(catalog: dict, schema: str, table: str) -> dict[str, dict]:
-    """Return enabled joins on (schema, table), keyed by relation label.
+    """Return enabled to_one joins on (schema, table), keyed by relation label.
 
     Joins live at catalog['joins']; each is bound to a left (schema, table)
-    plus a column on that table. The label is the dotted-ref prefix the
-    frontend uses (e.g. `customer.name` looks up label='customer')."""
+    plus one or more columns on that table. The label is the dotted-ref
+    prefix the frontend uses (e.g. `customer.name` looks up label='customer').
+    Only `to_one` joins are surfaced to dotted-ref resolution — `to_many`
+    is reserved for the future related-collection picker. If a stale or
+    hand-typed `to_many` token ever does make it through, the postgres
+    handler's LATERAL LIMIT 1 fallback keeps it from exploding parent rows."""
     out: dict[str, dict] = {}
     for j in catalog.get("joins", []) or []:
         if j.get("left_schema") != schema or j.get("left_table") != table:
             continue
         if not j.get("enabled", True):
+            continue
+        if j.get("cardinality", "to_one") != "to_one":
             continue
         label = j.get("label")
         if label and label not in out:

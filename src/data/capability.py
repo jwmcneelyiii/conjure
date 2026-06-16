@@ -165,6 +165,11 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         for j in catalog.get("joins", []) or []:
             if not j.get("enabled", True):
                 continue
+            # AI consumes joins as dotted refs (`?fields=relation.col`); only
+            # to_one relationships collapse to a single value. to_many lives
+            # in the catalog for the future related-collection picker.
+            if j.get("cardinality", "to_one") != "to_one":
+                continue
             joins_by_left.setdefault(
                 (j["left_schema"], j["left_table"]), []
             ).append(j)

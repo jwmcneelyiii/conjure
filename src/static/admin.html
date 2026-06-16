@@ -596,6 +596,223 @@ function ConfirmModal({ title, message, onConfirm, onCancel }) {
   );
 }
 
+// ── Add Relationship Modal ───────────────────────────────────────────────────
+// Composite-key joins: left_columns and right_columns are parallel arrays. We
+// re-derive a label from the heuristic the backend uses (singular of right
+// table for to_one, plural of left for to_many) whenever the user hasn't
+// hand-edited it yet.
+function singularize(name) {
+  if (!name) return name;
+  if (name.endsWith('ies') && name.length > 3) return name.slice(0, -3) + 'y';
+  if (name.endsWith('ses') || name.endsWith('xes') || name.endsWith('zes')
+      || name.endsWith('ches') || name.endsWith('shes')) return name.slice(0, -2);
+  if (name.endsWith('s') && !name.endsWith('ss')) return name.slice(0, -1);
+  return name;
+}
+function pluralize(name) {
+  if (!name) return name;
+  if (name.endsWith('ies') || name.endsWith('ses') || name.endsWith('xes')
+      || name.endsWith('zes') || name.endsWith('ches') || name.endsWith('shes')) return name;
+  if (name.endsWith('s') && !name.endsWith('ss')) return name;
+  if (name.endsWith('y') && name.length > 1 && !'aeiou'.includes(name[name.length - 2])) return name.slice(0, -1) + 'ies';
+  if (/[sxz]$/.test(name) || /ch$|sh$/.test(name)) return name + 'es';
+  return name + 's';
+}
+
+function AddRelationshipModal({ catalog, onCancel, onSave }) {
+  // Flatten schemas/tables for the picker dropdowns.
+  const allTables = [];
+  for (const s of catalog.schemas || []) {
+    for (const t of s.tables || []) {
+      allTables.push({
+        schema: s.name, table: t.name,
+        qualified: `${s.name}.${t.name}`,
+        fields: (t.fields || []).filter(f => f.source !== 'annotation').map(f => f.name),
+        row_key: t.row_key,
+      });
+    }
+  }
+
+  const [leftQualified,  setLeftQualified]  = useState('');
+  const [rightQualified, setRightQualified] = useState('');
+  const [leftCols,  setLeftCols]  = useState([]);
+  const [rightCols, setRightCols] = useState([]);
+  const [cardinality, setCardinality] = useState('to_one');
+  const [label, setLabel] = useState('');
+  const [labelTouched, setLabelTouched] = useState(false);
+
+  const leftMeta  = allTables.find(t => t.qualified === leftQualified);
+  const rightMeta = allTables.find(t => t.qualified === rightQualified);
+
+  // Suggest cardinality whenever the right-side columns exactly match the
+  // right table's row_key — that's the many-to-one shape. Anything else
+  // (or empty) leaves the user's current pick alone.
+  useEffect(() => {
+    if (!rightMeta) return;
+    if (rightCols.length === 1 && rightMeta.row_key && rightCols[0] === rightMeta.row_key) {
+      setCardinality('to_one');
+    }
+  }, [rightMeta?.qualified, rightCols.join('|')]);
+
+  // Auto-suggest a label that mirrors the introspection heuristic.
+  useEffect(() => {
+    if (labelTouched) return;
+    if (!leftMeta || !rightMeta) return;
+    if (cardinality === 'to_one') {
+      const base = singularize(rightMeta.table);
+      const lc = leftCols[0] || '';
+      let colBase = null;
+      if (lc.endsWith('_id')) colBase = lc.slice(0, -3);
+      else if (lc.startsWith('id_')) colBase = lc.slice(3);
+      setLabel(colBase && colBase !== base ? colBase : base);
+    } else {
+      setLabel(pluralize(leftMeta.table));
+    }
+  }, [leftMeta?.qualified, rightMeta?.qualified, leftCols.join('|'), cardinality, labelTouched]);
+
+  function toggleCol(side, col) {
+    const arr = side === 'left' ? leftCols : rightCols;
+    const setter = side === 'left' ? setLeftCols : setRightCols;
+    setter(arr.includes(col) ? arr.filter(c => c !== col) : [...arr, col]);
+  }
+
+  const sameTable = leftQualified && leftQualified === rightQualified;
+  const colsMismatch = leftCols.length !== rightCols.length;
+  const noCols = leftCols.length === 0;
+  const noLabel = !label.trim();
+  const errorMsg =
+    !leftMeta || !rightMeta ? 'Pick a table on each side.' :
+    sameTable ? 'Left and right tables must be different.' :
+    noCols ? 'Pick at least one column on each side.' :
+    colsMismatch ? `Column counts must match (left ${leftCols.length}, right ${rightCols.length}).` :
+    noLabel ? 'Label is required.' :
+    null;
+
+  const inputCls = "w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500";
+
+  const [saving, setSaving] = useState(false);
+  async function save() {
+    if (errorMsg || saving) return;
+    setSaving(true);
+    try {
+      await onSave({
+        left_schema:   leftMeta.schema,
+        left_table:    leftMeta.table,
+        left_columns:  [...leftCols],
+        left_column:   leftCols[0],
+        right_schema:  rightMeta.schema,
+        right_table:   rightMeta.table,
+        right_columns: [...rightCols],
+        right_column:  rightCols[0],
+        cardinality,
+        label: label.trim(),
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function ColPicker({ side, meta, picked }) {
+    if (!meta) {
+      return <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', fontStyle: 'italic', padding: 8 }}>Pick a table first.</div>;
+    }
+    return (
+      <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid var(--brand-surface)', borderRadius: 4, padding: 6 }}>
+        {meta.fields.map(col => (
+          <label key={col} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 4px', fontSize: 12, cursor: 'pointer', color: 'var(--brand-text)' }}>
+            <input type="checkbox" checked={picked.includes(col)}
+              onChange={() => toggleCol(side, col)}
+              style={{ accentColor: 'var(--brand-primary)' }} />
+            <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{col}</span>
+            {col === meta.row_key && <span style={{ fontSize: 9, color: '#10b981' }}>(row key)</span>}
+          </label>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                    padding: 24, width: 640, maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
+        <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)', marginBottom: 4 }}>New relationship</div>
+        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+          Pick the columns on each side that join. For composite keys, select multiple — the lists must have the same length and pair positionally.
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
+          <div>
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Left table
+              <select value={leftQualified}
+                onChange={e => { setLeftQualified(e.target.value); setLeftCols([]); }}
+                className={inputCls}>
+                <option value="">Select…</option>
+                {allTables.map(t => (
+                  <option key={t.qualified} value={t.qualified}>{t.qualified}</option>
+                ))}
+              </select>
+            </label>
+            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 8, marginBottom: 4 }}>Left columns</div>
+            <ColPicker side="left" meta={leftMeta} picked={leftCols} />
+          </div>
+          <div>
+            <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Right table
+              <select value={rightQualified}
+                onChange={e => { setRightQualified(e.target.value); setRightCols([]); }}
+                className={inputCls}>
+                <option value="">Select…</option>
+                {allTables.map(t => (
+                  <option key={t.qualified} value={t.qualified}>{t.qualified}</option>
+                ))}
+              </select>
+            </label>
+            <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 8, marginBottom: 4 }}>Right columns</div>
+            <ColPicker side="right" meta={rightMeta} picked={rightCols} />
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
+          <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Cardinality
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+              <code>to_one</code> resolves in dotted refs (single related row). <code>to_many</code> is catalog-only for now.
+            </div>
+            <select value={cardinality}
+              onChange={e => setCardinality(e.target.value)}
+              className={inputCls}>
+              <option value="to_one">to_one (many-to-one)</option>
+              <option value="to_many">to_many (one-to-many)</option>
+            </select>
+          </label>
+          <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Label
+            <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+              Dotted-ref prefix (e.g. <code>customer.name</code> uses label <code>customer</code>).
+            </div>
+            <input type="text" value={label}
+              onChange={e => { setLabel(e.target.value); setLabelTouched(true); }}
+              className={inputCls} />
+          </label>
+        </div>
+
+        {errorMsg && (
+          <div style={{ fontSize: 12, color: '#f87171', marginBottom: 12 }}>{errorMsg}</div>
+        )}
+
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onCancel} disabled={saving}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors disabled:opacity-50">
+            Cancel
+          </button>
+          <button onClick={save} disabled={!!errorMsg || saving}
+            className={`px-4 py-2 rounded-lg text-sm font-medium text-white transition-colors ${(errorMsg || saving) ? 'bg-emerald-900 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-500'}`}>
+            {saving ? 'Saving…' : 'Create'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── Catalog Editor ───────────────────────────────────────────────────────────
 function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshing }) {
   const [catalog, setCatalog] = useState(null);
@@ -622,8 +839,14 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
     const c = parsed && parsed.schemas ? parsed : { schemas: [] };
     setCatalog(c);
     catalogRef.current = c;
-    setSelectedNode(null);
   }, [connection.id, connection.updated_at]);
+
+  // Only reset the user's selection when the connection itself changes —
+  // a catalog refresh after a save shouldn't kick the user out of the pane
+  // they were editing.
+  useEffect(() => {
+    setSelectedNode(null);
+  }, [connection.id]);
 
   function toggle(key) {
     setExpanded(prev => ({ ...prev, [key]: !prev[key] }));
@@ -632,11 +855,20 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
   async function persistCatalog(newCatalog) {
     setCatalog(newCatalog);
     catalogRef.current = newCatalog;
-    await adminFetch(`${API}/admin/connections/${connection.id}/catalog`, {
+    const res = await adminFetch(`${API}/admin/connections/${connection.id}/catalog`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ catalog: newCatalog })
     });
+    if (!res.ok) {
+      const err = await res.text().catch(() => '');
+      console.error('[CatalogEditor] persistCatalog failed', res.status, err);
+      showToast('Saving catalog failed: ' + (err || res.status), 'error');
+      return;
+    }
+    // Refresh the parent's cached connection so navigating away and back
+    // doesn't reload a stale copy of the catalog.
+    if (onCatalogSaved) onCatalogSaved();
   }
 
   // For text fields: update local state only (no save)
@@ -719,6 +951,30 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
     persistCatalog(c);
   }
 
+  function updateJoinCardinality(idx, cardinality) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    if (!c.joins || !c.joins[idx]) return;
+    c.joins[idx].cardinality = cardinality;
+    persistCatalog(c);
+  }
+
+  async function addManualJoin(join) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    c.joins = c.joins || [];
+    c.joins.push({ ...join, discovery: 'manual', enabled: true });
+    await persistCatalog(c);
+  }
+
+  function deleteJoin(idx) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    if (!c.joins || !c.joins[idx]) return;
+    c.joins.splice(idx, 1);
+    persistCatalog(c);
+  }
+
+  const [showAddJoin, setShowAddJoin] = useState(false);
+  const [confirmDeleteJoin, setConfirmDeleteJoin] = useState(null);
+
   if (!catalog) return null;
 
   const sel = selectedNode;
@@ -755,8 +1011,10 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
           <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--brand-text-secondary)' }}>No catalog data. Click the refresh icon above.</div>
         )}
         {(() => {
+          // Always visible so users can open the panel to add manual joins,
+          // even when introspection found none.
+          if (catalog.schemas.length === 0) return null;
           const joinCount = (catalog.joins || []).length;
-          if (joinCount === 0) return null;
           const isSelJoins = sel?.type === 'joins';
           return (
             <div onClick={() => setSelectedNode({ type: 'joins' })}
@@ -991,9 +1249,15 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
           </div>
         ) : sel?.type === 'joins' ? (
           <div>
-            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>Relationships</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+              <div style={{ fontSize: 15, fontWeight: 600 }}>Relationships</div>
+              <button onClick={() => setShowAddJoin(true)}
+                className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-1 rounded transition-colors">
+                + New relationship
+              </button>
+            </div>
             <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
-              One-hop joins between tables in this connection. The label is the dotted-ref prefix used in design (e.g. <code>customer.name</code>). Edits round-trip through introspect — re-introspecting won't lose your renames or disabled flags.
+              One-hop joins between tables in this connection. The label is the dotted-ref prefix used in design (e.g. <code>customer.name</code>). Edits round-trip through introspect — re-introspecting won't lose your renames or disabled flags. Manual relationships also persist across refreshes.
             </div>
             <div style={{ background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', overflow: 'hidden' }}>
               {(() => {
@@ -1008,25 +1272,65 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                     if (av > bv) return joinSort.dir === 'asc' ?  1 : -1;
                     return a.ji - b.ji;
                   });
+                const cols = j => (j.left_columns && j.left_columns.length) ? j.left_columns : (j.left_column ? [j.left_column] : []);
+                const rcols = j => (j.right_columns && j.right_columns.length) ? j.right_columns : (j.right_column ? [j.right_column] : []);
+                const cardLabel = c => c === 'to_many' ? '→ *' : '→ 1';
+                const cardTitle = c => c === 'to_many' ? 'to_many (one-to-many)' : 'to_one (many-to-one)';
+                const sourceLabel = d => d === 'fk' ? 'foreign key' : d === 'manual' ? 'manual' : 'pattern match';
+                const sourceColor = d => d === 'fk'
+                  ? { bg: '#064e3b', fg: '#10b981' }
+                  : d === 'manual'
+                    ? { bg: '#1e3a8a', fg: '#93c5fd' }
+                    : { bg: '#3f1d1d', fg: '#f87171' };
+                if (sortedJoins.length === 0) {
+                  return (
+                    <div style={{ padding: 16, fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', textAlign: 'center' }}>
+                      No relationships discovered. Click + New relationship to add one manually.
+                    </div>
+                  );
+                }
                 return (
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                 <thead>
                   <tr style={{ borderBottom: '1px solid var(--brand-surface)' }}>
                     <th onClick={() => toggleJoinSort('from')}    style={{ ...thBase, textAlign: 'left'   }}>From{sortIndicator('from')}</th>
-                    <th onClick={() => toggleJoinSort('to')}      style={{ ...thBase, textAlign: 'left'   }}>→ To{sortIndicator('to')}</th>
+                    <th onClick={() => toggleJoinSort('to')}      style={{ ...thBase, textAlign: 'left'   }}>To{sortIndicator('to')}</th>
+                    <th                                            style={{ ...thBase, textAlign: 'center', cursor: 'default' }} title="Cardinality">⇢</th>
                     <th onClick={() => toggleJoinSort('label')}   style={{ ...thBase, textAlign: 'left'   }}>Label{sortIndicator('label')}</th>
                     <th onClick={() => toggleJoinSort('source')}  style={{ ...thBase, textAlign: 'left'   }}>Source{sortIndicator('source')}</th>
                     <th onClick={() => toggleJoinSort('enabled')} style={{ ...thBase, textAlign: 'center' }}>Enabled{sortIndicator('enabled')}</th>
+                    <th                                            style={{ ...thBase, textAlign: 'center', cursor: 'default', width: 32 }}></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedJoins.map(({ j, ji }) => (
+                  {sortedJoins.map(({ j, ji }) => {
+                    const lcs = cols(j);
+                    const rcs = rcols(j);
+                    const card = j.cardinality || 'to_one';
+                    const src = sourceColor(j.discovery);
+                    return (
                     <tr key={ji} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
                       <td style={{ padding: '8px 10px', color: 'var(--brand-text)', fontFamily: 'monospace', fontSize: 11 }}>
-                        {j.left_schema}.{j.left_table}.{j.left_column}
+                        {j.left_schema}.{j.left_table}.({lcs.join(', ')})
                       </td>
                       <td style={{ padding: '8px 10px', color: 'var(--brand-text)', fontFamily: 'monospace', fontSize: 11 }}>
-                        {j.right_schema}.{j.right_table}.{j.right_column}
+                        {j.right_schema}.{j.right_table}.({rcs.join(', ')})
+                      </td>
+                      <td style={{ padding: '6px 10px', textAlign: 'center', fontFamily: 'monospace' }}
+                          title={cardTitle(card)}>
+                        {j.discovery === 'manual' ? (
+                          <select value={card}
+                            onChange={e => updateJoinCardinality(ji, e.target.value)}
+                            style={{ fontSize: 11, padding: '2px 4px',
+                                     borderRadius: 4, border: '1px solid var(--brand-surface)',
+                                     background: 'var(--brand-surface)', color: 'var(--brand-text)',
+                                     fontFamily: 'monospace' }}>
+                            <option value="to_one">→ 1</option>
+                            <option value="to_many">→ *</option>
+                          </select>
+                        ) : (
+                          <span style={{ color: 'var(--brand-text-secondary)' }}>{cardLabel(card)}</span>
+                        )}
                       </td>
                       <td style={{ padding: '6px 10px' }}>
                         <input type="text" value={j.label || ''}
@@ -1038,9 +1342,8 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                       </td>
                       <td style={{ padding: '8px 10px' }}>
                         <span style={{ fontSize: 10, padding: '2px 6px', borderRadius: 3,
-                                       background: j.discovery === 'fk' ? '#064e3b' : '#3f1d1d',
-                                       color: j.discovery === 'fk' ? '#10b981' : '#f87171' }}>
-                          {j.discovery === 'fk' ? 'foreign key' : 'pattern match'}
+                                       background: src.bg, color: src.fg }}>
+                          {sourceLabel(j.discovery)}
                         </span>
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'center' }}>
@@ -1048,16 +1351,38 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                           onChange={e => updateJoinEnabled(ji, e.target.checked)}
                           className={checkCls} />
                       </td>
+                      <td style={{ padding: '8px 4px', textAlign: 'center' }}>
+                        {j.discovery === 'manual' && (
+                          <button onClick={() => setConfirmDeleteJoin(ji)}
+                            title="Delete this manual relationship"
+                            style={{ background: 'none', border: 'none', cursor: 'pointer',
+                                     color: '#f87171', fontSize: 14, padding: 0, lineHeight: 1 }}>×</button>
+                        )}
+                      </td>
                     </tr>
-                  ))}
+                  );})}
                 </tbody>
               </table>
                 );
               })()}
             </div>
             <div style={{ marginTop: 12, fontSize: 11, color: 'var(--brand-text-secondary)', lineHeight: 1.5 }}>
-              <strong style={{ color: 'var(--brand-text)' }}>Pattern matches</strong> are inferred from <code>&lt;x&gt;_id</code> / <code>id_&lt;x&gt;</code> column names against same-named tables. Disable any that don't reflect a real relationship — they'll stay in the catalog but won't appear in field pickers, prompts, or queries.
+              <strong style={{ color: 'var(--brand-text)' }}>Pattern matches</strong> are inferred from <code>&lt;x&gt;_id</code> / <code>id_&lt;x&gt;</code> column names against same-named tables. Disable any that don't reflect a real relationship — they'll stay in the catalog but won't appear in field pickers, prompts, or queries.<br />
+              <strong style={{ color: 'var(--brand-text)' }}>Cardinality</strong>: <code>→ 1</code> (to_one) joins resolve in dotted refs like <code>customer.name</code>; <code>→ *</code> (to_many) joins surface in the catalog for drill-down UIs but don't collapse to a single value.
             </div>
+            {showAddJoin && (
+              <AddRelationshipModal
+                catalog={catalog}
+                onCancel={() => setShowAddJoin(false)}
+                onSave={async join => { await addManualJoin(join); setShowAddJoin(false); }} />
+            )}
+            {confirmDeleteJoin !== null && (catalog.joins || [])[confirmDeleteJoin] && (
+              <ConfirmModal
+                title="Delete relationship?"
+                message={`Remove the manual relationship "${(catalog.joins[confirmDeleteJoin].label) || ''}"? This won't touch the underlying data.`}
+                onCancel={() => setConfirmDeleteJoin(null)}
+                onConfirm={() => { deleteJoin(confirmDeleteJoin); setConfirmDeleteJoin(null); }} />
+            )}
           </div>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 13 }}>

@@ -4791,6 +4791,14 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
         for j in catalog.get("joins", []) or []:
             if not j.get("enabled", True):
                 continue
+            # Dotted-ref pickers (slash menu, FieldPicker) can only consume
+            # single-row joins — a `to_many` like `posts → comments` has no
+            # sensible "one" answer for a text token. to_many relationships
+            # live in the catalog for a future related-collection picker
+            # (sub-widget data source in a Detail context); they're hidden
+            # from field-token consumers here.
+            if j.get("cardinality", "to_one") != "to_one":
+                continue
             left_t  = all_tables_in_catalog.get((j["left_schema"],  j["left_table"]))
             right_t = all_tables_in_catalog.get((j["right_schema"], j["right_table"]))
             if not left_t or not right_t:
@@ -4806,12 +4814,15 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
                 if not (left_t_can["read"] and right_t_can["read"]):
                     continue
             out_joins.append({
-                "label":         j["label"],
-                "left_table":    f"{j['left_schema']}.{j['left_table']}",
-                "left_column":   j["left_column"],
-                "right_table":   f"{j['right_schema']}.{j['right_table']}",
-                "right_column":  j["right_column"],
-                "discovery":     j.get("discovery", "fk"),
+                "label":          j["label"],
+                "left_table":     f"{j['left_schema']}.{j['left_table']}",
+                "left_column":    j["left_column"],
+                "left_columns":   j.get("left_columns")  or [j["left_column"]],
+                "right_table":    f"{j['right_schema']}.{j['right_table']}",
+                "right_column":   j["right_column"],
+                "right_columns":  j.get("right_columns") or [j["right_column"]],
+                "discovery":      j.get("discovery", "fk"),
+                "cardinality":    j.get("cardinality", "to_one"),
             })
 
         if out_schemas:
@@ -5191,7 +5202,15 @@ def _validate_wireframe_shape(doc: dict | None) -> None:
         WireframeDoc(**doc)
     except ValidationError as ve:
         errors = [
-            {"path": ".".join(str(p) for p in e["loc"]), "message": e["msg"]}
+            {
+                "path": ".".join(str(p) for p in e["loc"]),
+                "message": e["msg"],
+                # `input` is the value Pydantic rejected at this path. Including
+                # it makes save-time validation failures self-diagnosing — the
+                # offending shape is right there instead of a separate dig
+                # through the FE's in-memory doc.
+                "input": e.get("input"),
+            }
             for e in ve.errors()
         ]
         raise HTTPException(

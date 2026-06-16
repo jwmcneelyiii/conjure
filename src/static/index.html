@@ -7231,14 +7231,12 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   const tableOptions = _buildDataSourceOptions(pageSchema, 'read');
 
   const setSource = (next) => {
-    // Atomic — picking a different table invalidates the existing column
-    // selections (they may not exist on the new table).
-    if (next === null) { onUpdateProps({ source: null, columns: [] }); return; }
-    const isSameTable = source
-      && source.connectionId === next.connectionId
-      && source.table === next.table;
-    if (isSameTable) { onUpdateProp('source', next); return; }
-    onUpdateProps({ source: next, columns: [] });
+    // Tables don't have a top-level `columns` array anymore — header titles
+    // live in `headerStrip` and per-row cells in `rowTemplate`. Writing
+    // `columns: []` here was a leftover from the pre-rowTemplate schema and
+    // got rejected by the wireframe validator (Pydantic extra='forbid').
+    if (next === null) { onUpdateProp('source', null); return; }
+    onUpdateProp('source', next);
   };
 
   return (
@@ -7632,49 +7630,66 @@ function _buildSlashFieldList(pageSchema, parentSource) {
   const groups = _buildDataSourceOptions(pageSchema, 'read');
   const out = [];
   const parentTable = (parentSource && parentSource.table) || null;
-  for (const g of groups) {
-    for (const t of g.tables) {
-      const isParent = t.qualified === parentTable;
-      const groupKey = isParent ? 'parent' : 'other';
-      // Direct fields
-      for (const f of (t.fields || [])) {
-        if (isParent) {
+
+  // Row context (Table cell, Detail field, etc.). Only tokens that resolve
+  // for THIS row belong in the menu: the parent's own fields and one-hop
+  // to_one joins out of the parent. Other tables and to_many relationships
+  // are filtered upstream in the schema endpoint — they have no single
+  // value to land in a text token.
+  if (parentTable) {
+    for (const g of groups) {
+      const parent = g.tables.find(t => t.qualified === parentTable);
+      if (!parent) continue;
+      for (const f of (parent.fields || [])) {
+        out.push({
+          token: '{{' + f.name + '}}',
+          primary: f.name,
+          secondary: 'on ' + parentTable,
+          group: 'parent',
+        });
+      }
+      const joins = (g.joins || []).filter(j => j.left_table === parentTable);
+      for (const j of joins) {
+        const right = g.tables.find(tt => tt.qualified === j.right_table);
+        if (!right) continue;
+        for (const rf of (right.fields || [])) {
           out.push({
-            token: '{{' + f.name + '}}',
-            primary: f.name,
-            secondary: 'on ' + parentTable,
-            group: groupKey,
-          });
-        } else {
-          out.push({
-            token: '{{' + t.qualified + '.' + f.name + '}}',
-            primary: f.name,
-            secondary: t.qualified,
-            group: groupKey,
+            token: '{{' + j.label + '.' + rf.name + '}}',
+            primary: j.label + '.' + rf.name,
+            secondary: 'via ' + j.right_table,
+            group: 'parent',
           });
         }
       }
-      // One-hop relations
+      break; // parent table only ever lives in one connection
+    }
+    return out;
+  }
+
+  // No parent context (page-level text widget). Surface everything the
+  // user can read so they can pick fully-qualified tokens. Same shape as
+  // before; the row-context branch above handles the common case.
+  for (const g of groups) {
+    for (const t of g.tables) {
+      for (const f of (t.fields || [])) {
+        out.push({
+          token: '{{' + t.qualified + '.' + f.name + '}}',
+          primary: f.name,
+          secondary: t.qualified,
+          group: 'other',
+        });
+      }
       const joins = (g.joins || []).filter(j => j.left_table === t.qualified);
       for (const j of joins) {
         const right = g.tables.find(tt => tt.qualified === j.right_table);
         if (!right) continue;
         for (const rf of (right.fields || [])) {
-          if (isParent) {
-            out.push({
-              token: '{{' + j.label + '.' + rf.name + '}}',
-              primary: j.label + '.' + rf.name,
-              secondary: 'via ' + j.right_table,
-              group: groupKey,
-            });
-          } else {
-            out.push({
-              token: '{{' + t.qualified + '.' + j.label + '.' + rf.name + '}}',
-              primary: j.label + '.' + rf.name,
-              secondary: t.qualified + ' → ' + j.right_table,
-              group: groupKey,
-            });
-          }
+          out.push({
+            token: '{{' + t.qualified + '.' + j.label + '.' + rf.name + '}}',
+            primary: j.label + '.' + rf.name,
+            secondary: t.qualified + ' → ' + j.right_table,
+            group: 'other',
+          });
         }
       }
     }
@@ -7740,14 +7755,18 @@ function _SlashCommandPopover({ pageSchema, parentSource, anchor, onPick, onClos
     if (inputRef.current) inputRef.current.focus();
   }, []);
 
-  // Click-outside dismiss.
+  // Click-outside dismiss. Capture phase so the SectionGrid backdrop's
+  // mousedown stopPropagation (marquee-select machinery) doesn't swallow
+  // the close — same reason the main Popover registers in capture.
   useEffect(() => {
     const onDocClick = (e) => {
-      const el = inputRef.current && inputRef.current.closest('[data-slash-popover]');
-      if (el && !el.contains(e.target)) onClose();
+      const el = document.querySelector('[data-slash-popover]');
+      if (!el) return;
+      if (el.contains(e.target)) return;
+      onClose();
     };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('mousedown', onDocClick, true);
+    return () => document.removeEventListener('mousedown', onDocClick, true);
   }, [onClose]);
 
   const handleKey = (e) => {
@@ -7767,8 +7786,10 @@ function _SlashCommandPopover({ pageSchema, parentSource, anchor, onPick, onClos
   };
 
   // Position: fixed at (anchor.y, anchor.x). Flip above if no room
-  // below. Width capped so it fits in narrow viewports.
-  const WIDTH = 340;
+  // below. Width grows with the viewport so dotted relationship items
+  // like `inquiries_same_day.created_at` don't get truncated, but it
+  // never exceeds ~half the viewport.
+  const WIDTH = Math.min(Math.max(420, Math.floor(window.innerWidth * 0.32)), 560);
   const ESTIMATED_HEIGHT = Math.min(360, 60 + filtered.length * 32);
   const vh = window.innerHeight, vw = window.innerWidth;
   let top = anchor.y + 18;  // small gap below caret
@@ -7814,14 +7835,18 @@ function _SlashCommandPopover({ pageSchema, parentSource, anchor, onPick, onClos
                 onMouseDown={(ev) => ev.preventDefault()}
                 onMouseEnter={() => setHighlightIdx(i)}
                 onClick={() => onPick(f.token)}
+                title={f.primary + '  —  ' + f.secondary}
                 style={{ padding: '6px 10px', fontSize: 12, cursor: 'pointer',
                          background: isHi ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
                          color: 'var(--brand-text)',
-                         display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                         display: 'flex', alignItems: 'baseline',
+                         justifyContent: 'space-between', gap: 12 }}>
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden',
+                               textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {f.primary}
                 </span>
                 <span style={{ color: 'var(--brand-text-secondary)', fontSize: 11,
+                               flex: '0 1 auto', minWidth: 0, maxWidth: '55%',
                                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {f.secondary}
                 </span>
@@ -16389,6 +16414,33 @@ RULES FOR THIS REBUILD:
   // without re-binding the listener on every Canvas re-render.
   const handleWireframeChangeRef = useRef(null);
 
+  // Strip fields that the wireframe schema's `extra='forbid'` would reject.
+  // Sources: stale shapes carried over from older session state. This is a
+  // forward-compat shield — the FE no longer WRITES these fields, but a doc
+  // already dirty in memory needs cleaning before its first save succeeds.
+  function _scrubWireframeForSave(doc) {
+    if (!doc || typeof doc !== 'object') return doc;
+    const STALE_BY_KIND = {
+      table: ['columns'],  // pre-rowTemplate leftover from setSource
+    };
+    const walk = (comps) => {
+      if (!Array.isArray(comps)) return;
+      for (const c of comps) {
+        if (!c || typeof c !== 'object') continue;
+        const stale = STALE_BY_KIND[c.kind];
+        if (stale) for (const k of stale) if (k in c) delete c[k];
+        if (Array.isArray(c.components)) walk(c.components);
+        if (c.headerStrip && Array.isArray(c.headerStrip.components)) walk(c.headerStrip.components);
+        if (c.rowTemplate && Array.isArray(c.rowTemplate.components)) walk(c.rowTemplate.components);
+        if (c.layout && Array.isArray(c.layout.components)) walk(c.layout.components);
+        if (Array.isArray(c.tabs)) for (const tab of c.tabs) if (tab && Array.isArray(tab.components)) walk(tab.components);
+      }
+    };
+    if (Array.isArray(doc.layout)) for (const sec of doc.layout) walk(sec && sec.components);
+    if (Array.isArray(doc.modals)) walk(doc.modals);
+    return doc;
+  }
+
   // Save-helper extracted so undo/redo can also persist the restored doc
   // through the same debounced pipeline. Just sets the React state and
   // queues the PUT — does NOT push to the undo stack (callers control that).
@@ -16401,12 +16453,13 @@ RULES FOR THIS REBUILD:
     if (!targetPageId) return;
     wireframeSaveTimer.current = setTimeout(() => {
       if (wireframeLoadedFor.current !== targetPageId) return;
+      const cleaned = _scrubWireframeForSave(nextDoc);
       fetch('/conjure/pages/' + targetPageId + '/wireframe-doc', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wireframe_doc: nextDoc }),
+        body: JSON.stringify({ wireframe_doc: cleaned }),
       }).then(() => {
-        setActive(prev => (prev && prev.id === targetPageId) ? { ...prev, wireframe_doc: nextDoc } : prev);
+        setActive(prev => (prev && prev.id === targetPageId) ? { ...prev, wireframe_doc: cleaned } : prev);
       }).catch(e => console.error('Failed to save wireframe', e));
     }, 500);
   }, [activePage && activePage.id]);
@@ -16425,7 +16478,7 @@ RULES FOR THIS REBUILD:
       const r = await fetch('/conjure/pages/' + pageId + '/save-design', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wireframe_doc: currentDocRef.current }),
+        body: JSON.stringify({ wireframe_doc: _scrubWireframeForSave(currentDocRef.current) }),
       });
       if (r.ok) {
         setDesignDirty(false);

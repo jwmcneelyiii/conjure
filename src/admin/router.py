@@ -508,26 +508,51 @@ async def introspect(connection_id: str):
                 t["row_key"] = "id"
 
     # Preserve user edits on joins (label rename, enabled toggle). Match by
-    # (left_schema, left_table, left_column, right_schema, right_table,
-    # right_column) — the immutable shape of the relationship. Re-introspect
-    # could re-derive a different default label or re-discover via FK after
-    # a pattern match was added; we always trust the user's stored edits.
+    # the immutable shape of the relationship: side tables + ordered column
+    # tuples + cardinality. Re-introspect could re-derive a different default
+    # label or re-discover via FK after a pattern match was added; we always
+    # trust the user's stored edits. Manual joins (discovery='manual') aren't
+    # in the re-introspected output — they're carried over verbatim as long
+    # as both their endpoint tables still exist in the new catalog.
+    def _join_key(j: dict) -> tuple:
+        left_cols = tuple(j.get("left_columns")  or ([j["left_column"]]  if j.get("left_column")  else []))
+        right_cols = tuple(j.get("right_columns") or ([j["right_column"]] if j.get("right_column") else []))
+        return (
+            j.get("left_schema"),  j.get("left_table"),  left_cols,
+            j.get("right_schema"), j.get("right_table"), right_cols,
+            j.get("cardinality", "to_one"),
+        )
+
     old_joins = old_catalog.get("joins", []) if isinstance(old_catalog, dict) else []
-    old_join_index = {
-        (j["left_schema"], j["left_table"], j["left_column"],
-         j["right_schema"], j["right_table"], j["right_column"]): j
-        for j in old_joins
-    }
+    old_join_index = {_join_key(j): j for j in old_joins}
+    new_join_keys: set[tuple] = set()
     for j in new_catalog.get("joins", []):
-        key = (j["left_schema"], j["left_table"], j["left_column"],
-               j["right_schema"], j["right_table"], j["right_column"])
+        key = _join_key(j)
+        new_join_keys.add(key)
         old_j = old_join_index.get(key)
         if old_j:
-            # User edits win over re-discovered defaults.
             if "label" in old_j:
                 j["label"] = old_j["label"]
             if "enabled" in old_j:
                 j["enabled"] = old_j["enabled"]
+
+    # Carry forward manual joins. They aren't re-discovered, but they're
+    # first-class entries and must survive a re-introspect as long as the
+    # tables they reference still exist.
+    new_tables_qualified = {
+        (s["name"], t["name"])
+        for s in new_catalog.get("schemas", [])
+        for t in s.get("tables", [])
+    }
+    for old_j in old_joins:
+        if old_j.get("discovery") != "manual":
+            continue
+        if _join_key(old_j) in new_join_keys:
+            continue
+        left_exists  = (old_j.get("left_schema"),  old_j.get("left_table"))  in new_tables_qualified
+        right_exists = (old_j.get("right_schema"), old_j.get("right_table")) in new_tables_qualified
+        if left_exists and right_exists:
+            new_catalog.setdefault("joins", []).append(old_j)
 
     updated = await q.update_catalog(pool, connection_id, json.dumps(new_catalog))
     return dict(updated)

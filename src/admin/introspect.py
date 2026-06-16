@@ -307,6 +307,21 @@ def _singularize(name: str) -> str:
     return name
 
 
+def _pluralize(name: str) -> str:
+    """Mirror of _singularize for label generation on the reverse (to_many)
+    side. Already-plural names are returned unchanged."""
+    if name.endswith("ies") or name.endswith("ses") or name.endswith("xes") \
+       or name.endswith("zes") or name.endswith("ches") or name.endswith("shes"):
+        return name
+    if name.endswith("s") and not name.endswith("ss"):
+        return name
+    if name.endswith("y") and len(name) > 1 and name[-2] not in "aeiou":
+        return name[:-1] + "ies"
+    if name.endswith(("s", "x", "z")) or name.endswith(("ch", "sh")):
+        return name + "es"
+    return name + "s"
+
+
 def _build_label(right_table: str, left_column: str, used_labels: set[str]) -> str:
     """Pick a relation label that's unique on the LEFT table.
 
@@ -341,13 +356,62 @@ def _build_label(right_table: str, left_column: str, used_labels: set[str]) -> s
     return candidate
 
 
+def _build_reverse_label(left_table: str, left_column: str, used_labels: set[str]) -> str:
+    """Pick a unique label for the reverse (to_many) side of a relationship.
+
+    From `projects` looking back at `tasks.id_project`, the relation reads
+    most naturally as plural of the source table — `tasks`. When two FKs
+    from the same left table collide (e.g. tasks.id_project + tasks.id_parent_project
+    both look back at projects), disambiguate with `_via_<left_column>` so
+    the catalog stays unambiguous."""
+    base = _pluralize(left_table)
+    if base not in used_labels:
+        return base
+    candidate = f"{base}_via_{left_column}"
+    if candidate not in used_labels:
+        return candidate
+    n = 2
+    final = candidate
+    while final in used_labels:
+        final = f"{candidate}_{n}"
+        n += 1
+    return final
+
+
+def _make_join(left_schema: str, left_table: str, left_columns: list[str],
+               right_schema: str, right_table: str, right_columns: list[str],
+               label: str, discovery: str, cardinality: str) -> dict:
+    """Build a canonical join dict. Single-column joins get the legacy scalar
+    `left_column` / `right_column` keys populated alongside the arrays so
+    older consumers keep working unchanged."""
+    return {
+        "left_schema":   left_schema,
+        "left_table":    left_table,
+        "left_column":   left_columns[0],
+        "left_columns":  list(left_columns),
+        "right_schema":  right_schema,
+        "right_table":   right_table,
+        "right_column":  right_columns[0],
+        "right_columns": list(right_columns),
+        "label":         label,
+        "discovery":     discovery,
+        "cardinality":   cardinality,
+        "enabled":       True,
+    }
+
+
 def _discover_joins(schemas: dict, fk_rows: list) -> list[dict]:
     """Build the catalog `joins` list from real FK constraints + name patterns.
 
-    Each entry: {left_schema, left_table, left_column, right_schema,
-    right_table, right_column, label, discovery, enabled}. `discovery` is
-    'fk' or 'pattern'. `enabled` defaults True; the user can disable a noisy
-    pattern-match in admin without losing it.
+    Each discovered relationship is recorded in BOTH directions:
+      - `to_one`  on the FK-bearing side (label = singular of right table)
+      - `to_many` on the referenced side (label = plural of left table)
+
+    Only to_one joins resolve in dotted-ref bindings today. The to_many
+    entries surface in the relationships UI and capability catalog for
+    drill-down / related-list pickers. `discovery` is 'fk' or 'pattern'.
+    `enabled` defaults True; the user can disable a noisy pattern-match
+    in admin without losing it.
     """
     joins: list[dict] = []
     # (left_schema, left_table, left_column) → True for FK-covered columns,
@@ -356,23 +420,29 @@ def _discover_joins(schemas: dict, fk_rows: list) -> list[dict]:
     # Per-left-table, set of labels already assigned, to keep dotted refs unique.
     labels_per_table: dict[tuple[str, str], set[str]] = {}
 
+    def _record(left_s, left_t, left_c, right_s, right_t, right_c, discovery):
+        fwd_used = labels_per_table.setdefault((left_s, left_t), set())
+        fwd_label = _build_label(right_t, left_c, fwd_used)
+        fwd_used.add(fwd_label)
+        joins.append(_make_join(
+            left_s, left_t, [left_c], right_s, right_t, [right_c],
+            fwd_label, discovery, "to_one",
+        ))
+
+        rev_used = labels_per_table.setdefault((right_s, right_t), set())
+        rev_label = _build_reverse_label(left_t, left_c, rev_used)
+        rev_used.add(rev_label)
+        joins.append(_make_join(
+            right_s, right_t, [right_c], left_s, left_t, [left_c],
+            rev_label, discovery, "to_many",
+        ))
+
     for fk in fk_rows:
         key = (fk["left_schema"], fk["left_table"], fk["left_column"])
         fk_covered.add(key)
-        used = labels_per_table.setdefault((fk["left_schema"], fk["left_table"]), set())
-        label = _build_label(fk["right_table"], fk["left_column"], used)
-        used.add(label)
-        joins.append({
-            "left_schema":  fk["left_schema"],
-            "left_table":   fk["left_table"],
-            "left_column":  fk["left_column"],
-            "right_schema": fk["right_schema"],
-            "right_table":  fk["right_table"],
-            "right_column": fk["right_column"],
-            "label":        label,
-            "discovery":    "fk",
-            "enabled":      True,
-        })
+        _record(fk["left_schema"],  fk["left_table"],  fk["left_column"],
+                fk["right_schema"], fk["right_table"], fk["right_column"],
+                "fk")
 
     # Build a fast lookup: (schema, table_name) and (table_name,) for cross-schema
     # pattern matching. Pattern matches prefer same-schema; cross-schema is allowed
@@ -424,20 +494,9 @@ def _discover_joins(schemas: dict, fk_rows: list) -> list[dict]:
                 if "id" not in target_field_names:
                     continue
 
-                used = labels_per_table.setdefault((s_name, t_name), set())
-                label = _build_label(target_table["name"], col, used)
-                used.add(label)
-                joins.append({
-                    "left_schema":  s_name,
-                    "left_table":   t_name,
-                    "left_column":  col,
-                    "right_schema": target_schema,
-                    "right_table":  target_table["name"],
-                    "right_column": "id",
-                    "label":        label,
-                    "discovery":    "pattern",
-                    "enabled":      True,
-                })
+                _record(s_name, t_name, col,
+                        target_schema, target_table["name"], "id",
+                        "pattern")
 
     return joins
 
