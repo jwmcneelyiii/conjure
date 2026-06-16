@@ -676,13 +676,14 @@ function AddRelationshipModal({ catalog, onCancel, onSave }) {
     setter(arr.includes(col) ? arr.filter(c => c !== col) : [...arr, col]);
   }
 
-  const sameTable = leftQualified && leftQualified === rightQualified;
   const colsMismatch = leftCols.length !== rightCols.length;
   const noCols = leftCols.length === 0;
   const noLabel = !label.trim();
+  // Same-table joins are valid (threaded comments, org charts, category
+  // trees, etc.) — picker shows the same column set on both sides and
+  // the user picks different columns.
   const errorMsg =
     !leftMeta || !rightMeta ? 'Pick a table on each side.' :
-    sameTable ? 'Left and right tables must be different.' :
     noCols ? 'Pick at least one column on each side.' :
     colsMismatch ? `Column counts must match (left ${leftCols.length}, right ${rightCols.length}).` :
     noLabel ? 'Label is required.' :
