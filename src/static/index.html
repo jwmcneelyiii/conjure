@@ -790,9 +790,7 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     setUploadPreview(null);
     setUploadFile(null);
     // Refresh connections list and wait for it before selecting
-    const connRes = await fetch(`/conjure/available-connections/${user.id}`, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    }).catch(() => null);
+    const connRes = await fetch(`/conjure/available-connections/${user.id}`).catch(() => null);
     if (connRes && connRes.ok) {
       const conns = await connRes.json();
       setAvailConns(conns);
