@@ -264,9 +264,161 @@ INSERT INTO module_cj_projects.comments (item_id, author_id, body, created_at) V
    'Videos 1-3 are recorded and edited. Working on integrations video next.',
    now() - interval '2 days');
 
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Deep sub-task chains (3+ levels) — exercise parent_item_id self-references
+-- ═══════════════════════════════════════════════════════════════════════════
+--
+-- Layout on Project 2 ("Q3 Product Launch"):
+--
+--   d0000002-0003 "Dashboard chart components"  (already exists, level 1)
+--     ├─ d0000002-0011 "Line chart implementation"               (level 2)
+--     │   ├─ d0000002-0012 "Animate stroke draw-in"              (level 3)
+--     │   │   └─ d0000002-0022 "Test on Safari & low-end Androids" (level 4)
+--     │   └─ d0000002-0013 "Tooltip with crosshair"              (level 3)
+--     │       └─ d0000002-0023 "Handle keyboard focus / a11y"    (level 4)
+--     ├─ d0000002-0014 "Bar chart implementation"                (level 2)
+--     │   └─ d0000002-0015 "Handle negative values cleanly"      (level 3)
+--     └─ d0000002-0016 "Donut chart implementation"              (level 2)
+--
+--   d0000002-0004 "Data export (CSV + PDF)"  (already exists, level 1)
+--     ├─ d0000002-0017 "CSV export"                              (level 2)
+--     │   └─ d0000002-0018 "Stream large datasets"               (level 3)
+--     └─ d0000002-0019 "PDF export"                              (level 2)
+--         ├─ d0000002-0020 "Brand-themed cover page"             (level 3)
+--         └─ d0000002-0021 "Embedded chart screenshots"          (level 3)
+--             └─ d0000002-0024 "Cache rendered charts"           (level 4)
+--
+
+INSERT INTO module_cj_projects.items
+  (id, project_id, status_id, assignee_id, parent_item_id, title, description, sort_order) VALUES
+  -- Children of "Dashboard chart components"
+  ('d0000002-0000-0000-0000-000000000011', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000002',
+   'd0000002-0000-0000-0000-000000000003',
+   'Line chart implementation',
+   'Smooth, responsive, supports overlap + brushed-zoom.', 0),
+
+  ('d0000002-0000-0000-0000-000000000014', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000002',
+   'd0000002-0000-0000-0000-000000000003',
+   'Bar chart implementation',
+   'Vertical + horizontal variants, stacked and grouped modes.', 1),
+
+  ('d0000002-0000-0000-0000-000000000016', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000004',
+   'd0000002-0000-0000-0000-000000000003',
+   'Donut chart implementation',
+   'With center-fill label slot for KPI overlay.', 2),
+
+  -- Grandchildren of "Line chart implementation"
+  ('d0000002-0000-0000-0000-000000000012', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000003', 'a0000000-0000-0000-0000-000000000002',
+   'd0000002-0000-0000-0000-000000000011',
+   'Animate stroke draw-in',
+   'Subtle 600ms ease-out on mount. Disable for reduced-motion preference.', 0),
+
+  ('d0000002-0000-0000-0000-000000000013', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000001',
+   'd0000002-0000-0000-0000-000000000011',
+   'Tooltip with crosshair',
+   'Single tooltip that follows the cursor with a vertical guide line. Pick nearest data point.', 1),
+
+  -- Great-grandchildren (level 4) under "Animate stroke draw-in"
+  ('d0000002-0000-0000-0000-000000000022', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000003', 'a0000000-0000-0000-0000-000000000004',
+   'd0000002-0000-0000-0000-000000000012',
+   'Test on Safari & low-end Androids',
+   'Stroke animation chops on older Androids. Profile and fall back to fade if it would drop below 30fps.', 0),
+
+  -- Great-grandchildren under "Tooltip with crosshair"
+  ('d0000002-0000-0000-0000-000000000023', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000001',
+   'd0000002-0000-0000-0000-000000000013',
+   'Handle keyboard focus / a11y',
+   'Arrow keys move across data points; tooltip follows. Announce values via aria-live.', 0),
+
+  -- Grandchild of "Bar chart implementation"
+  ('d0000002-0000-0000-0000-000000000015', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000002',
+   'd0000002-0000-0000-0000-000000000014',
+   'Handle negative values cleanly',
+   'Mirror across the baseline; do not crash the axis scaling.', 0),
+
+  -- Children of "Data export (CSV + PDF)"
+  ('d0000002-0000-0000-0000-000000000017', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000004',
+   'd0000002-0000-0000-0000-000000000004',
+   'CSV export',
+   'Streaming, respects active filters, includes a UTF-8 BOM for Excel.', 0),
+
+  ('d0000002-0000-0000-0000-000000000019', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000004',
+   'd0000002-0000-0000-0000-000000000004',
+   'PDF export',
+   'Brand-themed cover, chart screenshots embedded, page numbers.', 1),
+
+  -- Grandchild of CSV export
+  ('d0000002-0000-0000-0000-000000000018', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000003', 'a0000000-0000-0000-0000-000000000004',
+   'd0000002-0000-0000-0000-000000000017',
+   'Stream large datasets',
+   'Should never load > 50MB into memory. Use COPY TO STDOUT pipeline.', 0),
+
+  -- Grandchildren of PDF export
+  ('d0000002-0000-0000-0000-000000000020', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000001',
+   'd0000002-0000-0000-0000-000000000019',
+   'Brand-themed cover page',
+   'Pull logo + colors from the tenant brand record. Fallback for tenants without branding.', 0),
+
+  ('d0000002-0000-0000-0000-000000000021', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000002',
+   'd0000002-0000-0000-0000-000000000019',
+   'Embedded chart screenshots',
+   'Render each visible chart to PNG via headless Chromium. Match canvas dimensions.', 1),
+
+  -- Great-grandchild (level 4) under "Embedded chart screenshots"
+  ('d0000002-0000-0000-0000-000000000024', 'b0000000-0000-0000-0000-000000000002',
+   'c0000002-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000002',
+   'd0000002-0000-0000-0000-000000000021',
+   'Cache rendered charts',
+   'Same query + same chart config = cache hit. TTL 5 min during export burst.', 0);
+
+
+-- A handful of cross-level comments so the comment tree on deeply-nested
+-- items also has volume.
+INSERT INTO module_cj_projects.comments (item_id, author_id, body, created_at) VALUES
+  ('d0000002-0000-0000-0000-000000000011', 'a0000000-0000-0000-0000-000000000002',
+   'Starting with line — easiest case and forces the axis abstraction we need for the others.',
+   now() - interval '8 days'),
+  ('d0000002-0000-0000-0000-000000000012', 'a0000000-0000-0000-0000-000000000002',
+   'Got the animation locked at 600ms with cubic-bezier(0.4, 0, 0.2, 1). Looks decent on Chrome + Firefox.',
+   now() - interval '5 days'),
+  ('d0000002-0000-0000-0000-000000000022', 'a0000000-0000-0000-0000-000000000004',
+   'Safari is fine; the Pixel 4a is the one that struggles. Going to add the reduced-motion fallback for that profile.',
+   now() - interval '3 days'),
+  ('d0000002-0000-0000-0000-000000000013', 'a0000000-0000-0000-0000-000000000001',
+   'Crosshair is in. Tooltip overlap is the tricky case — fixed by clamping the tooltip x within the plot area.',
+   now() - interval '4 days'),
+  ('d0000002-0000-0000-0000-000000000023', 'a0000000-0000-0000-0000-000000000001',
+   'Keyboard navigation lands tomorrow. NVDA + JAWS announcements look right in dev.',
+   now() - interval '2 days'),
+  ('d0000002-0000-0000-0000-000000000018', 'a0000000-0000-0000-0000-000000000004',
+   'COPY TO STDOUT is wired up. Tested with a 2GB export — peak memory was 38MB.',
+   now() - interval '7 days'),
+  ('d0000002-0000-0000-0000-000000000021', 'a0000000-0000-0000-0000-000000000002',
+   'Headless Chromium pool spinning up. ~1.2s per chart render — acceptable for now.',
+   now() - interval '6 days'),
+  ('d0000002-0000-0000-0000-000000000024', 'a0000000-0000-0000-0000-000000000002',
+   'Cache layer landed. Cache hit rate over the staging fixture is 71% — most exports re-render the same dashboards.',
+   now() - interval '1 day');
+
 COMMIT;
 
 -- Summary:
---   4 projects, 17 statuses, 40 items (including 2 sub-tasks), 11 comments
+--   4 projects, 17 statuses, 54 items (14 added — including a 4-level deep
+--     chain on the chart components and a 4-level deep chain on the PDF
+--     export), 19 comments
 --   Distribution: backlog, active, blocked, review, and done items across all projects
 --   5 team members with realistic assignments

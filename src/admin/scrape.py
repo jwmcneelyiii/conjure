@@ -1,11 +1,13 @@
 import httpx
 import anthropic
 import os
+import re
 import json
 import base64
 import logging
+from collections import Counter
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from src.db import get_conjure_pool
 
 log = logging.getLogger(__name__)
@@ -73,6 +75,95 @@ async def _download_as_data_url(image_url: str, client: httpx.AsyncClient) -> st
         return None
 
 
+_HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+_CSS_RULE_RE = re.compile(r"([^{}@][^{}]*)\{([^{}]*)\}")
+_BRAND_SELECTOR_RE = re.compile(
+    r"(?:^|[\s,>])(?:body|html|h[1-6]|a|button|input|select|textarea|"
+    r"\.btn[\w-]*|\.button[\w-]*|"
+    r"\.(?:primary|secondary|brand|accent|cta|nav|navbar|menu|header|hero|footer|logo|theme)[\w-]*|"
+    r"#(?:primary|secondary|brand|accent|cta|nav|navbar|menu|header|hero|footer|logo|theme)[\w-]*)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_hex(h: str) -> str:
+    h = h.lower().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c + c for c in h)
+    return "#" + h
+
+
+def _is_chromatic_hex(hex6: str) -> bool:
+    """True if the color is not pure grayscale (has visible chroma)."""
+    r = int(hex6[1:3], 16)
+    g = int(hex6[3:5], 16)
+    b = int(hex6[5:7], 16)
+    return max(r, g, b) - min(r, g, b) > 20
+
+
+def _extract_brand_css_signal(css: str, max_chars: int = 6000) -> str:
+    """Distill a large CSS blob down to declarations that actually influence brand:
+    :root/html custom-property blocks, plus rules whose selectors look brand-relevant
+    (body, headings, buttons, .nav, .primary, .header, etc) and whose bodies contain
+    color or font-family. This survives 200KB minified theme files where the brand
+    declarations are far past any simple char-window truncation."""
+    if not css:
+        return ""
+
+    # Split the budget: ~40% for :root variable blocks, ~60% for selector rules,
+    # so a giant WP preset palette can't crowd out the rules that show usage context.
+    root_budget = max_chars * 4 // 10
+    rule_budget = max_chars - root_budget
+
+    root_parts: list[str] = []
+    root_used = 0
+    for m in re.finditer(r"(:root|html)\s*\{([^{}]+)\}", css, flags=re.IGNORECASE):
+        decls = []
+        for decl in m.group(2).split(";"):
+            d = decl.strip()
+            if not d:
+                continue
+            if "--" in d or _HEX_COLOR_RE.search(d) or "rgb" in d.lower() or "hsl" in d.lower():
+                decls.append(d)
+        if decls:
+            chunk = f"{m.group(1)} {{ {'; '.join(decls)}; }}"
+            root_parts.append(chunk)
+            root_used += len(chunk)
+            if root_used > root_budget:
+                break
+
+    rule_parts: list[str] = []
+    rule_used = 0
+    for sel, body in _CSS_RULE_RE.findall(css):
+        sel_s = sel.strip()
+        if not sel_s or sel_s in (":root", "html"):
+            continue
+        if not _BRAND_SELECTOR_RE.search(sel_s):
+            continue
+        body_s = body.strip()
+        if not (_HEX_COLOR_RE.search(body_s) or "rgb" in body_s.lower()
+                or "font-family" in body_s.lower() or "background" in body_s.lower()):
+            continue
+        chunk = f"{sel_s[:200]} {{ {body_s[:400]} }}"
+        rule_parts.append(chunk)
+        rule_used += len(chunk)
+        if rule_used > rule_budget:
+            break
+
+    return ("\n".join(root_parts + rule_parts))[:max_chars]
+
+
+def _top_brand_hex_colors(css: str, n: int = 10) -> list[str]:
+    """Return the N most frequent non-grayscale hex colors in the CSS. The most
+    common chromatic color in a theme file is almost always the brand color."""
+    if not css:
+        return []
+    counts: Counter[str] = Counter()
+    for m in _HEX_COLOR_RE.finditer(css):
+        counts[_normalize_hex(m.group(0))] += 1
+    return [c for c, _ in counts.most_common() if _is_chromatic_hex(c)][:n]
+
+
 async def scrape_branding(url: str, *, pool=None, user_id: str | None = None) -> dict:
     """Fetch a URL, extract HTML + key CSS, and ask Claude to identify branding elements.
 
@@ -91,10 +182,17 @@ async def scrape_branding(url: str, *, pool=None, user_id: str | None = None) ->
 
     # Extract favicon URLs
     favicons = []
-    for link in soup.find_all("link", rel=lambda r: r and any(x in (r if isinstance(r, list) else [r]) for x in ["icon", "shortcut icon", "apple-touch-icon"])):
+    for link in soup.find_all("link", rel=lambda r: r and any(x in (r if isinstance(r, list) else [r]) for x in ["icon", "shortcut icon", "apple-touch-icon", "mask-icon"])):
         href = link.get("href")
         if href:
             favicons.append(urljoin(url, href))
+    # Universal fallback: every site has /favicon.ico whether or not it's declared
+    parsed = urlparse(url)
+    if parsed.scheme and parsed.netloc:
+        favicons.append(f"{parsed.scheme}://{parsed.netloc}/favicon.ico")
+    # Dedupe while preserving order
+    _seen: set[str] = set()
+    favicons = [f for f in favicons if not (f in _seen or _seen.add(f))]
 
     # Extract candidate logo URLs from the HTML (og:image, img tags with logo-ish attributes)
     logo_candidates = []
@@ -121,24 +219,34 @@ async def scrape_branding(url: str, *, pool=None, user_id: str | None = None) ->
         if "fonts.googleapis.com" in link["href"]:
             google_fonts.append(link["href"])
 
-    # Extract inline <style> content (truncated)
-    inline_css = ""
+    # Collect all inline <style> content (no truncation yet — we'll distill below)
+    all_inline_css = ""
     for style in soup.find_all("style"):
-        inline_css += (style.string or "") + "\n"
-    inline_css = inline_css[:8000]  # cap for prompt size
+        all_inline_css += (style.string or "") + "\n"
 
-    # Extract linked stylesheet URLs and fetch first few
-    linked_css = ""
+    # Fetch up to 8 linked stylesheets — fewer than 8 was missing the theme CSS on
+    # WordPress sites whose first stylesheets are plugin/utility bundles.
     css_links = [urljoin(url, l["href"]) for l in soup.find_all("link", rel="stylesheet", href=True)]
+    linked_parts: list[str] = []
     async with httpx.AsyncClient(follow_redirects=True, timeout=10) as client:
-        for css_url in css_links[:3]:  # max 3 stylesheets
+        for css_url in css_links[:8]:
             if "fonts.googleapis.com" in css_url:
                 continue
             try:
                 css_resp = await client.get(css_url, headers=headers)
-                linked_css += css_resp.text[:5000] + "\n"
+                linked_parts.append(css_resp.text)
             except Exception:
                 pass
+    all_linked_css = "\n/* --- */\n".join(linked_parts)
+
+    # Distill brand signal: :root variable blocks + rules with brand-relevant selectors
+    combined_css = all_inline_css + "\n" + all_linked_css
+    brand_css_signal = _extract_brand_css_signal(combined_css, max_chars=6000)
+    top_hex_colors = _top_brand_hex_colors(combined_css, n=10)
+
+    # Raw slices for the prompt (kept small; the signal block above is the heavy lifter)
+    inline_css = all_inline_css[:4000]
+    linked_css = all_linked_css[:4000]
 
     # Extract <head> and first portion of <body> for logo/structure clues
     head_html = str(soup.head)[:4000] if soup.head else ""
@@ -160,12 +268,20 @@ URL: {url}
 {body_start}
 </body_start>
 
+<brand_css_signal>
+{brand_css_signal}
+</brand_css_signal>
+
+<top_chromatic_hex_colors note="Most frequent non-grayscale colors across all inline + linked CSS. The brand primary is almost always in this list.">
+{json.dumps(top_hex_colors)}
+</top_chromatic_hex_colors>
+
 <inline_css>
-{inline_css[:4000]}
+{inline_css}
 </inline_css>
 
 <linked_css>
-{linked_css[:4000]}
+{linked_css}
 </linked_css>
 
 <meta_info>
