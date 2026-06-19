@@ -22,6 +22,12 @@ aws_region: "us-west-2"
 ses_region: "{{ aws_region }}"
 ses_configuration_set: ""
 
+# CloudFront distribution sitting in front of the app. When set, branding
+# mutation routes fire a /branding* invalidation so color/logo changes
+# show up immediately instead of waiting out the edge TTL. Leave blank
+# for environments not behind CloudFront.
+cloudfront_distribution_id: "E3F43ZPYSJYJZU"
+
 # --- PostgreSQL / pgBouncer ---
 rds_host: "conjure.db.internal"        # private DNS or IP of your RDS instance
 rds_port: 5432

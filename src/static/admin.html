@@ -3357,7 +3357,11 @@ function BrandingPanel() {
   }, []);
 
   function update(field, value) {
-    setBranding(prev => ({ ...prev, [field]: value }));
+    setBranding(prev => {
+      const next = { ...prev, [field]: value };
+      applyBranding(next);
+      return next;
+    });
     setDirty(true);
   }
 
@@ -3376,6 +3380,7 @@ function BrandingPanel() {
     setSaving(false);
     setDirty(false);
     await load();
+    applyBranding(branding);
   }
 
   async function handleReset() {
@@ -3383,6 +3388,7 @@ function BrandingPanel() {
       await adminFetch(`${API}/admin/branding/${branding.id}`, { method: 'DELETE' });
     }
     setBranding({ ...defaults });
+    applyBranding(defaults);
     setDirty(false);
   }
 
@@ -3411,6 +3417,7 @@ function BrandingPanel() {
       }
       updated.scraped_from = scrapeUrl.trim();
       setBranding(updated);
+      applyBranding(updated);
       setDirty(true);
     } catch (e) {
       setScrapeError('Network error: ' + e.message);

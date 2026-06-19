@@ -7,6 +7,7 @@ from src.db import get_conjure_pool
 import src.admin.queries as q
 import bcrypt
 from src.auth import require_user
+from src.cloudfront_invalidate import invalidate_paths
 
 
 async def require_admin(user_id: str = Depends(require_user)):
@@ -628,6 +629,7 @@ async def get_branding():
 async def upsert_branding(body: UpsertBrandingRequest):
     pool = await get_conjure_pool()
     row = await q.upsert_branding(pool, body.model_dump())
+    await invalidate_paths(["/branding*"])
     return dict(row)
 
 
@@ -637,6 +639,7 @@ async def delete_branding(branding_id: str):
     deleted = await q.delete_branding(pool, branding_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Branding not found")
+    await invalidate_paths(["/branding*"])
     return {"deleted": str(deleted)}
 
 
@@ -665,6 +668,7 @@ async def upload_branding_image(field: str, file: UploadFile = File(...)):
             f"INSERT INTO branding ({field}) VALUES ($1)",
             data_url
         )
+    await invalidate_paths(["/branding*"])
     return {"url": data_url}
 
 
