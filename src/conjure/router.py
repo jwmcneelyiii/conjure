@@ -833,6 +833,66 @@ BACKGROUND FILL — per component
   element itself carries the comp.background and brand radius (see the button
   kind section). Don't paint the cell wrapper for buttons.
 
+NARROW-SAFE INTERNAL LAYOUTS — every widget MUST stay readable at narrow
+widths. This is about a widget's INTERNAL layout (the chips inside a
+filterBar, the columns inside a table, the tabs inside a tab strip), not its
+outer cell placement (which the per-breakpoint grid CSS above already handles).
+A widget can sit in a full-width mobile cell ≈ 375px; if its internal layout
+is a non-wrapping flex row of 5 items, the items squeeze to unreadable widths
+and labels overlap. Pick ONE of these patterns for any multi-item horizontal
+layout INSIDE a widget — never an unbounded `display: flex` with no wrap and
+no scroll.
+
+  PATTERN A — WRAPPING FLEX (default). Use when the items are independent
+  and stacking them onto multiple rows reads naturally. Examples: filterBar
+  field blocks, action-button rows, tag/chip clusters, KPI breakdowns. The
+  recipe:
+    React.createElement('div', {{ style: {{
+      display: 'flex', flexWrap: 'wrap',
+      gap: '8px 12px', alignItems: 'flex-end',
+    }} }}, items.map(item =>
+      React.createElement('div', {{ style: {{
+        minWidth: 140, flex: '1 1 140px',
+        /* per-item content here, width:'100%' on inputs */
+      }} }}, /* item content */)
+    ))
+  The `minWidth` floor prevents items from compressing below readability;
+  `flex: '1 1 <same as minWidth>'` lets them grow to fill the row at wider
+  widths, then wrap when they can't all fit.
+
+  PATTERN B — HORIZONTAL SCROLL. Use when the items are inherently a
+  single-axis sequence and wrapping them would lose meaning. Examples:
+  kanban columns (the columns ARE the dimension), wide tables that the
+  designer can't shrink further, a long carousel. Recipe:
+    React.createElement('div', {{ style: {{
+      display: 'flex', flexDirection: 'row', gap: 12,
+      overflowX: 'auto', minHeight: 0,
+    }} }}, /* items at their natural widths */)
+  The widget's outer cell already has `overflow: hidden` from the grid
+  wrapper — the inner scroll container is what becomes scrollable.
+
+  PATTERN C — GRID AUTO-FIT. Use when the items want to form a grid (cards,
+  tiles) and should reflow as the container narrows. Recipe:
+    React.createElement('div', {{ style: {{
+      display: 'grid',
+      gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+      gap: 12,
+    }} }}, items.map(...))
+  At ~600px wide the AI gets 3 columns; at 375px wide it gets 2 columns;
+  at 180px it gets 1. No media queries needed.
+
+  WHAT NOT TO DO:
+    - A plain `display: flex` row with no wrap and no scroll. Items will
+      compress to unreadable widths.
+    - Fixed pixel widths on inner items inside a wrapping container —
+      kills the layout's ability to flex.
+    - Media queries inside the widget to swap layouts at specific
+      breakpoints. The container query happens naturally via flex-wrap or
+      grid auto-fit; don't add a second layout system on top.
+
+  Per-kind specifics (filterBar, tabs, cardGrid, kanban, detail, table)
+  reference these patterns by letter — see those sections below.
+
 COMPONENT KINDS
 
 TITLES — comp.title (table / cardGrid / kanban / detail / filterBar /
@@ -1064,6 +1124,16 @@ richTextEditor / aiPanel / chart)
                   Only the active tab's children are rendered. If comp.tabs is empty,
                   render an empty bordered box with caption "Tabs (no tabs configured)".
 
+                  NARROW-SAFE TAB STRIP — the tab strip is a horizontal row of
+                  buttons. PATTERN A (flex-wrap) for traditional and pills
+                  styles — tab labels wrap to additional rows on narrow cells
+                  instead of overflowing the strip. For underline style, use
+                  PATTERN B (`overflowX: 'auto'`) on the strip so tabs stay
+                  on a single line and the user scrolls horizontally; wrapping
+                  underlined tabs visually breaks the underline indicator.
+                  Either way the tab strip MUST NOT silently clip tabs off
+                  the right edge — pick wrap or scroll, never neither.
+
                   TAB STYLE — comp.tabStyle ∈ {{'traditional', 'pills', 'underline'}}, default 'traditional'.
                   This is a HARD requirement. The user picked it deliberately. The
                   three styles are visually different and not interchangeable:
@@ -1281,21 +1351,32 @@ richTextEditor / aiPanel / chart)
                   Whole-card click follows comp.rowAction with the same
                   vocabulary as table (detail / edit / openModal /
                   rowActionTarget / none); default 'detail'.
+
+                  LAYOUT — PATTERN C (grid auto-fit). The card grid uses
+                  `gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))'`
+                  so cards reflow from N columns to fewer columns as the
+                  outer cell narrows — 3-4 columns on desktop, 2 at tablet,
+                  1 on mobile. Do NOT hard-code a column count.
 - kanban        — column board grouped by comp.groupBy field; each card shows comp.titleField
                   + comp.bodyFields. Columns are the distinct values of groupBy.
                   Whole-card click follows comp.rowAction (same vocabulary
                   as table — detail / edit / openModal / rowActionTarget /
                   none); default 'detail'.
 
-                  ── LAYOUT (per-column scroll, no overall overflow) ────────
+                  ── LAYOUT (PATTERN B — per-column horizontal scroll) ─────
                   The kanban container fills its grid cell exactly and never
-                  pushes past it. Required structure:
+                  pushes past it. Columns stay on a single row and scroll
+                  horizontally on narrow widths — do NOT wrap columns to a
+                  second row (kanban's mental model is "left-to-right
+                  workflow"; wrapping breaks it). Required structure:
                     outer:    height:100%, display:flex, flexDirection:column,
                               minHeight:0, overflow:hidden
                     title:    optional fixed-height title row (flex:none)
                     columns:  flex:1, minHeight:0, display:flex,
-                              flexDirection:row, gap, overflow-x:auto
-                    column:   display:flex, flexDirection:column, minHeight:0,
+                              flexDirection:row, gap, overflowX:auto
+                    column:   minWidth: 240 (so columns stay usable when
+                              they wrap into the horizontal scroll),
+                              display:flex, flexDirection:column, minHeight:0,
                               with three regions:
                                 - header  (flex:none) — column name + count
                                 - body    (flex:1, minHeight:0,
@@ -1362,6 +1443,31 @@ __KANBAN_DND_BLOCK__
                           </div>
                         ))}}
                       </form>
+
+                  NARROW-SAFE — the inner grid uses `innerCols` derived from
+                  the detail's DESKTOP colSpan, which can produce a 12-column
+                  inner grid inside a 4-col mobile cell. To keep fields usable
+                  at narrow widths, the inner grid wrapper MUST also declare
+                  `containerType: 'inline-size'` AND emit a container query
+                  that collapses to a single column under ~600px:
+                    <style>
+                      #cj-cmp-<detailId>-inner {{ container-type: inline-size; }}
+                      @container (max-width: 600px) {{
+                        #cj-cmp-<detailId>-inner > * {{
+                          grid-column: 1 / -1 !important;
+                          grid-row: auto !important;
+                        }}
+                        #cj-cmp-<detailId>-inner {{
+                          grid-template-columns: 1fr !important;
+                          grid-template-rows: auto !important;
+                        }}
+                      }}
+                    </style>
+                  Stack in DOM order — the per-cell grid coordinates lose
+                  meaning when there's only one column. Every input/select/
+                  textarea inside detail fields MUST set `width: '100%'` so
+                  they fill whatever column they end up in (full width on
+                  mobile, partial on desktop).
 
                   CELL CONTEXT BINDING — when a child cell's source matches
                   the detail's source, resolve its field against the
@@ -1610,8 +1716,17 @@ __KANBAN_DND_BLOCK__
                   `layout="vertical"` plus xAxis as `type="number"` and
                   yAxis as `type="category"` (Recharts swaps the
                   rendering when layout is vertical).
-- filterBar     — horizontal row of filter inputs for comp.fields. Each filter narrows
+- filterBar     — row of filter inputs for comp.fields. Each filter narrows
                   sibling data widgets that share its source (use the bus 'filter' event).
+
+                  LAYOUT — PATTERN A (wrapping flex). Outer container has
+                  flexWrap:'wrap'. Each field is a label-above-input column
+                  block with `minWidth: 140, flex: '1 1 140px'` so inputs
+                  never shrink below readability and wrap onto new rows when
+                  the cell is narrow. Inputs/selects/date pickers set
+                  `width: '100%'` to fill their column. A "Clear" button is
+                  another flex item; on wide rows push it right with
+                  `marginLeft: 'auto'`, on narrow rows let it wrap.
 - richTextEditor — INLINE rich-text editor for the END USER of the rendered
                    page (CMS post body, product description, comments, etc.).
                    This is the editable inverse of the read-only `text` widget.
