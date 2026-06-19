@@ -1940,6 +1940,36 @@ function computeAutoFlowLayouts(components, viewport, cols) {
   return out;
 }
 
+// Canonical "what's in this section at this viewport" view. Every viewport-
+// aware reader in SectionGrid (collision, drop, marquee, multi-move ghost)
+// must go through this helper instead of touching section.components / each
+// component's gridLayout directly. Without it, hidden components' DESKTOP
+// coords get used as collision/hit-test footprints in mobile/tablet space
+// and silently squat on visibly-empty cells (the bug behind the "can't
+// drop a chart on an empty row" report).
+//
+// Returns:
+//   visibleComponents — components NOT hidden at this viewport, in source order
+//   placementsById    — Map<id, {col,row,colSpan,rowSpan}> in viewport coords
+//   hiddenIds         — Set<id> of components hidden at this viewport
+//   placements        — parallel array matching section.components (for the
+//                       renderer, which still iterates the raw list and skips
+//                       hidden via placements[i].isHidden)
+function getViewportView(section, viewport) {
+  const cols = (VIEWPORT_GRID[viewport] || VIEWPORT_GRID.desktop).cols;
+  const placements = computeAutoFlowLayouts(section.components || [], viewport, cols);
+  const visibleComponents = [];
+  const placementsById = new Map();
+  const hiddenIds = new Set();
+  (section.components || []).forEach((c, i) => {
+    const p = placements[i];
+    if (p && p.isHidden) { hiddenIds.add(c.id); return; }
+    visibleComponents.push(c);
+    if (p && p.layout) placementsById.set(c.id, p.layout);
+  });
+  return { visibleComponents, placementsById, hiddenIds, placements };
+}
+
 // Per-kind default sizes for palette drops. Atomic primitives drop small —
 // dragging an icon onto the canvas should produce a 1×1 icon, not a 4×4 card
 // the user has to resize. Other kinds use the generic 4×4 default.
@@ -11460,14 +11490,17 @@ function SectionGrid({ section, sectionIndex, sectionCount,
   // (passed to helpers). Restrictions on palette drops, multi-move,
   // duplicate, and cross-section moves are enforced inside Canvas's
   // handleSectionDrop — see comments there.
-  // Compute the effective layout for each component at the active viewport.
-  // Desktop returns gridLayout as-is; tablet/mobile use any explicit override
-  // or fall back to single-column auto-flow stacking. Memoized so we don't
-  // recompute on every render of an unrelated state change.
-  const componentPlacements = React.useMemo(
-    () => computeAutoFlowLayouts(section.components || [], viewport, sectionCols),
-    [section.components, viewport, sectionCols]
+  // Compute the canonical viewport view: visible components, their effective
+  // layouts (override / auto-flow), and the set of ids hidden at this
+  // viewport. Every drag/drop/marquee/collision path below reads from this
+  // view — never from raw section.components — so hidden components' desktop
+  // coords can't accidentally block valid drops in mobile/tablet space.
+  // Memoized so unrelated state changes don't recompute.
+  const viewportView = React.useMemo(
+    () => getViewportView(section, viewport),
+    [section, viewport]
   );
+  const componentPlacements = viewportView.placements;
   const sectionRef = useRef(null);
   const [ghost, setGhost] = useState(null);  // { layout, valid } | null
   const [marquee, setMarquee] = useState(null);  // { startX, startY, endX, endY } in section-relative px
@@ -11512,8 +11545,13 @@ function SectionGrid({ section, sectionIndex, sectionCount,
         colSpan: Math.max(1, mColEnd - mCol + 1),
         rowSpan: Math.max(1, mRowEnd - mRow + 1),
       };
-      const hits = (section.components || [])
-        .filter(c => gridOverlaps(c.gridLayout || DEFAULT_GRID_LAYOUT, marqueeBox))
+      // Hit-test the marquee box against each VISIBLE component's effective
+      // placement at this viewport — not against desktop gridLayout. Mobile
+      // (4-col) marquee coords compared to desktop (24-col) coords would
+      // pick up hidden components and miss visible ones at their actual
+      // on-screen positions.
+      const hits = viewportView.visibleComponents
+        .filter(c => gridOverlaps(viewportView.placementsById.get(c.id) || c.gridLayout || DEFAULT_GRID_LAYOUT, marqueeBox))
         .map(c => c.id);
       onSetSelection && onSetSelection(hits);
       // Swallow the click event that immediately follows mouseup. Without
@@ -11595,20 +11633,17 @@ function SectionGrid({ section, sectionIndex, sectionCount,
         ? [...excludeIds, draggingAncestorContainerId]
         : (excludeIds ? [excludeIds, draggingAncestorContainerId] : draggingAncestorContainerId);
     }
-    // Build a Map<id, effective layout> so collision checks compare against
-    // each sibling's CURRENT viewport placement, not its desktop gridLayout.
-    // Without this, mobile/tablet drops phantom-collide against unrelated
-    // desktop positions and silently get rejected as invalid.
-    const placementsById = new Map();
-    section.components.forEach((c, i) => {
-      const p = componentPlacements[i];
-      if (p && p.layout) placementsById.set(c.id, p.layout);
-    });
-    if (_firstContainerOverlap(section.components, layout, containerExcludeIds, placementsById)) {
+    // Collide against VISIBLE siblings only, using each one's effective
+    // viewport placement. Hidden components don't render at this viewport,
+    // so their desktop coords must not participate — otherwise they squat
+    // on visibly-empty mobile/tablet cells and silently reject valid drops.
+    const visibleSiblings = viewportView.visibleComponents;
+    const placementsById = viewportView.placementsById;
+    if (_firstContainerOverlap(visibleSiblings, layout, containerExcludeIds, placementsById)) {
       setGhost(null);
       return;
     }
-    const collides = gridCollides(section.components, layout, excludeIds, placementsById);
+    const collides = gridCollides(visibleSiblings, layout, excludeIds, placementsById);
     // Multi-move: also project ghosts for the OTHER selected widgets so the
     // user sees the whole group ghosting toward the drop position, not just
     // the one being dragged. Delta is taken from the dragged widget's old
@@ -11618,7 +11653,14 @@ function SectionGrid({ section, sectionIndex, sectionCount,
     if (_dndMultiMoveIds && _dndMultiMoveIds.length > 1
         && draggingComponent
         && _dndMultiMoveIds.every(id => section.components.some(c => c.id === id))) {
-      const oldGl = draggingComponent.gridLayout || DEFAULT_GRID_LAYOUT;
+      // Use effective viewport placements for the group bbox + per-widget
+      // ghosts so multi-move ghosts visually match where widgets actually
+      // sit on screen. (Multi-move WRITES are desktop-only — see Canvas's
+      // handleSectionDrop — so this is the ghost-rendering path; getting
+      // it right here keeps the visual honest at every viewport.)
+      const placementsById = viewportView.placementsById;
+      const placementOf = (c) => placementsById.get(c.id) || c.gridLayout || DEFAULT_GRID_LAYOUT;
+      const oldGl = placementOf(draggingComponent);
       let dCol = layout.col - oldGl.col;
       let dRow = layout.row - oldGl.row;
       // Group bounding box in cells.
@@ -11627,7 +11669,7 @@ function SectionGrid({ section, sectionIndex, sectionCount,
       for (const id of _dndMultiMoveIds) {
         const c = section.components.find(c => c.id === id);
         if (!c) continue;
-        const gl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+        const gl = placementOf(c);
         minCol = Math.min(minCol, gl.col);
         maxColEnd = Math.max(maxColEnd, gl.col + gl.colSpan - 1);
         minRow = Math.min(minRow, gl.row);
@@ -11647,7 +11689,7 @@ function SectionGrid({ section, sectionIndex, sectionCount,
         if (id === draggingComponent.id) continue;
         const c = section.components.find(c => c.id === id);
         if (!c) continue;
-        const gl = c.gridLayout || DEFAULT_GRID_LAYOUT;
+        const gl = placementOf(c);
         extraLayouts.push({
           col: gl.col + dCol, row: gl.row + dRow,
           colSpan: gl.colSpan, rowSpan: gl.rowSpan,
@@ -13648,7 +13690,7 @@ function App() {
       body: JSON.stringify({ user_id: user.id })
     });
     const updated = await res.json();
-    setUser(updated);
+    setUser(u => ({ ...u, ...updated }));
   }
 
   async function handleSetPurpose(page, purpose) {

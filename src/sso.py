@@ -21,7 +21,8 @@ from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from onelogin.saml2.settings import OneLogin_Saml2_Settings
 from pydantic import BaseModel
 from src.auth import (
-    consume_auth_code, create_auth_code, create_token, set_auth_cookie,
+    consume_auth_code, create_auth_code, create_token, enrich_user_dict,
+    set_auth_cookie,
 )
 from src.db import get_conjure_pool, get_tenant_settings
 
@@ -190,13 +191,7 @@ async def sso_exchange(body: ExchangeRequest, request: Request, response: Respon
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
 
-    from src.data.permissions import get_user_roles
-    roles = await get_user_roles(user_id)
-    user_dict = dict(user)
-    user_dict["roles"] = roles
-    user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
-    user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
-    user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
+    user_dict = await enrich_user_dict(user)
     token = await create_token(user_id)
     user_dict["token"] = token
     set_auth_cookie(response, request, token)

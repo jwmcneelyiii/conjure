@@ -210,7 +210,9 @@ async def create_user(body: CreateUserRequest):
         """,
         user["id"],
     )
-    return dict(user)
+    out = dict(user)
+    out.pop("password", None)
+    return out
 
 
 @router.put("/users/{user_id}")
@@ -220,7 +222,9 @@ async def update_user(user_id: str, body: UpdateUserRequest):
     user = await q.update_user(pool, user_id, body.email, hashed)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    return dict(user)
+    out = dict(user)
+    out.pop("password", None)
+    return out
 
 
 @router.delete("/users/{user_id}")

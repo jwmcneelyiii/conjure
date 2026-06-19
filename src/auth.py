@@ -163,6 +163,39 @@ async def bump_token_version(user_id: str) -> None:
         return
 
 
+async def enrich_user_dict(user: dict) -> dict:
+    """Take a raw users row and attach every derived field the frontend's
+    `user` object expects: roles, can_build, role_ids, is_superadmin,
+    force_password_change, password_expired, and the MFA-enrollment gate.
+    Strips the password hash. Does NOT add a token — only login-flow
+    responses do that.
+
+    Any endpoint that returns a user payload the frontend may pipe into
+    setUser MUST route through this — otherwise derived fields get
+    clobbered and gated UI (prompt bar, can_build features, etc.)
+    silently disappears.
+    """
+    # Lazy imports — these modules import from src.auth, so importing
+    # them at module load would cycle.
+    from src.data.permissions import get_user_roles
+    from src.mfa import compute_mfa_enrollment_gate
+    from src.passwords import is_password_expired
+
+    user_id = str(user["id"])
+    roles = await get_user_roles(user_id)
+    user_dict = dict(user)
+    user_dict["roles"] = roles
+    user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
+    user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
+    user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
+    user_dict["force_password_change"] = bool(user.get("force_password_change"))
+    user_dict["password_expired"] = await is_password_expired(user_id)
+    gate = await compute_mfa_enrollment_gate(user_id)
+    user_dict.update(gate)
+    user_dict.pop("password", None)
+    return user_dict
+
+
 def _is_https_request(request: Request) -> bool:
     """True for HTTPS requests. Honors X-Forwarded-Proto so we detect TLS
     even though the ALB terminates it."""

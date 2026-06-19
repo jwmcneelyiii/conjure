@@ -8,8 +8,8 @@ from src.db import get_conjure_pool, get_current_tenant
 import src.conjure.queries as q
 import bcrypt
 from src.auth import (
-    clear_auth_cookie, create_token, require_user, require_user_or_public,
-    set_auth_cookie,
+    clear_auth_cookie, create_token, enrich_user_dict, require_user,
+    require_user_or_public, set_auth_cookie,
 )
 from src.data.capability import build_capability_context
 from src.upload_limits import (
@@ -2896,29 +2896,11 @@ def _consume_mfa_pending(code: str) -> str | None:
 
 
 async def _build_login_response(user: dict) -> dict:
-    """Assemble the full login-success payload (user, roles, flags,
-    token). Used by both the password-only path (MFA disabled) and the
+    """Assemble the full login-success payload (enriched user + token).
+    Used by both the password-only path (MFA disabled) and the
     MFA-verified path."""
-    from src.data.permissions import get_user_roles
-    from src.mfa import compute_mfa_enrollment_gate
-    from src.passwords import is_password_expired
-
-    roles = await get_user_roles(str(user["id"]))
-    user_dict = dict(user)
-    user_dict["roles"] = roles
-    user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
-    user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
-    user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
-    user_dict["force_password_change"] = bool(user.get("force_password_change"))
-    user_dict["password_expired"] = await is_password_expired(str(user["id"]))
-    # MFA-enrollment gate. Empty dict means no gate; otherwise the
-    # frontend sees mfa_enrollment_required (nag banner) or
-    # mfa_enrollment_blocked (forced-enrollment modal).
-    gate = await compute_mfa_enrollment_gate(str(user["id"]))
-    user_dict.update(gate)
+    user_dict = await enrich_user_dict(user)
     user_dict["token"] = await create_token(str(user["id"]))
-    # Strip the password hash so it never leaks to the client.
-    user_dict.pop("password", None)
     return user_dict
 
 
@@ -3440,24 +3422,7 @@ async def me(user_id: str = Depends(require_user)):
     user = await q.get_user_by_id(pool, user_id)
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
-    from src.data.permissions import get_user_roles
-    from src.mfa import compute_mfa_enrollment_gate
-    from src.passwords import is_password_expired
-    roles = await get_user_roles(user_id)
-    user_dict = dict(user)
-    user_dict["roles"] = roles
-    user_dict["can_build"] = any(r.get("can_build", False) for r in roles)
-    user_dict["role_ids"] = [r.get("id") for r in roles if r.get("id")]
-    user_dict["is_superadmin"] = bool(user.get("is_superadmin"))
-    user_dict["force_password_change"] = bool(user.get("force_password_change"))
-    user_dict["password_expired"] = await is_password_expired(user_id)
-    # Recompute the gate on every /me so a policy change mid-session is
-    # picked up without requiring re-login. (Cheap: one short SQL read.)
-    gate = await compute_mfa_enrollment_gate(user_id)
-    user_dict.update(gate)
-    # Don't leak the password hash to the client.
-    user_dict.pop("password", None)
-    return user_dict
+    return await enrich_user_dict(user)
 
 
 @router.get("/debug/capability-context")
@@ -4971,7 +4936,7 @@ async def get_user(user_id: str, caller_id: str = Depends(require_user)):
     user = await q.get_user_by_id(pool, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    return dict(user)
+    return await enrich_user_dict(user)
 
 
 class UpdateNavOrderRequest(BaseModel):
@@ -5608,7 +5573,7 @@ async def set_landing_page(page_id: str, user_id: str = Depends(require_user)):
     """Set this page as the caller's landing page."""
     pool = await get_conjure_pool()
     user = await q.set_landing_page(pool, user_id, page_id)
-    return dict(user)
+    return await enrich_user_dict(user)
 
 
 @router.post("/pages/{page_id}/clone")
