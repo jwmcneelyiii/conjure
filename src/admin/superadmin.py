@@ -967,3 +967,194 @@ async def put_platform_settings(body: PlatformSettingsUpdate):
         payload["secret_rotation"] = body.secret_rotation
     saved = write_settings(payload)
     return {"current": saved}
+
+
+# ── Cross-tenant usage (Logs across all tenants) ─────────────────────────────
+#
+# Fans out across every tenant DB the same way the prune scheduler does:
+# dedupe by `database`, iterate `_tenants_by_id`, set_current_tenant +
+# get_conjure_pool per tenant. No central audit DB — keeps PG-role-is-
+# the-boundary intact.
+
+_SA_USAGE_EVENT_TYPES = (
+    "login", "login_failed", "login_locked", "logout", "sso_login",
+    "password_reset_requested", "password_reset_consumed", "page_view",
+)
+
+_SA_USAGE_INTERVAL = {
+    "24h": "1 day", "7d": "7 days", "30d": "30 days", "90d": "90 days",
+}
+
+
+def _sa_interval(range_key: str) -> str:
+    return _SA_USAGE_INTERVAL.get(range_key, "7 days")
+
+
+def _sa_iter_tenants():
+    """Yield (tenant_id, display_name, hostname) for each unique tenant DB.
+
+    Tenants in `_tenants_by_id` can share a database (multi-hostname
+    aliasing); we dedupe by `database` so a per-DB query runs once.
+    """
+    seen_dbs = set()
+    for tenant_id, config in _tenants_by_id.items():
+        db = config.get("database")
+        if db in seen_dbs:
+            continue
+        seen_dbs.add(db)
+        hostnames = config.get("hostname")
+        if isinstance(hostnames, list):
+            hostname = hostnames[0] if hostnames else None
+        else:
+            hostname = hostnames
+        if not hostname:
+            continue
+        display_name = config.get("display_name") or tenant_id
+        yield tenant_id, display_name, hostname
+
+
+@router.get("/usage/summary")
+async def superadmin_usage_summary(range: str = "7d"):
+    """Per-tenant rollup for the chosen range.
+
+    Returns one row per tenant DB with the same five counts as the
+    per-tenant summary endpoint plus a `last_event_at` timestamp so the
+    UI can sort by "active right now"."""
+    from src.db import set_current_tenant, get_conjure_pool
+    interval = _sa_interval(range)
+    out = []
+    for tenant_id, display_name, hostname in _sa_iter_tenants():
+        set_current_tenant(hostname)
+        try:
+            pool = await get_conjure_pool()
+            row = await pool.fetchrow(
+                """SELECT
+                     SUM(CASE WHEN event_type IN ('login','sso_login') THEN 1 ELSE 0 END) AS logins,
+                     SUM(CASE WHEN event_type IN ('login_failed','login_locked') THEN 1 ELSE 0 END) AS failed,
+                     SUM(CASE WHEN event_type = 'page_view' THEN 1 ELSE 0 END) AS page_views,
+                     SUM(CASE WHEN event_type = 'page_view' AND user_id IS NULL THEN 1 ELSE 0 END) AS public_page_views,
+                     COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL) AS active_users,
+                     MAX(occurred_at) AS last_event_at
+                   FROM usage_events
+                  WHERE occurred_at >= now() - ($1 || '')::interval""",
+                interval,
+            )
+            out.append({
+                "tenant_id":         tenant_id,
+                "display_name":      display_name,
+                "hostname":          hostname,
+                "logins":            int(row["logins"] or 0) if row else 0,
+                "failed":            int(row["failed"] or 0) if row else 0,
+                "page_views":        int(row["page_views"] or 0) if row else 0,
+                "public_page_views": int(row["public_page_views"] or 0) if row else 0,
+                "active_users":      int(row["active_users"] or 0) if row else 0,
+                "last_event_at":     row["last_event_at"].isoformat() if row and row["last_event_at"] else None,
+                "available":         True,
+            })
+        except Exception as e:
+            out.append({
+                "tenant_id":   tenant_id,
+                "display_name": display_name,
+                "hostname":    hostname,
+                "logins":      0, "failed": 0, "page_views": 0,
+                "public_page_views": 0, "active_users": 0,
+                "last_event_at": None,
+                "available":   False,
+                "note":        f"unavailable: {e!r}",
+            })
+        finally:
+            set_current_tenant("")
+    # Sort by recent activity descending — newest-active tenant first.
+    out.sort(key=lambda t: (t["last_event_at"] or ""), reverse=True)
+    return {"tenants": out}
+
+
+@router.get("/usage/events")
+async def superadmin_usage_events(
+    range: str = "7d",
+    tenant_id: Optional[str] = None,
+    event_type: Optional[str] = None,
+    limit: int = 100,
+    offset: int = 0,
+):
+    """Cross-tenant event feed.
+
+    Each tenant DB is queried for its top (limit+offset) rows in range;
+    the union is merge-sorted by `occurred_at` desc and sliced. This is
+    correct for any (offset+limit) ≤ per-tenant cap (currently 1000).
+    For deeper paging, narrow the filters."""
+    from src.db import set_current_tenant, get_conjure_pool
+
+    interval = _sa_interval(range)
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    per_tenant_cap = max(1000, limit + offset)
+    et = event_type if event_type in _SA_USAGE_EVENT_TYPES else None
+
+    merged: list = []
+    notes: dict = {}
+    for tid, display_name, hostname in _sa_iter_tenants():
+        if tenant_id and tid != tenant_id:
+            continue
+        set_current_tenant(hostname)
+        try:
+            pool = await get_conjure_pool()
+            args: list = [interval]
+            where = ["e.occurred_at >= now() - ($1 || '')::interval"]
+            if et:
+                args.append(et)
+                where.append(f"e.event_type = ${len(args)}")
+            where_sql = " AND ".join(where)
+            args.append(per_tenant_cap)
+            rows = await pool.fetch(
+                f"""SELECT e.id, e.occurred_at, e.event_type, e.user_id, e.page_id,
+                            e.ip, e.user_agent, e.metadata,
+                            u.username, p.title AS page_title
+                       FROM usage_events e
+                       LEFT JOIN users u ON u.id = e.user_id
+                       LEFT JOIN pages p ON p.id = e.page_id
+                      WHERE {where_sql}
+                      ORDER BY e.occurred_at DESC
+                      LIMIT ${len(args)}""",
+                *args,
+            )
+            for r in rows:
+                merged.append((r["occurred_at"], tid, display_name, r))
+        except Exception as e:
+            notes[tid] = f"unavailable: {e!r}"
+        finally:
+            set_current_tenant("")
+
+    merged.sort(key=lambda x: x[0] or 0, reverse=True)
+    sliced = merged[offset:offset + limit]
+    total = len(merged)  # bounded by per_tenant_cap × tenant_count
+
+    import json as _json
+    events = []
+    for occurred_at, tid, display_name, r in sliced:
+        md = r["metadata"]
+        if isinstance(md, str):
+            try:
+                md = _json.loads(md)
+            except Exception:
+                md = None
+        events.append({
+            "id":            str(r["id"]),
+            "tenant_id":     tid,
+            "tenant_label": display_name,
+            "occurred_at":   r["occurred_at"].isoformat() if r["occurred_at"] else None,
+            "event_type":    r["event_type"],
+            "user_id":       str(r["user_id"]) if r["user_id"] else None,
+            "username":      r["username"],
+            "page_id":       str(r["page_id"]) if r["page_id"] else None,
+            "page_title":    r["page_title"],
+            "ip":            str(r["ip"]) if r["ip"] else None,
+            "user_agent":    r["user_agent"],
+            "metadata":      md,
+        })
+    return {
+        "events": events,
+        "total":  total,
+        "per_tenant_cap": per_tenant_cap,
+        "notes":  notes,
+    }

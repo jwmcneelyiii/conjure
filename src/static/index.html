@@ -3607,55 +3607,53 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
 }
 
 // ── PaletteStrip ──────────────────────────────────────────────────────────────
-// Top-strip palette of draggable widget templates. Five groups, rendered in
-// order with vertical separators between:
+// Top-strip palette of draggable widget templates. Six grouped buckets plus
+// a small set of root-level standalone items. Each group renders as a single
+// button in the strip; hovering reveals a dropdown of the group's items,
+// which are then dragged onto the canvas as today.
 //
-//   display      — non-interactive content: Heading, Text, Image, lines
-//   primitives   — atomic interactive bits: Button, Input, Icon Btn, Checkbox
-//   containers   — hold/arrange other widgets: Tabs
-//   records      — show or edit data rows: Table, Form, Detail, Cards, ...
-//   insights     — derived from data: KPI, Chart, Filters
+//   text      — Text, BlockText, Rich Text
+//   buttons   — Button, Icon, Checkbox  (+ mobile nav primitives later)
+//   inputs    — Input, Filters  (+ mobile inputs: Dial, PhotoInput, etc. later)
+//   list      — Table, Cards, Kanban
+//   summary   — KPI, Chart
+//   layout    — Image, H-Line, V-Line, Tabs, Detail
 //
-// Within each group, items are ordered by frequency-of-use (most common first).
-// Drag a tile onto the canvas → drop creates an unbound placeholder of that
-// kind. Binding is a separate action, performed on the placed widget itself
-// (gear icon or right-click).
+// Root-level (no group): AI Panel (drag), Modal (click-to-open picker).
+//
+// Within each group, items are ordered intentionally (not strictly by usage —
+// follow the order Jim set when laying out the regrouping). Drag a tile from
+// any dropdown onto the canvas → drop creates an unbound placeholder of that
+// kind. Binding is a separate action on the placed widget (gear icon or
+// right-click).
 
-// Group display order. Used to render groups in this order with a separator
-// between each. Adding a new group: append the key here, set group='<key>'
-// on the new PALETTE_ITEMS entries, and label it in PALETTE_GROUP_LABELS.
-const PALETTE_GROUP_ORDER = ['display', 'primitives', 'containers', 'records', 'insights'];
+// Group display order. Used to render group buttons in this order with a
+// separator between each. Adding a new group: append the key here, set
+// group='<key>' on the new PALETTE_ITEMS entries, and label it in
+// PALETTE_GROUP_LABELS below.
+const PALETTE_GROUP_ORDER = ['text', 'buttons', 'inputs', 'list', 'summary', 'layout'];
+
+const PALETTE_GROUP_LABELS = {
+  text:    'Text',
+  buttons: 'Buttons',
+  inputs:  'Inputs',
+  list:    'List',
+  summary: 'Summary',
+  layout:  'Layout',
+};
 
 const PALETTE_ITEMS = [
-  // Display — no interaction, just chrome / content.
-  { widgetType: 'text',           label: 'Text',      glyph: 'T',     group: 'display' },
-  { widgetType: 'blockText',      label: 'BlockText', glyph: '¶',     group: 'display' },
-  { widgetType: 'image',          label: 'Image',     glyph: (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
-           stroke="currentColor" strokeWidth="2"
-           strokeLinecap="round" strokeLinejoin="round">
-        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-        <circle cx="8.5" cy="8.5" r="1.5"/>
-        <polyline points="21 15 16 10 5 21"/>
-      </svg>
-    ), group: 'display' },
-  { widgetType: 'divider',        label: 'H-Line',    glyph: '─',     group: 'display' },
-  { widgetType: 'verticalLine',   label: 'V-Line',    glyph: '│',     group: 'display' },
-  // Primitives — atomic interactive elements; render naked on the canvas.
+  // Text — typographic content (static + editable).
+  { widgetType: 'text',           label: 'Text',      glyph: 'T',     group: 'text' },
+  { widgetType: 'blockText',      label: 'BlockText', glyph: '¶',     group: 'text' },
+  { widgetType: 'richTextEditor', label: 'Rich Text', glyph: '✎',     group: 'text' },
+  // Buttons — clickable atoms (and mobile nav containers as they ship).
   { widgetType: 'button',         label: 'Button',    glyph: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
         <rect x="2" y="7" width="20" height="10" rx="2.5"/>
       </svg>
-    ), group: 'primitives' },
-  { widgetType: 'input',          label: 'Input',     glyph: (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
-           stroke="currentColor" strokeWidth="2"
-           strokeLinecap="round" strokeLinejoin="round">
-        <rect x="2" y="8" width="20" height="8" rx="1.5"/>
-        <path d="M 15 11 L 17 13 L 19 11"/>
-      </svg>
-    ), group: 'primitives' },
-  { widgetType: 'iconButton',     label: 'Icon Btn',  glyph: '◉',     group: 'primitives' },
+    ), group: 'buttons' },
+  { widgetType: 'iconButton',     label: 'Icon',      glyph: '◉',     group: 'buttons' },
   { widgetType: 'checkbox',       label: 'Checkbox',  glyph: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
            stroke="currentColor" strokeWidth="2"
@@ -3663,10 +3661,24 @@ const PALETTE_ITEMS = [
         <rect x="3" y="3" width="18" height="18" rx="2"/>
         <polyline points="7 12 11 16 17 8"/>
       </svg>
-    ), group: 'primitives' },
-  // Containers — hold sub-grids of other widgets.
-  { widgetType: 'tabs',           label: 'Tabs',      glyph: '▭▭▭',   group: 'containers' },
-  // Records — bound to a SourceRef, show or edit rows.
+    ), group: 'buttons' },
+  // Inputs — fill-in / operate controls.
+  { widgetType: 'input',          label: 'Input',     glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="8" width="20" height="8" rx="1.5"/>
+        <path d="M 15 11 L 17 13 L 19 11"/>
+      </svg>
+    ), group: 'inputs' },
+  { widgetType: 'filterBar',      label: 'Filters',   glyph: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" strokeWidth="2"
+           strokeLinecap="round" strokeLinejoin="round">
+        <polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3"/>
+      </svg>
+    ), group: 'inputs' },
+  // List — multi-row data views.
   { widgetType: 'table',          label: 'Table',     glyph: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
            stroke="currentColor" strokeWidth="1.8"
@@ -3675,9 +3687,8 @@ const PALETTE_ITEMS = [
         <rect x="3" y="4" width="18" height="5" fill="currentColor" stroke="none"/>
         <line x1="3" y1="14" x2="21" y2="14"/>
       </svg>
-    ), group: 'records' },
-  { widgetType: 'detail',         label: 'Detail',    glyph: '☰',     group: 'records' },
-  { widgetType: 'cardGrid',       label: 'Cards',     glyph: '⬚⬚⬚',   group: 'records' },
+    ), group: 'list' },
+  { widgetType: 'cardGrid',       label: 'Cards',     glyph: '⬚⬚⬚',   group: 'list' },
   { widgetType: 'kanban',         label: 'Kanban',    glyph: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
            stroke="currentColor" strokeWidth="2"
@@ -3686,11 +3697,9 @@ const PALETTE_ITEMS = [
         <rect x="9.5" y="4" width="5" height="16" rx="1"/>
         <rect x="16" y="4" width="5" height="16" rx="1"/>
       </svg>
-    ), group: 'records' },
-  { widgetType: 'richTextEditor', label: 'Rich Text', glyph: '✎',     group: 'records' },
-  { widgetType: 'aiPanel',        label: 'AI Panel',  glyph: '✧',     group: 'records' },
-  // Insights — derived from data, not the data itself.
-  { widgetType: 'kpi',            label: 'KPI',       glyph: '#',     group: 'insights' },
+    ), group: 'list' },
+  // Summary — single derived numbers / visualizations.
+  { widgetType: 'kpi',            label: 'KPI',       glyph: '#',     group: 'summary' },
   { widgetType: 'chart',          label: 'Chart',     glyph: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
            stroke="currentColor" strokeWidth="2"
@@ -3699,15 +3708,109 @@ const PALETTE_ITEMS = [
         <path d="M 12 3 A 9 9 0 0 1 21 12 L 12 12 Z"
               fill="currentColor" stroke="none"/>
       </svg>
-    ), group: 'insights' },
-  { widgetType: 'filterBar',      label: 'Filters',   glyph: (
+    ), group: 'summary' },
+  // Layout — visual structure + containers (Modal is root-level, not here).
+  { widgetType: 'image',          label: 'Image',     glyph: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
            stroke="currentColor" strokeWidth="2"
            strokeLinecap="round" strokeLinejoin="round">
-        <polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3"/>
+        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+        <circle cx="8.5" cy="8.5" r="1.5"/>
+        <polyline points="21 15 16 10 5 21"/>
       </svg>
-    ), group: 'insights' },
+    ), group: 'layout' },
+  { widgetType: 'divider',        label: 'H-Line',    glyph: '─',     group: 'layout' },
+  { widgetType: 'verticalLine',   label: 'V-Line',    glyph: '│',     group: 'layout' },
+  { widgetType: 'tabs',           label: 'Tabs',      glyph: '▭▭▭',   group: 'layout' },
+  { widgetType: 'detail',         label: 'Detail',    glyph: '☰',     group: 'layout' },
 ];
+
+// Root-level palette tiles — rendered as standalone draggable buttons in the
+// strip, not nested inside any group's hover dropdown. Reserved for items
+// distinctive enough to warrant always-visible placement. (Modal is also
+// root-level but is a click-to-open picker, not a draggable tile — see
+// _ModalPaletteTile below.)
+const ROOT_PALETTE_ITEMS = [
+  { widgetType: 'aiPanel',        label: 'AI Panel',  glyph: '✧' },
+];
+
+// A single group's palette button: shows the group label in the strip and
+// reveals a dropdown of the group's draggable item tiles on hover. Items in
+// the dropdown use the same renderItem() that root-level tiles use, so drag
+// interaction is identical to today's "drag from strip" flow — the user just
+// hovers the group first to surface the tiles.
+//
+// Hover open/close uses a small close-delay timer so a brief mouse traversal
+// across the visual gap between button and dropdown doesn't dismiss the
+// menu. The dropdown is portal'd to document.body so it escapes the strip's
+// stacking context (the strip has isolation:isolate, which would otherwise
+// let the canvas painting underneath it cover the dropdown) AND its
+// overflow-x:auto clip.
+function PaletteGroupButton({ label, items, renderItem, tileStyle }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  const btnRef = useRef(null);
+  const closeTimer = useRef(null);
+
+  const cancelClose = () => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  const openNow = () => {
+    cancelClose();
+    if (btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect();
+      setPos({ left: r.left, top: r.bottom + 2 });
+    }
+    setOpen(true);
+  };
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimer.current = setTimeout(() => setOpen(false), 150);
+  };
+
+  useEffect(() => () => cancelClose(), []);
+
+  // Group button mirrors the tile size for visual rhythm with root-level
+  // tiles. Glyph row shows the label; sub-row shows a chevron + count so the
+  // strip telegraphs that the group expands.
+  const buttonStyle = {
+    ...tileStyle,
+    cursor: 'default',
+  };
+
+  return (
+    <div onMouseEnter={openNow} onMouseLeave={scheduleClose}>
+      <div ref={btnRef} className="cj-palette-tile" style={buttonStyle}
+           title={label + ' — hover to expand'}>
+        <div style={{ fontSize: 12, fontWeight: 600, lineHeight: 1,
+                      color: 'var(--brand-primary)' }}>
+          {label}
+        </div>
+        <div style={{ fontSize: 9, opacity: 0.7, lineHeight: 1 }}>
+          ▾ {items.length}
+        </div>
+      </div>
+      {open && pos && ReactDOM.createPortal(
+        <div onMouseEnter={cancelClose} onMouseLeave={scheduleClose}
+             style={{
+               position: 'fixed', left: pos.left, top: pos.top, zIndex: 10000,
+               display: 'flex', flexWrap: 'wrap', gap: 4,
+               padding: 6, maxWidth: 360,
+               background: 'var(--brand-surface)',
+               border: '1px solid var(--brand-border)',
+               borderRadius: 8,
+               boxShadow: '0 6px 18px rgba(15, 23, 42, 0.18)',
+             }}>
+          {items.map(item => renderItem(item))}
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+}
 
 function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
   const tileStyle = {
@@ -3747,16 +3850,35 @@ function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
     </div>
   );
 
-  // Walk the group order, rendering each group's tiles followed by a
-  // separator (skip the trailing separator after the last group).
+  // Walk the group order, rendering each group as a single hover-dropdown
+  // button (PaletteGroupButton) followed by a separator. Empty groups are
+  // skipped so a reorganization that leaves a group temporarily empty
+  // doesn't leave a stranded button.
   const sections = [];
-  PALETTE_GROUP_ORDER.forEach((groupKey, gIdx) => {
+  PALETTE_GROUP_ORDER.forEach((groupKey) => {
     const tiles = items(groupKey);
     if (tiles.length === 0) return;
     if (sections.length > 0) {
       sections.push(<div key={'sep-' + groupKey} style={groupSepStyle} />);
     }
-    tiles.forEach(t => sections.push(renderItem(t)));
+    sections.push(
+      <PaletteGroupButton
+        key={'group-' + groupKey}
+        label={PALETTE_GROUP_LABELS[groupKey] || groupKey}
+        items={tiles}
+        renderItem={renderItem}
+        tileStyle={tileStyle} />
+    );
+  });
+
+  // Root-level draggable tiles (currently just AI Panel). Each gets its own
+  // separator and renders inline as a standard tile — same drag behavior as
+  // an item inside a group dropdown, just always-visible.
+  ROOT_PALETTE_ITEMS.forEach((item) => {
+    if (sections.length > 0) {
+      sections.push(<div key={'sep-root-' + item.widgetType} style={groupSepStyle} />);
+    }
+    sections.push(renderItem(item));
   });
 
   // Modal palette tile — click-to-open picker (not draggable; modals are

@@ -3483,6 +3483,291 @@ function pagerBtn(disabled) {
   };
 }
 
+// ── Superadmin cross-tenant Usage view ─────────────────────────────────────
+
+const SA_USAGE_PAGE_SIZE = 100;
+
+function SuperAdminUsageView() {
+  const [range, setRange] = useState('7d');
+  const [tenantFilter, setTenantFilter] = useState('');
+  const [eventType, setEventType] = useState('');
+  const [page, setPage] = useState(0);
+  const [tenantSummary, setTenantSummary] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [perTenantCap, setPerTenantCap] = useState(0);
+  const [notes, setNotes] = useState({});
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState(null);
+  const [expanded, setExpanded] = useState(null);
+
+  useEffect(() => { setPage(0); }, [range, tenantFilter, eventType]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoading(true); setErr(null);
+      try {
+        const sumUrl = `/admin/superadmin/usage/summary?range=${encodeURIComponent(range)}`;
+        const qs = new URLSearchParams({ range });
+        if (tenantFilter) qs.set('tenant_id', tenantFilter);
+        if (eventType)    qs.set('event_type', eventType);
+        qs.set('limit', String(SA_USAGE_PAGE_SIZE));
+        qs.set('offset', String(page * SA_USAGE_PAGE_SIZE));
+        const [sR, eR] = await Promise.all([
+          adminFetch(sumUrl),
+          adminFetch(`/admin/superadmin/usage/events?${qs.toString()}`),
+        ]);
+        if (cancelled) return;
+        if (sR.ok) {
+          const j = await sR.json();
+          setTenantSummary(j.tenants || []);
+        }
+        if (!eR.ok) { setErr(`Failed to load events (HTTP ${eR.status})`); setEvents([]); setTotal(0); return; }
+        const j = await eR.json();
+        setEvents(j.events || []);
+        setTotal(j.total || 0);
+        setPerTenantCap(j.per_tenant_cap || 0);
+        setNotes(j.notes || {});
+      } catch (e) {
+        if (!cancelled) setErr(String(e));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [range, tenantFilter, eventType, page]);
+
+  const filterStyle = {
+    padding: '6px 10px', fontSize: 12, background: 'var(--brand-surface)',
+    color: 'var(--brand-text)', border: '1px solid var(--brand-border)',
+    borderRadius: 'var(--brand-radius)',
+  };
+  const startIdx = page * SA_USAGE_PAGE_SIZE + 1;
+  const endIdx   = Math.min(total, (page + 1) * SA_USAGE_PAGE_SIZE);
+  const noteEntries = Object.entries(notes || {});
+
+  // Roll the per-tenant strip into headline totals.
+  const totals = tenantSummary.reduce((acc, t) => {
+    acc.logins      += t.logins      || 0;
+    acc.failed      += t.failed      || 0;
+    acc.page_views  += t.page_views  || 0;
+    acc.public_page_views += t.public_page_views || 0;
+    return acc;
+  }, { logins: 0, failed: 0, page_views: 0, public_page_views: 0 });
+  const activeTenants = tenantSummary.filter(t => t.last_event_at).length;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div>
+        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Platform Usage</div>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+          Cross-tenant activity. Each tenant's own admins see the same data scoped to their tenant under Admin → Usage → Logs.
+        </div>
+      </div>
+
+      {/* Filter row */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+        <select value={range} onChange={e => setRange(e.target.value)} style={filterStyle}>
+          {LOG_RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}
+        </select>
+        <select value={tenantFilter} onChange={e => setTenantFilter(e.target.value)} style={filterStyle}>
+          <option value="">All tenants</option>
+          {tenantSummary.map(t => <option key={t.tenant_id} value={t.tenant_id}>{t.display_name}</option>)}
+        </select>
+        <select value={eventType} onChange={e => setEventType(e.target.value)} style={filterStyle}>
+          {LOG_EVENT_TYPES.map(t => <option key={t.key || 'all'} value={t.key}>{t.label}</option>)}
+        </select>
+        {loading && (
+          <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>loading…</span>
+        )}
+      </div>
+
+      {/* Headline totals */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+        <SummaryCard label="Active tenants" value={activeTenants} sub={`of ${tenantSummary.length} total`} />
+        <SummaryCard label="Logins"         value={totals.logins} />
+        <SummaryCard label="Failed logins"  value={totals.failed} accent={totals.failed > 0 ? '#ef4444' : null} />
+        <SummaryCard label="Page views"     value={totals.page_views} sub={`${totals.public_page_views} public`} />
+      </div>
+
+      {/* Per-tenant strip */}
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                    borderRadius: 'var(--brand-radius)', boxShadow: 'var(--brand-shadow)', overflow: 'hidden' }}>
+        <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--brand-border)',
+                      fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>
+          Per-tenant activity ({LOG_RANGES.find(r => r.key === range)?.label.toLowerCase()})
+        </div>
+        <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={thStyle}>Tenant</th>
+              <th style={{ ...thStyle, textAlign: 'right' }}>Logins</th>
+              <th style={{ ...thStyle, textAlign: 'right' }}>Failed</th>
+              <th style={{ ...thStyle, textAlign: 'right' }}>Active users</th>
+              <th style={{ ...thStyle, textAlign: 'right' }}>Page views</th>
+              <th style={{ ...thStyle, textAlign: 'right' }}>Last event</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tenantSummary.length === 0 && (
+              <tr>
+                <td colSpan={6} style={{ padding: 20, textAlign: 'center', color: 'var(--brand-text-secondary)' }}>
+                  No tenants configured.
+                </td>
+              </tr>
+            )}
+            {tenantSummary.map(t => (
+              <tr key={t.tenant_id}
+                  onClick={() => setTenantFilter(tenantFilter === t.tenant_id ? '' : t.tenant_id)}
+                  style={{ borderTop: '1px solid var(--brand-border)',
+                           background: tenantFilter === t.tenant_id ? 'rgba(59,130,246,0.08)' : 'transparent',
+                           cursor: 'pointer' }}>
+                <td style={tdStyle}>
+                  <div style={{ fontWeight: 600 }}>{t.display_name}</div>
+                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', fontFamily: 'ui-monospace, monospace' }}>{t.hostname}</div>
+                  {!t.available && (
+                    <div style={{ fontSize: 10, color: '#ef4444', marginTop: 2 }}>{t.note || 'unavailable'}</div>
+                  )}
+                </td>
+                <td style={{ ...tdStyle, textAlign: 'right', fontFamily: 'ui-monospace, monospace' }}>{Number(t.logins).toLocaleString()}</td>
+                <td style={{ ...tdStyle, textAlign: 'right', fontFamily: 'ui-monospace, monospace', color: t.failed > 0 ? '#ef4444' : 'var(--brand-text)' }}>
+                  {Number(t.failed).toLocaleString()}
+                </td>
+                <td style={{ ...tdStyle, textAlign: 'right', fontFamily: 'ui-monospace, monospace' }}>{Number(t.active_users).toLocaleString()}</td>
+                <td style={{ ...tdStyle, textAlign: 'right', fontFamily: 'ui-monospace, monospace' }}>
+                  {Number(t.page_views).toLocaleString()}
+                  {t.public_page_views > 0 && (
+                    <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginLeft: 4 }}>({t.public_page_views} pub)</span>
+                  )}
+                </td>
+                <td style={{ ...tdStyle, textAlign: 'right' }}>
+                  {t.last_event_at ? <span title={t.last_event_at}>{_fmtAgo(t.last_event_at)}</span> : <span style={{ color: 'var(--brand-text-secondary)' }}>—</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ padding: '8px 14px', fontSize: 11, color: 'var(--brand-text-secondary)', borderTop: '1px solid var(--brand-border)' }}>
+          Click a row to filter the feed below to that tenant.
+        </div>
+      </div>
+
+      {err && (
+        <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                   background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                   borderRadius: 'var(--brand-radius)' }}>
+          {err}
+        </div>
+      )}
+
+      {noteEntries.length > 0 && (
+        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                       padding: '6px 10px', background: 'rgba(245,158,11,0.10)',
+                       border: '1px solid rgba(245,158,11,0.4)', borderRadius: 'var(--brand-radius)' }}>
+          Some tenants couldn't be queried: {noteEntries.map(([tid, n]) => `${tid} (${n})`).join(', ')}
+        </div>
+      )}
+
+      {/* Events feed */}
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                    borderRadius: 'var(--brand-radius)', boxShadow: 'var(--brand-shadow)', overflow: 'hidden' }}>
+        <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--brand-border)',
+                      fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>
+          Recent events {tenantFilter ? `— ${tenantSummary.find(t => t.tenant_id === tenantFilter)?.display_name || tenantFilter}` : '— all tenants'}
+        </div>
+        <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={thStyle}>When</th>
+              <th style={thStyle}>Tenant</th>
+              <th style={thStyle}>Event</th>
+              <th style={thStyle}>User</th>
+              <th style={thStyle}>Page</th>
+              <th style={thStyle}>IP</th>
+              <th style={{ ...thStyle, textAlign: 'right' }}>Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.length === 0 && !loading && (
+              <tr>
+                <td colSpan={7} style={{ padding: 24, textAlign: 'center', color: 'var(--brand-text-secondary)' }}>
+                  No events in this range.
+                </td>
+              </tr>
+            )}
+            {events.map(ev => (
+              <React.Fragment key={ev.id}>
+                <tr style={{ borderTop: '1px solid var(--brand-border)' }}>
+                  <td style={tdStyle} title={ev.occurred_at || ''}>{_fmtAgo(ev.occurred_at)}</td>
+                  <td style={tdStyle}>{ev.tenant_label || ev.tenant_id}</td>
+                  <td style={tdStyle}>
+                    <span style={{
+                      display: 'inline-block', width: 8, height: 8, borderRadius: '50%',
+                      background: _eventDotColor(ev.event_type), marginRight: 6, verticalAlign: 'middle',
+                    }} />
+                    {_fmtEventType(ev.event_type)}
+                  </td>
+                  <td style={tdStyle}>{ev.username || (ev.event_type === 'page_view' && !ev.user_id ? <span style={{ color: 'var(--brand-text-secondary)' }}>public</span> : '—')}</td>
+                  <td style={tdStyle}>{ev.page_title || (ev.page_id ? <span style={{ color: 'var(--brand-text-secondary)' }}>(deleted)</span> : '—')}</td>
+                  <td style={{ ...tdStyle, fontFamily: 'ui-monospace, monospace' }}>{ev.ip || '—'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'right' }}>
+                    {(ev.metadata || ev.user_agent) && (
+                      <button onClick={() => setExpanded(expanded === ev.id ? null : ev.id)}
+                        style={{ background: 'transparent', border: 'none', color: 'var(--brand-primary)',
+                                 cursor: 'pointer', fontSize: 11 }}>
+                        {expanded === ev.id ? 'Hide' : 'Show'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                {expanded === ev.id && (
+                  <tr style={{ borderTop: '1px dashed var(--brand-border)' }}>
+                    <td colSpan={7} style={{ padding: '10px 14px', background: 'rgba(0,0,0,0.04)' }}>
+                      {ev.user_agent && (
+                        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>
+                          <strong>UA:</strong> {ev.user_agent}
+                        </div>
+                      )}
+                      {ev.metadata && (
+                        <pre style={{ fontSize: 11, fontFamily: 'ui-monospace, monospace',
+                                       color: 'var(--brand-text)', margin: 0, whiteSpace: 'pre-wrap',
+                                       wordBreak: 'break-word' }}>
+{JSON.stringify(ev.metadata, null, 2)}
+                        </pre>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Pagination */}
+      {total > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: 'var(--brand-text-secondary)' }}>
+          <span>
+            Showing {startIdx.toLocaleString()}–{endIdx.toLocaleString()} of {total.toLocaleString()}
+            {perTenantCap > 0 && total >= perTenantCap && (
+              <span style={{ color: '#f59e0b', marginLeft: 8 }}>
+                (capped at {perTenantCap.toLocaleString()} per tenant — narrow filters for deeper paging)
+              </span>
+            )}
+          </span>
+          <div style={{ flex: 1 }} />
+          <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0}
+            style={pagerBtn(page === 0)}>← Prev</button>
+          <button onClick={() => setPage(p => p + 1)} disabled={endIdx >= total}
+            style={pagerBtn(endIdx >= total)}>Next →</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Branding Panel ──────────────────────────────────────────────────────────
 const FONT_OPTIONS = [
   { value: '',                   label: 'System default',     category: '' },
@@ -6003,12 +6288,12 @@ function SuperAdminPanel() {
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Tabs */}
       <div style={{ display: 'flex', borderBottom: '1px solid var(--brand-border)', flexShrink: 0 }}>
-        {['tenants', 'databases', 'apps', 'settings'].map(t => (
+        {['tenants', 'databases', 'apps', 'usage', 'settings'].map(t => (
           <div key={t} onClick={() => { setTab(t); setSelectedTenant(null); setSelectedDb(null); setModules([]); setPlatformVersion(null); }}
             style={{ padding: '10px 20px', fontSize: 13, cursor: 'pointer', fontWeight: tab === t ? 600 : 400,
                      borderBottom: tab === t ? '2px solid var(--brand-primary)' : '2px solid transparent',
                      color: tab === t ? 'var(--brand-text)' : 'var(--brand-text-secondary)' }}>
-            {t === 'tenants' ? 'Tenants' : t === 'databases' ? 'Databases' : t === 'apps' ? 'Apps' : 'Settings'}
+            {t === 'tenants' ? 'Tenants' : t === 'databases' ? 'Databases' : t === 'apps' ? 'Apps' : t === 'usage' ? 'Usage' : 'Settings'}
           </div>
         ))}
       </div>
@@ -6940,6 +7225,13 @@ function SuperAdminPanel() {
               </div>
             )}
           </>
+        )}
+
+        {/* ═══════════ USAGE TAB ═══════════ */}
+        {tab === 'usage' && (
+          <div style={{ flex: 1, overflowY: 'auto', padding: 20 }}>
+            <SuperAdminUsageView />
+          </div>
         )}
 
         {/* ═══════════ SETTINGS TAB ═══════════ */}
