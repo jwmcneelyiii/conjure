@@ -195,6 +195,8 @@ async def sso_exchange(body: ExchangeRequest, request: Request, response: Respon
     token = await create_token(user_id)
     user_dict["token"] = token
     set_auth_cookie(response, request, token)
+    from src import audit
+    await audit.log_event(pool, "sso_login", user_id=user_id, request=request)
     return user_dict
 
 

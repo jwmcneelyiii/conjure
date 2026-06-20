@@ -1663,3 +1663,152 @@ async def admin_get_user_security_state(
         "backup_codes_remaining":  int(row["backup_codes_remaining"] or 0),
         "deactivated":             bool(row["deactivated_at"]),
     }
+
+
+# ── Usage events (audit log) ─────────────────────────────────────────────────
+
+_USAGE_EVENT_TYPES = (
+    "login", "login_failed", "login_locked", "logout", "sso_login",
+    "password_reset_requested", "password_reset_consumed", "page_view",
+)
+
+_USAGE_RANGE_INTERVAL = {
+    "24h": "1 day",
+    "7d":  "7 days",
+    "30d": "30 days",
+    "90d": "90 days",
+}
+
+
+def _usage_range_interval(range_key: str) -> str:
+    return _USAGE_RANGE_INTERVAL.get(range_key, "7 days")
+
+
+@router.get("/usage/events")
+async def admin_list_usage_events(
+    range: str = "7d",
+    event_type: Optional[str] = None,
+    user_id: Optional[str] = None,
+    limit: int = 100,
+    offset: int = 0,
+):
+    """Paginated browse of the usage_events table for the current tenant.
+
+    Filters: time range (24h/7d/30d/90d), event_type, user_id. Joins
+    `users` for a display name on each row (LEFT JOIN — deleted users
+    still show their event with username NULL)."""
+    pool = await get_conjure_pool()
+    interval = _usage_range_interval(range)
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+
+    where = ["e.occurred_at >= now() - ($1 || '')::interval"]
+    args: list = [interval]
+    if event_type and event_type in _USAGE_EVENT_TYPES:
+        args.append(event_type)
+        where.append(f"e.event_type = ${len(args)}")
+    if user_id:
+        args.append(user_id)
+        where.append(f"e.user_id = ${len(args)}::uuid")
+    where_sql = " AND ".join(where)
+
+    try:
+        args_with_paging = args + [limit, offset]
+        rows = await pool.fetch(
+            f"""SELECT e.id, e.occurred_at, e.event_type, e.user_id, e.page_id,
+                       e.ip, e.user_agent, e.metadata,
+                       u.username, p.title AS page_title
+                  FROM usage_events e
+                  LEFT JOIN users u ON u.id = e.user_id
+                  LEFT JOIN pages p ON p.id = e.page_id
+                 WHERE {where_sql}
+                 ORDER BY e.occurred_at DESC
+                 LIMIT ${len(args)+1} OFFSET ${len(args)+2}""",
+            *args_with_paging,
+        )
+        total = await pool.fetchval(
+            f"SELECT COUNT(*) FROM usage_events e WHERE {where_sql}",
+            *args,
+        )
+    except Exception as e:
+        # Pre-migration tenant or other shape mismatch — return empty
+        # so the admin UI still renders.
+        return {"events": [], "total": 0, "note": f"unavailable: {e!r}"}
+
+    events = []
+    import json as _json
+    for r in rows:
+        md = r["metadata"]
+        if isinstance(md, str):
+            try:
+                md = _json.loads(md)
+            except Exception:
+                md = None
+        events.append({
+            "id":          str(r["id"]),
+            "occurred_at": r["occurred_at"].isoformat() if r["occurred_at"] else None,
+            "event_type":  r["event_type"],
+            "user_id":     str(r["user_id"]) if r["user_id"] else None,
+            "username":    r["username"],
+            "page_id":     str(r["page_id"]) if r["page_id"] else None,
+            "page_title":  r["page_title"],
+            "ip":          str(r["ip"]) if r["ip"] else None,
+            "user_agent":  r["user_agent"],
+            "metadata":    md,
+        })
+    return {"events": events, "total": int(total or 0)}
+
+
+@router.get("/usage/summary")
+async def admin_usage_summary(range: str = "7d"):
+    """Top counts strip for the Logs tab.
+
+    Returns aggregate counts for the current range: logins, failed
+    logins, unique active users, page views (public + authed)."""
+    pool = await get_conjure_pool()
+    interval = _usage_range_interval(range)
+    try:
+        row = await pool.fetchrow(
+            """SELECT
+                 SUM(CASE WHEN event_type IN ('login','sso_login') THEN 1 ELSE 0 END) AS logins,
+                 SUM(CASE WHEN event_type IN ('login_failed','login_locked') THEN 1 ELSE 0 END) AS failed,
+                 SUM(CASE WHEN event_type = 'page_view' THEN 1 ELSE 0 END) AS page_views,
+                 SUM(CASE WHEN event_type = 'page_view' AND user_id IS NULL THEN 1 ELSE 0 END) AS public_page_views,
+                 COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL) AS active_users
+               FROM usage_events
+              WHERE occurred_at >= now() - ($1 || '')::interval""",
+            interval,
+        )
+    except Exception as e:
+        return {
+            "logins": 0, "failed": 0, "page_views": 0,
+            "public_page_views": 0, "active_users": 0,
+            "note": f"unavailable: {e!r}",
+        }
+    return {
+        "logins":            int(row["logins"] or 0),
+        "failed":            int(row["failed"] or 0),
+        "page_views":        int(row["page_views"] or 0),
+        "public_page_views": int(row["public_page_views"] or 0),
+        "active_users":      int(row["active_users"] or 0),
+    }
+
+
+@router.get("/usage/users")
+async def admin_usage_user_filter():
+    """List of users seen in the audit log (for the filter dropdown).
+
+    Limited to users that actually appear in usage_events to keep the
+    list short and meaningful — a tenant with 500 users will only show
+    the ones who've been active."""
+    pool = await get_conjure_pool()
+    try:
+        rows = await pool.fetch(
+            """SELECT DISTINCT u.id, u.username
+                 FROM usage_events e
+                 JOIN users u ON u.id = e.user_id
+                ORDER BY u.username"""
+        )
+    except Exception:
+        return {"users": []}
+    return {"users": [{"id": str(r["id"]), "username": r["username"]} for r in rows]}

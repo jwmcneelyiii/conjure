@@ -3023,6 +3023,41 @@ function _fmtTokens(n) {
 }
 
 function UsagePanel() {
+  const [activeTab, setActiveTab] = useState('resources');
+  const TABS = [
+    { key: 'resources', label: 'Resources' },
+    { key: 'logs',      label: 'Logs' },
+  ];
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div>
+        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Usage</div>
+        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+          Resources: what you're consuming against plan caps. Logs: what people did and when.
+        </div>
+      </div>
+      <div style={{ display: 'flex', gap: 4, borderBottom: '1px solid var(--brand-border)' }}>
+        {TABS.map(t => (
+          <button key={t.key} onClick={() => setActiveTab(t.key)}
+            style={{
+              padding: '10px 18px', fontSize: 13, background: 'transparent',
+              color: activeTab === t.key ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+              border: 'none',
+              borderBottom: activeTab === t.key ? '2px solid var(--brand-primary)' : '2px solid transparent',
+              cursor: 'pointer', fontWeight: activeTab === t.key ? 600 : 400,
+              marginBottom: -1,
+            }}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {activeTab === 'resources' && <ResourcesView />}
+      {activeTab === 'logs'      && <LogsView />}
+    </div>
+  );
+}
+
+function ResourcesView() {
   const [data, setData] = useState(null);
   const [tokens, setTokens] = useState(null);
   const [err, setErr] = useState(null);
@@ -3044,12 +3079,9 @@ function UsagePanel() {
   useEffect(() => { load(); }, []);
 
   return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div>
-        <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--brand-text)' }}>Usage</div>
-        <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
-          How much of your tenant's plan you're currently using. Limits are raised by upgrading your plan.
-        </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>
+        How much of your tenant's plan you're currently using. Limits are raised by upgrading your plan.
       </div>
 
       {err && (
@@ -3168,6 +3200,287 @@ function UsagePanel() {
       )}
     </div>
   );
+}
+
+// ── Logs view (usage_events browser) ───────────────────────────────────────
+
+const LOG_RANGES = [
+  { key: '24h', label: 'Last 24 hours' },
+  { key: '7d',  label: 'Last 7 days'   },
+  { key: '30d', label: 'Last 30 days'  },
+  { key: '90d', label: 'Last 90 days'  },
+];
+
+const LOG_EVENT_TYPES = [
+  { key: '',                          label: 'All events' },
+  { key: 'login',                     label: 'Login (password)' },
+  { key: 'sso_login',                 label: 'Login (SSO)' },
+  { key: 'login_failed',              label: 'Login failed' },
+  { key: 'login_locked',              label: 'Login blocked (locked)' },
+  { key: 'logout',                    label: 'Logout' },
+  { key: 'password_reset_requested', label: 'Password reset requested' },
+  { key: 'password_reset_consumed',  label: 'Password reset consumed' },
+  { key: 'page_view',                 label: 'Page view' },
+];
+
+const LOG_PAGE_SIZE = 100;
+
+function _fmtEventType(t) {
+  const found = LOG_EVENT_TYPES.find(x => x.key === t);
+  return found ? found.label : (t || '—');
+}
+
+function _fmtAgo(iso) {
+  if (!iso) return '—';
+  const ms = Date.now() - new Date(iso).getTime();
+  if (ms < 0) return new Date(iso).toLocaleString();
+  const s = Math.floor(ms / 1000);
+  if (s < 60)   return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60)   return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24)   return `${h}h ago`;
+  const d = Math.floor(h / 24);
+  if (d < 30)   return `${d}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function _eventDotColor(t) {
+  if (t === 'login' || t === 'sso_login')           return '#10b981';   // green
+  if (t === 'login_failed' || t === 'login_locked') return '#ef4444';   // red
+  if (t === 'logout')                                return '#64748b';   // slate
+  if (t === 'page_view')                             return '#3b82f6';   // blue
+  if (t && t.startsWith('password_reset'))           return '#f59e0b';   // amber
+  return 'var(--brand-text-secondary)';
+}
+
+function LogsView() {
+  const [range, setRange] = useState('7d');
+  const [eventType, setEventType] = useState('');
+  const [userId, setUserId] = useState('');
+  const [page, setPage] = useState(0);
+  const [summary, setSummary] = useState(null);
+  const [events, setEvents] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState(null);
+  const [expanded, setExpanded] = useState(null); // event id whose row is showing details
+
+  // Reset paging whenever filters change
+  useEffect(() => { setPage(0); }, [range, eventType, userId]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await adminFetch('/admin/usage/users');
+        if (r.ok) {
+          const j = await r.json();
+          setUsers(j.users || []);
+        }
+      } catch {}
+    })();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoading(true); setErr(null);
+      try {
+        const qs = new URLSearchParams({ range });
+        if (eventType) qs.set('event_type', eventType);
+        if (userId)    qs.set('user_id', userId);
+        qs.set('limit', String(LOG_PAGE_SIZE));
+        qs.set('offset', String(page * LOG_PAGE_SIZE));
+        const [sR, eR] = await Promise.all([
+          adminFetch(`/admin/usage/summary?range=${encodeURIComponent(range)}`),
+          adminFetch(`/admin/usage/events?${qs.toString()}`),
+        ]);
+        if (cancelled) return;
+        if (sR.ok) setSummary(await sR.json());
+        if (!eR.ok) { setErr(`Failed to load events (HTTP ${eR.status})`); setEvents([]); setTotal(0); return; }
+        const j = await eR.json();
+        setEvents(j.events || []);
+        setTotal(j.total || 0);
+        if (j.note) setErr(j.note);
+      } catch (e) {
+        if (!cancelled) setErr(String(e));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [range, eventType, userId, page]);
+
+  const startIdx = page * LOG_PAGE_SIZE + 1;
+  const endIdx   = Math.min(total, (page + 1) * LOG_PAGE_SIZE);
+
+  const filterStyle = {
+    padding: '6px 10px', fontSize: 12, background: 'var(--brand-surface)',
+    color: 'var(--brand-text)', border: '1px solid var(--brand-border)',
+    borderRadius: 'var(--brand-radius)',
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Filter row */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+        <select value={range} onChange={e => setRange(e.target.value)} style={filterStyle}>
+          {LOG_RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}
+        </select>
+        <select value={eventType} onChange={e => setEventType(e.target.value)} style={filterStyle}>
+          {LOG_EVENT_TYPES.map(t => <option key={t.key || 'all'} value={t.key}>{t.label}</option>)}
+        </select>
+        <select value={userId} onChange={e => setUserId(e.target.value)} style={filterStyle}>
+          <option value="">All users</option>
+          {users.map(u => <option key={u.id} value={u.id}>{u.username}</option>)}
+        </select>
+        {loading && (
+          <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>loading…</span>
+        )}
+      </div>
+
+      {/* Counts strip */}
+      {summary && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
+          <SummaryCard label="Logins"        value={summary.logins} />
+          <SummaryCard label="Failed logins" value={summary.failed} accent={summary.failed > 0 ? '#ef4444' : null} />
+          <SummaryCard label="Active users"  value={summary.active_users} />
+          <SummaryCard
+            label="Page views"
+            value={summary.page_views}
+            sub={`${summary.public_page_views} public`} />
+        </div>
+      )}
+
+      {err && (
+        <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                   background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                   borderRadius: 'var(--brand-radius)' }}>
+          {err}
+        </div>
+      )}
+
+      {/* Events table */}
+      <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                    borderRadius: 'var(--brand-radius)', boxShadow: 'var(--brand-shadow)', overflow: 'hidden' }}>
+        <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+          <thead>
+            <tr style={{ background: 'var(--brand-bg, transparent)' }}>
+              <th style={thStyle}>When</th>
+              <th style={thStyle}>Event</th>
+              <th style={thStyle}>User</th>
+              <th style={thStyle}>Page</th>
+              <th style={thStyle}>IP</th>
+              <th style={{ ...thStyle, textAlign: 'right' }}>Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.length === 0 && !loading && (
+              <tr>
+                <td colSpan={6} style={{ padding: 24, textAlign: 'center', color: 'var(--brand-text-secondary)' }}>
+                  No events in this range.
+                </td>
+              </tr>
+            )}
+            {events.map(ev => (
+              <React.Fragment key={ev.id}>
+                <tr style={{ borderTop: '1px solid var(--brand-border)' }}>
+                  <td style={tdStyle} title={ev.occurred_at || ''}>{_fmtAgo(ev.occurred_at)}</td>
+                  <td style={tdStyle}>
+                    <span style={{
+                      display: 'inline-block', width: 8, height: 8, borderRadius: '50%',
+                      background: _eventDotColor(ev.event_type), marginRight: 6, verticalAlign: 'middle',
+                    }} />
+                    {_fmtEventType(ev.event_type)}
+                  </td>
+                  <td style={tdStyle}>{ev.username || (ev.event_type === 'page_view' && !ev.user_id ? <span style={{ color: 'var(--brand-text-secondary)' }}>public</span> : '—')}</td>
+                  <td style={tdStyle}>{ev.page_title || (ev.page_id ? <span style={{ color: 'var(--brand-text-secondary)' }}>(deleted)</span> : '—')}</td>
+                  <td style={{ ...tdStyle, fontFamily: 'ui-monospace, monospace' }}>{ev.ip || '—'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'right' }}>
+                    {(ev.metadata || ev.user_agent) && (
+                      <button onClick={() => setExpanded(expanded === ev.id ? null : ev.id)}
+                        style={{ background: 'transparent', border: 'none', color: 'var(--brand-primary)',
+                                 cursor: 'pointer', fontSize: 11 }}>
+                        {expanded === ev.id ? 'Hide' : 'Show'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                {expanded === ev.id && (
+                  <tr style={{ borderTop: '1px dashed var(--brand-border)' }}>
+                    <td colSpan={6} style={{ padding: '10px 14px', background: 'rgba(0,0,0,0.04)' }}>
+                      {ev.user_agent && (
+                        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>
+                          <strong>UA:</strong> {ev.user_agent}
+                        </div>
+                      )}
+                      {ev.metadata && (
+                        <pre style={{ fontSize: 11, fontFamily: 'ui-monospace, monospace',
+                                       color: 'var(--brand-text)', margin: 0, whiteSpace: 'pre-wrap',
+                                       wordBreak: 'break-word' }}>
+{JSON.stringify(ev.metadata, null, 2)}
+                        </pre>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Pagination */}
+      {total > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: 'var(--brand-text-secondary)' }}>
+          <span>Showing {startIdx.toLocaleString()}–{endIdx.toLocaleString()} of {total.toLocaleString()}</span>
+          <div style={{ flex: 1 }} />
+          <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0}
+            style={pagerBtn(page === 0)}>← Prev</button>
+          <button onClick={() => setPage(p => p + 1)} disabled={endIdx >= total}
+            style={pagerBtn(endIdx >= total)}>Next →</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SummaryCard({ label, value, sub, accent }) {
+  return (
+    <div style={{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)',
+                  borderRadius: 'var(--brand-radius)', padding: '12px 14px', boxShadow: 'var(--brand-shadow)' }}>
+      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                    textTransform: 'uppercase', letterSpacing: '0.04em' }}>{label}</div>
+      <div style={{ fontSize: 22, fontWeight: 700, color: accent || 'var(--brand-text)', marginTop: 4 }}>
+        {Number(value || 0).toLocaleString()}
+      </div>
+      {sub && (
+        <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>{sub}</div>
+      )}
+    </div>
+  );
+}
+
+const thStyle = {
+  textAlign: 'left', padding: '10px 14px', fontSize: 11,
+  color: 'var(--brand-text-secondary)', fontWeight: 600,
+  textTransform: 'uppercase', letterSpacing: '0.04em',
+};
+
+const tdStyle = {
+  padding: '10px 14px', fontSize: 12, color: 'var(--brand-text)',
+  verticalAlign: 'middle',
+};
+
+function pagerBtn(disabled) {
+  return {
+    padding: '6px 12px', fontSize: 12,
+    background: 'var(--brand-surface)', color: disabled ? 'var(--brand-text-secondary)' : 'var(--brand-text)',
+    border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+    cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1,
+  };
 }
 
 // ── Branding Panel ──────────────────────────────────────────────────────────

@@ -99,6 +99,7 @@ async def lifespan(app: FastAPI):
     import asyncio
     from src.secret_rotation import run_scheduler
     from src.email.health import run_scheduler as run_email_health_scheduler
+    from src.audit import run_prune_scheduler as run_audit_prune_scheduler
     load_tenants()
     await ensure_uploads_system()
     await migrate_connection_secrets()
@@ -111,6 +112,8 @@ async def lifespan(app: FastAPI):
     #   email_health:    re-checks custom-domain SES verification so we
     #     notice silently-dropped DKIM CNAMEs and flip status to 'failed'
     #     for the send-time fallback in src/email/sender.py.
+    #   audit prune:     enforces usage_events retention windows; public
+    #     page views are dropped after 30d, everything else after 365d.
     rotation_stop = asyncio.Event()
     rotation_task = asyncio.create_task(run_scheduler(rotation_stop))
     email_health_stop = asyncio.Event()
@@ -118,12 +121,15 @@ async def lifespan(app: FastAPI):
     from src.tenants_poller import run_scheduler as run_tenants_poller
     tenants_poll_stop = asyncio.Event()
     tenants_poll_task = asyncio.create_task(run_tenants_poller(tenants_poll_stop))
+    audit_prune_stop = asyncio.Event()
+    audit_prune_task = asyncio.create_task(run_audit_prune_scheduler(audit_prune_stop))
     try:
         yield
     finally:
         rotation_stop.set()
         email_health_stop.set()
         tenants_poll_stop.set()
+        audit_prune_stop.set()
         try:
             await asyncio.wait_for(rotation_task, timeout=5)
         except asyncio.TimeoutError:
@@ -136,6 +142,10 @@ async def lifespan(app: FastAPI):
             await asyncio.wait_for(tenants_poll_task, timeout=5)
         except asyncio.TimeoutError:
             tenants_poll_task.cancel()
+        try:
+            await asyncio.wait_for(audit_prune_task, timeout=5)
+        except asyncio.TimeoutError:
+            audit_prune_task.cancel()
         await close_pools()
 
 

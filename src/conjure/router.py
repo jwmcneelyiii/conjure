@@ -3038,6 +3038,7 @@ async def login(request: Request, response: Response, body: LoginRequest):
         clear_lockout, is_locked, record_failed_login, record_successful_login,
     )
     from src.mfa import is_mfa_required_for_tenant, verify_user_code
+    from src import audit
 
     pool = await get_conjure_pool()
 
@@ -3045,6 +3046,8 @@ async def login(request: Request, response: Response, body: LoginRequest):
     if body.mfa_session:
         user_id = _consume_mfa_pending(body.mfa_session)
         if not user_id:
+            await audit.log_event(pool, "login_failed", request=request,
+                                   metadata={"stage": "mfa", "reason": "session_expired"})
             raise HTTPException(status_code=401, detail="MFA session expired. Sign in again.")
         if not body.mfa_code:
             raise HTTPException(status_code=400, detail="MFA code is required.")
@@ -3053,6 +3056,8 @@ async def login(request: Request, response: Response, body: LoginRequest):
             # Failed MFA after correct password still counts as a failed
             # login — limits brute-forcing the second factor.
             await record_failed_login(user_id)
+            await audit.log_event(pool, "login_failed", user_id=user_id, request=request,
+                                   metadata={"stage": "mfa", "reason": "bad_code"})
             raise HTTPException(status_code=401, detail="Invalid code.")
         user = await q.get_user_by_id(pool, user_id)
         if not user:
@@ -3060,6 +3065,8 @@ async def login(request: Request, response: Response, body: LoginRequest):
         await record_successful_login(user_id)
         payload = await _build_login_response(user)
         set_auth_cookie(response, request, payload["token"])
+        await audit.log_event(pool, "login", user_id=user_id, request=request,
+                               metadata={"mfa": True})
         return payload
 
     # ── Stage 1: password verification ────────────────────────────
@@ -3068,6 +3075,10 @@ async def login(request: Request, response: Response, body: LoginRequest):
     user = await q.get_user_by_username(pool, body.username)
     if not user:
         # Generic message — never reveal whether the username exists.
+        await audit.log_event(pool, "login_failed", request=request,
+                               metadata={"stage": "password",
+                                         "reason": "unknown_user",
+                                         "attempted_username": body.username})
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     user_id = str(user["id"])
@@ -3082,6 +3093,8 @@ async def login(request: Request, response: Response, body: LoginRequest):
         # machine clients), but humans see only a vague hint plus an
         # actionable next step (reset password).
         retry_after = max(1, int((locked_until - _dt.now(_tz.utc)).total_seconds()))
+        await audit.log_event(pool, "login_locked", user_id=user_id, request=request,
+                               metadata={"retry_after_seconds": retry_after})
         raise HTTPException(
             status_code=429,
             detail="Too many failed attempts. Please try again later, or reset your password.",
@@ -3090,11 +3103,15 @@ async def login(request: Request, response: Response, body: LoginRequest):
 
     if not bcrypt.checkpw(body.password.encode(), user["password"].encode()):
         await record_failed_login(user_id)
+        await audit.log_event(pool, "login_failed", user_id=user_id, request=request,
+                               metadata={"stage": "password", "reason": "bad_password"})
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     # Account state checks. deactivated_at is the existing soft-delete
     # column on users; reject any non-null value.
     if user.get("deactivated_at"):
+        await audit.log_event(pool, "login_failed", user_id=user_id, request=request,
+                               metadata={"stage": "password", "reason": "deactivated"})
         raise HTTPException(status_code=403, detail="Account is disabled.")
 
     # Password verified — reset the brute-force counter now so failed
@@ -3120,15 +3137,30 @@ async def login(request: Request, response: Response, body: LoginRequest):
     await record_successful_login(user_id)
     payload = await _build_login_response(user)
     set_auth_cookie(response, request, payload["token"])
+    await audit.log_event(pool, "login", user_id=user_id, request=request,
+                           metadata={"mfa": False})
     return payload
 
 
 @router.post("/logout")
-async def logout(response: Response):
+async def logout(
+    request: Request,
+    response: Response,
+    user_id: str = Depends(require_user_or_public),
+):
     """Clear the session cookie. No auth required — the worst a caller can
     do is sign themselves out. SameSite=Lax + the Origin check in the CORS
-    middleware already block cross-site logout-CSRF."""
+    middleware already block cross-site logout-CSRF.
+
+    The optional dep resolves the user_id when a valid cookie is present so
+    we can attribute the logout event; an unauthenticated call is a no-op
+    on the audit log."""
+    from src import audit
+    from src.auth import PUBLIC_USER
     clear_auth_cookie(response)
+    if user_id and user_id != PUBLIC_USER:
+        pool = await get_conjure_pool()
+        await audit.log_event(pool, "logout", user_id=user_id, request=request)
     return {"ok": True}
 
 
@@ -3174,6 +3206,13 @@ async def forgot_password(request: Request, body: ForgotPasswordRequest):
             # not-found case.
             import logging
             logging.warning(f"[forgot-password] mint/send failed: {e!r}")
+    from src import audit
+    await audit.log_event(
+        pool, "password_reset_requested",
+        user_id=str(user["id"]) if user else None,
+        request=request,
+        metadata={"identifier": ident, "account_found": bool(user)},
+    )
     return {"ok": True, "message": "If an account with that identifier exists, a reset link has been sent."}
 
 
@@ -3201,7 +3240,7 @@ class ConsumeResetTokenRequest(BaseModel):
 
 
 @router.post("/password-reset/consume")
-async def consume_reset_token_endpoint(body: ConsumeResetTokenRequest):
+async def consume_reset_token_endpoint(body: ConsumeResetTokenRequest, request: Request):
     """Finalize a password reset. Validates the new password against the
     active policy + history FIRST (so a policy failure doesn't burn the
     token), then atomically consumes it, then applies the change.
@@ -3269,6 +3308,9 @@ async def consume_reset_token_endpoint(body: ConsumeResetTokenRequest):
             await send_password_changed_notification(to=user["email"])
         except Exception:
             pass
+    from src import audit
+    await audit.log_event(pool, "password_reset_consumed",
+                           user_id=user_id, request=request)
     return {"ok": True}
 
 
@@ -5838,7 +5880,7 @@ async def get_public_home():
 
 
 @router.get("/public-page")
-async def get_public_page(path: str = "", host: str = ""):
+async def get_public_page(request: Request, path: str = "", host: str = ""):
     """Get a public page by its nav_path, with embed codes. No auth required."""
     pool = await get_conjure_pool()
     public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
@@ -5948,7 +5990,43 @@ async def get_public_page(path: str = "", host: str = ""):
             })
 
     result["embed_codes"] = embed_codes
+    from src import audit
+    await audit.log_event(
+        pool, "page_view",
+        page_id=str(page["id"]),
+        request=request,
+        metadata={"visibility": "public", "host": host or None, "public_path": path or ""},
+    )
     return result
+
+
+class PageViewBeacon(BaseModel):
+    page_id: str
+
+
+@router.post("/page-view")
+async def record_page_view(
+    body: PageViewBeacon,
+    request: Request,
+    user_id: str = Depends(require_user_or_public),
+):
+    """SPA-side beacon for authenticated page views.
+
+    The authed page-rendering path doesn't go through a single server
+    route (the SPA fetches a list of pages and renders client-side), so
+    the SPA POSTs here on each in-app navigation. Public visitors don't
+    need this — the server-side `/public-page` route already logs them."""
+    from src import audit
+    from src.auth import PUBLIC_USER
+    pool = await get_conjure_pool()
+    await audit.log_event(
+        pool, "page_view",
+        user_id=None if user_id == PUBLIC_USER else user_id,
+        page_id=body.page_id,
+        request=request,
+        metadata={"visibility": "authed" if user_id != PUBLIC_USER else "public"},
+    )
+    return {"ok": True}
 
 
 @router.get("/websites")
