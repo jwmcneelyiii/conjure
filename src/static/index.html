@@ -1803,7 +1803,11 @@ function collectBoundFields(wireframeDoc) {
       if (comp.layout) (comp.layout.components || []).forEach(visitComponent);
     }
     else if (k === 'filterBar') {
-      (comp.fields || []).forEach(f => addField(src, f));
+      // Each entry is {field, type} (or, for legacy wireframes, a bare string).
+      (comp.fields || []).forEach(f => {
+        const name = (f == null) ? '' : (typeof f === 'string' ? f : (f.field || ''));
+        if (name) addField(src, name);
+      });
     }
     else if (k === 'kpi') addField(src, comp.metric);
     else if (k === 'chart') { addField(src, comp.xAxis); addField(src, comp.yAxis); }
@@ -3118,13 +3122,32 @@ function setComponentFields(doc, componentId, updates) {
 
 // Append a field to an array slot ('fields', 'bodyFields').
 // No-op if already present.
+// FilterBar's fields slot stores per-field config dicts {field, type}, not
+// bare strings — so it can carry the per-field render type (search vs
+// dropdown). Every other slot stays bare-string. These helpers branch on
+// the (kind, slot) pair to preserve the right shape.
+function _isFilterBarFieldsSlot(comp, slot) {
+  return comp && comp.kind === 'filterBar' && slot === 'fields';
+}
+function _filterFieldName(entry) {
+  if (entry == null) return '';
+  if (typeof entry === 'string') return entry;
+  return entry.field || '';
+}
+
 function appendField(doc, componentId, slot, fieldName) {
   const next = JSON.parse(JSON.stringify(doc));
   const ctx = findComponentContext(next, componentId);
   if (!ctx || !ctx.comp) return doc;
   if (!Array.isArray(ctx.comp[slot])) ctx.comp[slot] = [];
-  if (!ctx.comp[slot].includes(fieldName)) {
-    ctx.comp[slot].push(fieldName);
+  if (_isFilterBarFieldsSlot(ctx.comp, slot)) {
+    if (!ctx.comp[slot].some(e => _filterFieldName(e) === fieldName)) {
+      ctx.comp[slot].push({ field: fieldName, type: 'search' });
+    }
+  } else {
+    if (!ctx.comp[slot].includes(fieldName)) {
+      ctx.comp[slot].push(fieldName);
+    }
   }
   return next;
 }
@@ -3135,7 +3158,13 @@ function setFieldAt(doc, componentId, slot, idx, fieldName) {
   const ctx = findComponentContext(next, componentId);
   if (!ctx || !ctx.comp || !Array.isArray(ctx.comp[slot])) return doc;
   if (idx < 0 || idx >= ctx.comp[slot].length) return doc;
-  ctx.comp[slot][idx] = fieldName;
+  if (_isFilterBarFieldsSlot(ctx.comp, slot)) {
+    const cur = ctx.comp[slot][idx];
+    const prevType = (cur && typeof cur === 'object' && cur.type) ? cur.type : 'search';
+    ctx.comp[slot][idx] = { field: fieldName, type: prevType };
+  } else {
+    ctx.comp[slot][idx] = fieldName;
+  }
   return next;
 }
 
@@ -3146,6 +3175,20 @@ function removeFieldAt(doc, componentId, slot, idx) {
   if (!ctx || !ctx.comp || !Array.isArray(ctx.comp[slot])) return doc;
   if (idx < 0 || idx >= ctx.comp[slot].length) return doc;
   ctx.comp[slot].splice(idx, 1);
+  return next;
+}
+
+// Set the per-field type on a FilterBar field entry. Coerces a legacy
+// bare-string entry to the {field, type} shape in place.
+function setFilterFieldType(doc, componentId, idx, type) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const ctx = findComponentContext(next, componentId);
+  if (!ctx || !ctx.comp || ctx.comp.kind !== 'filterBar') return doc;
+  if (!Array.isArray(ctx.comp.fields)) return doc;
+  if (idx < 0 || idx >= ctx.comp.fields.length) return doc;
+  const cur = ctx.comp.fields[idx];
+  const name = _filterFieldName(cur);
+  ctx.comp.fields[idx] = { field: name, type };
   return next;
 }
 
@@ -3449,7 +3492,10 @@ function TablePicker({ anchor, pageSchema, currentSource, onPick, onUnbind, onCl
 // Field list scoped to the widget's bound source. Shows direct fields on the
 // parent table plus one-hop joined fields from related tables (configured in
 // admin · Data Connections · Relationships).
-function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear, onClose, hint }) {
+function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear, onClose, hint,
+                       /* Optional per-context controls. The caller sets these only when the
+                          picker was opened from a slot that supports the extra config. */
+                       filterFieldType, onSetFilterFieldType }) {
   const [q, setQ] = useState('');
   const lc = q.trim().toLowerCase();
   const matches = (s) => !lc || (s || '').toLowerCase().includes(lc);
@@ -3594,6 +3640,41 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
           </div>
         )}
       </div>
+      {/* Per-context: FilterBar field's render type (search vs dropdown).
+          Rendered only when the caller passes the setter — keeps the picker
+          a single component without polluting unrelated contexts. */}
+      {onSetFilterFieldType && (
+        <div style={{ borderTop: '1px solid var(--brand-border)', padding: '8px 12px' }}>
+          <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
+                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                         marginBottom: 6 }}>
+            Control type
+          </div>
+          <div style={{ display: 'inline-flex', borderRadius: 4, overflow: 'hidden',
+                        border: '1px solid var(--brand-border)' }}>
+            {[
+              { key: 'search', label: 'Search', hint: 'Free-text input; matches any substring.' },
+              { key: 'dropdown', label: 'Dropdown', hint: 'Select one of the distinct values from the data.' },
+            ].map(({ key, label, hint: tip }) => {
+              const active = (filterFieldType || 'search') === key;
+              return (
+                <div key={key}
+                  onClick={() => onSetFilterFieldType(key)}
+                  title={tip}
+                  style={{ padding: '4px 10px', fontSize: 11, cursor: 'pointer',
+                           background: active
+                             ? 'color-mix(in srgb, var(--brand-primary) 14%, transparent 86%)'
+                             : 'transparent',
+                           color: active ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+                           fontWeight: active ? 600 : 400,
+                           userSelect: 'none' }}>
+                  {label}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {currentField && onClear && (
         <div onClick={onClear}
           style={{ padding: '8px 12px', fontSize: 11, color: '#ef4444',
@@ -6410,13 +6491,23 @@ function MockFilterBar({ comp, onOpenFieldPicker, onRemoveField }) {
   const bound = !!comp.source;
   const fields = comp.fields || [];
   const display = fields.length > 0 ? fields : ['Status', 'Date', 'Owner'];
+  const fieldName = (f) => (f == null ? '' : (typeof f === 'string' ? f : (f.field || '')));
+  const isDropdown = (f) => (f && typeof f === 'object' && f.type === 'dropdown');
+  // A bound field chip's label includes a small "▾" glyph when the field
+  // is configured as a dropdown, so the canvas advertises the runtime
+  // behavior without needing the user to inspect each chip. Search fields
+  // render naked — absence is its own indicator.
+  const labelFor = (f) => {
+    const name = fieldName(f);
+    return isDropdown(f) ? `${name} ▾` : name;
+  };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <_MockTitleHeading title={comp.title} />
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
       {bound
         ? fields.map((f, i) => (
-            <FieldChip key={i} value={f}
+            <FieldChip key={i} value={labelFor(f)}
               onPick={(a) => onOpenFieldPicker('fields', i, 'replace', a)}
               onRemove={() => onRemoveField('fields', i)} />
           ))
@@ -13146,13 +13237,18 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
   };
 
   // Read currentField for the field picker — depends on slot type.
+  // FilterBar.fields entries are {field, type} dicts (with backward-compat
+  // for legacy bare strings); the picker only cares about the field name.
   const currentFieldForOpenPicker = () => {
     if (!openPicker || openPicker.type !== 'field' || !targetComp) return '';
     const slot = openPicker.slot;
     const v = targetComp[slot];
     if (Array.isArray(v)) {
       if (openPicker.mode === 'append') return '';
-      return openPicker.index != null ? (v[openPicker.index] || '') : '';
+      const entry = openPicker.index != null ? v[openPicker.index] : null;
+      if (entry == null) return '';
+      if (typeof entry === 'string') return entry;
+      return entry.field || '';
     }
     return v || '';
   };
@@ -13236,16 +13332,38 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
           onUnbind={targetComp && targetComp.source ? handleUnbindTable : null}
           onClose={closePicker} />
       )}
-      {openPicker && openPicker.type === 'field' && (
-        <FieldPicker
-          anchor={openPicker.anchor}
-          pageSchema={pageSchema}
-          source={targetComp ? targetComp.source : null}
-          currentField={currentFieldForOpenPicker()}
-          onPick={handlePickField}
-          onClear={openPicker.mode !== 'append' && currentFieldForOpenPicker() ? handleClearField : null}
-          onClose={closePicker} />
-      )}
+      {openPicker && openPicker.type === 'field' && (() => {
+        // Per-context controls for the FieldPicker. Only filterBar's
+        // `fields` slot gets the Search/Dropdown row, and only when an
+        // existing entry is being edited (mode !== 'append' — a newly
+        // appended field defaults to 'search' and the user can re-open
+        // the picker to change it).
+        const isFilterBarFields = targetComp
+          && targetComp.kind === 'filterBar'
+          && openPicker.slot === 'fields';
+        let filterFieldType = null;
+        let onSetFilterFieldType = null;
+        if (isFilterBarFields && openPicker.mode !== 'append') {
+          const idx = openPicker.index;
+          const entry = (targetComp.fields || [])[idx];
+          filterFieldType = (entry && typeof entry === 'object' && entry.type) ? entry.type : 'search';
+          onSetFilterFieldType = (t) => {
+            onWireframeChange(setFilterFieldType(doc, openPicker.componentId, idx, t));
+          };
+        }
+        return (
+          <FieldPicker
+            anchor={openPicker.anchor}
+            pageSchema={pageSchema}
+            source={targetComp ? targetComp.source : null}
+            currentField={currentFieldForOpenPicker()}
+            onPick={handlePickField}
+            onClear={openPicker.mode !== 'append' && currentFieldForOpenPicker() ? handleClearField : null}
+            onClose={closePicker}
+            filterFieldType={filterFieldType}
+            onSetFilterFieldType={onSetFilterFieldType} />
+        );
+      })()}
     </div>
     </ModalsContext.Provider>
     </SelectionContext.Provider>

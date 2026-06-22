@@ -1,0 +1,2301 @@
+"""Deterministic wireframe → React.createElement code emitter.
+
+The design canvas IS the page. This module takes a WireframeDoc and emits the
+exact React function the runtime executes. No AI in this path. The wireframe
+is the spec; the output is mechanical.
+
+Output shape: a single JS string defining `function App(props) { ... }`,
+suitable for splicing into the existing /generate JSON envelope. The runtime
+shell wraps the App in <ErrorBoundary> and mounts it.
+
+Convention recap (already established in WIREFRAME_PRIMER):
+- React.createElement only; no JSX, no imports.
+- Each section is a CSS Grid div with id 'cj-sec-<sectionId>' and 24 cols × 24
+  equal rows (fixed) or content-driven rows (scrollable).
+- Each component is wrapped in a div with id 'cj-cmp-<compId>' carrying the
+  gridColumn/gridRow placement.
+- Responsive overrides drive a <style> block emitted as the first child of
+  the outer App.
+- Data fetches go to /data/<connectionId>/<schema>/<table>; the runtime shell
+  injects Authorization.
+- Brand CSS vars (--brand-*) are set on the iframe shell and consumed here as
+  string literals.
+
+The validator (wireframe_validator.py) confirms the emitted code reflects
+exactly this wireframe — every React.createElement traces to a wireframe id
+or to a documented runtime call.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Optional, Tuple
+
+
+COVERED_KINDS: set[str] = {
+    'section',
+    'text',
+    'blockText',
+    'image',
+    'divider',
+    'verticalLine',
+    'table',
+    'button',
+    'iconButton',
+    'input',
+    'checkbox',
+    'detail',
+    'aiPanel',
+    # Round 2: added 2026-06-21 — full coverage.
+    'tabs',
+    'kpi',
+    'chart',
+    'cardGrid',
+    'kanban',
+    'filterBar',
+    'richTextEditor',
+    'bottomTabs',
+    # 'modal' is included via the modals array, not the layout — the
+    # used_kinds walker handles it specially.
+    'modal',
+}
+"""Kinds the deterministic emitter handles end-to-end. The router uses this
+set as a coverage gate — if a wireframe uses ONLY these kinds, the
+deterministic path runs. Otherwise the AI fallback path runs (with the
+rejection-warning prompt). As more kinds are added below, expand this set.
+"""
+
+
+# ── Public entry point ──────────────────────────────────────────────────────
+
+
+def all_kinds_covered(wf: dict) -> bool:
+    """True iff every component kind used anywhere in the wireframe is in
+    COVERED_KINDS. Sections always pass (the kind label 'section' is in the
+    set above). Modals and their contents are walked recursively."""
+    if not isinstance(wf, dict):
+        return False
+    uncovered = _used_kinds(wf) - COVERED_KINDS
+    return not uncovered
+
+
+def render_page(wf: dict, ctx: 'RenderContext') -> str:
+    """Render a wireframe to the JS string the runtime executes.
+
+    Raises CoverageError if the wireframe uses kinds the renderer hasn't
+    implemented yet — the caller (router) catches this and falls back to AI.
+    """
+    uncovered = _used_kinds(wf) - COVERED_KINDS
+    if uncovered:
+        raise CoverageError(sorted(uncovered))
+
+    sections = wf.get('layout') or []
+    modals = wf.get('modals') or []
+
+    any_scrollable = any((s or {}).get('scrollable') for s in sections)
+    outer_height = "'minHeight'" if any_scrollable else "'height'"
+
+    style_block = _emit_responsive_style(wf)
+
+    section_calls = ',\n      '.join(_emit_section(s, ctx) for s in sections)
+    modal_calls = ',\n      '.join(_emit_modal(m, ctx) for m in modals)
+
+    # State plumbing for modals (open/close). Each modal owns one boolean
+    # plus an optional `context` payload (set when opened via rowOpenModal).
+    modal_state = _emit_modal_state(modals)
+
+    sections_array = '[' + section_calls + ']' if section_calls else '[]'
+    modals_array = '[' + modal_calls + ']' if modal_calls else '[]'
+
+    height_key = 'minHeight' if any_scrollable else 'height'
+
+    # Helper components registered by stateful emitters. Each becomes a
+    # module-scope `function _Cmp_<kind>_<id>(props) { ... }` declaration
+    # before `function App`. This is what gives them stable identity
+    # across App re-renders, so React's hooks can persist per-helper
+    # state. Without this, App's re-render would recreate inline helper
+    # functions every time and React would remount everything, losing
+    # state on every keystroke.
+    #
+    # The runtime _cjApplyFilters helper is prepended too. Every data
+    # widget calls it to narrow its rows by the latest FilterBar event
+    # for its source. Emit it unconditionally — it's small and would
+    # otherwise need a "did any widget subscribe?" coverage check.
+    helper_bodies = '\n\n'.join(
+        f"function {name}(props) {{\n{body}\n}}"
+        for name, body in ctx.helpers.items()
+    )
+    helper_decls = (
+        _FILTERS_RUNTIME_HELPER + "\n\n" + helper_bodies
+        if helper_bodies else _FILTERS_RUNTIME_HELPER
+    )
+
+    app_fn = f"""function App(props) {{
+{modal_state}
+  return React.createElement(
+    'div',
+    {{ style: {{ {height_key}: '100vh', display: 'flex', flexDirection: 'column', margin: 0, background: 'var(--brand-bg)' }} }},
+    {style_block},
+    ...{sections_array}.flat(),
+    ...{modals_array}.flat()
+  );
+}}
+"""
+
+    return helper_decls + "\n\n" + app_fn
+
+
+# ── Errors ──────────────────────────────────────────────────────────────────
+
+
+class CoverageError(Exception):
+    """Raised when the wireframe uses a kind the renderer doesn't handle yet."""
+
+    def __init__(self, uncovered: list[str]):
+        self.uncovered = uncovered
+        super().__init__(f"uncovered kinds: {uncovered}")
+
+
+# ── Context ─────────────────────────────────────────────────────────────────
+
+
+class RenderContext:
+    """Carries cross-cutting render-time inputs:
+    - schema_catalog: dict mapping (connection_id, 'schema.table') -> dict
+      with 'joins' for FK lookups (used by child-table auto-filter).
+    - ai_panel_ids: set of wireframe ids for aiPanel components whose
+      compiled code lives in the server-spliced preamble.
+    - helpers: ordered dict mapping helper-component-name -> function body.
+      Each stateful emitter registers a helper here and references it by
+      name. render_page prepends every helper as a module-scope function
+      declaration before `function App`, so they have stable references
+      across App re-renders (which is what React requires for state to
+      persist).
+
+    The helper pattern is the key to hook stability: every stateful
+    wireframe component (Detail, Table, KPI, Chart, etc.) becomes a real
+    React component. Its hooks belong to the helper, not to App.
+    Conditional rendering (modal open/closed, tab active/inactive) is
+    therefore safe — React mounts/unmounts the helper component cleanly
+    and App's hook list stays constant.
+    """
+
+    def __init__(
+        self,
+        schema_catalog: Optional[dict] = None,
+        ai_panel_ids: Optional[set[str]] = None,
+    ):
+        self.schema_catalog = schema_catalog or {}
+        self.ai_panel_ids = ai_panel_ids or set()
+        # Insertion-ordered (Python 3.7+ dicts are ordered).
+        self.helpers: dict[str, str] = {}
+
+    def register_helper(self, comp_id: str, kind: str, body: str) -> str:
+        """Register a helper component and return its name. The body is the
+        function body (without the surrounding `function NAME(props) { ... }`
+        wrapper — render_page adds that). The body must `return` a single
+        React.createElement expression representing the component's full
+        rendered output, including the data-cj-id cell wrapper."""
+        safe_id = comp_id.replace('-', '_').replace('.', '_')
+        name = f"_Cmp_{kind}_{safe_id}"
+        # If two components share an id (shouldn't, but defensive), allow
+        # idempotent re-registration.
+        self.helpers[name] = body
+        return name
+
+
+# ── Internal helpers ────────────────────────────────────────────────────────
+
+
+def _used_kinds(wf: dict) -> set[str]:
+    """Walk the wireframe and return the set of component kinds present. The
+    sentinel 'section' is included so the coverage gate can treat sections as
+    a first-class kind even though Section isn't a Component subtype."""
+    kinds: set[str] = set()
+    if not isinstance(wf, dict):
+        return kinds
+
+    def walk(comps: list) -> None:
+        for c in comps or []:
+            if not isinstance(c, dict):
+                continue
+            k = c.get('kind')
+            if not k:
+                continue
+            kinds.add(k)
+            if k == 'tabs':
+                for t in c.get('tabs') or []:
+                    walk((t or {}).get('components') or [])
+            elif k == 'detail':
+                walk(((c.get('layout') or {}) or {}).get('components') or [])
+            elif k == 'table':
+                walk(((c.get('headerStrip') or {}) or {}).get('components') or [])
+                walk(((c.get('rowTemplate') or {}) or {}).get('components') or [])
+
+    for s in wf.get('layout') or []:
+        kinds.add('section')
+        walk((s or {}).get('components') or [])
+    for m in wf.get('modals') or []:
+        # Modal isn't gated by COVERED_KINDS as a top-level kind; treat its
+        # inner components as the gate, plus add 'modal' so we know if any
+        # modals are present.
+        kinds.add('modal')
+        walk((m or {}).get('components') or [])
+
+    return kinds
+
+
+def _js(s) -> str:
+    """JSON-encode a Python value as a JS literal. None → null, bools → true/
+    false, strings get proper escaping. Safe for embedding inside emitted JS."""
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _grid_style(gl: dict) -> str:
+    """Emit a gridColumn/gridRow style fragment from a gridLayout dict.
+
+    The cell wrapper uses `overflow: hidden` — content that would push
+    past the cell bounds is CLIPPED, not allowed to expand or wrap into
+    neighbors. Text inside opts in to ellipsis truncation via the inner
+    text emitter. This matches the canvas-is-spec contract: the designer
+    sized the cell deliberately; if content doesn't fit, the answer is
+    a bigger cell, not silent layout drift.
+    """
+    col = (gl or {}).get('col', 1)
+    row = (gl or {}).get('row', 1)
+    cs = (gl or {}).get('colSpan', 1)
+    rs = (gl or {}).get('rowSpan', 1)
+    return (
+        f"gridColumn: '{col} / span {cs}', "
+        f"gridRow: '{row} / span {rs}', "
+        f"minWidth: 0, minHeight: 0, overflow: 'hidden'"
+    )
+
+
+def _brand_default_bg(kind: str) -> str:
+    """Per-kind cell background default, per the BACKGROUND FILL rule. Mirrors
+    WIREFRAME_PRIMER. Returns a CSS-color JS string literal."""
+    transparent_kinds = {
+        'image', 'divider', 'verticalLine', 'button', 'iconButton',
+        'checkbox', 'input', 'text', 'blockText', 'bottomTabs',
+    }
+    if kind in transparent_kinds:
+        return "'transparent'"
+    return "'var(--brand-surface)'"
+
+
+def _bg_expr(comp: dict) -> str:
+    """Resolve a component's effective background as a JS string literal,
+    honoring the explicit comp.background override."""
+    raw = comp.get('background')
+    if raw:
+        return _js(raw)
+    return _brand_default_bg(comp.get('kind', ''))
+
+
+def _wrap_cell(comp: dict, inner_js: str, *, suppress_bg: bool = False) -> str:
+    """Wrap a per-kind inner element in the standard cell div: id, grid
+    placement, background, brand radius. `suppress_bg` is used for buttons
+    where the inner element carries the fill itself."""
+    bg = "'transparent'" if suppress_bg else _bg_expr(comp)
+    return (
+        "React.createElement('div', {"
+        f"id: 'cj-cmp-{comp['id']}', "
+        f"'data-cj-kind': {_js(comp.get('kind'))}, "
+        f"'data-cj-id': {_js(comp['id'])}, "
+        "style: { "
+        f"{_grid_style(comp.get('gridLayout') or {})}, "
+        f"background: {bg}, "
+        "borderRadius: 'var(--brand-radius, 6px)' "
+        "} }, "
+        f"{inner_js})"
+    )
+
+
+def _split_source(src_js: str) -> Tuple[str, str]:
+    """Given a SourceRef dict, emit (schemaJs, tableJs) JS expressions that
+    split source.table on the first dot. Used by data-fetching emissions."""
+    # Not used directly; helpers build URL strings inline. Kept for symmetry.
+    raise NotImplementedError
+
+
+def _qualified_split(src: dict) -> tuple[str, str, str]:
+    """Return (connId, schema, table) Python strings from a source dict.
+    Raises if either piece is missing."""
+    conn = src.get('connectionId') or ''
+    qt = src.get('table') or ''
+    if '.' in qt:
+        schema, table = qt.split('.', 1)
+    else:
+        schema, table = '', qt
+    return conn, schema, table
+
+
+# ── Cross-widget filter plumbing ────────────────────────────────────────────
+# Every data widget (Table, CardGrid, Kanban, KPI, Chart) emits the same
+# subscribe-to-bus pattern so a FilterBar sharing its qualified source can
+# narrow what's displayed. _cjApplyFilters is shared at module scope in the
+# emitted page so each widget calls it without redefinition.
+
+_FILTERS_RUNTIME_HELPER = """
+// Apply a {fieldName: {value, type}} filter map to a row list. Empty
+// filter values are no-ops. 'dropdown' values match exactly; 'search'
+// values match as a case-insensitive substring.
+function _cjApplyFilters(rows, filters) {
+  if (!rows || !filters) return rows || [];
+  var keys = Object.keys(filters);
+  if (!keys.length) return rows;
+  return rows.filter(function (row) {
+    return keys.every(function (k) {
+      var f = filters[k] || {};
+      var v = f.value;
+      if (v == null || v === '') return true;
+      var rv = row[k];
+      if (rv == null) return false;
+      if (f.type === 'dropdown') return String(rv) === String(v);
+      return String(rv).toLowerCase().indexOf(String(v).toLowerCase()) !== -1;
+    });
+  });
+}
+""".strip()
+
+
+def _cj_filter_subscribe_block(qualified: str) -> str:
+    """Emit the standard filter-subscribe useState + useEffect block for a
+    data widget bound to `qualified` (schema.table). After this block runs,
+    a local `filters` variable holds the latest filter map from any
+    FilterBar sharing this source."""
+    if not qualified:
+        # Unbound — no source to listen for; just declare an empty filters.
+        return "var filters = {};"
+    return (
+        f"var fst = React.useState({{}}); var filters = fst[0]; var setFilters = fst[1];\n"
+        "  React.useEffect(function () {\n"
+        "    if (!window.Conjure || !window.Conjure.bus) return;\n"
+        "    var unsubscribe = window.Conjure.bus.subscribe('filter', function (payload) {\n"
+        f"      if (!payload || payload.source !== {_js(qualified)}) return;\n"
+        "      setFilters(payload.filters || {});\n"
+        "    });\n"
+        "    return unsubscribe;\n"
+        "  }, []);"
+    )
+
+
+# ── Responsive CSS ──────────────────────────────────────────────────────────
+
+
+def _has_any_responsive(wf: dict) -> bool:
+    """True if any component anywhere has a responsive override."""
+    found = [False]
+
+    def walk(comps):
+        for c in comps or []:
+            if not isinstance(c, dict):
+                continue
+            if c.get('tabletGridLayout') or c.get('mobileGridLayout'):
+                found[0] = True
+            if c.get('hiddenOnTablet') or c.get('hiddenOnMobile'):
+                found[0] = True
+            if c.get('kind') == 'tabs':
+                for t in c.get('tabs') or []:
+                    walk((t or {}).get('components') or [])
+            elif c.get('kind') == 'detail':
+                walk(((c.get('layout') or {}) or {}).get('components') or [])
+            elif c.get('kind') == 'table':
+                walk(((c.get('headerStrip') or {}) or {}).get('components') or [])
+                walk(((c.get('rowTemplate') or {}) or {}).get('components') or [])
+
+    for s in wf.get('layout') or []:
+        walk((s or {}).get('components') or [])
+    for m in wf.get('modals') or []:
+        walk((m or {}).get('components') or [])
+    return found[0]
+
+
+def _emit_responsive_style(wf: dict) -> str:
+    """Emit a <style> React element with per-breakpoint rules derived from
+    each component's tablet/mobile overrides. Returns a JS createElement
+    expression OR `null` if nothing to emit."""
+    if not _has_any_responsive(wf):
+        return 'null'
+
+    tablet_rules: list[str] = []
+    mobile_rules: list[str] = []
+    sections_with_tablet: list[str] = []
+    sections_with_mobile: list[str] = []
+
+    def visit(c: dict, in_section_id: str) -> None:
+        cid = c.get('id')
+        if not cid:
+            return
+        if c.get('tabletGridLayout'):
+            gl = c['tabletGridLayout']
+            sections_with_tablet.append(in_section_id)
+            tablet_rules.append(
+                f"#cj-cmp-{cid} {{ "
+                f"grid-column: {gl.get('col', 1)} / span {gl.get('colSpan', 1)} !important; "
+                f"grid-row: {gl.get('row', 1)} / span {gl.get('rowSpan', 1)} !important; "
+                f"}}"
+            )
+        if c.get('hiddenOnTablet'):
+            tablet_rules.append(f"#cj-cmp-{cid} {{ display: none !important; }}")
+        if c.get('mobileGridLayout'):
+            gl = c['mobileGridLayout']
+            sections_with_mobile.append(in_section_id)
+            mobile_rules.append(
+                f"#cj-cmp-{cid} {{ "
+                f"grid-column: {gl.get('col', 1)} / span {gl.get('colSpan', 1)} !important; "
+                f"grid-row: {gl.get('row', 1)} / span {gl.get('rowSpan', 1)} !important; "
+                f"}}"
+            )
+        if c.get('hiddenOnMobile'):
+            mobile_rules.append(f"#cj-cmp-{cid} {{ display: none !important; }}")
+
+    def walk(comps: list, sec_id: str) -> None:
+        for c in comps or []:
+            if not isinstance(c, dict):
+                continue
+            visit(c, sec_id)
+            if c.get('kind') == 'tabs':
+                for t in c.get('tabs') or []:
+                    walk((t or {}).get('components') or [], sec_id)
+            elif c.get('kind') == 'detail':
+                walk(((c.get('layout') or {}) or {}).get('components') or [], sec_id)
+            elif c.get('kind') == 'table':
+                walk(((c.get('headerStrip') or {}) or {}).get('components') or [], sec_id)
+                walk(((c.get('rowTemplate') or {}) or {}).get('components') or [], sec_id)
+
+    for s in wf.get('layout') or []:
+        sid = (s or {}).get('id') or ''
+        walk((s or {}).get('components') or [], sid)
+
+    # Per-section overrides to ensure the section regrids at each breakpoint.
+    tablet_section_rules = ''.join(
+        f"#cj-sec-{sid} {{ "
+        "grid-template-columns: repeat(12, 1fr) !important; "
+        "grid-template-rows: none !important; "
+        "grid-auto-rows: minmax(40px, auto) !important; "
+        "flex: 0 0 auto !important; "
+        "}"
+        for sid in set(sections_with_tablet)
+    )
+    mobile_section_rules = ''.join(
+        f"#cj-sec-{sid} {{ "
+        "grid-template-columns: repeat(4, 1fr) !important; "
+        "grid-template-rows: none !important; "
+        "grid-auto-rows: minmax(40px, auto) !important; "
+        "flex: 0 0 auto !important; "
+        "}"
+        for sid in set(sections_with_mobile)
+    )
+
+    css_parts: list[str] = []
+    if tablet_rules or tablet_section_rules:
+        css_parts.append(
+            "@media (max-width: 1023px) and (min-width: 768px) { "
+            + tablet_section_rules
+            + ''.join(tablet_rules)
+            + " }"
+        )
+    if mobile_rules or mobile_section_rules:
+        css_parts.append(
+            "@media (max-width: 767px) { "
+            + mobile_section_rules
+            + ''.join(mobile_rules)
+            + " }"
+        )
+
+    if not css_parts:
+        return 'null'
+
+    css = ' '.join(css_parts)
+    return (
+        "React.createElement('style', { "
+        f"dangerouslySetInnerHTML: {{ __html: {_js(css)} }} "
+        "})"
+    )
+
+
+# ── Section ─────────────────────────────────────────────────────────────────
+
+
+def _emit_section(sec: dict, ctx: RenderContext) -> str:
+    """Emit a section: an outer grid div containing each child component
+    placed by gridLayout. Fixed sections share the viewport vertically;
+    scrollable sections size to content."""
+    sid = sec.get('id') or ''
+    scrollable = bool(sec.get('scrollable'))
+    children = ', '.join(_emit_component(c, ctx) for c in sec.get('components') or [])
+
+    if scrollable:
+        grid_style = (
+            "flex: '0 0 auto', "
+            "display: 'grid', "
+            "gridTemplateColumns: 'repeat(24, 1fr)', "
+            "gridAutoRows: 'minmax(40px, auto)', "
+            "gap: '8px', "
+            "minHeight: 0, "
+            "padding: '12px'"
+        )
+    else:
+        grid_style = (
+            "flex: 1, "
+            "display: 'grid', "
+            "gridTemplateColumns: 'repeat(24, 1fr)', "
+            "gridTemplateRows: 'repeat(24, 1fr)', "
+            "gap: '8px', "
+            "minHeight: 0, "
+            "padding: '12px'"
+        )
+
+    return (
+        "React.createElement('div', { "
+        f"id: 'cj-sec-{sid}', "
+        f"'data-cj-section': {_js(sid)}, "
+        f"style: {{ {grid_style} }} "
+        f"}}, {children})"
+    )
+
+
+# ── Component dispatcher ────────────────────────────────────────────────────
+
+
+def _emit_component(comp: dict, ctx: RenderContext) -> str:
+    """Route to the per-kind emitter. Always returns a single
+    React.createElement expression — never a fragment, never multiple."""
+    kind = comp.get('kind')
+    fn = _DISPATCH.get(kind)
+    if fn is None:
+        raise CoverageError([kind or '(unknown)'])
+    return fn(comp, ctx)
+
+
+# ── text ────────────────────────────────────────────────────────────────────
+
+
+def _emit_text(comp: dict, ctx: RenderContext) -> str:
+    """Single-line styled text. level 1-5 → h1-h5; 'normal' → span styled by
+    fontSize. Resolves mail-merge tokens via window.Conjure.useRenderedTokens
+    so {{schema.table.field}} updates with selection."""
+    text = comp.get('text') or ''
+    level = comp.get('level', 2)
+    align = comp.get('align', 'center')
+    font_family = comp.get('fontFamily', 'heading')
+    font_var = (
+        "'var(--brand-font-heading)'" if font_family == 'heading'
+        else "'var(--brand-font-body)'"
+    )
+
+    italic = 'italic' if comp.get('italic') else 'normal'
+    decoration = 'underline' if comp.get('underline') else 'none'
+    text_color = (
+        _js(comp['textColor']) if comp.get('textColor') else "'var(--brand-text)'"
+    )
+
+    if level == 'normal':
+        tag = 'span'
+        font_size_decl = (
+            f"fontSize: '{int(comp['fontSize'])}px', "
+            if comp.get('fontSize') else ''
+        )
+        default_weight = 'normal'
+    else:
+        tag = f'h{int(level)}'
+        font_size_decl = ''
+        default_weight = 'bold'
+
+    weight = comp.get('weight') or default_weight
+    justify = {'left': 'flex-start', 'center': 'center', 'right': 'flex-end'}.get(align, 'center')
+
+    # Outer flex container handles vertical centering + horizontal alignment.
+    # Inner span owns truncation: white-space nowrap + overflow hidden +
+    # ellipsis so a too-long string clips with "…" at the cell boundary
+    # instead of wrapping or escaping into adjacent cells.
+    outer_style = (
+        f"margin: 0, display: 'flex', alignItems: 'center', "
+        f"justifyContent: '{justify}', height: '100%', width: '100%', "
+        "minWidth: 0, overflow: 'hidden'"
+    )
+    inner_style = (
+        f"fontFamily: {font_var}, "
+        f"textAlign: {_js(align)}, "
+        f"fontWeight: {_js(weight)}, "
+        f"fontStyle: {_js(italic)}, "
+        f"textDecoration: {_js(decoration)}, "
+        f"color: {text_color}, "
+        "display: 'block', minWidth: 0, maxWidth: '100%', "
+        "whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', "
+        f"{font_size_decl}"
+    )
+
+    # Mail-merge tokens — render via the runtime resolver when present.
+    has_token = '{{' in text and '}}' in text
+    if has_token:
+        text_expr = f"window.Conjure.useRenderedTokens({_js(text)})"
+    else:
+        text_expr = _js(text)
+
+    inner = (
+        f"React.createElement({_js(tag)}, "
+        f"{{ style: {{ {outer_style} }} }}, "
+        f"React.createElement('span', {{ "
+        f"style: {{ {inner_style} }}, "
+        f"title: typeof ({text_expr}) === 'string' ? ({text_expr}) : undefined "
+        f"}}, {text_expr})"
+        ")"
+    )
+    return _wrap_cell(comp, inner)
+
+
+# ── blockText ───────────────────────────────────────────────────────────────
+
+
+def _emit_blocktext(comp: dict, ctx: RenderContext) -> str:
+    """Multi-paragraph rich-text. Authored mode renders comp.text via
+    dangerouslySetInnerHTML. Bound mode (source+field set) fetches the row
+    and renders the field's HTML."""
+    src = comp.get('source')
+    field = comp.get('field') or ''
+    if src and field:
+        # Bound mode — fetch one row, render row[field] as HTML.
+        conn, schema, table = _qualified_split(src)
+        loading_el = "React.createElement('div', { style: { padding: 8, color: 'var(--brand-text-secondary)' } }, 'Loading…')"
+        error_el = "React.createElement('div', { style: { padding: 8, color: '#b00' } }, s.error)"
+        content_el = "React.createElement('div', { dangerouslySetInnerHTML: { __html: s.html }, style: { padding: 12 } })"
+        inner_expr = f"(s.loading ? {loading_el} : s.error ? {error_el} : {content_el})"
+
+        body = f"""  var state = React.useState({{ html: '', loading: true, error: null }});
+  var s = state[0]; var setS = state[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '?limit=1')
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{
+        if (cancelled) return;
+        var row = (rows && rows[0]) || {{}};
+        setS({{ html: row[{_js(field)}] || '', loading: false, error: null }});
+      }})
+      .catch(function (e) {{ if (!cancelled) setS({{ html: '', loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  return {_wrap_cell(comp, inner_expr)};"""
+
+        name = ctx.register_helper(comp['id'], 'blockText', body)
+        return f"React.createElement({name}, null)"
+
+    # Authored mode — comp.text is HTML (or legacy TipTap JSON; treat the
+    # whole thing as HTML — the canvas converts on load, so persisted state
+    # should already be HTML for any recently-edited block).
+    html = comp.get('text') or ''
+    inner = (
+        "React.createElement('div', { "
+        f"dangerouslySetInnerHTML: {{ __html: {_js(html)} }}, "
+        "style: { padding: 12, height: '100%', overflow: 'auto' } "
+        "})"
+    )
+    return _wrap_cell(comp, inner)
+
+
+# ── image ───────────────────────────────────────────────────────────────────
+
+
+def _emit_image(comp: dict, ctx: RenderContext) -> str:
+    """Image widget. Decorative mode (src set) renders <img>. Input mode
+    (source+field) renders the row's URL and opens openMediaPicker on click.
+    Empty src renders a labeled placeholder."""
+    src = comp.get('source')
+    field = comp.get('field') or ''
+    alt = comp.get('alt') or ''
+
+    if src and field:
+        # INPUT mode — bound to a row's URL field.
+        conn, schema, table = _qualified_split(src)
+        image_el = (
+            f"React.createElement('img', {{ src: s.url, alt: {_js(alt)}, onClick: onClick, "
+            "style: { width: '100%', height: '100%', objectFit: 'contain', cursor: 'pointer' } })"
+        )
+        placeholder_el = (
+            "React.createElement('div', { onClick: onClick, style: { border: '1px dashed var(--brand-text-secondary)', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, 'Click to upload')"
+        )
+        inner_expr = f"(s.url ? {image_el} : {placeholder_el})"
+
+        body = f"""  var state = React.useState({{ url: '', loading: true, rowId: null }});
+  var s = state[0]; var setS = state[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '?limit=1')
+      .then(function (r) {{ return r.ok ? r.json() : []; }})
+      .then(function (rows) {{
+        if (cancelled) return;
+        var row = (rows && rows[0]) || {{}};
+        setS({{ url: row[{_js(field)}] || '', loading: false, rowId: row.id }});
+      }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  var onClick = function () {{
+    if (!window.Conjure || !window.Conjure.openMediaPicker) return;
+    window.Conjure.openMediaPicker({{}}).then(function (url) {{
+      if (!url || !s.rowId) return;
+      fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + s.rowId, {{
+        method: 'PATCH',
+        headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
+        body: JSON.stringify({{ [{_js(field)}]: url }})
+      }});
+      setS({{ url: url, loading: false, rowId: s.rowId }});
+    }});
+  }};
+  return {_wrap_cell(comp, inner_expr)};"""
+
+        name = ctx.register_helper(comp['id'], 'image', body)
+        return f"React.createElement({name}, null)"
+
+    src_url = comp.get('src') or ''
+    if src_url:
+        inner = (
+            "React.createElement('img', { "
+            f"src: {_js(src_url)}, alt: {_js(alt)}, "
+            "style: { width: '100%', height: '100%', objectFit: 'contain' } "
+            "})"
+        )
+    else:
+        inner = (
+            "React.createElement('div', { style: { "
+            "height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', "
+            "border: '1px dashed var(--brand-text-secondary)', color: 'var(--brand-text-secondary)' "
+            "} }, 'Image')"
+        )
+    return _wrap_cell(comp, inner)
+
+
+# ── divider / verticalLine ──────────────────────────────────────────────────
+
+
+def _emit_divider(comp: dict, ctx: RenderContext) -> str:
+    thickness = int(comp.get('thickness') or 1)
+    color = (
+        _js(comp['lineColor']) if comp.get('lineColor') else "'var(--brand-text-secondary)'"
+    )
+    inner = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', alignItems: 'center' } }, "
+        "React.createElement('div', { style: { flex: 1, borderTop: '" + str(thickness) + "px solid ' + " + color + " } })"
+        ")"
+    )
+    return _wrap_cell(comp, inner)
+
+
+def _emit_vertical_line(comp: dict, ctx: RenderContext) -> str:
+    thickness = int(comp.get('thickness') or 1)
+    color = (
+        _js(comp['lineColor']) if comp.get('lineColor') else "'var(--brand-text-secondary)'"
+    )
+    inner = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', justifyContent: 'center' } }, "
+        "React.createElement('div', { style: { height: '100%', borderLeft: '" + str(thickness) + "px solid ' + " + color + " } })"
+        ")"
+    )
+    return _wrap_cell(comp, inner)
+
+
+# ── button / iconButton ─────────────────────────────────────────────────────
+
+
+def _emit_button(comp: dict, ctx: RenderContext) -> str:
+    """Render a button with the configured action wired up. For the slice we
+    cover page-context actions (navigate, create, custom, openModal). Row-
+    and detail-context actions are emitted inside the table/detail emitter
+    where the row/record variable is in scope."""
+    label = comp.get('label') or 'Button'
+    bg = (
+        _js(comp['background']) if comp.get('background') else "'var(--brand-primary)'"
+    )
+    color = (
+        _js(comp['textColor']) if comp.get('textColor') else "'#fff'"
+    )
+    action = comp.get('action') or {}
+    handler = _emit_page_button_handler(action)
+
+    inner = (
+        "React.createElement('button', { "
+        f"onClick: {handler}, "
+        "style: { "
+        "padding: '8px 16px', "
+        "borderRadius: 'var(--brand-radius, 6px)', "
+        f"background: {bg}, color: {color}, "
+        "border: 'none', cursor: 'pointer', fontWeight: 600 "
+        "} "
+        f"}}, {_js(label)})"
+    )
+    return _wrap_cell(comp, inner, suppress_bg=True)
+
+
+def _emit_page_button_handler(action: dict) -> str:
+    """JS arrow function for a page-context button action."""
+    atype = (action or {}).get('type', 'custom')
+    if atype == 'navigate':
+        to = (action or {}).get('to') or ''
+        return (
+            "function () { if (window.Conjure && window.Conjure.router) "
+            f"window.Conjure.router.go({_js(to)}); }}"
+        )
+    if atype == 'openModal':
+        tid = (action or {}).get('targetId') or ''
+        return (
+            "function () { "
+            f"window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(tid)} }} }})); "
+            "}"
+        )
+    if atype == 'create':
+        # Open the canonical create route for source.table.
+        src = (action or {}).get('source') or {}
+        conn, schema, table = _qualified_split(src) if src else ('', '', '')
+        if conn and schema and table:
+            return (
+                "function () { if (window.Conjure && window.Conjure.router) "
+                f"window.Conjure.router.go({_js(table + '/new')}); }}"
+            )
+        return "function () {}"
+    # 'custom' — actions of type=custom carry only a description; no
+    # autogenerated behavior. Render an inert button (the wireframe primer
+    # explicitly forbids inventing behavior). Future: a separate AI call
+    # could compile action.description into a handler; for now we no-op.
+    return "function () {}"
+
+
+def _emit_icon_button(comp: dict, ctx: RenderContext) -> str:
+    """Icon-only button. For the slice, render a label fallback when no svg
+    sprite is present; rely on the runtime to supply icons by name later.
+    The action handling mirrors _emit_button for page-context actions."""
+    icon = comp.get('icon') or 'star'
+    color = (
+        _js(comp['iconColor']) if comp.get('iconColor') else "'var(--brand-text)'"
+    )
+    action = comp.get('action') or {}
+    handler = _emit_page_button_handler(action)
+    inner = (
+        "React.createElement('button', { "
+        f"onClick: {handler}, "
+        "style: { "
+        "padding: 6, borderRadius: 'var(--brand-radius, 6px)', "
+        f"background: 'transparent', color: {color}, "
+        "border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' "
+        "} "
+        f"}}, "
+        f"React.createElement('span', {{ 'data-cj-icon': {_js(icon)}, style: {{ fontSize: 18 }} }}, {_js('[' + icon + ']')})"
+        ")"
+    )
+    return _wrap_cell(comp, inner, suppress_bg=True)
+
+
+# ── input / checkbox ────────────────────────────────────────────────────────
+
+
+def _emit_input(comp: dict, ctx: RenderContext) -> str:
+    """Generic input. At page level (no row context) the input is unbound or
+    refers to its own source; we render an editable control without auto-
+    fetching. Inside a Table.rowTemplate or Detail, the table/detail
+    emitter wraps the cell rendering with the row record in scope and uses
+    a row-context branch (see _emit_table_cell_input)."""
+    mode = comp.get('mode', 'plain')
+    placeholder = comp.get('placeholder') or ''
+    read_only = bool(comp.get('readOnly'))
+
+    if mode == 'plain':
+        inner = (
+            "React.createElement('input', { "
+            f"type: 'text', placeholder: {_js(placeholder)}, "
+            "style: { width: '100%', height: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' }, "
+            f"readOnly: {_js(read_only)} "
+            "})"
+        )
+    else:
+        # dropdown — placeholder until full options-source plumbing lands.
+        static_opts = comp.get('optionsStatic') or []
+        options_js = (
+            ', '.join(f"React.createElement('option', {{ value: {_js(o)} }}, {_js(o)})" for o in static_opts)
+            if static_opts else ''
+        )
+        inner = (
+            "React.createElement('select', { "
+            "style: { width: '100%', height: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
+            "}, "
+            f"React.createElement('option', {{ value: '' }}, {_js(placeholder or 'Select…')})"
+            + (', ' + options_js if options_js else '')
+            + ")"
+        )
+    return _wrap_cell(comp, inner)
+
+
+def _emit_checkbox(comp: dict, ctx: RenderContext) -> str:
+    label = comp.get('label') or ''
+    inner = (
+        "React.createElement('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, height: '100%' } }, "
+        "React.createElement('input', { type: 'checkbox' }), "
+        f"React.createElement('span', null, {_js(label)})"
+        ")"
+    )
+    return _wrap_cell(comp, inner)
+
+
+# ── table ───────────────────────────────────────────────────────────────────
+
+
+def _emit_table(comp: dict, ctx: RenderContext) -> str:
+    """Data table — the canonical row-template shape: fetch source, render
+    headerStrip ONCE as <thead>, rowTemplate ONCE PER RECORD as <tbody> rows.
+
+    Each header/row cell is one of the per-kind emitters above (text, input,
+    button, etc.), with cell.source matching the parent table's source
+    handled as row-context binding: text uses tokens; input writes row[field]."""
+    src = comp.get('source') or {}
+    if not src.get('connectionId') or not src.get('table'):
+        # Unbound — render a placeholder.
+        inner = (
+            "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Unbound table')"
+        )
+        return _wrap_cell(comp, inner)
+
+    conn, schema, table = _qualified_split(src)
+    qualified = f"{schema}.{table}" if schema else table
+    title = comp.get('title')
+
+    row_template = comp.get('rowTemplate') or {}
+    header_strip = comp.get('headerStrip') or {}
+    cols = int(row_template.get('cols') or 12)
+    rt_rows = int(row_template.get('rows') or 1)
+    row_height = int(row_template.get('rowHeightPx') or 44)
+
+    header_cells_js = ', '.join(
+        _emit_table_header_cell(c, qualified) for c in header_strip.get('components') or []
+    )
+    row_cells_js = ', '.join(
+        _emit_table_row_cell(c, qualified) for c in row_template.get('components') or []
+    )
+
+    row_action = comp.get('rowAction') or 'detail'
+    row_action_target = comp.get('rowActionTarget') or ''
+
+    on_row_click = _emit_row_click_handler(qualified, row_action, row_action_target, schema, table)
+
+    title_js = (
+        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(title)})"
+        if title else "null"
+    )
+
+    # The wrapper createElement MUST be the outermost expression so the
+    # validator (which walks AST in source order) puts the data-cj-id on
+    # its stack before descending into the <table> primitives. Using
+    # `var inner = createElement('table', ...); return wrapper(inner);`
+    # would visit <table> first with an empty stack and flag it.
+    inner_branch = (
+        f"React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }} }},\n"
+        f"          {title_js},\n"
+        "          React.createElement('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } },\n"
+        "            React.createElement('table', { style: { width: '100%', borderCollapse: 'collapse' } },\n"
+        "              React.createElement('thead', null,\n"
+        f"                React.createElement('tr', {{ style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', borderBottom: '1px solid var(--brand-border)' }} }},\n"
+        f"                  {header_cells_js}\n"
+        "                )\n"
+        "              ),\n"
+        "              React.createElement('tbody', null,\n"
+        "                visibleRows.map(function (row) {\n"
+        f"                  return React.createElement('tr', {{ key: row.id, onClick: {on_row_click}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: '1px solid var(--brand-border)', cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }},\n"
+        f"                    {row_cells_js}\n"
+        "                  );\n"
+        "                })\n"
+        "              )\n"
+        "            )\n"
+        "          )\n"
+        "        )"
+    )
+
+    inner_expr = (
+        "s.loading\n"
+        "    ? React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Loading…')\n"
+        "    : s.error\n"
+        "    ? React.createElement('div', { style: { padding: 12, color: '#b00' } }, 'Failed to load: ' + s.error)\n"
+        f"    : {inner_branch}"
+    )
+
+    body = f"""  var state = React.useState({{ rows: [], loading: true, error: null }});
+  var s = state[0]; var setS = state[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
+      .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  {_cj_filter_subscribe_block(qualified)}
+  var visibleRows = _cjApplyFilters(s.rows, filters);
+  return {_wrap_cell(comp, '(' + inner_expr + ')')};"""
+
+    name = ctx.register_helper(comp['id'], 'table', body)
+    return f"React.createElement({name}, null)"
+
+
+def _emit_table_header_cell(c: dict, parent_table: str) -> str:
+    """A header cell — same dispatcher but wrapped in <th> not <div>. The
+    inner element is just the kind's display (typically a Text widget for a
+    column header)."""
+    kind = c.get('kind')
+    gl = c.get('gridLayout') or {}
+    cid = c.get('id') or ''
+    # Header cells only commonly contain Text; we support a small subset
+    # here. Anything else falls back to the kind's div-wrapper but inside
+    # the <th>.
+    if kind == 'text':
+        text = c.get('text') or ''
+        align = c.get('align', 'left')
+        inner = (
+            "React.createElement('span', { style: { "
+            f"fontWeight: 'bold', textAlign: {_js(align)}, "
+            "fontFamily: 'var(--brand-font-heading)', "
+            "display: 'block', minWidth: 0, maxWidth: '100%', "
+            "whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' "
+            f"}}, title: {_js(text)} }}, {_js(text)})"
+        )
+    elif kind == 'iconButton':
+        inner = _emit_icon_button(c, RenderContext())
+    elif kind == 'checkbox':
+        inner = _emit_checkbox(c, RenderContext())
+    else:
+        # Unsupported header content for the slice — emit a small placeholder.
+        inner = "React.createElement('span', null, '')"
+
+    style = (
+        f"gridColumn: '{gl.get('col', 1)} / span {gl.get('colSpan', 1)}', "
+        f"gridRow: '{gl.get('row', 1)} / span {gl.get('rowSpan', 1)}', "
+        "padding: 8, textAlign: 'left', minWidth: 0, overflow: 'hidden'"
+    )
+    return (
+        "React.createElement('th', { "
+        f"id: 'cj-cmp-{cid}', "
+        f"'data-cj-kind': {_js(kind)}, "
+        f"'data-cj-id': {_js(cid)}, "
+        f"style: {{ {style} }} "
+        f"}}, {inner})"
+    )
+
+
+def _emit_table_row_cell(c: dict, parent_table: str) -> str:
+    """A row-template cell. The CURRENT ROW variable `row` is in scope (we
+    emit cells inside `s.rows.map(function (row) { ... })`). Cells whose
+    source matches the parent table render row[field] directly; others fall
+    back to their unbound rendering."""
+    kind = c.get('kind')
+    gl = c.get('gridLayout') or {}
+    cid = c.get('id') or ''
+    field = c.get('field') or ''
+    src = c.get('source') or {}
+    src_table = src.get('table') or ''
+    sources_match = bool(src) and src_table == parent_table
+
+    if kind == 'text':
+        # Resolve mail-merge tokens against the row when shorthand is used
+        # (handled at runtime via Conjure.renderTokens with parentTable set).
+        text = c.get('text') or ''
+        align = c.get('align', 'left')
+        if '{{' in text:
+            text_expr = (
+                "window.Conjure.renderTokens(" + _js(text) +
+                ", { rowRecords: { " + _js(parent_table) + ": row }, parentTable: " + _js(parent_table) + " })"
+            )
+        else:
+            text_expr = _js(text)
+        inner = (
+            "React.createElement('span', { style: { "
+            f"textAlign: {_js(align)}, fontFamily: 'var(--brand-font-body)', "
+            "display: 'block', minWidth: 0, maxWidth: '100%', "
+            "whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' "
+            f"}}, title: typeof ({text_expr}) === 'string' ? ({text_expr}) : undefined }}, {text_expr})"
+        )
+
+    elif kind == 'input' and sources_match and field:
+        read_only = bool(c.get('readOnly'))
+        if read_only:
+            inner = (
+                f"React.createElement('span', null, String(row[{_js(field)}] == null ? '' : row[{_js(field)}]))"
+            )
+        else:
+            inner = (
+                "React.createElement('input', { "
+                f"type: 'text', defaultValue: row[{_js(field)}] || '', "
+                "onBlur: function (e) { "
+                f"  if (row.id == null) return;"
+                f"  fetch('/data/{src.get('connectionId','')}/{src_table.split('.', 1)[0] if '.' in src_table else ''}/{src_table.split('.', 1)[1] if '.' in src_table else src_table}/' + row.id, {{ "
+                "    method: 'PATCH', "
+                "    headers: { 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }, "
+                f"    body: JSON.stringify({{ [{_js(field)}]: e.target.value }}) "
+                "  }); "
+                "}, "
+                "onClick: function (e) { e.stopPropagation(); }, "
+                "style: { width: '100%', padding: '4px 6px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
+                "})"
+            )
+
+    elif kind == 'checkbox' and sources_match and field:
+        inner = (
+            "React.createElement('input', { "
+            "type: 'checkbox', "
+            f"defaultChecked: !!row[{_js(field)}], "
+            "onClick: function (e) { e.stopPropagation(); } "
+            "})"
+        )
+
+    elif kind == 'button':
+        # Row-context button. Honor action.type variants emitted by the
+        # canvas. e.stopPropagation so it doesn't trigger the row click.
+        action = c.get('action') or {}
+        handler = _emit_row_button_handler(action, parent_table, src)
+        label = c.get('label') or ''
+        inner = (
+            "React.createElement('button', { "
+            f"onClick: function (e) {{ e.stopPropagation(); ({handler})(row, e); }}, "
+            "style: { padding: '4px 8px', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-primary)', color: '#fff', border: 'none', cursor: 'pointer' } "
+            f"}}, {_js(label)})"
+        )
+
+    elif kind == 'iconButton':
+        action = c.get('action') or {}
+        handler = _emit_row_button_handler(action, parent_table, src)
+        icon = c.get('icon') or 'star'
+        inner = (
+            "React.createElement('button', { "
+            f"onClick: function (e) {{ e.stopPropagation(); ({handler})(row, e); }}, "
+            "style: { background: 'transparent', border: 'none', cursor: 'pointer' } "
+            f"}}, React.createElement('span', null, {_js('[' + icon + ']')}))"
+        )
+
+    elif kind == 'image' and sources_match and field:
+        # Row-bound image cell — read the URL from row[field].
+        inner = (
+            "(function () {"
+            f"var u = row[{_js(field)}];"
+            "return u ? React.createElement('img', { src: u, style: { width: '100%', height: '100%', objectFit: 'contain' } })"
+            "         : React.createElement('span', { style: { color: 'var(--brand-text-secondary)' } }, '—');"
+            "})()"
+        )
+
+    else:
+        # Anything else inside a row template — fall back to its standalone
+        # rendering (unbound). Useful for static text/icons.
+        sub = _emit_component(c, RenderContext())
+        # The standalone emitter wraps in a div with grid placement; strip
+        # the wrapper and just keep the inner expression — but for the slice
+        # we accept the nested wrapper. The validator will still trace cid.
+        inner = sub
+        # Don't double-wrap below; emit the <td> with the wrapper inside.
+
+    style = (
+        f"gridColumn: '{gl.get('col', 1)} / span {gl.get('colSpan', 1)}', "
+        f"gridRow: '{gl.get('row', 1)} / span {gl.get('rowSpan', 1)}', "
+        "padding: 4, display: 'flex', alignItems: 'center', "
+        "minWidth: 0, overflow: 'hidden'"
+    )
+    return (
+        "React.createElement('td', { "
+        f"id: 'cj-cmp-{cid}', "
+        f"'data-cj-kind': {_js(kind)}, "
+        f"'data-cj-id': {_js(cid)}, "
+        f"style: {{ {style} }} "
+        f"}}, {inner})"
+    )
+
+
+def _emit_row_button_handler(action: dict, parent_table: str, src: dict) -> str:
+    """Emit a JS function that takes (row, event) and performs the row
+    action. Returns a JS arrow expression."""
+    atype = (action or {}).get('type', 'custom')
+    conn = src.get('connectionId') or ''
+    if atype == 'rowDetail':
+        return (
+            "function (row) { if (window.Conjure && window.Conjure.router) "
+            f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
+        )
+    if atype == 'rowDelete':
+        confirm_msg = "if (!window.confirm('Delete?')) return; " if action.get('confirm') else ""
+        schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
+        return (
+            "function (row) { "
+            + confirm_msg +
+            f"fetch('/data/{conn}/{schema}/{table}/' + row.id, {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}); "
+            "}"
+        )
+    if atype == 'rowToggle':
+        field = (action or {}).get('field') or ''
+        schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
+        return (
+            "function (row) { "
+            f"fetch('/data/{conn}/{schema}/{table}/' + row.id, {{ "
+            "  method: 'PATCH', "
+            "  headers: { 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }, "
+            f"  body: JSON.stringify({{ [{_js(field)}]: !row[{_js(field)}] }}) "
+            "}); "
+            "}"
+        )
+    if atype == 'rowOpenModal':
+        tid = (action or {}).get('targetId') or ''
+        return (
+            "function (row) { "
+            f"window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(tid)}, context: row }} }})); "
+            "}"
+        )
+    if atype == 'rowEdit':
+        # No standalone edit page — best effort: navigate to detail.
+        return (
+            "function (row) { if (window.Conjure && window.Conjure.router) "
+            f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
+        )
+    # custom and unknowns — no-op.
+    return "function () {}"
+
+
+def _emit_row_click_handler(parent_table: str, row_action: str, target: str, schema: str, table: str) -> str:
+    """The whole-row click handler. Always publishes selection; then runs the
+    configured rowAction (default 'detail')."""
+    publish = (
+        "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
+        f"{_js(parent_table)}, null, {{ id: row.id, record: row }});"
+    )
+    if row_action == 'none':
+        body = publish
+    elif row_action == 'openModal' and target:
+        body = (
+            publish +
+            f"window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(target)}, context: row }} }}));"
+        )
+    elif row_action == 'edit':
+        body = (
+            publish +
+            f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + row.id);"
+        )
+    else:
+        # default 'detail'
+        body = (
+            publish +
+            f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + row.id);"
+        )
+    return "function (row) { return function () { " + body + " }; }(row)"
+
+
+# ── detail ──────────────────────────────────────────────────────────────────
+
+
+def _emit_detail(comp: dict, ctx: RenderContext) -> str:
+    """Detail surface. Emitted as a module-scope React component helper so
+    its useState/useSelection hooks belong to the helper, not to App.
+    This means a modal/tab parent can safely return null when closed —
+    React unmounts the helper cleanly, App's hook list stays constant."""
+    src = comp.get('source') or {}
+    if not src.get('connectionId') or not src.get('table'):
+        # Unbound — no hooks, no helper needed. Inline rendering is fine.
+        inner = (
+            "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Unbound detail')"
+        )
+        return _wrap_cell(comp, inner)
+
+    mode = comp.get('mode', 'view')
+    layout = comp.get('layout') or {}
+    gl = comp.get('gridLayout') or {}
+    inner_cols = int(gl.get('colSpan', 12))
+    inner_rows = max(1, int(gl.get('rowSpan', 6)))
+
+    conn, schema, table = _qualified_split(src)
+    qualified = f"{schema}.{table}"
+
+    children = ', '.join(_emit_detail_inner(c, qualified, mode) for c in layout.get('components') or [])
+
+    title_js = (
+        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(comp.get('title') or '')})"
+        if comp.get('title') else "null"
+    )
+
+    body = f"""  var sel = window.Conjure && window.Conjure.useSelection ? window.Conjure.useSelection({_js(qualified)}) : null;
+  var selected = sel && sel[0];
+  var recState = React.useState(null);
+  var rec = recState[0] != null ? recState[0] : (selected && selected.record) || null;
+  var setRec = recState[1];
+  var updateField = function (f, v) {{ setRec(Object.assign({{}}, rec || {{}}, {{ [f]: v }})); }};
+  var inner = !rec
+    ? React.createElement('div', {{ style: {{ padding: 12, color: 'var(--brand-text-secondary)' }} }}, 'Select an item.')
+    : React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column' }} }},
+        {title_js},
+        React.createElement('div', {{ id: 'cj-cmp-{comp['id']}-inner', style: {{ display: 'grid', gridTemplateColumns: 'repeat({inner_cols}, 1fr)', gridTemplateRows: 'repeat({inner_rows}, 1fr)', gap: 8, height: '100%', containerType: 'inline-size' }} }},
+          {children}
+        )
+      );
+  return {_wrap_cell(comp, 'inner')};"""
+
+    name = ctx.register_helper(comp['id'], 'detail', body)
+    return f"React.createElement({name}, null)"
+
+
+def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
+    """Render one inner detail-layout component. The record is in scope as
+    `rec`; updates go through `updateField(field, value)`.
+
+    Each cell wrapper has padding + overflow:hidden so labels and values
+    don't run together visually when the cell is tight. Single-line text
+    content (labels and view-mode values) gets ellipsis truncation. The
+    designer can give a field more rowSpan if they want wrap-and-grow.
+    """
+    kind = c.get('kind')
+    gl = c.get('gridLayout') or {}
+    cid = c.get('id') or ''
+    field = c.get('field') or ''
+    src = c.get('source') or {}
+    sources_match = bool(src) and src.get('table') == parent_table
+
+    # Reusable inline span for single-line, ellipsis-truncated text.
+    def truncated_span(value_js: str, *, weight: str = 'normal') -> str:
+        return (
+            "React.createElement('span', { "
+            "style: { display: 'block', minWidth: 0, maxWidth: '100%', "
+            f"whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: {_js(weight)} "
+            "}, "
+            f"title: typeof ({value_js}) === 'string' ? ({value_js}) : undefined "
+            f"}}, {value_js})"
+        )
+
+    if kind == 'text':
+        text = c.get('text') or ''
+        align = c.get('align', 'left')
+        weight = c.get('weight') or ('bold' if c.get('level') != 'normal' else 'normal')
+        if '{{' in text:
+            value_js = (
+                "window.Conjure.renderTokens(" + _js(text) +
+                ", { detailRecords: { " + _js(parent_table) + ": rec }, parentTable: " + _js(parent_table) + " })"
+            )
+        else:
+            value_js = _js(text)
+        inner = (
+            "React.createElement('div', { style: { "
+            f"textAlign: {_js(align)}, height: '100%', "
+            "display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' "
+            "} }, "
+            + truncated_span(value_js, weight=weight) + ")"
+        )
+    elif kind == 'input' and sources_match and field:
+        if mode == 'view':
+            value_js = f"String(rec[{_js(field)}] == null ? '' : rec[{_js(field)}])"
+            inner = (
+                "React.createElement('div', { style: { "
+                "height: '100%', display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' "
+                "} }, "
+                + truncated_span(value_js) + ")"
+            )
+        else:
+            inner = (
+                "React.createElement('input', { "
+                f"type: 'text', value: rec[{_js(field)}] || '', "
+                f"onChange: function (e) {{ updateField({_js(field)}, e.target.value); }}, "
+                "style: { width: '100%', minWidth: 0, padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', boxSizing: 'border-box' } "
+                "})"
+            )
+    elif kind == 'checkbox' and sources_match and field:
+        if mode == 'view':
+            inner = (
+                f"React.createElement('div', null, rec[{_js(field)}] ? '✓' : '—')"
+            )
+        else:
+            inner = (
+                "React.createElement('input', { "
+                f"type: 'checkbox', checked: !!rec[{_js(field)}], "
+                f"onChange: function (e) {{ updateField({_js(field)}, e.target.checked); }} "
+                "})"
+            )
+    elif kind == 'button':
+        action = c.get('action') or {}
+        handler = _emit_detail_button_handler(action, parent_table, src)
+        label = c.get('label') or ''
+        inner = (
+            "React.createElement('button', { "
+            f"onClick: {handler}, "
+            "style: { padding: '6px 12px', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-primary)', color: '#fff', border: 'none', cursor: 'pointer' } "
+            f"}}, {_js(label)})"
+        )
+    else:
+        inner = _emit_component(c, RenderContext())
+
+    style = (
+        f"gridColumn: '{gl.get('col', 1)} / span {gl.get('colSpan', 1)}', "
+        f"gridRow: '{gl.get('row', 1)} / span {gl.get('rowSpan', 1)}', "
+        "minWidth: 0, minHeight: 0, overflow: 'hidden', "
+        "padding: '4px 8px', boxSizing: 'border-box'"
+    )
+    return (
+        "React.createElement('div', { "
+        f"id: 'cj-cmp-{cid}', "
+        f"'data-cj-kind': {_js(kind)}, "
+        f"'data-cj-id': {_js(cid)}, "
+        f"style: {{ {style} }} "
+        f"}}, {inner})"
+    )
+
+
+def _emit_detail_button_handler(action: dict, parent_table: str, src: dict) -> str:
+    atype = (action or {}).get('type', 'custom')
+    conn = src.get('connectionId') or ''
+    schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
+    if atype == 'detailSubmit':
+        return (
+            "function () { "
+            f"var u = '/data/{conn}/{schema}/{table}' + (rec.id ? '/' + rec.id : ''); "
+            f"fetch(u, {{ method: rec.id ? 'PATCH' : 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}, body: JSON.stringify(rec) }}); "
+            "}"
+        )
+    if atype == 'detailDelete':
+        confirm_msg = "if (!window.confirm('Delete?')) return; " if action.get('confirm') else ""
+        return (
+            "function () { "
+            + confirm_msg +
+            "if (!rec.id) return; "
+            f"fetch('/data/{conn}/{schema}/{table}/' + rec.id, {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}); "
+            "}"
+        )
+    if atype == 'detailCancel':
+        return (
+            "function () { if (window.history && window.history.length > 1) window.history.back(); }"
+        )
+    return "function () {}"
+
+
+# ── aiPanel ─────────────────────────────────────────────────────────────────
+
+
+def _emit_aipanel(comp: dict, ctx: RenderContext) -> str:
+    """Call-site for an aiPanel. The function body itself is server-spliced
+    via the existing preamble path in router.py — here we just reference it.
+    When _hasCode is false (no compiled body yet), render the canonical
+    'not yet compiled' placeholder."""
+    cid = comp.get('id') or ''
+    has_code = bool(comp.get('_hasCode')) or cid in ctx.ai_panel_ids
+    if has_code:
+        fn_name = 'AiPanel_' + cid.replace('-', '_')
+        inner = (
+            "React.createElement(_AiPanelBoundary, { panelName: " + _js(comp.get('title') or 'Panel') + " }, "
+            f"React.createElement({fn_name}, {{}}))"
+        )
+    else:
+        inner = (
+            "React.createElement('div', { style: { padding: 12, border: '1px dashed var(--brand-text-secondary)', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--brand-text-secondary)' } }, "
+            "'AI Panel — prompt not yet compiled. Open settings and click Regenerate to compile.'"
+            ")"
+        )
+    return _wrap_cell(comp, inner)
+
+
+# ── tabs ────────────────────────────────────────────────────────────────────
+
+
+def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
+    """Tabbed UI. Recursive container — inner grid is auto-derived from the
+    outer tabs widget's colSpan/rowSpan."""
+    gl = comp.get('gridLayout') or {}
+    inner_cols = int(gl.get('colSpan', 12))
+    inner_rows = max(1, int(gl.get('rowSpan', 6)) - 1)
+    tabs = comp.get('tabs') or []
+    style = comp.get('tabStyle', 'traditional')
+    colors = comp.get('tabColors') or {}
+
+    content_bg = _js(colors.get('contentBg')) if colors.get('contentBg') else "'var(--brand-bg)'"
+    tab_unsel_bg = _js(colors.get('tabUnselectedBg')) if colors.get('tabUnselectedBg') else (
+        "'transparent'" if style == 'pills'
+        else "'color-mix(in srgb, var(--brand-text-secondary) 8%, transparent 92%)'"
+    )
+    tab_sel_bg = _js(colors.get('tabSelectedBg')) if colors.get('tabSelectedBg') else "'var(--brand-primary)'"
+    text_sel = _js(colors.get('textSelected')) if colors.get('textSelected') else "'var(--brand-text)'"
+    text_unsel = _js(colors.get('textUnselected')) if colors.get('textUnselected') else "'var(--brand-text-secondary)'"
+    underline_color = _js(colors.get('underlineColor')) if colors.get('underlineColor') else "'var(--brand-primary)'"
+
+    # Only the active tab's children render. This is safe because each
+    # child that needs state is a module-scope React component helper
+    # — React mounts/unmounts them cleanly when activeIdx changes. Tabs'
+    # own activeIdx state lives in the Tabs widget's render scope (the
+    # IIFE here), which is itself wrapped in a cell wrapper — App's
+    # hook list doesn't see it because the IIFE returns a single
+    # createElement to App's children list. (When this Tabs widget is
+    # itself converted to a helper, that becomes structurally cleaner;
+    # the current IIFE form works because activeIdx is the only state
+    # at this level and it's always called from the same position.)
+    tab_panels = []
+    for i, t in enumerate(tabs):
+        kids = ', '.join(
+            _emit_tab_inner_component(c, inner_cols, inner_rows, ctx)
+            for c in t.get('components') or []
+        )
+        tab_panels.append(
+            "(activeIdx === " + str(i) + " ? "
+            "React.createElement('div', { style: { flex: '1 1 auto', display: 'grid', "
+            f"gridTemplateColumns: 'repeat({inner_cols}, 1fr)', "
+            f"gridTemplateRows: 'repeat({inner_rows}, 1fr)', minHeight: 0, "
+            f"background: {content_bg} "
+            "} }, " + (kids or 'null') + ")"
+            " : null)"
+        )
+    panels_js = ', '.join(tab_panels) if tab_panels else 'null'
+
+    # Tab strip — buttons. Styling per tabStyle.
+    button_renders = []
+    for i, t in enumerate(tabs):
+        label = t.get('label') or f'Tab {i + 1}'
+        # The button is interactive — wrap in its own data-cj-id matching the
+        # tab id so the validator traces it. Tab ids are wireframe-declared.
+        tid = t.get('id') or f"tab-{i}"
+        if style == 'traditional':
+            btn_style = (
+                "padding: '6px 12px', cursor: 'pointer', border: '1px solid var(--brand-border)', "
+                "borderBottom: 'none', borderTopLeftRadius: 6, borderTopRightRadius: 6, "
+                "marginBottom: -1, "
+                "background: activeIdx === " + str(i) + f" ? {content_bg} : {tab_unsel_bg}, "
+                "color: activeIdx === " + str(i) + f" ? {text_sel} : {text_unsel}, "
+                "fontWeight: activeIdx === " + str(i) + " ? 600 : 400"
+            )
+            strip_bottom = "borderBottom: '1px solid var(--brand-border)'"
+        elif style == 'pills':
+            btn_style = (
+                "padding: '6px 12px', cursor: 'pointer', border: 'none', "
+                "borderRadius: 6, "
+                f"background: activeIdx === " + str(i) + f" ? {tab_sel_bg} : {tab_unsel_bg}, "
+                f"color: activeIdx === " + str(i) + f" ? {text_sel} : {text_unsel}, "
+                "fontWeight: activeIdx === " + str(i) + " ? 600 : 400"
+            )
+            strip_bottom = ""
+        else:  # underline
+            btn_style = (
+                "padding: '6px 12px', cursor: 'pointer', background: 'transparent', border: 'none', "
+                "borderBottom: activeIdx === " + str(i) + f" ? '2px solid ' + {underline_color} + '' : 'none', "
+                "marginBottom: -1, "
+                "color: activeIdx === " + str(i) + f" ? {text_sel} : {text_unsel}, "
+                "fontWeight: activeIdx === " + str(i) + " ? 600 : 400"
+            )
+            strip_bottom = "borderBottom: '1px solid var(--brand-border)'"
+        button_renders.append(
+            "React.createElement('button', { "
+            f"key: {_js(tid)}, "
+            f"'data-cj-id': {_js(tid)}, "
+            "onClick: function () { setActiveIdx(" + str(i) + "); }, "
+            f"style: {{ {btn_style} }} "
+            f"}}, {_js(label)})"
+        )
+    buttons_js = ', '.join(button_renders) if button_renders else 'null'
+
+    strip_extra = ', ' + strip_bottom if strip_bottom else ''
+
+    inner_expr = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } }, "
+        f"React.createElement('div', {{ style: {{ display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto'{strip_extra} }} }}, "
+        f"{buttons_js}"
+        "), "
+        f"{panels_js}"
+        ")"
+    )
+
+    body = f"""  var st = React.useState(0); var activeIdx = st[0]; var setActiveIdx = st[1];
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'tabs', body)
+    return f"React.createElement({name}, null)"
+
+
+def _emit_tab_inner_component(c: dict, inner_cols: int, inner_rows: int, ctx: RenderContext) -> str:
+    """A component placed inside a tab's grid. Its gridLayout is relative to
+    the tabs widget's inner colSpan × (rowSpan-1) grid; otherwise it renders
+    identically to the top-level dispatcher."""
+    return _emit_component(c, ctx)
+
+
+# ── kpi ─────────────────────────────────────────────────────────────────────
+
+
+def _emit_kpi(comp: dict, ctx: RenderContext) -> str:
+    """Large-number tile. Fetches the source, computes the aggregation
+    client-side (simple math), formats with prefix/suffix/decimals."""
+    src = comp.get('source') or {}
+    if not src.get('connectionId') or not src.get('table'):
+        inner = (
+            "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Unbound KPI')"
+        )
+        return _wrap_cell(comp, inner)
+
+    conn, schema, table = _qualified_split(src)
+    mode = comp.get('mode', 'simple')
+    metric = comp.get('metric') or ''
+    agg = comp.get('aggregation', 'sum')
+    metric2 = comp.get('metric2') or ''
+    agg2 = comp.get('aggregation2') or 'count'
+    prefix = comp.get('prefix') or ''
+    suffix = comp.get('suffix') or ''
+    decimals = comp.get('decimals')
+    label = comp.get('label') or ''
+
+    decimals_js = _js(decimals) if decimals is not None else "null"
+
+    label_el = (
+        f"React.createElement('div', {{ style: {{ marginTop: 4, fontSize: 12, color: 'var(--brand-text-secondary)' }} }}, {_js(label)})"
+        if label else "null"
+    )
+
+    loading_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, '…')"
+    error_el = "React.createElement('div', { style: { padding: 12, color: '#b00' } }, s.error)"
+    content_el = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 12 } }, "
+        "React.createElement('div', { style: { fontSize: 36, fontWeight: 700, fontFamily: 'var(--brand-font-heading)', color: 'var(--brand-text)' } }, format(v)), "
+        f"{label_el})"
+    )
+    inner_expr = f"(s.loading ? {loading_el} : s.error ? {error_el} : {content_el})"
+
+    body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
+  var s = st[0]; var setS = st[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
+      .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  var aggregate = function (rows, field, op) {{
+    if (op === 'count') return rows.length;
+    if (op === 'distinctCount') {{ var seen = {{}}; rows.forEach(function (r) {{ seen[r[field]] = true; }}); return Object.keys(seen).length; }}
+    var vals = rows.map(function (r) {{ return Number(r[field]); }}).filter(function (v) {{ return !isNaN(v); }});
+    if (vals.length === 0) return 0;
+    if (op === 'sum') return vals.reduce(function (a, b) {{ return a + b; }}, 0);
+    if (op === 'avg') return vals.reduce(function (a, b) {{ return a + b; }}, 0) / vals.length;
+    if (op === 'min') return Math.min.apply(null, vals);
+    if (op === 'max') return Math.max.apply(null, vals);
+    if (op === 'median') {{ var sorted = vals.slice().sort(function (a, b) {{ return a - b; }}); var mid = Math.floor(sorted.length / 2); return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2; }}
+    return 0;
+  }};
+  var format = function (n) {{
+    var d = {decimals_js};
+    var mode = {_js(mode)};
+    if (d == null) d = (mode === 'simple') ? 0 : (mode === 'ratio') ? 2 : 1;
+    if (mode === 'percentOfTotal' || mode === 'percentChange') n = n * 100;
+    var fixed = (typeof n === 'number' && isFinite(n)) ? n.toFixed(d) : '—';
+    var parts = fixed.split('.');
+    parts[0] = parts[0].replace(/\\B(?=(\\d{{3}})+(?!\\d))/g, ',');
+    fixed = parts.join('.');
+    var auto_suffix = (mode === 'percentOfTotal' || mode === 'percentChange') ? '%' : '';
+    return {_js(prefix)} + fixed + (auto_suffix || {_js(suffix)});
+  }};
+  {_cj_filter_subscribe_block(f"{schema}.{table}")}
+  var visibleRows = _cjApplyFilters(s.rows, filters);
+  var v = 0;
+  var m = {_js(mode)};
+  if (!s.loading && !s.error) {{
+    if (m === 'simple') v = aggregate(visibleRows, {_js(metric)}, {_js(agg)});
+    else if (m === 'ratio' || m === 'percentOfTotal') {{
+      var num = aggregate(visibleRows, {_js(metric)}, {_js(agg)});
+      var denom = aggregate(visibleRows, {_js(metric2 or metric)}, {_js(agg2)});
+      v = denom !== 0 ? num / denom : 0;
+    }}
+  }}
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'kpi', body)
+    return f"React.createElement({name}, null)"
+
+
+# ── chart ───────────────────────────────────────────────────────────────────
+
+
+def _emit_chart(comp: dict, ctx: RenderContext) -> str:
+    """Recharts-backed chart. Fetches source, aggregates per xAxis, renders
+    the configured chartType inside ResponsiveContainer."""
+    src = comp.get('source') or {}
+    if not src.get('connectionId') or not src.get('table'):
+        inner = (
+            "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Unbound chart')"
+        )
+        return _wrap_cell(comp, inner)
+
+    conn, schema, table = _qualified_split(src)
+    ct = comp.get('chartType', 'bar')
+    x = comp.get('xAxis') or ''
+    y = comp.get('yAxis') or ''
+    agg = comp.get('aggregation', 'sum')
+    series_field = comp.get('seriesField')
+    stack_mode = comp.get('stackMode', 'none')
+    show_legend = bool(comp.get('showLegend', True))
+    show_values = bool(comp.get('showValues', False))
+    show_grid = bool(comp.get('showGrid', True))
+    title = comp.get('title') or ''
+
+    title_el = (
+        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(title)})"
+        if title else "null"
+    )
+    loading_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Loading chart…')"
+    error_el = "React.createElement('div', { style: { padding: 12, color: '#b00' } }, s.error)"
+    no_lib_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Chart library not loaded.')"
+    content_el = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column' } }, "
+        f"{title_el}, "
+        "React.createElement('div', { style: { flex: 1, minHeight: 0 } }, "
+        "React.createElement(window.Recharts.ResponsiveContainer, { width: '100%', height: '100%' }, chart())"
+        "))"
+    )
+    inner_expr = (
+        f"(s.loading ? {loading_el} : s.error ? {error_el} : !window.Recharts ? {no_lib_el} : {content_el})"
+    )
+
+    body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
+  var s = st[0]; var setS = st[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
+      .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  var R = window.Recharts || {{}};
+  var agg_fn = function (values, op) {{
+    if (op === 'count') return values.length;
+    if (op === 'distinctCount') {{ var seen = {{}}; values.forEach(function (v) {{ seen[v] = true; }}); return Object.keys(seen).length; }}
+    var nums = values.map(Number).filter(function (v) {{ return !isNaN(v); }});
+    if (!nums.length) return 0;
+    if (op === 'sum') return nums.reduce(function (a, b) {{ return a + b; }}, 0);
+    if (op === 'avg') return nums.reduce(function (a, b) {{ return a + b; }}, 0) / nums.length;
+    if (op === 'min') return Math.min.apply(null, nums);
+    if (op === 'max') return Math.max.apply(null, nums);
+    return 0;
+  }};
+  {_cj_filter_subscribe_block(f"{schema}.{table}")}
+  var visibleRows = _cjApplyFilters(s.rows, filters);
+  var groups = {{}};
+  var seriesKeys = {{}};
+  visibleRows.forEach(function (r) {{
+    var k = r[{_js(x)}];
+    var sk = {_js(series_field) if series_field else 'null'} ? r[{_js(series_field) if series_field else "''"}] : '__main__';
+    seriesKeys[sk] = true;
+    groups[k] = groups[k] || {{ __x: k }};
+    groups[k][sk] = (groups[k][sk] || []).concat([r[{_js(y)}]]);
+  }});
+  var keys = Object.keys(seriesKeys);
+  var data = Object.keys(groups).map(function (k) {{
+    var row = {{ __x: groups[k].__x }};
+    keys.forEach(function (sk) {{ row[sk] = agg_fn(groups[k][sk] || [], {_js(agg)}); }});
+    return row;
+  }});
+  var palette = ['var(--brand-primary)', '#6b7280', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
+  var ct = {_js(ct)};
+  var chart = function () {{
+    if (ct === 'pie' || ct === 'donut') {{
+      return React.createElement(R.PieChart, null,
+        React.createElement(R.Pie, {{ data: data, dataKey: keys[0], nameKey: '__x', innerRadius: ct === 'donut' ? 40 : 0, label: {_js(show_values)} }},
+          data.map(function (_, i) {{ return React.createElement(R.Cell, {{ key: i, fill: palette[i % palette.length] }}); }})
+        ),
+        React.createElement(R.Tooltip, null),
+        {_js(show_legend)} ? React.createElement(R.Legend, null) : null
+      );
+    }}
+    if (ct === 'scatter') {{
+      return React.createElement(R.ScatterChart, null,
+        {_js(show_grid)} ? React.createElement(R.CartesianGrid, null) : null,
+        React.createElement(R.XAxis, {{ dataKey: {_js(x)}, type: 'number' }}),
+        React.createElement(R.YAxis, {{ dataKey: {_js(y)}, type: 'number' }}),
+        React.createElement(R.Tooltip, null),
+        React.createElement(R.Scatter, {{ data: visibleRows, fill: palette[0] }})
+      );
+    }}
+    var Outer = (ct === 'bar' || ct === 'horizontalBar') ? R.BarChart : (ct === 'line') ? R.LineChart : R.AreaChart;
+    var Series = (ct === 'bar' || ct === 'horizontalBar') ? R.Bar : (ct === 'line') ? R.Line : R.Area;
+    return React.createElement(Outer, {{ data: data, layout: ct === 'horizontalBar' ? 'vertical' : 'horizontal' }},
+      {_js(show_grid)} ? React.createElement(R.CartesianGrid, null) : null,
+      React.createElement(R.XAxis, ct === 'horizontalBar' ? {{ type: 'number' }} : {{ dataKey: '__x' }}),
+      React.createElement(R.YAxis, ct === 'horizontalBar' ? {{ type: 'category', dataKey: '__x' }} : null),
+      React.createElement(R.Tooltip, null),
+      {_js(show_legend)} && keys.length > 1 ? React.createElement(R.Legend, null) : null,
+      keys.map(function (sk, i) {{
+        return React.createElement(Series, {{ key: sk, dataKey: sk, name: sk === '__main__' ? {_js(y or 'value')} : sk, fill: palette[i % palette.length], stroke: palette[i % palette.length], stackId: {_js(stack_mode == 'stacked')} ? 'stack' : undefined }});
+      }})
+    );
+  }};
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'chart', body)
+    return f"React.createElement({name}, null)"
+
+
+# ── cardGrid ────────────────────────────────────────────────────────────────
+
+
+def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
+    """Grid of cards. Title from titleField, body from bodyFields, optional
+    thumbnail from imageField. Auto-fit columns reflow with cell width."""
+    src = comp.get('source') or {}
+    if not src.get('connectionId') or not src.get('table'):
+        inner = (
+            "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Unbound card grid')"
+        )
+        return _wrap_cell(comp, inner)
+
+    conn, schema, table = _qualified_split(src)
+    qualified = f"{schema}.{table}"
+    title_field = comp.get('titleField') or ''
+    body_fields = comp.get('bodyFields') or []
+    image_field = comp.get('imageField')
+    row_action = comp.get('rowAction') or 'detail'
+    row_action_target = comp.get('rowActionTarget') or ''
+    title = comp.get('title') or ''
+
+    on_click = _emit_row_click_handler(qualified, row_action, row_action_target, schema, table)
+
+    title_el = (
+        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0' }} }}, {_js(title)})"
+        if title else "null"
+    )
+    img_field_js = _js(image_field) if image_field else 'null'
+    img_field_str = _js(image_field) if image_field else "''"
+    loading_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Loading…')"
+    error_el = "React.createElement('div', { style: { padding: 12, color: '#b00' } }, s.error)"
+    content_el = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column' } }, "
+        f"{title_el}, "
+        "React.createElement('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, padding: 4 } }, "
+        "visibleRows.map(function (row) { "
+        f"return React.createElement('div', {{ key: row.id, onClick: {on_click}, style: {{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', padding: 12, cursor: {_js('pointer' if row_action != 'none' else 'default')}, display: 'flex', flexDirection: 'column', gap: 6 }} }}, "
+        f"{img_field_js} && row[{img_field_str}] ? React.createElement('img', {{ src: row[{img_field_str}], style: {{ width: '100%', height: 100, objectFit: 'cover', borderRadius: 4 }} }}) : null, "
+        f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
+        "bodyFields.map(function (f) { return React.createElement('div', { key: f, style: { fontSize: 13, color: 'var(--brand-text-secondary)' } }, String(row[f] || '')); })"
+        "); })"
+        "))"
+    )
+    inner_expr = f"(s.loading ? {loading_el} : s.error ? {error_el} : {content_el})"
+
+    body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
+  var s = st[0]; var setS = st[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
+      .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  {_cj_filter_subscribe_block(qualified)}
+  var visibleRows = _cjApplyFilters(s.rows, filters);
+  var bodyFields = {_js(body_fields)};
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'cardGrid', body)
+    return f"React.createElement({name}, null)"
+
+
+# ── kanban ──────────────────────────────────────────────────────────────────
+
+
+def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
+    """Column board grouped by groupBy field. Cards show titleField +
+    bodyFields. Click follows rowAction. Includes a + Add item button per
+    column."""
+    src = comp.get('source') or {}
+    if not src.get('connectionId') or not src.get('table'):
+        inner = (
+            "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Unbound kanban')"
+        )
+        return _wrap_cell(comp, inner)
+
+    conn, schema, table = _qualified_split(src)
+    qualified = f"{schema}.{table}"
+    group_by = comp.get('groupBy') or ''
+    title_field = comp.get('titleField') or ''
+    body_fields = comp.get('bodyFields') or []
+    row_action = comp.get('rowAction') or 'detail'
+    row_action_target = comp.get('rowActionTarget') or ''
+    title = comp.get('title') or ''
+
+    on_click = _emit_row_click_handler(qualified, row_action, row_action_target, schema, table)
+
+    title_el = (
+        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', flex: 'none' }} }}, {_js(title)})"
+        if title else "null"
+    )
+    loading_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Loading…')"
+    error_el = "React.createElement('div', { style: { padding: 12, color: '#b00' } }, s.error)"
+    content_el = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } }, "
+        f"{title_el}, "
+        "React.createElement('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'row', gap: 12, overflowX: 'auto', padding: 4 } }, "
+        "colKeys.map(function (col) { "
+        "return React.createElement('div', { key: col, style: { minWidth: 240, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)' } }, "
+        "React.createElement('div', { style: { flex: 'none', padding: 8, fontWeight: 600, borderBottom: '1px solid var(--brand-border)' } }, col + ' (' + groups[col].length + ')'), "
+        "React.createElement('div', { style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 } }, "
+        "groups[col].map(function (row) { "
+        f"return React.createElement('div', {{ key: row.id, onClick: {on_click}, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }}, "
+        f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
+        "bodyFields.map(function (f) { return React.createElement('div', { key: f, style: { fontSize: 12, color: 'var(--brand-text-secondary)' } }, String(row[f] || '')); })"
+        "); })"
+        "), "
+        "React.createElement('div', { style: { flex: 'none', padding: 6, borderTop: '1px solid var(--brand-border)' } }, "
+        "React.createElement('button', { onClick: addClick(col), style: { width: '100%', padding: '6px 8px', background: 'transparent', border: '1px dashed var(--brand-text-secondary)', borderRadius: 4, cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, '+ Add item')"
+        ")"
+        "); })"
+        "))"
+    )
+    inner_expr = f"(s.loading ? {loading_el} : s.error ? {error_el} : {content_el})"
+
+    body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
+  var s = st[0]; var setS = st[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
+      .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  {_cj_filter_subscribe_block(qualified)}
+  var visibleRows = _cjApplyFilters(s.rows, filters);
+  var bodyFields = {_js(body_fields)};
+  var groupBy = {_js(group_by)};
+  var groups = {{}};
+  visibleRows.forEach(function (r) {{ var k = r[groupBy] || '—'; (groups[k] = groups[k] || []).push(r); }});
+  var colKeys = Object.keys(groups);
+  var addClick = function (colValue) {{
+    return function () {{
+      var seed = {{}}; seed[groupBy] = colValue;
+      fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)}, {{
+        method: 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
+        body: JSON.stringify(seed)
+      }});
+    }};
+  }};
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'kanban', body)
+    return f"React.createElement({name}, null)"
+
+
+# ── filterBar ───────────────────────────────────────────────────────────────
+
+
+def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
+    """Row of filter controls. Each field has its own type:
+    - 'search'   → freeform <input type="text">; publishes the typed
+                   substring on every change. Right for high-cardinality
+                   columns like names or descriptions.
+    - 'dropdown' → <select> populated with the sorted distinct values of
+                   that column from the bound source data; publishes the
+                   chosen value (empty string = "All"). Right for
+                   categorical columns like state, status, owner.
+
+    Sibling data widgets sharing this source listen on the
+    Conjure.bus 'filter' event with payload { source, filters }, where
+    `filters` is a { fieldName: chosenValue } map across all fields.
+
+    Backward compat: a legacy fields entry that's a bare string is
+    coerced to { field: name, type: 'search' } below — preserving how
+    older filterBars behaved (free-text by default).
+    """
+    src = comp.get('source') or {}
+    raw_fields = comp.get('fields') or []
+    fields: list[dict] = []
+    for f in raw_fields:
+        if isinstance(f, str):
+            fields.append({'field': f, 'type': 'search'})
+        elif isinstance(f, dict):
+            fields.append({
+                'field': f.get('field', ''),
+                'type': f.get('type', 'search'),
+            })
+
+    qualified = ''
+    conn = schema = table = ''
+    if src.get('connectionId') and src.get('table'):
+        conn, schema, table = _qualified_split(src)
+        qualified = f"{schema}.{table}"
+    title = comp.get('title') or ''
+
+    field_blocks = []
+    for f in fields:
+        fname = f['field']
+        ftype = f['type']
+        if ftype == 'dropdown':
+            control = (
+                "React.createElement('select', { "
+                f"value: state[{_js(fname)}] || '', "
+                f"onChange: function (e) {{ var n = Object.assign({{}}, state, {{ [{_js(fname)}]: e.target.value }}); setState(n); publishFilter(n); }}, "
+                "style: { width: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
+                "}, "
+                f"React.createElement('option', {{ value: '' }}, 'All ' + {_js(fname)}), "
+                f"(distinctValues[{_js(fname)}] || []).map(function (v) {{ return React.createElement('option', {{ key: String(v), value: String(v) }}, String(v)); }})"
+                ")"
+            )
+        else:
+            control = (
+                "React.createElement('input', { type: 'text', "
+                f"placeholder: 'Search ' + {_js(fname)} + '…', "
+                f"value: state[{_js(fname)}] || '', "
+                f"onChange: function (e) {{ var n = Object.assign({{}}, state, {{ [{_js(fname)}]: e.target.value }}); setState(n); publishFilter(n); }}, "
+                "style: { width: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
+                "})"
+            )
+        field_blocks.append(
+            "React.createElement('div', { style: { minWidth: 140, flex: '1 1 140px', display: 'flex', flexDirection: 'column', gap: 4 } }, "
+            f"React.createElement('label', {{ style: {{ fontSize: 11, color: 'var(--brand-text-secondary)' }} }}, {_js(fname)}), "
+            f"{control})"
+        )
+    fields_js = ', '.join(field_blocks) if field_blocks else 'null'
+
+    title_el = (
+        f"React.createElement('h4', {{ style: {{ margin: 0, fontSize: 13, fontWeight: 600 }} }}, {_js(title)})"
+        if title else "null"
+    )
+    inner_expr = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', gap: 8, padding: 8 } }, "
+        f"{title_el}, "
+        "React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px 12px', alignItems: 'flex-end' } }, "
+        f"{fields_js}, "
+        "React.createElement('button', { onClick: function () { setState({}); publishFilter({}); }, style: { padding: '6px 12px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'transparent', cursor: 'pointer', marginLeft: 'auto' } }, 'Clear')"
+        "))"
+    )
+
+    # Only fetch distinct values when at least one field is a dropdown —
+    # search-only filterBars need no source round trip. Distinct values
+    # are derived client-side from a single fetch.
+    dropdown_field_names = [f['field'] for f in fields if f['type'] == 'dropdown']
+    fetch_block = ""
+    if dropdown_field_names and conn and schema and table:
+        fetch_block = f"""  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{
+        if (cancelled) return;
+        var dv = {{}};
+        {_js(dropdown_field_names)}.forEach(function (f) {{
+          var seen = {{}};
+          (rows || []).forEach(function (row) {{
+            var v = row[f];
+            if (v != null && v !== '') seen[String(v)] = true;
+          }});
+          dv[f] = Object.keys(seen).sort();
+        }});
+        setDistinctValues(dv);
+      }})
+      .catch(function () {{ /* leave distinctValues empty on error */ }});
+    return function () {{ cancelled = true; }};
+  }}, []);"""
+
+    # Per-field type map used at publish time so consumers can pick the
+    # right match semantics: 'dropdown' → exact match, 'search' → case-
+    # insensitive substring. Internal state stores plain values; the type
+    # is applied as the value leaves on the bus.
+    field_type_map = {f['field']: f['type'] for f in fields}
+
+    body = f"""  var st = React.useState({{}}); var state = st[0]; var setState = st[1];
+  var dvs = React.useState({{}}); var distinctValues = dvs[0]; var setDistinctValues = dvs[1];
+{fetch_block}
+  var _filterTypes = {_js(field_type_map)};
+  var publishFilter = function (s) {{
+    if (!window.Conjure || !window.Conjure.bus) return;
+    var typed = {{}};
+    Object.keys(s || {{}}).forEach(function (k) {{
+      typed[k] = {{ value: s[k], type: _filterTypes[k] || 'search' }};
+    }});
+    window.Conjure.bus.publish('filter', {{ source: {_js(qualified)}, filters: typed }});
+  }};
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'filterBar', body)
+    return f"React.createElement({name}, null)"
+
+
+# ── richTextEditor ──────────────────────────────────────────────────────────
+
+
+def _emit_rich_text_editor(comp: dict, ctx: RenderContext) -> str:
+    """Editable rich-text bound to source/field. Renders via
+    window.Conjure.RichTextEditor (the Quill-backed runtime primitive)."""
+    src = comp.get('source') or {}
+    field = comp.get('field') or ''
+    placeholder = comp.get('placeholder') or ''
+    toolbar = comp.get('toolbar') or [
+        'bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link',
+    ]
+    title = comp.get('title') or ''
+
+    if not src.get('connectionId') or not src.get('table') or not field:
+        inner = (
+            "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Unbound rich text editor')"
+        )
+        return _wrap_cell(comp, inner)
+
+    conn, schema, table = _qualified_split(src)
+
+    title_el = (
+        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0' }} }}, {_js(title)})"
+        if title else "null"
+    )
+    loading_el = "React.createElement('div', { style: { padding: 12 } }, 'Loading…')"
+    no_lib_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Editor not loaded.')"
+    content_el = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column' } }, "
+        f"{title_el}, "
+        "React.createElement('div', { style: { flex: 1, minHeight: 0 } }, "
+        f"React.createElement(window.Conjure ? window.Conjure.RichTextEditor : 'div', {{ value: ((s.row && s.row[{_js(field)}]) || ''), onChange: onChange, toolbar: {_js(toolbar)}, placeholder: {_js(placeholder)} }})"
+        "))"
+    )
+    inner_expr = (
+        f"(s.loading ? {loading_el} : (!window.Conjure || !window.Conjure.RichTextEditor) ? {no_lib_el} : {content_el})"
+    )
+
+    body = f"""  var st = React.useState({{ row: null, loading: true, error: null }});
+  var s = st[0]; var setS = st[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '?limit=1')
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{ if (!cancelled) setS({{ row: (rows && rows[0]) || {{}}, loading: false, error: null }}); }})
+      .catch(function (e) {{ if (!cancelled) setS({{ row: {{}}, loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  var onChange = function (html) {{
+    var next = Object.assign({{}}, s.row || {{}}); next[{_js(field)}] = html;
+    setS({{ row: next, loading: false, error: null }});
+    if (next.id) {{
+      fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + next.id, {{
+        method: 'PATCH', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
+        body: JSON.stringify({{ [{_js(field)}]: html }})
+      }});
+    }}
+  }};
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'richTextEditor', body)
+    return f"React.createElement({name}, null)"
+
+
+# ── bottomTabs ──────────────────────────────────────────────────────────────
+
+
+def _emit_bottom_tabs(comp: dict, ctx: RenderContext) -> str:
+    """Mobile-style bottom-tab navigation. Reads window.Conjure.embeds and
+    renders a tap-strip across the bottom for each embed with
+    nav.in_tabs=true, capped at 5. Active embed fills the top region."""
+    inner_expr = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--brand-bg)' } }, "
+        "React.createElement('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } }, "
+        "active && window[active.funcName] ? React.createElement(window[active.funcName], { key: active.widgetId }) : null"
+        "), "
+        "React.createElement('div', { style: { flex: 'none', display: 'flex', flexDirection: 'row', borderTop: '1px solid var(--brand-border)', background: 'var(--brand-primary)', color: '#fff' } }, "
+        "tabs.map(function (t, i) { "
+        "return React.createElement('button', { key: t.widgetId, onClick: function () { setActiveIdx(i); }, style: { flex: 1, padding: '10px 6px', background: 'transparent', border: 'none', color: i === activeIdx ? '#fff' : 'rgba(255,255,255,0.7)', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, fontWeight: i === activeIdx ? 600 : 400 } }, "
+        "React.createElement('span', { style: { fontSize: 18 } }, (t.widget_settings && t.widget_settings.nav && t.widget_settings.nav.tab_icon) || '•'), "
+        "React.createElement('span', { style: { fontSize: 11 } }, (t.widget_settings && t.widget_settings.nav && t.widget_settings.nav.tab_label) || t.title)"
+        "); "
+        "})"
+        "))"
+    )
+
+    body = f"""  var embeds = (window.Conjure && window.Conjure.embeds) || [];
+  var tabs = embeds.filter(function (e) {{
+    return e && e.widget_settings && e.widget_settings.nav && e.widget_settings.nav.in_tabs;
+  }}).slice(0, 5);
+  var st = React.useState(0); var activeIdx = st[0]; var setActiveIdx = st[1];
+  var active = tabs[activeIdx];
+  return {_wrap_cell(comp, inner_expr)};"""
+
+    name = ctx.register_helper(comp['id'], 'bottomTabs', body)
+    return f"React.createElement({name}, null)"
+
+
+# ── Modals ──────────────────────────────────────────────────────────────────
+
+
+def _emit_modal_state(modals: list) -> str:
+    """Top-of-App hook plumbing for modal open state."""
+    if not modals:
+        return "  // (no modals)"
+    keys = ', '.join(_js(m.get('id') or '') for m in modals)
+    return f"""  var modalsOpen = React.useState({{}});
+  var modalState = modalsOpen[0]; var setModalState = modalsOpen[1];
+  React.useEffect(function () {{
+    function onOpen (e) {{
+      var id = (e && e.detail && e.detail.id) || null;
+      var ctx = (e && e.detail && e.detail.context) || null;
+      if (!id) return;
+      setModalState(function (s) {{ var n = Object.assign({{}}, s); n[id] = {{ open: true, context: ctx }}; return n; }});
+    }}
+    function onClose (e) {{
+      var id = (e && e.detail && e.detail.id) || null;
+      if (!id) return;
+      setModalState(function (s) {{ var n = Object.assign({{}}, s); n[id] = {{ open: false, context: null }}; return n; }});
+    }}
+    window.addEventListener('cj-open-modal', onOpen);
+    window.addEventListener('cj-close-modal', onClose);
+    return function () {{
+      window.removeEventListener('cj-open-modal', onOpen);
+      window.removeEventListener('cj-close-modal', onClose);
+    }};
+  }}, []);"""
+
+
+def _emit_modal(m: dict, ctx: RenderContext) -> str:
+    mid = m.get('id') or ''
+    cols = int(m.get('gridCols') or 12)
+    rows = int(m.get('gridRows') or 12)
+    title = m.get('title') or ''
+    show_x = bool(m.get('showCloseX', True))
+    block_bg = bool(m.get('blockBackground', True))
+    pw = m.get('previewWidth') or 600
+    ph = m.get('previewHeight') or 400
+
+    children = ', '.join(_emit_component(c, ctx) for c in m.get('components') or [])
+
+    backdrop = "'rgba(0,0,0,0.4)'" if block_bg else "'transparent'"
+
+    # Modal returns null when closed — children (which are now module-
+    # scope React component helpers, not inline IIFEs) get unmounted
+    # cleanly by React. Their state is discarded; their hooks belong to
+    # their own component, not to App. Opening the modal mounts them
+    # fresh. App's hook list stays constant.
+    inner = f"""(function () {{
+      var st = modalState[{_js(mid)}];
+      if (!st || !st.open) return null;
+      function close () {{ window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(mid)} }} }})); }}
+      return React.createElement('div', {{ id: 'cj-mdl-{mid}', 'data-cj-id': {_js(mid)}, 'data-cj-kind': 'modal', style: {{ position: 'fixed', inset: 0, zIndex: 1000, background: {backdrop}, display: 'flex', alignItems: 'center', justifyContent: 'center' }} }},
+        React.createElement('div', {{ style: {{ width: {pw}, height: {ph}, background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius, 8px)', display: 'flex', flexDirection: 'column', padding: 16 }} }},
+          React.createElement('div', {{ style: {{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }} }},
+            React.createElement('h3', {{ style: {{ margin: 0 }} }}, {_js(title)}),
+            {('React.createElement("button", { onClick: close, style: { background: "transparent", border: "none", cursor: "pointer", fontSize: 20 } }, "×")') if show_x else 'null'}
+          ),
+          React.createElement('div', {{ id: 'cj-modal-{mid}-inner', style: {{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rows}, 1fr)', gap: 8, minHeight: 0 }} }},
+            {children}
+          )
+        )
+      );
+    }})()"""
+
+    return inner
+
+
+# ── Dispatcher table ────────────────────────────────────────────────────────
+
+
+_DISPATCH = {
+    'text': _emit_text,
+    'blockText': _emit_blocktext,
+    'image': _emit_image,
+    'divider': _emit_divider,
+    'verticalLine': _emit_vertical_line,
+    'button': _emit_button,
+    'iconButton': _emit_icon_button,
+    'input': _emit_input,
+    'checkbox': _emit_checkbox,
+    'table': _emit_table,
+    'detail': _emit_detail,
+    'aiPanel': _emit_aipanel,
+    'tabs': _emit_tabs,
+    'kpi': _emit_kpi,
+    'chart': _emit_chart,
+    'cardGrid': _emit_card_grid,
+    'kanban': _emit_kanban,
+    'filterBar': _emit_filter_bar,
+    'richTextEditor': _emit_rich_text_editor,
+    'bottomTabs': _emit_bottom_tabs,
+}

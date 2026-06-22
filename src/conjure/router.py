@@ -19,6 +19,8 @@ from src.upload_limits import (
 import src.token_usage as token_usage
 import anthropic
 import os
+import src.conjure.wireframe_render as wireframe_render
+import src.conjure.wireframe_validator as wireframe_validator
 
 router = APIRouter(prefix="/conjure", tags=["conjure"])
 
@@ -530,6 +532,47 @@ structure and which data each widget shows. The user's prose prompt
 is supplementary — use it for styling, behavior, copy, and details
 the wireframe doesn't pin down. When prose conflicts with the
 wireframe on layout/structure, the wireframe wins.
+
+=================================================================
+STRUCTURAL VALIDATOR — YOUR OUTPUT IS PARSED AND CHECKED
+=================================================================
+A structural validator runs against your emitted code before it is
+saved. It walks every React.createElement call and confirms that
+each interactive primitive (<input>, <select>, <textarea>, <button>,
+<form>, <table>, <th>, <td>, <h1>-<h6>, <a>, <label>, <img>) is
+inside a wireframe-declared component wrapper (a <div> carrying
+data-cj-id="<wireframe id>").
+
+ANY component the wireframe does not contain — a search box, a
+filter dropdown, a status chip, an "All States" selector, a helper
+text block, a sort control, an export button, a "useful" addition
+the wireframe never asked for — will be FLAGGED AS A HALLUCINATION
+and the build will be marked as deviating from the canvas.
+
+The wireframe IS the page. The wireframe is exhaustive. There is
+no creativity budget. There is no "helpful default." If the
+wireframe contains an `aiPanel` component, THAT — and only that —
+is the surface where invention is invited. Everywhere else, you
+transcribe.
+
+Concretely, when you emit a wireframe component, wrap it in:
+
+    React.createElement('div', {
+      id: 'cj-cmp-' + comp.id,
+      'data-cj-id': comp.id,
+      'data-cj-kind': comp.kind,
+      style: { ...gridPlacement, background, borderRadius }
+    }, ...innerContent)
+
+The validator uses data-cj-id to trace each emission to a real
+wireframe component. Components inside the wrapper inherit ancestry
+and are allowed. Components OUTSIDE any wrapper — at section level,
+between wrappers, in stray decorative chrome — are violations.
+
+If you feel a strong pull to "add a search box at the top because
+this is a long list" — STOP. The user knows their canvas. If they
+wanted a search box they would have placed one. Render what they
+placed. Nothing more.
 
 PER-NODE BEHAVIOR NOTES
 Every Section, Component, and Modal carries an optional `notes` string
@@ -4281,12 +4324,90 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
 
     import asyncio
 
+    # ── Deterministic path ────────────────────────────────────────────────
+    # When the wireframe is present AND every kind it uses is implemented in
+    # wireframe_render.py, render the page mechanically from the wireframe.
+    # The AI is not involved in page rendering at all — the canvas IS the
+    # page, full stop. The validator confirms the emission against the
+    # wireframe before shipping; an internal failure here means a renderer
+    # bug, not an AI hallucination — surface it loudly.
+    #
+    # When the deterministic path declines for ANY reason, we record WHY in
+    # `_det_bailout_reason` so it can be surfaced in the version notes when
+    # the AI fallback eventually ships. Without this trail, a user looking
+    # at AI-built output has no idea whether the deterministic path was
+    # bypassed, errored, or never reached.
+    _det_bailout_reason: str | None = None
+    if existing_wireframe is None:
+        _det_bailout_reason = "no wireframe present on page"
+    elif not wireframe_render.all_kinds_covered(existing_wireframe):
+        _used = wireframe_render._used_kinds(existing_wireframe)
+        _uncovered = sorted(_used - wireframe_render.COVERED_KINDS)
+        _det_bailout_reason = (
+            f"wireframe uses uncovered kind(s): {_uncovered}; "
+            f"covered set has {len(wireframe_render.COVERED_KINDS)} kinds"
+        )
+        print(f"[wireframe_render] coverage gate failed page={body.page_id}: {_det_bailout_reason}")
+    else:
+        try:
+            # Render against the SAME stripped wireframe used by the AI
+            # prompt path — aiPanel.code lives only in the server-spliced
+            # preamble; the renderer just emits the call site keyed off
+            # the stripped wireframe's `_hasCode` flag.
+            wf_for_render = wireframe_for_prompt or existing_wireframe
+            ctx = wireframe_render.RenderContext()
+            print(f"[wireframe_render] entering deterministic path page={body.page_id}")
+            deterministic_code = wireframe_render.render_page(wf_for_render, ctx)
+            v = wireframe_validator.validate_emitted_code(deterministic_code, wf_for_render)
+            if not v.ok:
+                # Renderer bug: the deterministic emitter produced code that
+                # doesn't trace cleanly to the wireframe. Log and fall
+                # through to AI so the user isn't blocked, but flag it.
+                _det_bailout_reason = (
+                    "deterministic emission failed self-validation: " + v.summary()
+                )
+                print(f"[wireframe_render] self-validation FAILED page={body.page_id}: {v.summary()}")
+            else:
+                # Splice the aiPanel preamble (server-managed, same path as
+                # the AI flow) and return as a single-chunk stream so the
+                # frontend's existing JSON-accumulate parser works unchanged.
+                final_code = ai_panel_preamble + deterministic_code
+                response_obj = {
+                    "code": final_code,
+                    "title": (page or {}).get("title", "") if body.page_id else "",
+                    "nav_path": (page or {}).get("nav_path", "") if body.page_id else "",
+                    "version_label": "Canvas build",
+                    "notes": "Deterministic build from the wireframe. AI was not invoked for page rendering.",
+                    "widget_settings": None,
+                }
+                payload = _json.dumps(response_obj)
+                print(f"[wireframe_render] deterministic SUCCESS page={body.page_id} bytes={len(final_code)}")
+
+                async def deterministic_stream():
+                    yield payload
+
+                return StreamingResponse(deterministic_stream(), media_type="text/plain")
+        except wireframe_render.CoverageError as ce:
+            _det_bailout_reason = f"CoverageError: {ce.uncovered}"
+            print(f"[wireframe_render] CoverageError page={body.page_id}: {ce}")
+        except Exception as ce:
+            import traceback as _tb
+            tb_text = _tb.format_exc()
+            _det_bailout_reason = f"Renderer crash: {type(ce).__name__}: {ce}"
+            print(f"[wireframe_render] unexpected error page={body.page_id}: {ce}\n{tb_text}")
+
+    # The "live-stream when no splice needed" optimization is intentionally
+    # dropped when a wireframe is present — we MUST buffer to run the
+    # validator before shipping. Pages without a wireframe (prose-only
+    # builds) can still stream live since there's nothing to validate
+    # against. needs_validation captures this.
+    needs_validation = bool(wireframe_for_prompt or existing_wireframe)
+
     async def stream():
-        # ── Live-stream path (no aiPanel preamble to splice) ──────────────
-        # Tokens flow straight to the client as Bedrock emits them — keeps
-        # the connection warm so the ALB never sees an idle window. This
-        # path has always worked; no change here.
-        if not needs_splice:
+        # ── Live-stream path ──────────────────────────────────────────────
+        # Only when there's no preamble splice AND no wireframe to validate.
+        # Tokens flow straight to the client; the ALB stays warm naturally.
+        if not needs_splice and not needs_validation:
             async with _claude.messages.stream(
                 model=ai_model,
                 max_tokens=32000,
@@ -4370,6 +4491,45 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
         if not isinstance(response_obj, dict) or not isinstance(response_obj.get("code"), str):
             yield full_text
             return
+
+        # ── Validator tripwire on AI-emitted page code ─────────────────────
+        # The deterministic path is preferred and runs first when the
+        # wireframe is fully covered. This AI fallback path only runs when
+        # the wireframe is empty (prose-only build) OR uses kinds the
+        # deterministic emitter hasn't implemented yet OR the deterministic
+        # emitter crashed (in which case _det_bailout_reason explains why).
+        # Either way, the contract still applies: every component the AI
+        # emits must trace back to the wireframe (or, when no wireframe is
+        # present, this check is skipped — there's nothing to enforce against).
+        wf_for_validation = wireframe_for_prompt or existing_wireframe
+        notes_prefix_parts: list[str] = []
+        if _det_bailout_reason:
+            # Always surface why we ended up in AI land. This is the
+            # diagnostic trail — without it, an "AI built it" outcome is
+            # opaque and uninvestigable. With it, the version notes tell
+            # you exactly which gate failed.
+            notes_prefix_parts.append(
+                "⚠ Deterministic renderer declined: " + _det_bailout_reason
+            )
+        if wf_for_validation:
+            v = wireframe_validator.validate_emitted_code(
+                response_obj["code"], wf_for_validation
+            )
+            if not v.ok:
+                # The AI hallucinated components not on the canvas. Mark the
+                # response so the user sees the violation prominently in the
+                # version notes; the page still ships so they aren't blocked,
+                # but the audit trail captures the deviation. Auto-retry is
+                # a planned follow-up; logging here is the v1 surface.
+                violation_summary = v.summary()
+                print(f"[wireframe_validator] page {body.page_id} AI build had violations: {violation_summary}")
+                notes_prefix_parts.append("⚠ Build deviated from canvas: " + violation_summary)
+        if notes_prefix_parts:
+            existing_notes = response_obj.get("notes") or ""
+            response_obj["notes"] = (
+                "\n\n".join(notes_prefix_parts)
+                + (("\n\n" + existing_notes) if existing_notes else "")
+            )
 
         response_obj["code"] = ai_panel_preamble + response_obj["code"]
         yield _json.dumps(response_obj)

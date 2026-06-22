@@ -483,6 +483,22 @@ class ChartComponent(BaseModel):
     showGrid: bool = True
 
 
+class FilterField(BaseModel):
+    """One field on a FilterBar with its per-field control type.
+
+    type='search'   → freeform <input type="text">; on change, publishes
+                      the typed substring as the filter value. Right for
+                      high-cardinality columns like names, descriptions.
+    type='dropdown' → <select> populated with the sorted distinct values
+                      of this column from the bound source. Right for
+                      categorical / low-cardinality columns like state,
+                      status, owner.
+    """
+    model_config = ConfigDict(extra='forbid')
+    field: str
+    type: Literal['search', 'dropdown'] = 'search'
+
+
 class FilterBarComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
@@ -496,7 +512,25 @@ class FilterBarComponent(BaseModel):
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # short label like "Filters"; AI fills if None/empty
     source: Optional[SourceRef] = None
-    fields: list[str] = []
+    fields: list[FilterField] = []
+
+    @model_validator(mode='before')
+    @classmethod
+    def _coerce_legacy_string_fields(cls, data):
+        """Backward compat: older wireframes stored fields as bare strings
+        (list[str]). Coerce each string to FilterField(field=name,
+        type='search') so existing pages keep loading."""
+        if isinstance(data, dict):
+            f = data.get('fields')
+            if isinstance(f, list):
+                coerced = []
+                for item in f:
+                    if isinstance(item, str):
+                        coerced.append({'field': item, 'type': 'search'})
+                    else:
+                        coerced.append(item)
+                data = {**data, 'fields': coerced}
+        return data
 
 
 # Generic INPUT primitive — text input or dropdown, depending on `mode`. Lives
@@ -1348,7 +1382,10 @@ def validate_wireframe_doc(
                 validate_field(comp.seriesField, cat, f'{path}.seriesField', dotted_ok)
         elif kind == 'filterBar':
             for i, fld in enumerate(comp.fields):
-                validate_field(fld, cat, f'{path}.fields[{i}]', dotted_ok)
+                # comp.fields is list[FilterField]; each carries .field and
+                # .type. Only the column name is validated against the
+                # catalog — the type is structural.
+                validate_field(fld.field, cat, f'{path}.fields[{i}].field', dotted_ok)
         elif kind == 'richTextEditor':
             # Single field, write target — dotted refs forbidden (writes can't
             # traverse joins).
