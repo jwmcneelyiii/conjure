@@ -384,8 +384,15 @@ def _cj_filter_subscribe_block(qualified: str) -> str:
 # ── Responsive CSS ──────────────────────────────────────────────────────────
 
 
+_MODAL_BREAKPOINT_FIELDS = (
+    'tabletPreviewWidth', 'tabletPreviewHeight', 'tabletGridCols', 'tabletGridRows',
+    'mobilePreviewWidth', 'mobilePreviewHeight', 'mobileGridCols', 'mobileGridRows',
+)
+
+
 def _has_any_responsive(wf: dict) -> bool:
-    """True if any component anywhere has a responsive override."""
+    """True if any component anywhere has a responsive override, OR any
+    modal carries per-breakpoint dimensions/grid overrides."""
     found = [False]
 
     def walk(comps):
@@ -409,28 +416,60 @@ def _has_any_responsive(wf: dict) -> bool:
         walk((s or {}).get('components') or [])
     for m in wf.get('modals') or []:
         walk((m or {}).get('components') or [])
+        if any((m or {}).get(f) is not None for f in _MODAL_BREAKPOINT_FIELDS):
+            found[0] = True
     return found[0]
 
 
 def _emit_responsive_style(wf: dict) -> str:
     """Emit a <style> React element with per-breakpoint rules derived from
     each component's tablet/mobile overrides. Returns a JS createElement
-    expression OR `null` if nothing to emit."""
+    expression OR `null` if nothing to emit.
+
+    Container regrid: when any child of a section/modal/detail has an
+    override at a breakpoint, that container's grid template needs to
+    switch to the breakpoint's column count (12 at tablet, 4 at mobile) so
+    the child's new col/colSpan refers to a grid that actually has those
+    columns. We track the IMMEDIATE container (detail > modal > section,
+    in nesting order) of each component with an override and emit the
+    regrid rule for that container alone."""
     if not _has_any_responsive(wf):
         return 'null'
 
     tablet_rules: list[str] = []
     mobile_rules: list[str] = []
-    sections_with_tablet: list[str] = []
-    sections_with_mobile: list[str] = []
+    sections_with_tablet: set[str] = set()
+    sections_with_mobile: set[str] = set()
+    modals_with_tablet: set[str] = set()
+    modals_with_mobile: set[str] = set()
+    details_with_tablet: set[str] = set()
+    details_with_mobile: set[str] = set()
 
-    def visit(c: dict, in_section_id: str) -> None:
+    def _mark_tablet(section_id: str, modal_id: str, detail_id: str) -> None:
+        # Mark the nearest enclosing container so its grid template gets
+        # regridded at this breakpoint. Inner-most container wins.
+        if detail_id:
+            details_with_tablet.add(detail_id)
+        elif modal_id:
+            modals_with_tablet.add(modal_id)
+        elif section_id:
+            sections_with_tablet.add(section_id)
+
+    def _mark_mobile(section_id: str, modal_id: str, detail_id: str) -> None:
+        if detail_id:
+            details_with_mobile.add(detail_id)
+        elif modal_id:
+            modals_with_mobile.add(modal_id)
+        elif section_id:
+            sections_with_mobile.add(section_id)
+
+    def visit(c: dict, section_id: str, modal_id: str, detail_id: str) -> None:
         cid = c.get('id')
         if not cid:
             return
         if c.get('tabletGridLayout'):
             gl = c['tabletGridLayout']
-            sections_with_tablet.append(in_section_id)
+            _mark_tablet(section_id, modal_id, detail_id)
             tablet_rules.append(
                 f"#cj-cmp-{cid} {{ "
                 f"grid-column: {gl.get('col', 1)} / span {gl.get('colSpan', 1)} !important; "
@@ -441,7 +480,7 @@ def _emit_responsive_style(wf: dict) -> str:
             tablet_rules.append(f"#cj-cmp-{cid} {{ display: none !important; }}")
         if c.get('mobileGridLayout'):
             gl = c['mobileGridLayout']
-            sections_with_mobile.append(in_section_id)
+            _mark_mobile(section_id, modal_id, detail_id)
             mobile_rules.append(
                 f"#cj-cmp-{cid} {{ "
                 f"grid-column: {gl.get('col', 1)} / span {gl.get('colSpan', 1)} !important; "
@@ -451,56 +490,144 @@ def _emit_responsive_style(wf: dict) -> str:
         if c.get('hiddenOnMobile'):
             mobile_rules.append(f"#cj-cmp-{cid} {{ display: none !important; }}")
 
-    def walk(comps: list, sec_id: str) -> None:
+    def walk(comps: list, *, section_id: str = '', modal_id: str = '', detail_id: str = '') -> None:
         for c in comps or []:
             if not isinstance(c, dict):
                 continue
-            visit(c, sec_id)
+            visit(c, section_id, modal_id, detail_id)
             if c.get('kind') == 'tabs':
+                # Tabs share the surrounding container's grid for placement
+                # of their inner panels; recurse without switching context.
                 for t in c.get('tabs') or []:
-                    walk((t or {}).get('components') or [], sec_id)
+                    walk((t or {}).get('components') or [],
+                         section_id=section_id, modal_id=modal_id, detail_id=detail_id)
             elif c.get('kind') == 'detail':
-                walk(((c.get('layout') or {}) or {}).get('components') or [], sec_id)
+                # Detail.layout.components live inside the Detail's own
+                # inner grid — switch detail_id so child overrides regrid
+                # the Detail, not the section/modal wrapping it.
+                walk(((c.get('layout') or {}) or {}).get('components') or [],
+                     section_id=section_id, modal_id=modal_id, detail_id=c.get('id') or '')
             elif c.get('kind') == 'table':
-                walk(((c.get('headerStrip') or {}) or {}).get('components') or [], sec_id)
-                walk(((c.get('rowTemplate') or {}) or {}).get('components') or [], sec_id)
+                walk(((c.get('headerStrip') or {}) or {}).get('components') or [],
+                     section_id=section_id, modal_id=modal_id, detail_id=detail_id)
+                walk(((c.get('rowTemplate') or {}) or {}).get('components') or [],
+                     section_id=section_id, modal_id=modal_id, detail_id=detail_id)
 
+    # Top-level sections
     for s in wf.get('layout') or []:
         sid = (s or {}).get('id') or ''
-        walk((s or {}).get('components') or [], sid)
+        walk((s or {}).get('components') or [], section_id=sid)
 
-    # Per-section overrides to ensure the section regrids at each breakpoint.
-    tablet_section_rules = ''.join(
-        f"#cj-sec-{sid} {{ "
-        "grid-template-columns: repeat(12, 1fr) !important; "
-        "grid-template-rows: none !important; "
-        "grid-auto-rows: minmax(40px, auto) !important; "
-        "flex: 0 0 auto !important; "
-        "}"
-        for sid in set(sections_with_tablet)
+    # Modals — their inner grid is `#cj-modal-<id>-inner`. Children placed
+    # by gridLayout against modal.gridCols × gridRows; modal_id context
+    # lets us regrid that inner grid to the breakpoint's column count.
+    for m in wf.get('modals') or []:
+        mid = (m or {}).get('id') or ''
+        walk((m or {}).get('components') or [], modal_id=mid)
+
+    # Per-container regrid rules — sections, modals, and details all need
+    # their grid template switched at the breakpoint that has overrides.
+    #
+    # The grid-auto-rows min varies by container kind:
+    # - Sections: keep `minmax(40px, auto)` because a section may legitimately
+    #   contain placeholder/empty cells that need visible height.
+    # - Modals and Details: use plain `auto`. They always carry real content,
+    #   and a 40px row floor multiplies any oversized rowSpan into wasted
+    #   height (a Detail at mobile rowSpan=10 would reserve 400px of vertical
+    #   regardless of how much content lives inside it).
+    def _regrid_rule(selector: str, cols: int, *, kind: str) -> str:
+        if kind == 'section':
+            auto_rows = "minmax(40px, auto)"
+            chrome = "flex: 0 0 auto !important; "
+        else:
+            auto_rows = "auto"
+            chrome = ""
+        return (
+            f"{selector} {{ "
+            f"grid-template-columns: repeat({cols}, 1fr) !important; "
+            "grid-template-rows: none !important; "
+            f"grid-auto-rows: {auto_rows} !important; "
+            f"{chrome}"
+            "}"
+        )
+
+    # Per-modal panel size and inner-grid rules. Each modal can carry
+    # its own per-breakpoint dimensions (mobilePreviewWidth/Height,
+    # tabletPreviewWidth/Height) and grid counts (mobileGridCols/Rows,
+    # tabletGridCols/Rows). We iterate modals directly so a modal with
+    # ONLY dimension overrides (and no child overrides) still gets a
+    # panel-size rule. For inner-grid regrid, we use the modal's
+    # explicit cols if set, otherwise the breakpoint default (4 mobile,
+    # 12 tablet) — matching the section regrid convention.
+    def _modal_panel_size_rule(mid: str, width: int | None, height: int | None,
+                               desktop_w: int | None, desktop_h: int | None) -> str:
+        # Use the breakpoint-specific value if set, else fall back to the
+        # desktop dim so a partial override (only width OR only height)
+        # still pins the other axis to a known value.
+        w = width if width is not None else desktop_w
+        h = height if height is not None else desktop_h
+        if w is None and h is None:
+            return ''
+        parts = []
+        if w is not None: parts.append(f"width: {int(w)}px !important")
+        if h is not None: parts.append(f"height: {int(h)}px !important")
+        return f"#cj-mdl-{mid}-panel {{ {'; '.join(parts)}; }}"
+
+    tablet_modal_rules = ''
+    mobile_modal_rules = ''
+    for m in wf.get('modals') or []:
+        if not isinstance(m, dict):
+            continue
+        mid = m.get('id') or ''
+        if not mid:
+            continue
+        dw, dh = m.get('previewWidth'), m.get('previewHeight')
+
+        # Tablet
+        tablet_dims_set = (m.get('tabletPreviewWidth') is not None
+                           or m.get('tabletPreviewHeight') is not None)
+        tablet_grid_override = m.get('tabletGridCols')
+        if tablet_dims_set:
+            tablet_modal_rules += _modal_panel_size_rule(
+                mid, m.get('tabletPreviewWidth'), m.get('tabletPreviewHeight'), dw, dh)
+        if tablet_grid_override is not None or mid in modals_with_tablet:
+            cols = int(tablet_grid_override) if tablet_grid_override is not None else 12
+            tablet_modal_rules += _regrid_rule(f"#cj-modal-{mid}-inner", cols, kind='modal')
+
+        # Mobile
+        mobile_dims_set = (m.get('mobilePreviewWidth') is not None
+                           or m.get('mobilePreviewHeight') is not None)
+        mobile_grid_override = m.get('mobileGridCols')
+        if mobile_dims_set:
+            mobile_modal_rules += _modal_panel_size_rule(
+                mid, m.get('mobilePreviewWidth'), m.get('mobilePreviewHeight'), dw, dh)
+        if mobile_grid_override is not None or mid in modals_with_mobile:
+            cols = int(mobile_grid_override) if mobile_grid_override is not None else 4
+            mobile_modal_rules += _regrid_rule(f"#cj-modal-{mid}-inner", cols, kind='modal')
+
+    tablet_container_rules = (
+        ''.join(_regrid_rule(f"#cj-sec-{sid}", 12, kind='section') for sid in sections_with_tablet)
+        + tablet_modal_rules
+        + ''.join(_regrid_rule(f"#cj-cmp-{did}-inner", 12, kind='detail') for did in details_with_tablet)
     )
-    mobile_section_rules = ''.join(
-        f"#cj-sec-{sid} {{ "
-        "grid-template-columns: repeat(4, 1fr) !important; "
-        "grid-template-rows: none !important; "
-        "grid-auto-rows: minmax(40px, auto) !important; "
-        "flex: 0 0 auto !important; "
-        "}"
-        for sid in set(sections_with_mobile)
+    mobile_container_rules = (
+        ''.join(_regrid_rule(f"#cj-sec-{sid}", 4, kind='section') for sid in sections_with_mobile)
+        + mobile_modal_rules
+        + ''.join(_regrid_rule(f"#cj-cmp-{did}-inner", 4, kind='detail') for did in details_with_mobile)
     )
 
     css_parts: list[str] = []
-    if tablet_rules or tablet_section_rules:
+    if tablet_rules or tablet_container_rules:
         css_parts.append(
             "@media (max-width: 1023px) and (min-width: 768px) { "
-            + tablet_section_rules
+            + tablet_container_rules
             + ''.join(tablet_rules)
             + " }"
         )
-    if mobile_rules or mobile_section_rules:
+    if mobile_rules or mobile_container_rules:
         css_parts.append(
             "@media (max-width: 767px) { "
-            + mobile_section_rules
+            + mobile_container_rules
             + ''.join(mobile_rules)
             + " }"
         )
@@ -1311,6 +1438,19 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
         if comp.get('title') else "null"
     )
 
+    # Inner grid track template:
+    # - First column is `auto` (sized to its widest single-column content), so
+    #   the canonical "label-in-col-1" layout sizes labels to their actual
+    #   text width instead of crushing them to a fraction of the parent.
+    # - Remaining columns share the leftover space proportionally with
+    #   `minmax(0, 1fr)` so values can shrink (and ellipsis-truncate) without
+    #   forcing the whole grid to overflow.
+    # - When inner_cols == 1 there are no remaining columns; emit just `auto`.
+    if inner_cols <= 1:
+        cols_template = "'auto'"
+    else:
+        cols_template = f"'auto repeat({inner_cols - 1}, minmax(0, 1fr))'"
+
     body = f"""  var sel = window.Conjure && window.Conjure.useSelection ? window.Conjure.useSelection({_js(qualified)}) : null;
   var selected = sel && sel[0];
   var recState = React.useState(null);
@@ -1321,7 +1461,7 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
     ? React.createElement('div', {{ style: {{ padding: 12, color: 'var(--brand-text-secondary)' }} }}, 'Select an item.')
     : React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column' }} }},
         {title_js},
-        React.createElement('div', {{ id: 'cj-cmp-{comp['id']}-inner', style: {{ display: 'grid', gridTemplateColumns: 'repeat({inner_cols}, 1fr)', gridTemplateRows: 'repeat({inner_rows}, 1fr)', gap: 8, height: '100%', containerType: 'inline-size' }} }},
+        React.createElement('div', {{ id: 'cj-cmp-{comp['id']}-inner', style: {{ display: 'grid', gridTemplateColumns: {cols_template}, gridTemplateRows: 'repeat({inner_rows}, 1fr)', gap: 8, height: '100%', containerType: 'inline-size' }} }},
           {children}
         )
       );
@@ -2242,8 +2382,13 @@ def _emit_modal(m: dict, ctx: RenderContext) -> str:
     title = m.get('title') or ''
     show_x = bool(m.get('showCloseX', True))
     block_bg = bool(m.get('blockBackground', True))
-    pw = m.get('previewWidth') or 600
-    ph = m.get('previewHeight') or 400
+    # Pydantic Modal schema (src/conjure/wireframe.py) defaults previewWidth
+    # to 1000 and previewHeight to 640. Any wireframe that came through the
+    # API has these set. The `or` fallbacks here match those schema defaults
+    # so a direct-dict caller (tests, scripts) still gets the canvas's size,
+    # not a different made-up number.
+    pw = m.get('previewWidth') or 1000
+    ph = m.get('previewHeight') or 640
 
     children = ', '.join(_emit_component(c, ctx) for c in m.get('components') or [])
 
@@ -2258,13 +2403,13 @@ def _emit_modal(m: dict, ctx: RenderContext) -> str:
       var st = modalState[{_js(mid)}];
       if (!st || !st.open) return null;
       function close () {{ window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(mid)} }} }})); }}
-      return React.createElement('div', {{ id: 'cj-mdl-{mid}', 'data-cj-id': {_js(mid)}, 'data-cj-kind': 'modal', style: {{ position: 'fixed', inset: 0, zIndex: 1000, background: {backdrop}, display: 'flex', alignItems: 'center', justifyContent: 'center' }} }},
-        React.createElement('div', {{ style: {{ width: {pw}, height: {ph}, background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius, 8px)', display: 'flex', flexDirection: 'column', padding: 16 }} }},
-          React.createElement('div', {{ style: {{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }} }},
-            React.createElement('h3', {{ style: {{ margin: 0 }} }}, {_js(title)}),
-            {('React.createElement("button", { onClick: close, style: { background: "transparent", border: "none", cursor: "pointer", fontSize: 20 } }, "×")') if show_x else 'null'}
+      return React.createElement('div', {{ id: 'cj-mdl-{mid}', 'data-cj-id': {_js(mid)}, 'data-cj-kind': 'modal', style: {{ position: 'fixed', inset: 0, zIndex: 1000, background: {backdrop}, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }} }},
+        React.createElement('div', {{ id: 'cj-mdl-{mid}-panel', style: {{ width: {pw}, height: {ph}, maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 48px)', background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius, 8px)', display: 'flex', flexDirection: 'column', padding: 16, overflow: 'hidden' }} }},
+          React.createElement('div', {{ style: {{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexShrink: 0 }} }},
+            React.createElement('h3', {{ style: {{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--brand-text)' }} }}, {_js(title)}),
+            {('React.createElement("button", { onClick: close, style: { background: "transparent", border: "none", cursor: "pointer", fontSize: 20, color: "var(--brand-text)", lineHeight: 1, padding: 0 } }, "×")') if show_x else 'null'}
           ),
-          React.createElement('div', {{ id: 'cj-modal-{mid}-inner', style: {{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rows}, 1fr)', gap: 8, minHeight: 0 }} }},
+          React.createElement('div', {{ id: 'cj-modal-{mid}-inner', style: {{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rows}, 1fr)', gap: 8, minHeight: 0, overflow: 'auto' }} }},
             {children}
           )
         )

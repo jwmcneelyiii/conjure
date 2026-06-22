@@ -2545,6 +2545,12 @@ function emptyModal() {
     blockBackground: true,
     gridCols: 12,
     gridRows: 12,
+    // Seed explicit dimensions so the wireframe is the single source of
+    // truth. Canvas reads modal.previewWidth/Height; so does the runtime
+    // renderer. Without seeding, both sides invent their own defaults and
+    // disagree — the canvas shows one size, the runtime renders another.
+    previewWidth: 1000,
+    previewHeight: 640,
     components: [],
   };
 }
@@ -2555,6 +2561,34 @@ function addModal(doc) {
   const m = emptyModal();
   next.modals.push(m);
   return { doc: next, modalId: m.id };
+}
+
+// Per-breakpoint modal field accessors. The schema stores the desktop
+// values as `previewWidth/previewHeight/gridCols/gridRows`, and optional
+// per-breakpoint overrides as `mobile*` / `tablet*`. When the user is
+// authoring at a non-desktop breakpoint, reads should pick the override
+// (falling back to the desktop value), and writes should target the
+// override field so the desktop value is preserved.
+function _modalFieldNamesForViewport(viewport) {
+  if (viewport === 'mobile') {
+    return { w: 'mobilePreviewWidth', h: 'mobilePreviewHeight',
+             c: 'mobileGridCols',     r: 'mobileGridRows' };
+  }
+  if (viewport === 'tablet') {
+    return { w: 'tabletPreviewWidth', h: 'tabletPreviewHeight',
+             c: 'tabletGridCols',     r: 'tabletGridRows' };
+  }
+  return { w: 'previewWidth', h: 'previewHeight',
+           c: 'gridCols',     r: 'gridRows' };
+}
+function _modalDimsForViewport(modal, viewport) {
+  const f = _modalFieldNamesForViewport(viewport);
+  return {
+    width:  modal[f.w] != null ? modal[f.w] : modal.previewWidth,
+    height: modal[f.h] != null ? modal[f.h] : modal.previewHeight,
+    cols:   modal[f.c] != null ? modal[f.c] : modal.gridCols,
+    rows:   modal[f.r] != null ? modal[f.r] : modal.gridRows,
+  };
 }
 
 function removeModal(doc, modalId) {
@@ -12624,10 +12658,17 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
                                 selectedNodeId, selectedIds, onSelect, onToggleSelect, onSetSelection,
                                 onClose,
                                 onOpenTablePicker, onOpenFieldPicker, onRemoveField,
-                                activePage, onPageMediaChange, pageSchema }) {
+                                activePage, onPageMediaChange, pageSchema,
+                                viewport = 'desktop' }) {
   const doc = wireframeDoc;
-  const cols = modal.gridCols || 12;
-  const rows = modal.gridRows || 12;
+  // Modal dimensions and inner-grid shape are now per-breakpoint. At
+  // desktop authoring, reads/writes target previewWidth/Height + gridCols/
+  // Rows. At tablet/mobile, they target the matching override fields and
+  // fall back to the desktop value when an override hasn't been authored.
+  const dims = _modalDimsForViewport(modal, viewport);
+  const cols = dims.cols || 12;
+  const rows = dims.rows || 12;
+  const modalFields = _modalFieldNamesForViewport(viewport);
   const gridRef = useRef(null);
   const [ghost, setGhost] = useState(null);
   const [draggingComponentId, setDraggingComponentId] = useState(null);
@@ -12917,10 +12958,12 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
   const overlayDragOver = (e) => { e.preventDefault(); };
 
   // Panel size — drives both the design-canvas appearance AND the runtime
-  // modal's initial size. Persisted on modal.previewWidth/Height; defaults
-  // chosen so the modal isn't either trapped in a phone-booth or sprawling.
-  const panelW = modal.previewWidth || 1000;
-  const panelH = modal.previewHeight || 640;
+  // modal's initial size at this breakpoint. Persisted on the breakpoint-
+  // specific field (previewWidth/mobilePreviewWidth/tabletPreviewWidth) so
+  // each viewport can have its own size; resize drags target the active
+  // breakpoint's fields.
+  const panelW = dims.width;
+  const panelH = dims.height;
   const overlayRef = useRef(null);
   const handlePanelResize = (e) => {
     e.preventDefault();
@@ -12938,10 +12981,10 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
     const onMove = (mv) => {
       const nextW = Math.max(360, Math.min(maxW, startW + (mv.clientX - startX)));
       const nextH = Math.max(280, Math.min(maxH, startH + (mv.clientY - startY)));
-      onWireframeChange(updateModalProps(doc, modal.id, {
-        previewWidth: Math.round(nextW),
-        previewHeight: Math.round(nextH),
-      }));
+      const updates = {};
+      updates[modalFields.w] = Math.round(nextW);
+      updates[modalFields.h] = Math.round(nextH);
+      onWireframeChange(updateModalProps(doc, modal.id, updates));
     };
     const onUp = () => {
       document.removeEventListener('mousemove', onMove);
@@ -12989,7 +13032,7 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
                      padding: '4px 6px', border: '1px solid var(--brand-border)',
                      borderRadius: 4, background: 'var(--brand-surface)',
                      color: 'var(--brand-text)' }} />
-          <_ModalSettingsButton modal={modal}
+          <_ModalSettingsButton modal={modal} viewport={viewport}
             onUpdateProp={(slot, value) => onWireframeChange(updateModalProp(doc, modal.id, slot, value))}
             onUpdateProps={(updates) => onWireframeChange(updateModalProps(doc, modal.id, updates))} />
           <button
@@ -13094,23 +13137,37 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
 
 // Modal-level settings — title (also editable in the title bar), gridCols,
 // gridRows, showCloseX, resizable, draggable, blockBackground.
-function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps }) {
+function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = 'desktop' }) {
   const [anchor, setAnchor] = useState(null);
   const btnRef = useRef(null);
-  const intInput = (slot, label, min, max) => (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-      <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', flex: 1 }}>{label}</span>
-      <input type="number" min={min} max={max}
-        value={modal[slot] || ''}
-        onChange={(e) => {
-          const v = parseInt(e.target.value, 10);
-          if (!isNaN(v)) onUpdateProp(slot, Math.max(min, Math.min(max, v)));
-        }}
-        style={{ width: 60, padding: '3px 6px', fontSize: 11,
-                 border: '1px solid var(--brand-border)', borderRadius: 3,
-                 background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
-    </div>
-  );
+  // Per-breakpoint grid fields. At desktop we write gridCols/Rows directly.
+  // At tablet/mobile we write the breakpoint-specific field and fall back
+  // to the desktop value for the displayed input when the override is unset.
+  const fields = _modalFieldNamesForViewport(viewport);
+  const gridLabel = viewport === 'mobile' ? 'Inner grid (mobile)'
+                  : viewport === 'tablet' ? 'Inner grid (tablet)'
+                  : 'Inner grid';
+  // Edit a per-breakpoint grid count. Display the effective value
+  // (override or desktop fallback); write to the breakpoint-specific slot
+  // so the desktop value is preserved.
+  const breakpointIntInput = (slot, label, min, max) => {
+    const effective = modal[slot] != null ? modal[slot]
+                    : (slot === fields.c ? modal.gridCols : modal.gridRows);
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+        <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', flex: 1 }}>{label}</span>
+        <input type="number" min={min} max={max}
+          value={effective || ''}
+          onChange={(e) => {
+            const v = parseInt(e.target.value, 10);
+            if (!isNaN(v)) onUpdateProp(slot, Math.max(min, Math.min(max, v)));
+          }}
+          style={{ width: 60, padding: '3px 6px', fontSize: 11,
+                   border: '1px solid var(--brand-border)', borderRadius: 3,
+                   background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+      </div>
+    );
+  };
   const checkbox = (slot, label) => (
     <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4,
                      fontSize: 11, color: 'var(--brand-text)' }}>
@@ -13139,9 +13196,9 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps }) {
                  triggerEl={btnRef.current}
                  chrome={{ comp: modal, onUpdateProp, done: true }}>
           <div style={{ padding: 12 }}>
-            <_SettingsSectionLabel>Inner grid</_SettingsSectionLabel>
-            {intInput('gridCols', 'Columns', 1, 24)}
-            {intInput('gridRows', 'Rows', 1, 24)}
+            <_SettingsSectionLabel>{gridLabel}</_SettingsSectionLabel>
+            {breakpointIntInput(fields.c, 'Columns', 1, 24)}
+            {breakpointIntInput(fields.r, 'Rows', 1, 24)}
 
             <_SettingsSectionLabel>Chrome</_SettingsSectionLabel>
             {checkbox('showCloseX', 'Show close × button')}
@@ -13320,7 +13377,8 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
             }}
             activePage={activePage}
             onPageMediaChange={onPageMediaChange}
-            pageSchema={pageSchema} />
+            pageSchema={pageSchema}
+            viewport={viewport} />
         )}
       </div>
       {openPicker && openPicker.type === 'table' && (

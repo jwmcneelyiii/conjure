@@ -895,11 +895,29 @@ class ModalComponent(BaseModel):
     gridCols: int = 12
     gridRows: int = 12
     # Pixel dimensions used as the modal's preferred initial size — both in
-    # the design canvas (resize handle drags these) AND at runtime (the
-    # rendered modal opens at this size when set, then the user can resize
-    # further if `resizable` is true). null = use a sensible default.
-    previewWidth: Optional[int] = None
-    previewHeight: Optional[int] = None
+    # the design canvas (resize handle drags these) AND at runtime. Defaulted
+    # at the schema boundary so the wireframe is always the single source of
+    # truth: any modal that hits the API gets normalized to these values if
+    # absent, then canvas and runtime read the exact same number. Without
+    # this normalization both sides invented their own fallback and rendered
+    # different sizes.
+    previewWidth: int = 1000
+    previewHeight: int = 640
+    # Per-breakpoint overrides. None = inherit the desktop value above.
+    # The canvas writes to these when the user edits a modal while the
+    # viewport toggle is on tablet/mobile; the renderer emits @media rules
+    # that swap in these values at the matching breakpoint at runtime.
+    # gridCols/gridRows are also per-breakpoint because the inner
+    # components' tablet/mobileGridLayout coordinates are addressed against
+    # the breakpoint's grid, not the desktop one.
+    tabletPreviewWidth: Optional[int] = None
+    tabletPreviewHeight: Optional[int] = None
+    tabletGridCols: Optional[int] = None
+    tabletGridRows: Optional[int] = None
+    mobilePreviewWidth: Optional[int] = None
+    mobilePreviewHeight: Optional[int] = None
+    mobileGridCols: Optional[int] = None
+    mobileGridRows: Optional[int] = None
     components: list[Component] = []
 
 
