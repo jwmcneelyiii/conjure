@@ -2679,14 +2679,80 @@ function _stripRunActionEntries(actionList, actionId) {
     e => !(e && e.type === 'runAction' && e.actionId === actionId)
   );
 }
+
+// One-time cleanup applied when a wireframe is loaded into the canvas:
+// strip every runAction reference whose actionId no longer matches a
+// defined Action. Heals wireframes carrying orphans from before
+// cascade-delete walked the triggers shape (pre-2026-06-23). Without
+// this, the orphans are benign at runtime (ctx.runAction warn + no-op)
+// but the picker shows "Selected action id no longer exists" red text.
+function pruneOrphanActionRefs(doc) {
+  if (!doc || typeof doc !== 'object') return doc;
+  const definedIds = new Set(((doc.actions) || []).map(a => a && a.id).filter(Boolean));
+  const next = JSON.parse(JSON.stringify(doc));
+
+  const stripList = (list) => Array.isArray(list)
+    ? list.filter(e => !(e && e.type === 'runAction' && !definedIds.has(e.actionId)))
+    : list;
+  const stripTriggers = (triggers) => Array.isArray(triggers)
+    ? triggers.filter(t => !(t && t.action && t.action.type === 'runAction' && !definedIds.has(t.action.actionId)))
+    : triggers;
+
+  function scrub(comp) {
+    if (!comp || typeof comp !== 'object') return;
+    if (Array.isArray(comp.action)) comp.action = stripList(comp.action);
+    if (Array.isArray(comp.triggers)) comp.triggers = stripTriggers(comp.triggers);
+    if (comp.kind === 'tabs' && Array.isArray(comp.tabs)) {
+      for (const t of comp.tabs) for (const c of (t.components || [])) scrub(c);
+    }
+    if (comp.kind === 'detail' && comp.layout) {
+      for (const c of (comp.layout.components || [])) scrub(c);
+    }
+    if (comp.kind === 'table') {
+      for (const c of ((comp.headerStrip || {}).components || [])) scrub(c);
+      for (const c of ((comp.rowTemplate || {}).components || [])) scrub(c);
+    }
+  }
+
+  for (const section of (next.layout || [])) {
+    for (const c of (section.components || [])) scrub(c);
+  }
+  for (const modal of (next.modals || [])) {
+    if (Array.isArray(modal.triggers)) modal.triggers = stripTriggers(modal.triggers);
+    for (const c of (modal.components || [])) scrub(c);
+  }
+  const pt = next.pageTriggers || {};
+  for (const slot of ['onLoad', 'onReady', 'onUnload', 'onEmbedNavigate']) {
+    if (Array.isArray(pt[slot])) pt[slot] = stripList(pt[slot]);
+  }
+  if (pt.timer && Array.isArray(pt.timer.actions)) {
+    pt.timer.actions = stripList(pt.timer.actions);
+  }
+  return next;
+}
+// Strip TriggerEntry rows whose nested action is a runAction targeting
+// the deleted id. Per design (Jim, 2026-06-23): the whole trigger entry
+// is removed, not just the action — preserving the empty trigger slot
+// would leave a half-broken state. FileMaker-style.
+function _stripRunActionTriggers(triggers, actionId) {
+  if (!Array.isArray(triggers)) return triggers;
+  return triggers.filter(
+    t => !(t && t.action && t.action.type === 'runAction' && t.action.actionId === actionId)
+  );
+}
 function _scrubComponentActions(comp, actionId) {
   if (!comp || typeof comp !== 'object') return;
-  // Components with an onClick-style action list.
+  // Components with the LEGACY onClick-style action list.
   if (Array.isArray(comp.action)) {
     comp.action = _stripRunActionEntries(comp.action, actionId);
   } else if (comp.action && comp.action.type === 'runAction' && comp.action.actionId === actionId) {
     // Legacy single-shape — coerce to an empty list to keep things clean.
     comp.action = [];
+  }
+  // Components with the UNIFIED triggers list (Button/IconButton hover/
+  // click, Checkbox onChange, Table onRowClick, etc.).
+  if (Array.isArray(comp.triggers)) {
+    comp.triggers = _stripRunActionTriggers(comp.triggers, actionId);
   }
   // Recurse into containers.
   if (comp.kind === 'tabs' && Array.isArray(comp.tabs)) {
@@ -2712,6 +2778,10 @@ function removeAction(doc, actionId) {
     for (const c of (section.components || [])) _scrubComponentActions(c, actionId);
   }
   for (const modal of (next.modals || [])) {
+    // Modals themselves carry a triggers list (onOpen/onClose).
+    if (Array.isArray(modal.triggers)) {
+      modal.triggers = _stripRunActionTriggers(modal.triggers, actionId);
+    }
     for (const c of (modal.components || [])) _scrubComponentActions(c, actionId);
   }
   // Page-level triggers — every slot is an action list.
@@ -2740,10 +2810,17 @@ function countActionReferences(doc, actionId) {
       if (e && e.type === 'runAction' && e.actionId === actionId) count++;
     }
   }
+  function checkTriggers(triggers) {
+    if (!Array.isArray(triggers)) return;
+    for (const t of triggers) {
+      if (t && t.action && t.action.type === 'runAction' && t.action.actionId === actionId) count++;
+    }
+  }
   function visit(comp) {
     if (!comp) return;
     if (Array.isArray(comp.action)) check(comp.action);
     else if (comp.action && comp.action.type === 'runAction' && comp.action.actionId === actionId) count++;
+    if (Array.isArray(comp.triggers)) checkTriggers(comp.triggers);
     if (comp.kind === 'tabs' && Array.isArray(comp.tabs)) {
       for (const t of comp.tabs) for (const c of (t.components || [])) visit(c);
     }
@@ -2759,6 +2836,7 @@ function countActionReferences(doc, actionId) {
     for (const c of (section.components || [])) visit(c);
   }
   for (const modal of (doc.modals || [])) {
+    if (Array.isArray(modal.triggers)) checkTriggers(modal.triggers);
     for (const c of (modal.components || [])) visit(c);
   }
   const pt = doc.pageTriggers || {};
@@ -7775,6 +7853,18 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
               defaultPreview={defaultKindBackground('table')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>
+              Fires AFTER the row action above. `caller.row` carries the clicked record.
+            </div>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onRowClick', 'On row click'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -9507,31 +9597,55 @@ function _ModalTargetPicker({ value, onChange, rowContext }) {
 // _ModalTargetPicker: pick an existing Action OR create a new one inline
 // (which opens for editing via ActionsContext.onOpenAction). When the
 // selected actionId no longer exists on the page, surfaces a warning.
+//
+// Layout: [picker dropdown — wide] [✎ edit] [+ create]
+// Edit sits next to the dropdown so the eye reads "pick X, edit X".
+// Create is the rightmost shortcut for "I haven't authored one yet."
 function _ActionTargetPicker({ value, onChange }) {
   const ctx = React.useContext(ActionsContext);
   const actions = ctx.actions || [];
   const current = actions.find(a => a.id === value);
   const missing = value && !current;
+  // Common icon-button style — square, line-icon, matches the palette
+  // tile aesthetic up top.
+  const iconBtn = (extra = {}) => ({
+    width: 24, height: 24, padding: 0, flexShrink: 0,
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    cursor: 'pointer', borderRadius: 3,
+    border: '1px solid var(--brand-border)',
+    background: 'var(--brand-bg)', color: 'var(--brand-text)',
+    ...extra,
+  });
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
-        Runs a custom Action authored on this page. The action's JS body
-        executes with this button as the caller.
-      </span>
-      <div style={{ display: 'flex', gap: 6 }}>
+      <div style={{ display: 'flex', gap: 4 }}>
         <select
           value={value || ''}
           onChange={(e) => onChange(e.target.value)}
           onMouseDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => ev.stopPropagation()}
-          style={{ flex: 1, padding: '6px 8px', fontSize: 12,
-                    border: '1px solid var(--brand-border)', borderRadius: 4,
+          style={{ flex: 1, padding: '3px 6px', fontSize: 11, minWidth: 0,
+                    border: '1px solid var(--brand-border)', borderRadius: 3,
                     background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
           <option value="">— pick an action —</option>
           {actions.map(a => (
             <option key={a.id} value={a.id}>{a.name || '(unnamed)'}</option>
           ))}
         </select>
+        {value && current && (
+          <button
+            onClick={(e) => { e.stopPropagation(); ctx.onOpenAction(value); }}
+            onMouseDown={(ev) => ev.stopPropagation()}
+            title={'Edit "' + (current.name || '(unnamed)') + '"'}
+            style={iconBtn()}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" strokeWidth="2"
+                 strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+          </button>
+        )}
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -9542,31 +9656,189 @@ function _ActionTargetPicker({ value, onChange }) {
             }
           }}
           onMouseDown={(ev) => ev.stopPropagation()}
-          title="Create a new Action and open it for editing"
-          style={{ padding: '6px 10px', fontSize: 11, fontWeight: 600,
-                    cursor: 'pointer', borderRadius: 4,
-                    border: '1px solid var(--brand-primary)',
-                    color: 'var(--brand-primary)',
-                    background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
-          + New
+          title="Create a new action and open it for editing"
+          style={iconBtn({
+            border: '1px solid var(--brand-primary)',
+            color: 'var(--brand-primary)',
+            background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)',
+          })}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" strokeWidth="2"
+               strokeLinecap="round" strokeLinejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
         </button>
       </div>
-      {value && current && (
-        <button
-          onClick={(e) => { e.stopPropagation(); ctx.onOpenAction(value); }}
-          onMouseDown={(ev) => ev.stopPropagation()}
-          style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
-                    borderRadius: 3,
-                    border: '1px solid var(--brand-border)',
-                    background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
-          Edit "{current.name || '(unnamed)'}"
-        </button>
-      )}
       {missing && (
         <span style={{ fontSize: 10, color: '#ef4444' }}>
           Selected action id no longer exists on this page.
         </span>
       )}
+    </div>
+  );
+}
+
+// Action-type dropdown (just the type chooser). Sits inline in the
+// trigger row alongside the trigger picker. Sub-form for the chosen
+// type renders below the row via _ActionSubForm.
+function _ActionTypeDropdown({ action, onChange }) {
+  const safe = action || { type: 'navigate', to: '' };
+  const t = safe.type || 'navigate';
+  const setType = (nextType) => {
+    if (nextType === t) return;
+    if (nextType === 'navigate')        onChange({ type: 'navigate', to: '' });
+    else if (nextType === 'openModal')  onChange({ type: 'openModal', targetId: '' });
+    else if (nextType === 'closeModal') onChange({ type: 'closeModal', targetId: '' });
+    else if (nextType === 'runAction')  onChange({ type: 'runAction', actionId: '' });
+    else if (nextType === 'create')     onChange({ type: 'create', source: null });
+  };
+  return (
+    <select value={t} onChange={(e) => setType(e.target.value)}
+      style={{ flex: 1, minWidth: 0,
+                padding: '3px 6px', fontSize: 11,
+                border: '1px solid var(--brand-border)', borderRadius: 3,
+                background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+      <option value="navigate">Navigate</option>
+      <option value="openModal">Open Modal</option>
+      <option value="closeModal">Close Modal</option>
+      <option value="runAction">Custom</option>
+    </select>
+  );
+}
+
+// Sub-form for the chosen action type. Rendered full-width BELOW the
+// trigger row (not squished inside it) — gives the picker (e.g.
+// "pick an action" + New + Edit) room to breathe.
+function _ActionSubForm({ action, onChange }) {
+  const safe = action || {};
+  const t = safe.type;
+  const updateField = (field, value) => onChange({ ...safe, [field]: value });
+  if (t === 'navigate') {
+    return (
+      <input
+        value={safe.to || ''}
+        onChange={(e) => updateField('to', e.target.value)}
+        placeholder="page path or url"
+        style={{ width: '100%', boxSizing: 'border-box',
+                  padding: '3px 6px', fontSize: 11, fontFamily: 'inherit',
+                  border: '1px solid var(--brand-border)', borderRadius: 3,
+                  background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+    );
+  }
+  if (t === 'openModal' || t === 'closeModal') {
+    return (
+      <_ModalTargetPicker value={safe.targetId || ''}
+        onChange={(id) => updateField('targetId', id)} rowContext={false} />
+    );
+  }
+  if (t === 'runAction') {
+    return (
+      <_ActionTargetPicker value={safe.actionId || ''}
+        onChange={(id) => updateField('actionId', id)} />
+    );
+  }
+  return null;
+}
+
+// Unified per-component triggers editor. List-with-+Add UI. Each entry
+// renders as TWO stacked rows so the sub-form (modal picker / action
+// picker / navigate URL) has full width instead of squeezing into the
+// trigger row.
+//
+// Row 1: ▲▼ │ trigger picker │ action-type dropdown │ ×
+// Row 2 (when applicable): sub-form, full-width under the center column
+//
+// `availableTriggers` is a list of [value, label] tuples scoping the
+// trigger picker to what this component actually supports — e.g. an
+// input passes [['onChange', 'On change'], ['onBlur', 'On blur'], ...].
+function TriggersInspector({ triggers, onTriggersChange, availableTriggers }) {
+  const list = Array.isArray(triggers) ? triggers : [];
+  const defaultTrigger = (availableTriggers && availableTriggers[0]) ? availableTriggers[0][0] : 'onClick';
+
+  const updateAt = (idx, updater) => {
+    const next = list.map((e, i) => i === idx ? updater(e) : e);
+    onTriggersChange(next);
+  };
+  const removeAt = (idx) => {
+    onTriggersChange(list.filter((_, i) => i !== idx));
+  };
+  const moveAt = (idx, delta) => {
+    const target = idx + delta;
+    if (target < 0 || target >= list.length) return;
+    const next = list.slice();
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item);
+    onTriggersChange(next);
+  };
+  const addRow = () => {
+    onTriggersChange([...list, {
+      trigger: defaultTrigger,
+      action: { type: 'navigate', to: '' },
+    }]);
+  };
+
+  const iconBtnStyle = {
+    padding: '1px 6px', fontSize: 10, cursor: 'pointer',
+    border: '1px solid var(--brand-border)', borderRadius: 3,
+    background: 'var(--brand-bg)', color: 'var(--brand-text)', lineHeight: 1.2,
+  };
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {list.length === 0 ? (
+        <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>
+          No triggers. Add one below.
+        </div>
+      ) : (
+        list.map((entry, idx) => (
+          <div key={idx}
+            style={{ padding: '6px 0',
+                      borderTop: '1px solid var(--brand-border)',
+                      display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+            {/* Reorder arrows */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2,
+                           flexShrink: 0 }}>
+              <button onClick={() => moveAt(idx, -1)} disabled={idx === 0}
+                title="Move up"
+                style={{ ...iconBtnStyle, opacity: idx === 0 ? 0.3 : 1 }}>▲</button>
+              <button onClick={() => moveAt(idx, +1)} disabled={idx === list.length - 1}
+                title="Move down"
+                style={{ ...iconBtnStyle, opacity: idx === list.length - 1 ? 0.3 : 1 }}>▼</button>
+            </div>
+            {/* Center column: trigger + type on top row; sub-form below */}
+            <div style={{ flex: 1, minWidth: 0,
+                           display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <select value={entry.trigger || defaultTrigger}
+                  onChange={(e) => updateAt(idx, (en) => ({ ...en, trigger: e.target.value }))}
+                  style={{ flex: '0 0 auto', minWidth: 95,
+                            padding: '3px 6px', fontSize: 11,
+                            border: '1px solid var(--brand-border)', borderRadius: 3,
+                            background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                  {(availableTriggers || []).map(([val, label]) => (
+                    <option key={val} value={val}>{label}</option>
+                  ))}
+                </select>
+                <_ActionTypeDropdown action={entry.action}
+                  onChange={(a) => updateAt(idx, (en) => ({ ...en, action: a }))} />
+              </div>
+              <_ActionSubForm action={entry.action}
+                onChange={(a) => updateAt(idx, (en) => ({ ...en, action: a }))} />
+            </div>
+            <button onClick={() => removeAt(idx)} title="Remove trigger"
+              style={{ ...iconBtnStyle, color: '#ef4444', flexShrink: 0 }}>×</button>
+          </div>
+        ))
+      )}
+      <button onClick={addRow}
+        style={{ alignSelf: 'flex-start', marginTop: 4,
+                 padding: '5px 10px', fontSize: 11, fontWeight: 600,
+                 cursor: 'pointer', borderRadius: 4,
+                 border: '1px solid var(--brand-primary)',
+                 color: 'var(--brand-primary)',
+                 background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
+        + Add trigger
+      </button>
     </div>
   );
 }
@@ -9682,6 +9954,26 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
               onPick={(c) => onUpdateProp('iconColor', c)}
               onClear={() => onUpdateProp('iconColor', null)} />
 
+            {/* Page-context iconButtons use the unified TriggersInspector
+                (onClick + onHover). Row- and detail-context iconButtons
+                keep the legacy radio picker since their context-specific
+                verbs (rowDelete, detailSubmit, etc.) haven't been migrated. */}
+            {!inRowTemplate && !inDetail ? (
+              <>
+                <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+                <TriggersInspector
+                  triggers={
+                    (comp.triggers && comp.triggers.length > 0)
+                      ? comp.triggers
+                      : ((comp.action || []).map(a => ({ trigger: 'onClick', action: a })))
+                  }
+                  onTriggersChange={(t) => onUpdateProp('triggers', t)}
+                  availableTriggers={[
+                    ['onClick', 'On click'],
+                    ['onHover', 'On hover'],
+                  ]} />
+              </>
+            ) : (<>
             <_SettingsSectionLabel>Action</_SettingsSectionLabel>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               {actionOptions.map(([value, label]) => (
@@ -9838,6 +10130,7 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
                 value={action.actionId || ''}
                 onChange={(id) => updateActionField('actionId', id)} />
             )}
+            </>)}
 
             <_SettingsSectionLabel>State binding (optional)</_SettingsSectionLabel>
             <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
@@ -10002,6 +10295,14 @@ function _CheckboxSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
               defaultPreview="var(--brand-text)"
               onPick={(c) => onUpdateProp('textColor', c)}
               onClear={() => onUpdateProp('textColor', null)} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onChange', 'On change'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -10485,6 +10786,25 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
                  chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            {/* Page-context buttons use TriggersInspector (onClick + onHover).
+                Row/detail-context buttons keep the legacy radio picker since
+                their context-specific verbs haven't been migrated. */}
+            {!inRowTemplate && !inDetail ? (
+              <>
+                <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+                <TriggersInspector
+                  triggers={
+                    (comp.triggers && comp.triggers.length > 0)
+                      ? comp.triggers
+                      : ((comp.action || []).map(a => ({ trigger: 'onClick', action: a })))
+                  }
+                  onTriggersChange={(t) => onUpdateProp('triggers', t)}
+                  availableTriggers={[
+                    ['onClick', 'On click'],
+                    ['onHover', 'On hover'],
+                  ]} />
+              </>
+            ) : (<>
             <_SettingsSectionLabel>Action</_SettingsSectionLabel>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               {actionOptions.map(([value, label]) => (
@@ -10665,6 +10985,7 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                 value={action.actionId || ''}
                 onChange={(id) => updateActionField('actionId', id)} />
             )}
+            </>)}
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow
@@ -13063,9 +13384,18 @@ function ActionEditorOverlay({ action, wireframeDoc, onWireframeChange, onClose,
     onClose();
   }
 
-  return (
+  // Portal to document.body so the editor escapes DesignSurface's local
+  // stacking context. Without this, `zIndex: 2000` was scoped to the
+  // canvas's stacking context and Popovers (which themselves portal to
+  // body at zIndex: 1000) painted on top.
+  //
+  // data-popover="true" so the underlying Popover's outside-click handler
+  // treats this overlay as "inside" — clicking Done (or anywhere inside
+  // the editor) doesn't dismiss the Settings popover that launched us.
+  return ReactDOM.createPortal(
     <div
-      style={{ position: 'absolute', inset: 0, zIndex: 95,
+      data-popover="true"
+      style={{ position: 'fixed', inset: 0, zIndex: 2000,
                background: 'rgba(0,0,0,0.55)',
                display: 'flex', flexDirection: 'column',
                alignItems: 'center', justifyContent: 'center',
@@ -13200,7 +13530,8 @@ function ActionEditorOverlay({ action, wireframeDoc, onWireframeChange, onClose,
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -13750,7 +14081,7 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = '
         Settings
       </button>
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={280}
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
                  triggerEl={btnRef.current}
                  chrome={{ comp: modal, onUpdateProp, done: true }}>
           <div style={{ padding: 12 }}>
@@ -13763,6 +14094,15 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = '
             {checkbox('resizable', 'User can resize at runtime')}
             {checkbox('draggable', 'User can drag at runtime')}
             {checkbox('blockBackground', 'Block interaction with page behind')}
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <TriggersInspector
+              triggers={modal.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onOpen', 'On open'],
+                ['onClose', 'On close'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -13779,7 +14119,8 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = '
 function DesignSurface({ wireframeDoc, onWireframeChange,
                           selectedNodeId, selectedIds, onSelect, onToggleSelect, onSetSelection,
                           pageSchema, activePage, onPageMediaChange,
-                          viewport = 'desktop' }) {
+                          viewport = 'desktop',
+                          pendingActionsRef }) {
   // openPicker shape:
   //   {type: 'table', componentId, anchor: {x, y}}
   //   {type: 'field', componentId, slot, index?, mode: 'replace'|'append', anchor: {x, y}}
@@ -13896,11 +14237,27 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     actions: (wireframeDoc && wireframeDoc.actions) || [],
     onCreateAction: () => {
       const { doc: next, actionId } = addAction(wireframeDoc || emptyWireframeDoc());
+      // Stash the new action in the pending ref so subsequent stale-
+      // closure setState calls (notably the picker's onChange that
+      // attaches actionId to a trigger entry) don't accidentally
+      // commit a wireframeDoc that's missing this action. The ref is
+      // cleared after the current synchronous flow drains (microtask).
+      // Without this, the create-and-attach flow has a race where the
+      // trigger-update overwrites the action-add.
+      if (pendingActionsRef) {
+        const newAction = next.actions[next.actions.length - 1];
+        if (newAction) {
+          pendingActionsRef.current.push(newAction);
+          Promise.resolve().then(() => {
+            pendingActionsRef.current = pendingActionsRef.current.filter(a => a.id !== newAction.id);
+          });
+        }
+      }
       onWireframeChange(next);
       return actionId;
     },
     onOpenAction: (id) => setEditingActionId(id),
-  }), [wireframeDoc, onWireframeChange]);
+  }), [wireframeDoc, onWireframeChange, pendingActionsRef]);
 
   const selectionCtxValue = React.useMemo(() => ({
     selectedIds: selectedIds || new Set(),
@@ -14269,6 +14626,18 @@ function App() {
   // Mirror of the live wireframeDoc. Used by the change handler to know
   // what the PRIOR state was without depending on stale closures.
   const currentDocRef = useRef(null);
+  // Pending actions awaiting React's batched commit. The trigger-attach
+  // flow (click + on _ActionTargetPicker) fires TWO setState calls in the
+  // same handler: ctx.onCreateAction adds an action to wireframeDoc.actions,
+  // then the picker's onChange updates the trigger entry's actionId. React
+  // batches both with stale closures, and the trigger-update overwrites
+  // the action-add (because onChange computes from wireframeDoc without
+  // the new action). To survive that race, we stash the new action in
+  // this ref and merge it into every wireframeDoc write until the
+  // current synchronous flow completes (microtask boundary). After the
+  // microtask, the ref is cleared — pending only carries within ONE
+  // synchronous flow.
+  const pendingActionsRef = useRef([]);
   // Tracks which page's history is in the stacks. When the user switches
   // pages, the stacks are reset — undoing on page B should never restore
   // page A's wireframe.
@@ -14914,7 +15283,7 @@ function App() {
     if (typeof raw === 'string') {
       try { raw = JSON.parse(raw); } catch { raw = null; }
     }
-    const loaded = raw || emptyWireframeDoc();
+    const loaded = pruneOrphanActionRefs(raw || emptyWireframeDoc());
     setWireframeDoc(loaded);
     setLastBuiltWireframe(loaded);
     setSelectedNodeId(null);
@@ -17007,7 +17376,7 @@ RULES FOR THIS REBUILD:
     if (typeof raw === 'string') {
       try { raw = JSON.parse(raw); } catch { raw = null; }
     }
-    const loaded = raw || emptyWireframeDoc();
+    const loaded = pruneOrphanActionRefs(raw || emptyWireframeDoc());
     setWireframeDoc(loaded);
     setSelectedNodeId(null);
     // The wireframe currently saved on the page is what was last built against
@@ -17443,6 +17812,18 @@ RULES FOR THIS REBUILD:
   }, [activePage && activePage.id]);
 
   const handleWireframeChange = useCallback((nextDoc, coalesceKey) => {
+    // Merge any pending Actions into nextDoc. Pending entries exist when
+    // the create-action-and-attach-to-trigger flow is mid-fire — see the
+    // pendingActionsRef comment for full context. Without this merge,
+    // the trigger-update setState (computed from stale closure) would
+    // overwrite the action-add setState in the same React batch.
+    if (nextDoc && typeof nextDoc === 'object' && pendingActionsRef.current.length > 0) {
+      const existingIds = new Set((nextDoc.actions || []).map(a => a.id));
+      const toMerge = pendingActionsRef.current.filter(a => !existingIds.has(a.id));
+      if (toMerge.length > 0) {
+        nextDoc = { ...nextDoc, actions: [...(nextDoc.actions || []), ...toMerge] };
+      }
+    }
     // Push the PRIOR state to the undo stack before applying the new one.
     var pageId = activePage && activePage.id;
     if (undoHistoryPageRef.current !== pageId) {
@@ -18158,6 +18539,7 @@ RULES FOR THIS REBUILD:
                         activePage={activePage}
                         onPageMediaChange={(updated) => setActive(prev => prev ? { ...prev, available_media: updated } : prev)}
                         viewport={previewViewport}
+                        pendingActionsRef={pendingActionsRef}
                       />
                     </div>
                   </div>

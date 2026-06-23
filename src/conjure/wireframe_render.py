@@ -564,6 +564,43 @@ def _emit_action_invocation(action: dict, caller_js: str) -> str:
     return "void 0"
 
 
+def _triggers_for_event(comp_triggers, event_name: str) -> list:
+    """Filter a component's `triggers` list to entries matching the given
+    event name, preserving declared order. Returns a list of action dicts
+    (the `action` field of each matching TriggerEntry)."""
+    if not comp_triggers:
+        return []
+    out = []
+    for entry in comp_triggers:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('trigger') == event_name:
+            a = entry.get('action')
+            if isinstance(a, dict):
+                out.append(a)
+    return out
+
+
+def _emit_event_handler(actions: list, caller_js: str, *, extra_prefix: str = '') -> str | None:
+    """Build a JS event-handler function from a list of action invocations.
+    Returns `function (event) { stmts... }` or None if there are no actions
+    AND no extra_prefix (caller should then omit the prop entirely).
+
+    `extra_prefix` is a sequence of JS statements that runs BEFORE the
+    trigger actions — e.g. an existing field-update onChange that needs
+    to keep working alongside the new trigger actions. Statements should
+    NOT have trailing semicolons; this helper adds them."""
+    if not actions and not extra_prefix:
+        return None
+    parts = []
+    if extra_prefix:
+        # extra_prefix may already include trailing punctuation; leave as-is
+        parts.append(extra_prefix.rstrip(';'))
+    parts.extend(_emit_action_invocation(a, caller_js) for a in actions)
+    body = ";\n      ".join(parts)
+    return f"function (event) {{\n      {body};\n    }}"
+
+
 def _emit_page_button_handler_list(actions: list, comp_id: str, kind: str) -> str:
     """Build the onClick handler for a page-context button/iconButton from a
     list of action invocations. Returns a `function (event) { ... }` JS
@@ -1208,15 +1245,29 @@ def _emit_vertical_line(comp: dict, ctx: RenderContext) -> str:
 # ── button / iconButton ─────────────────────────────────────────────────────
 
 
-def _emit_button(comp: dict, ctx: RenderContext) -> str:
-    """Render a button with the configured action list wired up. Page-context
-    actions (navigate, create, openModal, closeModal, runAction) are handled
-    here; row- and detail-context actions are emitted inside the table/detail
-    emitters where the row/record variable is in scope.
+def _button_click_and_hover_actions(comp: dict) -> tuple[list, list]:
+    """Resolve a button's onClick and onHover action lists from EITHER the
+    new `triggers` field (preferred) OR the legacy `action` field
+    (backward-compat — treated as a list of onClick actions).
 
-    `comp.action` is a LIST of action entries. Each one fires in declared
-    order on click; no awaiting between them (sequential awaits are folded
-    into a single Action body if the user wants that behavior)."""
+    Returns (click_actions, hover_actions). Either may be empty."""
+    triggers = comp.get('triggers') or []
+    if triggers:
+        return (
+            _triggers_for_event(triggers, 'onClick'),
+            _triggers_for_event(triggers, 'onHover'),
+        )
+    # Legacy fallback: `action` is a list of ButtonAction; treat each as onClick.
+    legacy = _normalize_actions(comp.get('action'))
+    return (legacy, [])
+
+
+def _emit_button(comp: dict, ctx: RenderContext) -> str:
+    """Render a button with its onClick and (optional) onHover wired up.
+    Page-context actions (navigate, create, openModal, closeModal,
+    runAction) are handled here; row- and detail-context actions are
+    emitted inside the table/detail emitters where the row/record
+    variable is in scope."""
     label = comp.get('label') or 'Button'
     bg = (
         _js(comp['background']) if comp.get('background') else "'var(--brand-primary)'"
@@ -1224,20 +1275,34 @@ def _emit_button(comp: dict, ctx: RenderContext) -> str:
     color = (
         _js(comp['textColor']) if comp.get('textColor') else "'#fff'"
     )
-    handler = _emit_page_button_handler_list(
-        comp.get('action'), comp.get('id') or '', 'button'
+    cid = comp.get('id') or ''
+    click_actions, hover_actions = _button_click_and_hover_actions(comp)
+    click_handler = _emit_page_button_handler_list(click_actions, cid, 'button')
+
+    # onHover wired to onMouseEnter (fires once when cursor enters), not
+    # onMouseOver (which fires repeatedly on inner child elements). The
+    # author can write the Action to do whatever they want on mouseleave
+    # (set up via DOM listener inside the body); v1 only emits the enter
+    # event to keep the surface predictable.
+    caller_js = (
+        f"{{ kind: 'button', id: {_js(cid)}, element: event && event.currentTarget }}"
+    )
+    hover_handler = _emit_event_handler(hover_actions, caller_js) if hover_actions else None
+
+    props = f"onClick: {click_handler}"
+    if hover_handler:
+        props += f", onMouseEnter: {hover_handler}"
+    props += (
+        ", style: { padding: '8px 16px', "
+        "borderRadius: 'var(--brand-radius, 6px)', "
+        f"background: {bg}, color: {color}, "
+        "border: 'none', cursor: 'pointer', fontWeight: 600 }"
     )
 
     inner = (
         "React.createElement('button', { "
-        f"onClick: {handler}, "
-        "style: { "
-        "padding: '8px 16px', "
-        "borderRadius: 'var(--brand-radius, 6px)', "
-        f"background: {bg}, color: {color}, "
-        "border: 'none', cursor: 'pointer', fontWeight: 600 "
-        "} "
-        f"}}, {_js(label)})"
+        + props +
+        f" }}, {_js(label)})"
     )
     return _wrap_cell(comp, inner, suppress_bg=True)
 
@@ -1276,30 +1341,110 @@ def _emit_page_button_handler(action: dict) -> str:
 
 
 def _emit_icon_button(comp: dict, ctx: RenderContext) -> str:
-    """Icon-only button. For the slice, render a label fallback when no svg
-    sprite is present; rely on the runtime to supply icons by name later.
-    Action handling mirrors _emit_button — a LIST of page-context actions
-    fired in declared order on click."""
+    """Icon-only button. Mirrors _emit_button's onClick/onHover wiring —
+    triggers list preferred, legacy `action` list used as fallback."""
     icon = comp.get('icon') or 'star'
     color = (
         _js(comp['iconColor']) if comp.get('iconColor') else "'var(--brand-text)'"
     )
-    handler = _emit_page_button_handler_list(
-        comp.get('action'), comp.get('id') or '', 'iconButton'
+    cid = comp.get('id') or ''
+    click_actions, hover_actions = _button_click_and_hover_actions(comp)
+    click_handler = _emit_page_button_handler_list(click_actions, cid, 'iconButton')
+
+    caller_js = (
+        f"{{ kind: 'iconButton', id: {_js(cid)}, element: event && event.currentTarget }}"
+    )
+    hover_handler = _emit_event_handler(hover_actions, caller_js) if hover_actions else None
+
+    props = f"onClick: {click_handler}"
+    if hover_handler:
+        props += f", onMouseEnter: {hover_handler}"
+    props += (
+        ", style: { padding: 6, borderRadius: 'var(--brand-radius, 6px)', "
+        f"background: 'transparent', color: {color}, "
+        "border: 'none', cursor: 'pointer', display: 'inline-flex', "
+        "alignItems: 'center', justifyContent: 'center' }"
     )
     inner = (
         "React.createElement('button', { "
-        f"onClick: {handler}, "
-        "style: { "
-        "padding: 6, borderRadius: 'var(--brand-radius, 6px)', "
-        f"background: 'transparent', color: {color}, "
-        "border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' "
-        "} "
-        f"}}, "
-        f"React.createElement('span', {{ 'data-cj-icon': {_js(icon)}, style: {{ fontSize: 18 }} }}, {_js('[' + icon + ']')})"
-        ")"
+        + props +
+        " }, "
+        + _emit_icon_svg(icon, size=18)
+        + ")"
     )
     return _wrap_cell(comp, inner, suppress_bg=True)
+
+
+# Icon SVG path data. MUST be kept in sync with the ICONS map in
+# src/static/index.html (around the line `const ICONS = {`). The
+# wireframe.py ICON_NAMES Literal is the schema-side allowlist; this
+# dict is the renderer-side path resolver. If a new name is added to
+# index.html and ICON_NAMES, add the path here too.
+_ICON_PATHS: dict[str, str] = {
+    'search':         'M21 21l-4.3-4.3 M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16z',
+    'edit':           'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7 M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z',
+    'trash':          'M3 6h18 M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2 M10 11v6 M14 11v6',
+    'eye':            'M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+    'copy':           'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2 M9 2h6a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z',
+    'star':           'M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z',
+    'heart':          'M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z',
+    'share':          'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8 M16 6l-4-4-4 4 M12 2v13',
+    'download':       'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+    'upload':         'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12',
+    'plus':           'M12 5v14 M5 12h14',
+    'minus':          'M5 12h14',
+    'check':          'M20 6L9 17l-5-5',
+    'x':              'M18 6L6 18 M6 6l12 12',
+    'more':           'M5 12h.01 M12 12h.01 M19 12h.01',
+    'chevron-right':  'M9 18l6-6-6-6',
+    'chevron-left':   'M15 18l-6-6 6-6',
+    'chevron-down':   'M6 9l6 6 6-6',
+    'chevron-up':     'M18 15l-6-6-6 6',
+    'settings':       'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+    'monitor':        'M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8 21h8 M12 17v4',
+    'tablet':         'M5 2h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M12 18h.01',
+    'smartphone':     'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M12 18h.01',
+    'sparkles':       'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z M19 14l.75 2.25L22 17l-2.25.75L19 20l-.75-2.25L16 17l2.25-.75L19 14z M5 14l.75 2.25L8 17l-2.25.75L5 20l-.75-2.25L2 17l2.25-.75L5 14z',
+    'info':           'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01',
+    'bell':           'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.73 21a2 2 0 0 1-3.46 0',
+    'bookmark':       'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z',
+    'filter':         'M22 3H2l8 9.46V19l4 2v-8.54L22 3z',
+    'image':          'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z M8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M21 15l-5-5L5 21',
+    'help':           'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3 M12 17h.01',
+}
+
+
+def _emit_icon_svg(name: str, *, size: int = 18, stroke_width: int = 2) -> str:
+    """Emit a React.createElement chain that renders one Lucide-style
+    icon as an inline SVG (matching the canvas's `Icon` component). Splits
+    the path string on `M` markers so each subpath becomes its own
+    <path> element, exactly like the canvas does."""
+    raw = _ICON_PATHS.get(name)
+    if not raw:
+        # Unknown icon — fall back to a tiny placeholder square so the
+        # caller still sees SOMETHING is there and the data-cj-icon
+        # attribute carries the name for debugging.
+        return (
+            f"React.createElement('span', {{ 'data-cj-icon': {_js(name)}, "
+            f"style: {{ display: 'inline-block', width: {size}, height: {size}, "
+            "border: '1px dashed currentColor' } })"
+        )
+    # Split on 'M' delimiter, reattach 'M' to each segment (same logic as
+    # the canvas Icon component).
+    segments = [s for s in raw.split('M') if s.strip()]
+    paths_js = ', '.join(
+        f"React.createElement('path', {{ key: {i}, d: {_js('M' + s.strip())} }})"
+        for i, s in enumerate(segments)
+    )
+    return (
+        f"React.createElement('svg', {{ "
+        f"'data-cj-icon': {_js(name)}, "
+        f"width: {size}, height: {size}, viewBox: '0 0 24 24', "
+        f"fill: 'none', stroke: 'currentColor', strokeWidth: {stroke_width}, "
+        f"strokeLinecap: 'round', strokeLinejoin: 'round', "
+        f"style: {{ display: 'block', flexShrink: 0 }} "
+        f"}}, {paths_js})"
+    )
 
 
 # ── input / checkbox ────────────────────────────────────────────────────────
@@ -1343,9 +1488,23 @@ def _emit_input(comp: dict, ctx: RenderContext) -> str:
 
 def _emit_checkbox(comp: dict, ctx: RenderContext) -> str:
     label = comp.get('label') or ''
+    cid = comp.get('id') or ''
+    # onChange trigger wiring. Caller carries the new checked state as
+    # caller.value so an Action can react to it without re-reading the DOM.
+    triggers = comp.get('triggers') or []
+    change_actions = _triggers_for_event(triggers, 'onChange')
+    caller_js = (
+        "{ kind: 'checkbox', id: " + _js(cid)
+        + ", element: event && event.currentTarget"
+        + ", value: event && event.target ? event.target.checked : null }"
+    )
+    change_handler = _emit_event_handler(change_actions, caller_js)
+    input_props = "type: 'checkbox'"
+    if change_handler:
+        input_props += f", onChange: {change_handler}"
     inner = (
         "React.createElement('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, height: '100%' } }, "
-        "React.createElement('input', { type: 'checkbox' }), "
+        f"React.createElement('input', {{ {input_props} }}), "
         f"React.createElement('span', null, {_js(label)})"
         ")"
     )
@@ -1390,7 +1549,13 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
     row_action = comp.get('rowAction') or 'detail'
     row_action_target = comp.get('rowActionTarget') or ''
 
-    on_row_click = _emit_row_click_handler(qualified, row_action, row_action_target, schema, table)
+    # Table-level onRowClick triggers fire after the legacy rowAction runs.
+    row_click_triggers = _triggers_for_event(comp.get('triggers'), 'onRowClick')
+    on_row_click = _emit_row_click_handler(
+        qualified, row_action, row_action_target, schema, table,
+        table_id=comp.get('id') or '',
+        row_click_triggers=row_click_triggers,
+    )
 
     title_js = (
         f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(title)})"
@@ -1672,9 +1837,17 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict) -> str:
     return "function () {}"
 
 
-def _emit_row_click_handler(parent_table: str, row_action: str, target: str, schema: str, table: str) -> str:
-    """The whole-row click handler. Always publishes selection; then runs the
-    configured rowAction (default 'detail')."""
+def _emit_row_click_handler(
+    parent_table: str, row_action: str, target: str, schema: str, table: str,
+    *, table_id: str = '', row_click_triggers: list | None = None,
+) -> str:
+    """The whole-row click handler. Always publishes selection; runs the
+    configured rowAction (default 'detail'); then fires onRowClick trigger
+    actions in declared order with `caller.row` populated. The trigger
+    actions chain AFTER the rowAction so the row's primary navigation
+    happens first (matching the user's mental "clicking goes to detail").
+    Returns an IIFE expression that takes `row` and produces the actual
+    onClick handler with row in closure plus `event` as the handler param."""
     publish = (
         "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
         f"{_js(parent_table)}, null, {{ id: row.id, record: row }});"
@@ -1697,7 +1870,25 @@ def _emit_row_click_handler(parent_table: str, row_action: str, target: str, sch
             publish +
             f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + row.id);"
         )
-    return "function (row) { return function () { " + body + " }; }(row)"
+
+    # Append onRowClick trigger dispatches. `row` and `event` are both in
+    # scope inside the inner handler; caller carries them through to the
+    # action body.
+    trigger_stmts = ""
+    if row_click_triggers:
+        caller_js = (
+            "{ kind: 'table', id: " + _js(table_id)
+            + ", row: row, element: event && event.currentTarget }"
+        )
+        trigger_stmts = " " + "; ".join(
+            _emit_action_invocation(a, caller_js) for a in row_click_triggers
+        ) + ";"
+
+    return (
+        "function (row) { return function (event) { "
+        + body + trigger_stmts +
+        " }; }(row)"
+    )
 
 
 # ── detail ──────────────────────────────────────────────────────────────────
@@ -2645,10 +2836,56 @@ def _emit_bottom_tabs(comp: dict, ctx: RenderContext) -> str:
 
 
 def _emit_modal_state(modals: list) -> str:
-    """Top-of-App hook plumbing for modal open state."""
+    """Top-of-App hook plumbing for modal open state. Also dispatches
+    per-modal onOpen / onClose trigger actions when state transitions.
+
+    Trigger dispatch is deferred via setTimeout(0) so React has committed
+    the render and the modal element exists in the DOM by the time the
+    Action body looks for it (relevant for `caller.element` on onOpen)."""
     if not modals:
         return "  // (no modals)"
-    keys = ', '.join(_js(m.get('id') or '') for m in modals)
+
+    # Build per-modal trigger dispatch arms. Each modal that has onOpen or
+    # onClose entries gets a guarded statement inside the central handler.
+    open_arms: list[str] = []
+    close_arms: list[str] = []
+    for m in modals or []:
+        if not isinstance(m, dict):
+            continue
+        mid = m.get('id') or ''
+        if not mid:
+            continue
+        trigs = m.get('triggers') or []
+        open_actions = _triggers_for_event(trigs, 'onOpen')
+        close_actions = _triggers_for_event(trigs, 'onClose')
+        if open_actions:
+            caller_js = (
+                "{ kind: 'modal', id: " + _js(mid) +
+                ", element: document.getElementById('cj-mdl-" + mid + "') }"
+            )
+            stmts = ";\n          ".join(_emit_action_invocation(a, caller_js) for a in open_actions)
+            open_arms.append(f"if (id === {_js(mid)}) {{\n          {stmts};\n        }}")
+        if close_actions:
+            # On close, the panel has been (or is being) unmounted, so the
+            # element may not be reachable. Author's body should not assume
+            # caller.element exists for onClose.
+            caller_js = "{ kind: 'modal', id: " + _js(mid) + " }"
+            stmts = ";\n          ".join(_emit_action_invocation(a, caller_js) for a in close_actions)
+            close_arms.append(f"if (id === {_js(mid)}) {{\n          {stmts};\n        }}")
+
+    open_dispatch = "\n        ".join(open_arms) if open_arms else ""
+    close_dispatch = "\n        ".join(close_arms) if close_arms else ""
+
+    # When there's no dispatch to do, omit the deferred wrapper entirely.
+    open_dispatch_block = (
+        f"setTimeout(function () {{\n        var event = e;\n        {open_dispatch}\n      }}, 0);"
+        if open_dispatch else ""
+    )
+    close_dispatch_block = (
+        f"setTimeout(function () {{\n        var event = e;\n        {close_dispatch}\n      }}, 0);"
+        if close_dispatch else ""
+    )
+
     return f"""  var modalsOpen = React.useState({{}});
   var modalState = modalsOpen[0]; var setModalState = modalsOpen[1];
   React.useEffect(function () {{
@@ -2657,11 +2894,13 @@ def _emit_modal_state(modals: list) -> str:
       var ctx = (e && e.detail && e.detail.context) || null;
       if (!id) return;
       setModalState(function (s) {{ var n = Object.assign({{}}, s); n[id] = {{ open: true, context: ctx }}; return n; }});
+      {open_dispatch_block}
     }}
     function onClose (e) {{
       var id = (e && e.detail && e.detail.id) || null;
       if (!id) return;
       setModalState(function (s) {{ var n = Object.assign({{}}, s); n[id] = {{ open: false, context: null }}; return n; }});
+      {close_dispatch_block}
     }}
     window.addEventListener('cj-open-modal', onOpen);
     window.addEventListener('cj-close-modal', onClose);

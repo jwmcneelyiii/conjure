@@ -293,6 +293,10 @@ class TableComponent(BaseModel):
     rowActionTarget: Optional[str] = None  # modal id when rowAction == 'openModal'
     headerStrip: Optional[TableHeaderStrip] = None
     rowTemplate: TableRowTemplate = Field(default_factory=TableRowTemplate)
+    # Unified trigger→action wiring. v1 wires onRowClick and onRowSelected;
+    # other entries are silently ignored. Coexists with rowAction (the
+    # legacy whole-row navigation): rowAction fires first, then triggers.
+    triggers: list['TriggerEntry'] = []
 
 
 class CardGridComponent(BaseModel):
@@ -598,7 +602,17 @@ class IconButtonComponent(BaseModel):
     # time. Actions in the list fire in declared order, kicked off in
     # sequence without awaiting each other (sequential awaiting is folded
     # into a single Action body when needed).
+    #
+    # SUPERSEDED by `triggers` for new page-context authoring (onClick +
+    # onHover). Kept here for backward compat: existing wireframes still
+    # parse, and renderer falls back to `action` (treating each entry as
+    # onClick) when `triggers` is empty. Row/detail-context buttons still
+    # use `action` since their context-specific verbs (rowDelete, etc.)
+    # haven't been migrated to triggers yet.
     action: list['ButtonAction'] = []
+    # Unified trigger→action wiring (preferred for page-context buttons).
+    # Available triggers: onClick, onHover.
+    triggers: list['TriggerEntry'] = []
     # Optional state binding. When stateField is set on a field that resolves
     # to truthy, render with stateOnIcon/stateOnColor (each falling back to
     # the default icon/iconColor when absent). At row-template level,
@@ -637,6 +651,9 @@ class CheckboxComponent(BaseModel):
     field: str = ''  # boolean field on source
     label: Optional[str] = None  # text rendered next to the box
     style: Literal['box', 'switch'] = 'box'
+    # Unified trigger→action wiring. v1 wires onChange; other entries are
+    # silently ignored by the renderer. See TriggerEntry above.
+    triggers: list['TriggerEntry'] = []
 
 
 # Allowed toolbar feature keys on a RichTextEditorComponent. These map to
@@ -872,6 +889,50 @@ ButtonAction = Annotated[
 ]
 
 
+# ───── Triggers (unified per-component event → action wiring) ───────────────
+#
+# Components support a `triggers` list where each entry pairs a trigger name
+# with an action invocation. Replaces per-trigger fields (onChange/onBlur/...)
+# with one ordered list that the inspector renders as a flat "+Add" surface.
+# Order within a trigger matters — two entries with `trigger: 'onChange'`
+# fire in declared order.
+#
+# The trigger names are component-specific in practice but listed as one
+# enum here so we don't need to touch every component schema when we add a
+# new trigger. The canvas inspector restricts the picker per component; the
+# renderer wires the ones that apply and silently ignores entries with
+# triggers the component doesn't support.
+
+TRIGGER_NAMES = Literal[
+    # Button / IconButton
+    'onClick', 'onHover',
+    # Input / RichTextEditor
+    'onChange', 'onBlur', 'onEnterKey',
+    # Modal
+    'onOpen', 'onClose',
+    # Table
+    'onRowClick', 'onRowSelected',
+    # CardGrid / Kanban
+    'onCardClick', 'onCardMove',
+    # Tabs / BottomTabs
+    'onTabChange',
+    # Detail post-event hooks (distinct from button-IN-detail actions)
+    'onSave', 'onCancel', 'onDelete',
+    # Page lifecycle (used by WireframeDoc.pageTriggers slots if/when we
+    # collapse those into the unified shape)
+    'onLoad', 'onReady', 'onUnload', 'onEmbedNavigate', 'onTimer',
+]
+
+
+class TriggerEntry(BaseModel):
+    """One row in a component's `triggers` list: which event fires, what to
+    do. Action is the same discriminated union buttons use (the type is
+    historically called ButtonAction but is now general-purpose)."""
+    model_config = ConfigDict(extra='forbid')
+    trigger: TRIGGER_NAMES
+    action: ButtonAction
+
+
 class ButtonComponent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
@@ -887,7 +948,12 @@ class ButtonComponent(BaseModel):
     label: str
     # Action(s) fired on click. Accepts either a single action (legacy shape)
     # or a list of actions; pre-validator coerces single→list at parse time.
+    # SUPERSEDED by `triggers` for new page-context authoring — see notes
+    # on IconButtonComponent.
     action: list[ButtonAction] = []
+    # Unified trigger→action wiring (preferred for page-context buttons).
+    # Available triggers: onClick, onHover.
+    triggers: list[TriggerEntry] = []
 
     @model_validator(mode='before')
     @classmethod
@@ -968,6 +1034,11 @@ class ModalComponent(BaseModel):
     mobileGridCols: Optional[int] = None
     mobileGridRows: Optional[int] = None
     components: list[Component] = []
+    # Unified trigger→action wiring. v1 wires onOpen (fires when modal
+    # transitions closed→open) and onClose (fires when open→closed,
+    # regardless of cause — × button / backdrop / Escape / programmatic,
+    # per Jim's "simpler" call). Other entries silently ignored.
+    triggers: list['TriggerEntry'] = []
 
 
 # ───── Section ──────────────────────────────────────────────────────────────

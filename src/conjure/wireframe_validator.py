@@ -37,10 +37,77 @@ Limitations:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import esprima
+
+
+# Action body trust boundary. Bodies of custom Actions (`_action_<id>`
+# functions in the emitted code) are author-generated JS — the author
+# wrote prose, the AI translated to JS, the author reviewed, and it's
+# stored as data on the wireframe. Same trust class as `aiPanel.code`.
+#
+# We strip these bodies BEFORE parsing so:
+#   1. Modern JS syntax in the body (which esprima ES2019 can't parse —
+#      optional chaining, nullish coalescing, top-level await, etc.)
+#      doesn't fail the whole file's parse and trigger an AI fallback.
+#   2. React.createElement primitives inside the body (e.g. a balloons-
+#      and-confetti animation that builds elements) aren't flagged as
+#      hallucinations — they're intentional, by the author.
+#
+# Bodies are replaced with `/*body-stripped*/` so line/column locations
+# in the rest of the file shift minimally; violations elsewhere still
+# point to recognizable spots.
+
+_ACTION_FN_HEADER_RE = re.compile(r'async function _action_\w+\(event,\s*ctx\)\s*\{')
+
+
+def _strip_action_bodies(code: str) -> str:
+    """Replace every `async function _action_*(event, ctx) { ... }` body
+    with a placeholder. Bracket-matched to handle nested braces and
+    quoted strings (including template literals) correctly."""
+    if not code or '_action_' not in code:
+        return code
+    out: list[str] = []
+    pos = 0
+    for match in _ACTION_FN_HEADER_RE.finditer(code):
+        out.append(code[pos:match.end()])  # up through and including the opening `{`
+        # Walk forward through the body, respecting strings + templates + escapes.
+        depth = 1
+        i = match.end()
+        n = len(code)
+        in_string: Optional[str] = None  # active string quote: ' " or `
+        while i < n and depth > 0:
+            c = code[i]
+            if in_string:
+                if c == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if c == in_string:
+                    in_string = None
+            else:
+                if c == '"' or c == "'" or c == '`':
+                    in_string = c
+                elif c == '{':
+                    depth += 1
+                elif c == '}':
+                    depth -= 1
+                    if depth == 0:
+                        break
+            i += 1
+        if depth != 0:
+            # Unbalanced — give up on stripping; let parser deal with what's there.
+            out.append(code[match.end():])
+            pos = n
+            break
+        # Replace body content with a placeholder; keep the closing `}`.
+        out.append('/*body-stripped*/')
+        out.append('}')
+        pos = i + 1
+    out.append(code[pos:])
+    return ''.join(out)
 
 
 # HTML primitives that REQUIRE a wireframe-declared ancestor. If the
@@ -145,12 +212,17 @@ def collect_wireframe_ids(wf: dict) -> set[str]:
 
 def validate_emitted_code(code: str, wf: dict) -> ValidationResult:
     """Parse the JS and confirm every React.createElement traces to a
-    wireframe id or to a known runtime API. Returns a ValidationResult."""
+    wireframe id or to a known runtime API. Returns a ValidationResult.
+
+    Strips custom-Action body content before parsing — see the
+    _strip_action_bodies comment for the trust rationale."""
     result = ValidationResult()
     known_ids = collect_wireframe_ids(wf)
 
+    code_for_parse = _strip_action_bodies(code)
+
     try:
-        tree = esprima.parseScript(code, options={'loc': True, 'tolerant': True})
+        tree = esprima.parseScript(code_for_parse, options={'loc': True, 'tolerant': True})
     except Exception as exc:
         result.violations.append(Violation(
             kind='parse_error',
