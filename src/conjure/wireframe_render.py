@@ -2403,7 +2403,7 @@ def _emit_modal(m: dict, ctx: RenderContext) -> str:
       var st = modalState[{_js(mid)}];
       if (!st || !st.open) return null;
       function close () {{ window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(mid)} }} }})); }}
-      return React.createElement('div', {{ id: 'cj-mdl-{mid}', 'data-cj-id': {_js(mid)}, 'data-cj-kind': 'modal', style: {{ position: 'fixed', inset: 0, zIndex: 1000, background: {backdrop}, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }} }},
+      return React.createElement('div', {{ id: 'cj-mdl-{mid}', 'data-cj-id': {_js(mid)}, 'data-cj-kind': 'modal', onClick: function (e) {{ if (e.target === e.currentTarget) close(); }}, style: {{ position: 'fixed', inset: 0, zIndex: 1000, background: {backdrop}, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }} }},
         React.createElement('div', {{ id: 'cj-mdl-{mid}-panel', style: {{ width: {pw}, height: {ph}, maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 48px)', background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius, 8px)', display: 'flex', flexDirection: 'column', padding: 16, overflow: 'hidden' }} }},
           React.createElement('div', {{ style: {{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexShrink: 0 }} }},
             React.createElement('h3', {{ style: {{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--brand-text)' }} }}, {_js(title)}),

@@ -14510,6 +14510,9 @@ function App() {
         // shows it expandable + copyable (right-click → Copy object).
         console.error('Structured error detail:', _rawGenError);
       }
+      // Restore the prompt so the user can edit/retry without retyping —
+      // losing it after a failed multi-minute generation is unforgivable UX.
+      setPrompt(text);
       alert(
         'Design generation failed:\n\n' + e.message +
         '\n\n(Full structured detail also in browser console — F12 → Console tab.)'
@@ -14716,6 +14719,10 @@ function App() {
         try { const errBody = await r.json(); errMsg = errBody.detail || errMsg; } catch {}
         console.error('[CONJURE] Page save error:', errMsg);
         setPageError({ message: errMsg, detail: { errorType: 'save', message: errMsg } });
+        // Restore the prompt — the build itself succeeded, only persistence
+        // failed, so the user's prose is still the right starting point for
+        // a retry.
+        setPrompt(text);
         setGen(false);
         // Still render the code so the user sees what was generated
         renderPage(code);
@@ -14725,6 +14732,7 @@ function App() {
     } catch (err) {
       console.error('[CONJURE] Page save failed:', err);
       setPageError({ message: 'Failed to save page: ' + String(err), detail: { errorType: 'save', message: String(err) } });
+      setPrompt(text);
       setGen(false);
       renderPage(code);
       return;
@@ -14751,6 +14759,14 @@ function App() {
     // the rendered page. They can re-enter Design with one click to iterate.
     setDesignMode(false);
     setSelectedNodeId(null);
+    // If the server flagged a validation deviation in the notes (prefix "⚠"
+    // — set by the deterministic-renderer bailout path or the AI-fallback
+    // validator), restore the user's prompt so they can iterate immediately
+    // without retyping. A "succeeded with a warning" build is almost always
+    // the start of a retry, not a final result.
+    if (typeof notes === 'string' && notes.trim().startsWith('⚠')) {
+      setPrompt(effectiveText);
+    }
     setGen(false);
     // Defer renderPage so React has flushed the designMode→false state change
     // and the iframe's display has flipped from 'none' to 'block'. Without this
