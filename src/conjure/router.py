@@ -2973,6 +2973,16 @@ class AIPanelGenerateRequest(BaseModel):
     image_url: str | None = None  # optional vision input (deferred for MVP)
 
 
+class ActionGenerateRequest(BaseModel):
+    """Per-Action AI compile: takes the user's prose for a custom Action and
+    returns a JS body string. The body is wrapped at runtime as the contents
+    of `async function (event, ctx) { <body> }`; the AI is told the ctx
+    surface and what `caller` looks like so its output is grounded."""
+    page_id: str
+    action_id: str
+    prose: str
+
+
 class PageErrorRequest(BaseModel):
     page_id: str | None = None
     error_type: str
@@ -4749,6 +4759,111 @@ async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, call
         "code": code,
         "function_name": function_name,
         "model": ai_model,
+    }
+
+
+ACTION_SYSTEM_PROMPT = """
+You generate the JS BODY of a custom Conjure Action from a prose description.
+
+Output ONLY JavaScript statements — no surrounding function declaration, no
+markdown fences, no explanation. Your output goes verbatim inside:
+
+    async function (event, ctx) { /* YOUR OUTPUT HERE */ }
+
+The Conjure runtime calls that function when the Action fires. You may use
+`await` freely (the wrapper is async). Throwing is fine — the runtime catches
+it and surfaces a toast plus a console.error.
+
+ctx surface (use these instead of inventing your own DOM lookups when possible):
+
+    ctx.caller          - { id, element, kind } describing what invoked the action.
+                          Present for component-triggered invocations (button click,
+                          input change, etc.). For row-context invocations also
+                          carries `caller.row` (the row record). For input changes
+                          also carries `caller.value`. For page lifecycle hooks,
+                          { kind: 'page', id, trigger } with no element.
+    ctx.openModal(id)   - open a modal by its wireframe id
+    ctx.closeModal(id)  - close a modal by its wireframe id
+    ctx.navigate(path)  - navigate to a page path (e.g. 'facilities/123')
+    ctx.runAction(id)   - invoke another custom Action with the same caller
+    ctx.refresh(table)  - re-fetch data for a bound table
+    ctx.toast(msg, tone)- show a toast; tone ∈ 'info' | 'success' | 'error'
+    ctx.fetch(url, opts)- same-origin HTTP, returns a Promise<Response>
+
+Raw DOM APIs (document.querySelector, requestAnimationFrame, setTimeout, etc.)
+are available — use them for visual effects like animations.
+
+PROSE SLASH-TOKENS:
+The user's prose may contain references that look like:
+  /canvas/<componentId>   - refers to a specific canvas component by id
+  /data/<table>           - refers to a bound data table
+  /caller                 - the invoking object (use ctx.caller)
+  /action/<actionId>      - refers to another Action (use ctx.runAction(...))
+
+When you see a /canvas reference, the corresponding DOM element is at
+`document.getElementById('cj-cmp-' + componentId)`.
+
+RULES:
+- Output is JS only. No prose. No code fences. No "Here is the code:".
+- Prefer ctx helpers over reimplementing them.
+- Keep it short. Most Actions are 1-15 lines of body.
+- Throwing is acceptable — runtime handles it.
+""".strip()
+
+
+@router.post("/actions/generate")
+@limiter.limit(rl_ai_panel)
+async def actions_generate(request: Request, body: ActionGenerateRequest, caller_id: str = Depends(require_user)):
+    """Compile the prose of a custom Action into a JS body. Returned `body`
+    string is stored on the Action's `body` field and embedded into the page
+    at the next Build (the deterministic renderer wraps it in
+    `async function _action_<id>(event, ctx) { <body> }`).
+
+    Authoring-time only — runtime never calls this. The Action body
+    captures the AI's output as data; subsequent page builds emit it
+    deterministically. So an Action authored today still works tomorrow
+    even if the AI model changes."""
+    pool = await get_conjure_pool()
+    page = await _assert_page_access(pool, body.page_id, caller_id)
+
+    prose = (body.prose or "").strip()
+    if not prose:
+        raise HTTPException(status_code=400, detail="Prose is empty")
+
+    ai_model = await _get_ai_model()
+    await token_usage.check_caps(pool, caller_id)
+    msg = await _claude.messages.create(
+        model=ai_model,
+        max_tokens=2000,
+        system=[
+            {"type": "text", "text": ACTION_SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}},
+        ],
+        messages=[{"role": "user", "content": prose}],
+    )
+    try:
+        await token_usage.record(pool, caller_id, ai_model, msg.usage, page_id=body.page_id)
+    except Exception as _e:
+        print(f"[token_usage] actions_generate record failed: {_e}")
+
+    out = ""
+    for block in (msg.content or []):
+        if getattr(block, "type", None) == "text":
+            out = block.text
+            break
+    out = (out or "").strip()
+
+    # Strip a single markdown fence if the AI added one despite instructions.
+    if out.startswith("```"):
+        first_nl = out.find("\n")
+        if first_nl > 0:
+            out = out[first_nl + 1:]
+        if out.endswith("```"):
+            out = out[:-3].rstrip()
+
+    return {
+        "body": out,
+        "model": ai_model,
+        "generated_at": _dt.now(_tz.utc).isoformat(),
     }
 
 

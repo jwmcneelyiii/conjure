@@ -29,6 +29,7 @@ or to a documented runtime call.
 from __future__ import annotations
 
 import json
+import re
 from typing import Optional, Tuple
 
 
@@ -91,6 +92,8 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
 
     sections = wf.get('layout') or []
     modals = wf.get('modals') or []
+    actions = wf.get('actions') or []
+    page_triggers = wf.get('pageTriggers') or {}
 
     any_scrollable = any((s or {}).get('scrollable') for s in sections)
     outer_height = "'minHeight'" if any_scrollable else "'height'"
@@ -103,6 +106,18 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
     # State plumbing for modals (open/close). Each modal owns one boolean
     # plus an optional `context` payload (set when opened via rowOpenModal).
     modal_state = _emit_modal_state(modals)
+
+    # Module-scope custom-action helpers + ctx builder + action registry.
+    # Emitted even when `actions` is empty so the ctx surface (used by
+    # page-trigger built-ins like openModal at page-load) is always present.
+    action_helpers = _emit_action_helpers(actions, modals)
+
+    # Page-lifecycle trigger hooks (onLoad/onReady/onUnload/onEmbedNavigate/timer).
+    # The wireframe doesn't carry a page id directly — we use a stable
+    # surrogate based on the section ids so multi-instance pages don't
+    # collide. Empty string is fine when nothing is configured.
+    page_id_surrogate = ','.join(s.get('id', '') for s in sections if isinstance(s, dict))
+    page_trigger_effects = _emit_all_page_trigger_effects(page_triggers, page_id_surrogate)
 
     sections_array = '[' + section_calls + ']' if section_calls else '[]'
     modals_array = '[' + modal_calls + ']' if modal_calls else '[]'
@@ -132,6 +147,7 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
 
     app_fn = f"""function App(props) {{
 {modal_state}
+{page_trigger_effects}
   return React.createElement(
     'div',
     {{ style: {{ {height_key}: '100vh', display: 'flex', flexDirection: 'column', margin: 0, background: 'var(--brand-bg)' }} }},
@@ -142,7 +158,7 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
 }}
 """
 
-    return helper_decls + "\n\n" + app_fn
+    return helper_decls + "\n\n" + action_helpers + "\n\n" + app_fn
 
 
 # ── Errors ──────────────────────────────────────────────────────────────────
@@ -379,6 +395,272 @@ def _cj_filter_subscribe_block(qualified: str) -> str:
         "    return unsubscribe;\n"
         "  }, []);"
     )
+
+
+# ── Custom Actions ──────────────────────────────────────────────────────────
+#
+# Custom Actions are author-defined behaviors. The user writes prose, the AI
+# generates a JS body once at author time, and the body is stored on the
+# wireframe. At runtime the body executes inside an async function with
+# signature `(event, ctx)`, where:
+#
+#   ctx.caller        — { id, element, kind, row?, value? } when invoked from
+#                       a component trigger; { kind: 'page', id } for page
+#                       lifecycle hooks; undefined when no caller is meaningful
+#   ctx.openModal(id)
+#   ctx.closeModal(id)
+#   ctx.navigate(path)
+#   ctx.runAction(id) — invokes another Action with the same `caller`
+#   ctx.refresh(table)
+#   ctx.toast(msg, tone) — tone ∈ { 'info', 'success', 'error' }; default 'info'
+#   ctx.fetch(url, opts) — same-origin HTTP; just `fetch` with no extra magic
+#
+# Errors thrown by an Action body are caught at the invocation site and
+# surfaced as a console.error + a brief toast — silent failure is worse
+# than ugly failure.
+
+
+def _action_fn_name(action_id: str) -> str:
+    """Stable JS identifier for an Action's module-scope helper. Replaces
+    every non-identifier character with `_` so any wireframe-generated id
+    is safe to use."""
+    safe = re.sub(r'[^A-Za-z0-9_]', '_', action_id or '')
+    return f"_action_{safe}"
+
+
+def _normalize_actions(value) -> list[dict]:
+    """Coerce a component's `action` field to a list of dicts.
+
+    Accepts: None / [] / single dict / list[dict]. Single-dict is the legacy
+    shape from before button.action became a list; pydantic also coerces at
+    parse time, but the renderer must tolerate raw dicts that bypass pydantic
+    (tests, direct callers)."""
+    if not value:
+        return []
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, dict)]
+    return []
+
+
+def _emit_action_helpers(actions: list, modals: list) -> str:
+    """Emit module-scope JS for the custom-action runtime surface.
+
+    Three things:
+    1. `_cjActions` registry (id → fn) so `ctx.runAction(id)` can dispatch.
+    2. `_cjMakeCtx(caller)` builder that returns the ctx object every Action
+       body receives.
+    3. One `async function _action_<id>(event, ctx) { <body> }` per Action
+       in `actions`. Bodies are inserted verbatim — they're whatever the AI
+       generated (or the user hand-edited).
+
+    All three are emitted even when `actions` is empty, because page-trigger
+    hooks may invoke built-in actions (e.g. openModal at page-load) that
+    rely on the ctx surface. Only the function definitions are skipped."""
+    # Action functions. Bodies are author/AI-generated JS; we trust them
+    # the same way we trust aiPanel.code.
+    fn_defs: list[str] = []
+    registry_entries: list[str] = []
+    for a in actions or []:
+        if not isinstance(a, dict):
+            continue
+        aid = a.get('id') or ''
+        if not aid:
+            continue
+        fname = _action_fn_name(aid)
+        body = a.get('body') or ''
+        # Bodies are full statement sequences. Wrap as async so `await fetch`
+        # etc. just works for the AI's generated code.
+        fn_defs.append(
+            f"async function {fname}(event, ctx) {{\n{body}\n}}"
+        )
+        registry_entries.append(f"{_js(aid)}: {fname}")
+
+    # Modal id list for the modal helpers (so openModal/closeModal silently
+    # ignore an unknown id rather than firing a bogus event).
+    known_modal_ids = [m.get('id') for m in (modals or []) if isinstance(m, dict) and m.get('id')]
+
+    registry = "var _cjActions = {" + ", ".join(registry_entries) + "};"
+
+    ctx_builder = f"""function _cjMakeCtx(caller) {{
+  var ctx = {{
+    caller: caller,
+    openModal: function (id) {{
+      window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: id }} }}));
+    }},
+    closeModal: function (id) {{
+      window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: id }} }}));
+    }},
+    navigate: function (path) {{
+      if (window.Conjure && window.Conjure.router) window.Conjure.router.go(path);
+    }},
+    runAction: function (id) {{
+      var fn = _cjActions[id];
+      if (typeof fn !== 'function') {{ console.warn('Conjure: unknown action ' + id); return; }}
+      try {{
+        var p = fn(null, _cjMakeCtx(caller));
+        if (p && typeof p.catch === 'function') {{
+          p.catch(function (err) {{ console.error('Action ' + id + ' failed:', err); }});
+        }}
+      }} catch (err) {{ console.error('Action ' + id + ' threw:', err); }}
+    }},
+    refresh: function (table) {{
+      if (window.Conjure && window.Conjure.bus) window.Conjure.bus.emit('refresh', {{ table: table }});
+    }},
+    toast: function (msg, tone) {{
+      if (window.Conjure && window.Conjure.toast) {{
+        window.Conjure.toast(String(msg), tone || 'info');
+      }} else {{
+        console.log('[toast/' + (tone || 'info') + ']', msg);
+      }}
+    }},
+    fetch: function (url, opts) {{ return fetch(url, opts); }},
+  }};
+  return ctx;
+}}"""
+
+    pieces = [registry, ctx_builder]
+    if fn_defs:
+        pieces.append("\n\n".join(fn_defs))
+    return "\n\n".join(pieces)
+
+
+def _emit_action_invocation(action: dict, caller_js: str) -> str:
+    """Emit one JS statement for a single action invocation.
+
+    `caller_js` is a JS expression (string) that evaluates to the caller
+    context object for this invocation point — e.g. `{kind: 'button', id: 'btn-x',
+    element: e.currentTarget}` for a button onClick, or `{kind: 'page', id: 'page-X'}`
+    for a page-load hook. Returns a statement WITHOUT a trailing semicolon
+    (the caller joins with semicolons)."""
+    atype = (action or {}).get('type', 'custom')
+    if atype == 'runAction':
+        aid = (action or {}).get('actionId') or ''
+        fname = _action_fn_name(aid)
+        return (
+            f"(function () {{ try {{ "
+            f"var p = {fname}(event, _cjMakeCtx({caller_js})); "
+            f"if (p && typeof p.catch === 'function') p.catch(function (err) {{ console.error('Action {aid} failed:', err); }}); "
+            f"}} catch (err) {{ console.error('Action {aid} threw:', err); }} }})()"
+        )
+    if atype == 'navigate':
+        to = (action or {}).get('to') or ''
+        return f"(window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(to)}))"
+    if atype == 'openModal':
+        tid = (action or {}).get('targetId') or ''
+        return f"window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(tid)} }} }}))"
+    if atype == 'closeModal':
+        tid = (action or {}).get('targetId') or ''
+        return f"window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(tid)} }} }}))"
+    if atype == 'create':
+        src = (action or {}).get('source') or {}
+        if src:
+            conn, schema, table = _qualified_split(src)
+            if conn and schema and table:
+                return f"(window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table + '/new')}))"
+        return "void 0"
+    # 'custom' (legacy notes-only) and anything unknown → no-op statement.
+    return "void 0"
+
+
+def _emit_page_button_handler_list(actions: list, comp_id: str, kind: str) -> str:
+    """Build the onClick handler for a page-context button/iconButton from a
+    list of action invocations. Returns a `function (event) { ... }` JS
+    string. Each action's statement is appended in declared order; no
+    awaiting between them (the user folds sequential awaits into a single
+    Action body when they want that)."""
+    items = _normalize_actions(actions)
+    caller_js = (
+        f"{{ kind: {_js(kind)}, id: {_js(comp_id)}, element: event && event.currentTarget }}"
+    )
+    if not items:
+        return "function () {}"
+    statements = ";\n      ".join(_emit_action_invocation(a, caller_js) for a in items)
+    return f"function (event) {{\n      {statements};\n    }}"
+
+
+def _emit_page_trigger_effect(slot_name: str, actions: list, page_id: str) -> str:
+    """Emit a React.useEffect that fires the actions on the given lifecycle
+    slot. Returns an empty string if no actions are configured.
+
+    Caller object: { kind: 'page', id: pageId, trigger: slot_name }. No
+    `element` because there's no clicked element at page lifecycle moments."""
+    items = _normalize_actions(actions)
+    if not items:
+        return ""
+    caller_js = (
+        f"{{ kind: 'page', id: {_js(page_id)}, trigger: {_js(slot_name)} }}"
+    )
+    statements = ";\n      ".join(_emit_action_invocation(a, caller_js) for a in items)
+    if slot_name == 'onUnload':
+        # Fires when the App unmounts (page navigation away). useEffect's
+        # cleanup return is the right hook.
+        return f"""  React.useEffect(function () {{
+    return function () {{
+      var event = null;
+      {statements};
+    }};
+  }}, []);"""
+    if slot_name == 'onReady':
+        # 'onReady' fires on the same mount as 'onLoad' for v1 — we don't
+        # yet have a meaningful "all initial data loaded" signal. When we
+        # do, this gates on that. For now identical to onLoad but kept
+        # distinct so authors can use it expectantly.
+        return f"""  React.useEffect(function () {{
+    var event = null;
+    {statements};
+  }}, []);"""
+    # onLoad and onEmbedNavigate both fire on mount; onEmbedNavigate also
+    # listens for the embed-nav custom event. Default treatment: on-mount.
+    if slot_name == 'onEmbedNavigate':
+        return f"""  React.useEffect(function () {{
+    function handler (event) {{
+      {statements};
+    }}
+    window.addEventListener('cj-embed-navigate', handler);
+    return function () {{ window.removeEventListener('cj-embed-navigate', handler); }};
+  }}, []);"""
+    # onLoad (default)
+    return f"""  React.useEffect(function () {{
+    var event = null;
+    {statements};
+  }}, []);"""
+
+
+def _emit_page_trigger_timer(timer: dict, page_id: str) -> str:
+    """Emit a useEffect that runs the timer's actions every intervalMs.
+    Cleared on unmount."""
+    if not isinstance(timer, dict):
+        return ""
+    items = _normalize_actions(timer.get('actions'))
+    if not items:
+        return ""
+    interval_ms = int(timer.get('intervalMs') or 5000)
+    caller_js = f"{{ kind: 'page', id: {_js(page_id)}, trigger: 'timer' }}"
+    statements = ";\n        ".join(_emit_action_invocation(a, caller_js) for a in items)
+    return f"""  React.useEffect(function () {{
+    var iv = setInterval(function () {{
+      var event = null;
+      {statements};
+    }}, {interval_ms});
+    return function () {{ clearInterval(iv); }};
+  }}, []);"""
+
+
+def _emit_all_page_trigger_effects(page_triggers: dict, page_id: str) -> str:
+    """Emit all configured page-trigger useEffects, joined."""
+    if not isinstance(page_triggers, dict):
+        return ""
+    parts = []
+    for slot in ('onLoad', 'onReady', 'onUnload', 'onEmbedNavigate'):
+        s = _emit_page_trigger_effect(slot, page_triggers.get(slot) or [], page_id)
+        if s:
+            parts.append(s)
+    timer_block = _emit_page_trigger_timer(page_triggers.get('timer'), page_id)
+    if timer_block:
+        parts.append(timer_block)
+    return "\n".join(parts)
 
 
 # ── Responsive CSS ──────────────────────────────────────────────────────────
@@ -927,10 +1209,14 @@ def _emit_vertical_line(comp: dict, ctx: RenderContext) -> str:
 
 
 def _emit_button(comp: dict, ctx: RenderContext) -> str:
-    """Render a button with the configured action wired up. For the slice we
-    cover page-context actions (navigate, create, custom, openModal). Row-
-    and detail-context actions are emitted inside the table/detail emitter
-    where the row/record variable is in scope."""
+    """Render a button with the configured action list wired up. Page-context
+    actions (navigate, create, openModal, closeModal, runAction) are handled
+    here; row- and detail-context actions are emitted inside the table/detail
+    emitters where the row/record variable is in scope.
+
+    `comp.action` is a LIST of action entries. Each one fires in declared
+    order on click; no awaiting between them (sequential awaits are folded
+    into a single Action body if the user wants that behavior)."""
     label = comp.get('label') or 'Button'
     bg = (
         _js(comp['background']) if comp.get('background') else "'var(--brand-primary)'"
@@ -938,8 +1224,9 @@ def _emit_button(comp: dict, ctx: RenderContext) -> str:
     color = (
         _js(comp['textColor']) if comp.get('textColor') else "'#fff'"
     )
-    action = comp.get('action') or {}
-    handler = _emit_page_button_handler(action)
+    handler = _emit_page_button_handler_list(
+        comp.get('action'), comp.get('id') or '', 'button'
+    )
 
     inner = (
         "React.createElement('button', { "
@@ -991,13 +1278,15 @@ def _emit_page_button_handler(action: dict) -> str:
 def _emit_icon_button(comp: dict, ctx: RenderContext) -> str:
     """Icon-only button. For the slice, render a label fallback when no svg
     sprite is present; rely on the runtime to supply icons by name later.
-    The action handling mirrors _emit_button for page-context actions."""
+    Action handling mirrors _emit_button — a LIST of page-context actions
+    fired in declared order on click."""
     icon = comp.get('icon') or 'star'
     color = (
         _js(comp['iconColor']) if comp.get('iconColor') else "'var(--brand-text)'"
     )
-    action = comp.get('action') or {}
-    handler = _emit_page_button_handler(action)
+    handler = _emit_page_button_handler_list(
+        comp.get('action'), comp.get('id') or '', 'iconButton'
+    )
     inner = (
         "React.createElement('button', { "
         f"onClick: {handler}, "
@@ -1273,7 +1562,11 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
     elif kind == 'button':
         # Row-context button. Honor action.type variants emitted by the
         # canvas. e.stopPropagation so it doesn't trigger the row click.
-        action = c.get('action') or {}
+        # v1: row buttons take the FIRST action from the list. Multi-action
+        # row buttons are deferred until there's real demand — most row
+        # buttons do exactly one thing.
+        action_list = _normalize_actions(c.get('action'))
+        action = action_list[0] if action_list else {}
         handler = _emit_row_button_handler(action, parent_table, src)
         label = c.get('label') or ''
         inner = (
@@ -1284,7 +1577,8 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
         )
 
     elif kind == 'iconButton':
-        action = c.get('action') or {}
+        action_list = _normalize_actions(c.get('action'))
+        action = action_list[0] if action_list else {}
         handler = _emit_row_button_handler(action, parent_table, src)
         icon = c.get('icon') or 'star'
         inner = (
@@ -1546,7 +1840,10 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
                 "})"
             )
     elif kind == 'button':
-        action = c.get('action') or {}
+        # Detail-context button. v1 takes first action from the list;
+        # multi-action detail buttons deferred until demanded.
+        action_list = _normalize_actions(c.get('action'))
+        action = action_list[0] if action_list else {}
         handler = _emit_detail_button_handler(action, parent_table, src)
         label = c.get('label') or ''
         inner = (

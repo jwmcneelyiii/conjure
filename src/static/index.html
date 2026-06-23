@@ -2517,6 +2517,16 @@ const ModalsContext = React.createContext({
   onOpenModal: () => {},
 });
 
+// Same pattern for custom Actions. Lets the Button / IconButton action
+// picker show "Run custom action" + a dropdown of available Actions on
+// this page, without prop-drilling wireframeDoc.actions through every
+// layer between DesignSurface and the deeply-nested settings popovers.
+const ActionsContext = React.createContext({
+  actions: [],
+  onCreateAction: () => null,  // returns the new action's id
+  onOpenAction: () => {},
+});
+
 // Selection model — surfaced via context so inner widgets (deeply nested
 // inside Tabs / Detail layouts / Modal grids) can read the full selection
 // and call multi-select helpers without prop-drilling. App owns the state;
@@ -2615,6 +2625,148 @@ function updateModalProps(doc, modalId, updates) {
   const m = (next.modals || []).find(m => m.id === modalId);
   if (m) Object.assign(m, updates);
   return next;
+}
+
+// ── Custom Actions helpers ──────────────────────────────────────────────────
+// Actions live in wireframeDoc.actions[]; page-level triggers live in
+// wireframeDoc.pageTriggers. Both are page-scoped (travel with the page).
+// Buttons reference Actions via action: [{type:'runAction', actionId}].
+// Deletion cascade-removes every runAction entry that targeted the id.
+
+function emptyAction() {
+  return {
+    id: newId(),
+    name: 'New action',
+    prose: '',
+    body: '',
+    lastGeneratedAt: null,
+  };
+}
+
+function addAction(doc) {
+  const next = JSON.parse(JSON.stringify(doc));
+  if (!Array.isArray(next.actions)) next.actions = [];
+  const a = emptyAction();
+  next.actions.push(a);
+  return { doc: next, actionId: a.id };
+}
+
+function findAction(doc, actionId) {
+  if (!doc || !Array.isArray(doc.actions)) return null;
+  return doc.actions.find(a => a.id === actionId) || null;
+}
+
+function updateActionProp(doc, actionId, slot, value) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const a = (next.actions || []).find(a => a.id === actionId);
+  if (a) a[slot] = value;
+  return next;
+}
+
+function updateActionProps(doc, actionId, updates) {
+  const next = JSON.parse(JSON.stringify(doc));
+  const a = (next.actions || []).find(a => a.id === actionId);
+  if (a) Object.assign(a, updates);
+  return next;
+}
+
+// Cascade-remove every action-invocation entry targeting this actionId.
+// Walks: top-level sections (and nested tabs/detail/table children),
+// modals (and their nested children), and pageTriggers (onLoad/etc + timer).
+function _stripRunActionEntries(actionList, actionId) {
+  if (!Array.isArray(actionList)) return actionList;
+  return actionList.filter(
+    e => !(e && e.type === 'runAction' && e.actionId === actionId)
+  );
+}
+function _scrubComponentActions(comp, actionId) {
+  if (!comp || typeof comp !== 'object') return;
+  // Components with an onClick-style action list.
+  if (Array.isArray(comp.action)) {
+    comp.action = _stripRunActionEntries(comp.action, actionId);
+  } else if (comp.action && comp.action.type === 'runAction' && comp.action.actionId === actionId) {
+    // Legacy single-shape — coerce to an empty list to keep things clean.
+    comp.action = [];
+  }
+  // Recurse into containers.
+  if (comp.kind === 'tabs' && Array.isArray(comp.tabs)) {
+    for (const t of comp.tabs) {
+      for (const c of (t.components || [])) _scrubComponentActions(c, actionId);
+    }
+  }
+  if (comp.kind === 'detail' && comp.layout && Array.isArray(comp.layout.components)) {
+    for (const c of comp.layout.components) _scrubComponentActions(c, actionId);
+  }
+  if (comp.kind === 'table') {
+    for (const c of ((comp.headerStrip || {}).components || [])) _scrubComponentActions(c, actionId);
+    for (const c of ((comp.rowTemplate || {}).components || [])) _scrubComponentActions(c, actionId);
+  }
+}
+function removeAction(doc, actionId) {
+  const next = JSON.parse(JSON.stringify(doc));
+  if (!Array.isArray(next.actions)) return doc;
+  next.actions = next.actions.filter(a => a.id !== actionId);
+
+  // Cascade through every place that could reference this Action.
+  for (const section of (next.layout || [])) {
+    for (const c of (section.components || [])) _scrubComponentActions(c, actionId);
+  }
+  for (const modal of (next.modals || [])) {
+    for (const c of (modal.components || [])) _scrubComponentActions(c, actionId);
+  }
+  // Page-level triggers — every slot is an action list.
+  const pt = next.pageTriggers || {};
+  for (const slot of ['onLoad', 'onReady', 'onUnload', 'onEmbedNavigate']) {
+    if (Array.isArray(pt[slot])) {
+      pt[slot] = _stripRunActionEntries(pt[slot], actionId);
+    }
+  }
+  if (pt.timer && Array.isArray(pt.timer.actions)) {
+    pt.timer.actions = _stripRunActionEntries(pt.timer.actions, actionId);
+  }
+  next.pageTriggers = pt;
+
+  return next;
+}
+
+// Count how many places reference an Action — used by the delete-confirm
+// dialog to tell the user "Used by N things." Walks the same surfaces
+// as removeAction.
+function countActionReferences(doc, actionId) {
+  let count = 0;
+  function check(actionList) {
+    if (!Array.isArray(actionList)) return;
+    for (const e of actionList) {
+      if (e && e.type === 'runAction' && e.actionId === actionId) count++;
+    }
+  }
+  function visit(comp) {
+    if (!comp) return;
+    if (Array.isArray(comp.action)) check(comp.action);
+    else if (comp.action && comp.action.type === 'runAction' && comp.action.actionId === actionId) count++;
+    if (comp.kind === 'tabs' && Array.isArray(comp.tabs)) {
+      for (const t of comp.tabs) for (const c of (t.components || [])) visit(c);
+    }
+    if (comp.kind === 'detail' && comp.layout) {
+      for (const c of (comp.layout.components || [])) visit(c);
+    }
+    if (comp.kind === 'table') {
+      for (const c of ((comp.headerStrip || {}).components || [])) visit(c);
+      for (const c of ((comp.rowTemplate || {}).components || [])) visit(c);
+    }
+  }
+  for (const section of (doc.layout || [])) {
+    for (const c of (section.components || [])) visit(c);
+  }
+  for (const modal of (doc.modals || [])) {
+    for (const c of (modal.components || [])) visit(c);
+  }
+  const pt = doc.pageTriggers || {};
+  for (const slot of ['onLoad', 'onReady', 'onUnload', 'onEmbedNavigate']) {
+    check(pt[slot]);
+  }
+  if (pt.timer) check(pt.timer.actions);
+  return count;
 }
 
 function placeComponentInModal(doc, modalId, comp, gridLayout) {
@@ -3927,7 +4079,7 @@ function PaletteGroupButton({ label, items, renderItem, tileStyle }) {
   );
 }
 
-function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
+function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal, onOpenAction }) {
   const tileStyle = {
     display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
     minWidth: 56, height: 48, padding: '4px 6px',
@@ -4011,6 +4163,25 @@ function PaletteStrip({ wireframeDoc, onWireframeChange, onOpenModal }) {
         onOpenModal(modalId);
       }}
       onPickModal={(id) => onOpenModal(id)} />
+  );
+
+  // Actions palette tile — click-to-open picker of custom Actions (custom
+  // behaviors authored in prose, generated as JS at author time, stored in
+  // the wireframe). Not draggable: actions are invoked, not placed on the
+  // canvas. Right of the Modal tile per the v1 spec.
+  const actions = (wireframeDoc && wireframeDoc.actions) || [];
+  sections.push(<div key="sep-actions" style={groupSepStyle} />);
+  sections.push(
+    <_ActionPaletteTile
+      key="palette-action"
+      tileStyle={tileStyle}
+      actions={actions}
+      onCreateAction={() => {
+        const { doc: next, actionId } = addAction(wireframeDoc || emptyWireframeDoc());
+        onWireframeChange(next);
+        if (onOpenAction) onOpenAction(actionId);
+      }}
+      onPickAction={(id) => { if (onOpenAction) onOpenAction(id); }} />
   );
 
   return (
@@ -4120,6 +4291,79 @@ function _ModalPaletteTile({ tileStyle, modals, onCreateModal, onPickModal }) {
                              background: 'var(--brand-bg)',
                              color: 'var(--brand-text)' }}>
                     {m.title || '(untitled)'}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+// Actions palette tile — click opens a dropdown listing existing custom
+// Actions + a "+ New" option. Picking (or creating) opens the Action
+// editor overlay where the user authors prose and generates the JS body.
+function _ActionPaletteTile({ tileStyle, actions, onCreateAction, onPickAction }) {
+  const [anchor, setAnchor] = useState(null);
+  const btnRef = useRef(null);
+  return (
+    <>
+      <div
+        ref={btnRef}
+        title="Actions — custom behaviors that buttons and page triggers can invoke"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (anchor) { setAnchor(null); return; }
+          const r = e.currentTarget.getBoundingClientRect();
+          setAnchor({ x: r.left, y: r.bottom + 4 });
+        }}
+        className="cj-palette-tile"
+        style={{ ...tileStyle, cursor: 'pointer' }}>
+        <div style={{ fontSize: 14, lineHeight: 1, color: 'var(--brand-primary)' }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" strokeWidth="2"
+               strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+        </div>
+        <div style={{ fontSize: 10 }}>Actions</div>
+      </div>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}
+                 width={260} triggerEl={btnRef.current}>
+          <div style={{ padding: 8 }}>
+            <div onClick={() => { setAnchor(null); onCreateAction(); }}
+                 style={{ padding: '8px 10px', fontSize: 12, fontWeight: 600,
+                          cursor: 'pointer', borderRadius: 4,
+                          border: '1px solid var(--brand-primary)',
+                          color: 'var(--brand-primary)',
+                          background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)',
+                          textAlign: 'center', marginBottom: 8 }}>
+              + New action
+            </div>
+            {(actions || []).length === 0 ? (
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            fontStyle: 'italic', padding: '6px 4px' }}>
+                No actions yet. Click + New action to author one in prose; an AI generates the JS body.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                              letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                              padding: '4px 4px 2px' }}>
+                  Existing actions
+                </div>
+                {actions.map(a => (
+                  <div key={a.id}
+                    onClick={() => { setAnchor(null); onPickAction(a.id); }}
+                    style={{ padding: '6px 8px', fontSize: 12, cursor: 'pointer',
+                             borderRadius: 3,
+                             border: '1px solid var(--brand-border)',
+                             background: 'var(--brand-bg)',
+                             color: 'var(--brand-text)' }}>
+                    {a.name || '(unnamed)'}
                   </div>
                 ))}
               </div>
@@ -9278,6 +9522,74 @@ function _ModalTargetPicker({ value, onChange, rowContext }) {
   );
 }
 
+// Action-target picker — used by runAction action UI. Mirrors
+// _ModalTargetPicker: pick an existing Action OR create a new one inline
+// (which opens for editing via ActionsContext.onOpenAction). When the
+// selected actionId no longer exists on the page, surfaces a warning.
+function _ActionTargetPicker({ value, onChange }) {
+  const ctx = React.useContext(ActionsContext);
+  const actions = ctx.actions || [];
+  const current = actions.find(a => a.id === value);
+  const missing = value && !current;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+        Runs a custom Action authored on this page. The action's JS body
+        executes with this button as the caller.
+      </span>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <select
+          value={value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onClick={(ev) => ev.stopPropagation()}
+          style={{ flex: 1, padding: '6px 8px', fontSize: 12,
+                    border: '1px solid var(--brand-border)', borderRadius: 4,
+                    background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+          <option value="">— pick an action —</option>
+          {actions.map(a => (
+            <option key={a.id} value={a.id}>{a.name || '(unnamed)'}</option>
+          ))}
+        </select>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            const id = ctx.onCreateAction();
+            if (id) {
+              onChange(id);
+              ctx.onOpenAction(id);
+            }
+          }}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          title="Create a new Action and open it for editing"
+          style={{ padding: '6px 10px', fontSize: 11, fontWeight: 600,
+                    cursor: 'pointer', borderRadius: 4,
+                    border: '1px solid var(--brand-primary)',
+                    color: 'var(--brand-primary)',
+                    background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
+          + New
+        </button>
+      </div>
+      {value && current && (
+        <button
+          onClick={(e) => { e.stopPropagation(); ctx.onOpenAction(value); }}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+                    borderRadius: 3,
+                    border: '1px solid var(--brand-border)',
+                    background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+          Edit "{current.name || '(unnamed)'}"
+        </button>
+      )}
+      {missing && (
+        <span style={{ fontSize: 10, color: '#ef4444' }}>
+          Selected action id no longer exists on this page.
+        </span>
+      )}
+    </div>
+  );
+}
+
 // IconButton settings — Icon, Action, optional State binding (toggle visual).
 function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, inRowTemplate, inDetail, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
@@ -9285,8 +9597,15 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
   const defaultAction = inDetail
     ? { type: 'detailSubmit' }
     : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
-  const action = comp.action || defaultAction;
+  // button.action is a LIST (per the v1 Actions spec); the inspector
+  // edits the first entry in place. Multi-action editing (+/- UI) is a
+  // v1.5 follow-up. Coerce both shapes on read; wrap on write.
+  const actionList = Array.isArray(comp.action)
+    ? comp.action
+    : (comp.action ? [comp.action] : []);
+  const action = actionList[0] || defaultAction;
   const actionType = action.type || defaultAction.type;
+  const setAction = (a) => onUpdateProp('action', [a]);
   const icon = comp.icon || 'star';
   const iconColor = comp.iconColor || '';
   const stateField = comp.stateField || '';
@@ -9294,6 +9613,9 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
   const stateOnColor = comp.stateOnColor || '';
   const bg = comp.background || '';
 
+  // 'runAction' is page-context only in v1 (custom Actions defined at the
+  // page level work for any non-row, non-detail trigger). Row/detail
+  // contexts still get their context-specific verbs.
   const actionOptions = inDetail
     ? [
         ['detailSubmit', 'Submit'],
@@ -9316,27 +9638,31 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
           ['navigate', 'Navigate'],
           ['create', 'Create'],
           ['openModal', 'Open Modal'],
+          ['closeModal', 'Close Modal'],
+          ['runAction', 'Run Custom Action'],
           ['custom', 'Custom'],
         ];
 
   const setActionType = (next) => {
     if (next === actionType) return;
-    if (next === 'navigate')         onUpdateProp('action', { type: 'navigate', to: '' });
-    else if (next === 'create')      onUpdateProp('action', { type: 'create', source: null });
-    else if (next === 'rowDetail')   onUpdateProp('action', { type: 'rowDetail' });
-    else if (next === 'rowEdit')     onUpdateProp('action', { type: 'rowEdit' });
-    else if (next === 'rowDelete')   onUpdateProp('action', { type: 'rowDelete', confirm: true });
-    else if (next === 'rowDuplicate')onUpdateProp('action', { type: 'rowDuplicate' });
-    else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
-    else if (next === 'detailSubmit')  onUpdateProp('action', { type: 'detailSubmit' });
-    else if (next === 'detailCancel')  onUpdateProp('action', { type: 'detailCancel' });
-    else if (next === 'detailDelete')  onUpdateProp('action', { type: 'detailDelete', confirm: true });
-    else if (next === 'openModal')   onUpdateProp('action', { type: 'openModal', targetId: '' });
-    else if (next === 'rowOpenModal')onUpdateProp('action', { type: 'rowOpenModal', targetId: '' });
-    else                             onUpdateProp('action', { type: 'custom', description: '' });
+    if (next === 'navigate')         setAction({ type: 'navigate', to: '' });
+    else if (next === 'create')      setAction({ type: 'create', source: null });
+    else if (next === 'rowDetail')   setAction({ type: 'rowDetail' });
+    else if (next === 'rowEdit')     setAction({ type: 'rowEdit' });
+    else if (next === 'rowDelete')   setAction({ type: 'rowDelete', confirm: true });
+    else if (next === 'rowDuplicate')setAction({ type: 'rowDuplicate' });
+    else if (next === 'rowToggle')   setAction({ type: 'rowToggle', field: '' });
+    else if (next === 'detailSubmit')  setAction({ type: 'detailSubmit' });
+    else if (next === 'detailCancel')  setAction({ type: 'detailCancel' });
+    else if (next === 'detailDelete')  setAction({ type: 'detailDelete', confirm: true });
+    else if (next === 'openModal')   setAction({ type: 'openModal', targetId: '' });
+    else if (next === 'closeModal')  setAction({ type: 'closeModal', targetId: '' });
+    else if (next === 'rowOpenModal')setAction({ type: 'rowOpenModal', targetId: '' });
+    else if (next === 'runAction')   setAction({ type: 'runAction', actionId: '' });
+    else                             setAction({ type: 'custom', description: '' });
   };
   const updateActionField = (field, value) =>
-    onUpdateProp('action', { ...action, [field]: value });
+    setAction({ ...action, [field]: value });
 
   const createOptions = _buildDataSourceOptions(pageSchema, 'create');
 
@@ -9518,6 +9844,17 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
                 value={action.targetId || ''}
                 onChange={(id) => updateActionField('targetId', id)}
                 rowContext={actionType === 'rowOpenModal'} />
+            )}
+            {actionType === 'closeModal' && (
+              <_ModalTargetPicker
+                value={action.targetId || ''}
+                onChange={(id) => updateActionField('targetId', id)}
+                rowContext={false} />
+            )}
+            {actionType === 'runAction' && (
+              <_ActionTargetPicker
+                value={action.actionId || ''}
+                onChange={(id) => updateActionField('actionId', id)} />
             )}
 
             <_SettingsSectionLabel>State binding (optional)</_SettingsSectionLabel>
@@ -10053,13 +10390,20 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
   const defaultAction = inDetail
     ? { type: 'detailSubmit' }
     : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
-  const action = comp.action || defaultAction;
+  // button.action is a LIST (per the v1 Actions spec); the inspector
+  // edits the first entry in place. Multi-action editing (+/- UI) is a
+  // v1.5 follow-up. Coerce both shapes on read; wrap on write.
+  const actionList = Array.isArray(comp.action)
+    ? comp.action
+    : (comp.action ? [comp.action] : []);
+  const action = actionList[0] || defaultAction;
   const actionType = action.type || defaultAction.type;
+  const setAction = (a) => onUpdateProp('action', [a]);
   const bg = comp.background || '';
   const textColor = comp.textColor || '';
 
   // Action types available depend on context.
-  //   Page-level:    navigate/create/openModal/custom
+  //   Page-level:    navigate/create/openModal/closeModal/runAction/custom
   //   Row-template:  rowDetail/rowEdit/rowDelete/rowDuplicate/rowToggle/rowOpenModal/custom
   //   Detail layout: detailSubmit/detailCancel/detailDelete/openModal/custom
   const actionOptions = inDetail
@@ -10084,28 +10428,32 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
           ['navigate', 'Navigate'],
           ['create', 'Create'],
           ['openModal', 'Open Modal'],
+          ['closeModal', 'Close Modal'],
+          ['runAction', 'Run Custom Action'],
           ['custom', 'Custom'],
         ];
 
   const setActionType = (next) => {
     if (next === actionType) return;
-    if (next === 'navigate')         onUpdateProp('action', { type: 'navigate', to: '' });
-    else if (next === 'create')      onUpdateProp('action', { type: 'create', source: null });
-    else if (next === 'rowDetail')   onUpdateProp('action', { type: 'rowDetail' });
-    else if (next === 'rowEdit')     onUpdateProp('action', { type: 'rowEdit' });
-    else if (next === 'rowDelete')   onUpdateProp('action', { type: 'rowDelete', confirm: true });
-    else if (next === 'rowDuplicate')onUpdateProp('action', { type: 'rowDuplicate' });
-    else if (next === 'rowToggle')   onUpdateProp('action', { type: 'rowToggle', field: '' });
-    else if (next === 'detailSubmit')  onUpdateProp('action', { type: 'detailSubmit' });
-    else if (next === 'detailCancel')  onUpdateProp('action', { type: 'detailCancel' });
-    else if (next === 'detailDelete')  onUpdateProp('action', { type: 'detailDelete', confirm: true });
-    else if (next === 'openModal')   onUpdateProp('action', { type: 'openModal', targetId: '' });
-    else if (next === 'rowOpenModal')onUpdateProp('action', { type: 'rowOpenModal', targetId: '' });
-    else                             onUpdateProp('action', { type: 'custom', description: '' });
+    if (next === 'navigate')         setAction({ type: 'navigate', to: '' });
+    else if (next === 'create')      setAction({ type: 'create', source: null });
+    else if (next === 'rowDetail')   setAction({ type: 'rowDetail' });
+    else if (next === 'rowEdit')     setAction({ type: 'rowEdit' });
+    else if (next === 'rowDelete')   setAction({ type: 'rowDelete', confirm: true });
+    else if (next === 'rowDuplicate')setAction({ type: 'rowDuplicate' });
+    else if (next === 'rowToggle')   setAction({ type: 'rowToggle', field: '' });
+    else if (next === 'detailSubmit')  setAction({ type: 'detailSubmit' });
+    else if (next === 'detailCancel')  setAction({ type: 'detailCancel' });
+    else if (next === 'detailDelete')  setAction({ type: 'detailDelete', confirm: true });
+    else if (next === 'openModal')   setAction({ type: 'openModal', targetId: '' });
+    else if (next === 'closeModal')  setAction({ type: 'closeModal', targetId: '' });
+    else if (next === 'rowOpenModal')setAction({ type: 'rowOpenModal', targetId: '' });
+    else if (next === 'runAction')   setAction({ type: 'runAction', actionId: '' });
+    else                             setAction({ type: 'custom', description: '' });
   };
 
   const updateActionField = (field, value) => {
-    onUpdateProp('action', { ...action, [field]: value });
+    setAction({ ...action, [field]: value });
   };
 
   // Build the filtered table list for Create-action picking. Only tables
@@ -10322,6 +10670,17 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                 value={action.targetId || ''}
                 onChange={(id) => updateActionField('targetId', id)}
                 rowContext={actionType === 'rowOpenModal'} />
+            )}
+            {actionType === 'closeModal' && (
+              <_ModalTargetPicker
+                value={action.targetId || ''}
+                onChange={(id) => updateActionField('targetId', id)}
+                rowContext={false} />
+            )}
+            {actionType === 'runAction' && (
+              <_ActionTargetPicker
+                value={action.actionId || ''}
+                onChange={(id) => updateActionField('actionId', id)} />
             )}
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
@@ -12647,6 +13006,222 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
   );
 }
 
+// ── ActionEditorOverlay ───────────────────────────────────────────────────────
+// In-canvas overlay for editing one custom Action. The Action's `prose` is
+// the source of truth — the user describes what they want; the AI generates
+// the JS `body` once on demand. Body is shown in a collapsed section by
+// default and is editable (with a stale indicator that lights up when the
+// prose changes without re-generating).
+//
+// The slash-pickers (/canvas, /data, /caller, /action) are documented in
+// the editor's hint text but typed as plain text in v1; the AI's system
+// prompt teaches it to resolve them. A richer picker can land in v1.5.
+function ActionEditorOverlay({ action, wireframeDoc, onWireframeChange, onClose, activePage }) {
+  const [generating, setGenerating] = React.useState(false);
+  const [genError, setGenError] = React.useState(null);
+  // The prose-edit baseline used to detect "stale body" (prose diverged from
+  // what was last sent to the AI). Updated after each successful Generate.
+  const [proseAtLastGen, setProseAtLastGen] = React.useState(action.prose || '');
+  const [showBody, setShowBody] = React.useState(false);
+
+  React.useEffect(() => {
+    setProseAtLastGen(action.prose || '');
+  }, [action.id]); // reset baseline when switching to a different action
+
+  if (!action) return null;
+  const proseIsStale = (action.body || '') !== '' && (action.prose || '') !== proseAtLastGen;
+
+  const onName = (v) => onWireframeChange(updateActionProp(wireframeDoc, action.id, 'name', v));
+  const onProse = (v) => onWireframeChange(updateActionProp(wireframeDoc, action.id, 'prose', v));
+  const onBody = (v) => onWireframeChange(updateActionProp(wireframeDoc, action.id, 'body', v));
+
+  async function handleGenerate() {
+    if (!activePage || !activePage.id) {
+      setGenError('Cannot generate: no active page (Action must be page-scoped).');
+      return;
+    }
+    setGenerating(true);
+    setGenError(null);
+    try {
+      const res = await fetch('/conjure/actions/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          page_id: activePage.id,
+          action_id: action.id,
+          prose: action.prose || '',
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || ('Generation failed (' + res.status + ')'));
+      }
+      const data = await res.json();
+      onWireframeChange(updateActionProps(wireframeDoc, action.id, {
+        body: data.body || '',
+        lastGeneratedAt: data.generated_at || new Date().toISOString(),
+      }));
+      setProseAtLastGen(action.prose || '');
+      setShowBody(true);
+    } catch (e) {
+      setGenError(String(e.message || e));
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  function handleDelete() {
+    const refCount = countActionReferences(wireframeDoc, action.id);
+    const refMsg = refCount > 0
+      ? `\n\nThis Action is referenced by ${refCount} thing${refCount === 1 ? '' : 's'} (buttons, page triggers). Deleting it will remove those references too.`
+      : '';
+    if (!window.confirm(`Delete action "${action.name || '(unnamed)'}"?${refMsg}`)) return;
+    onWireframeChange(removeAction(wireframeDoc, action.id));
+    onClose();
+  }
+
+  return (
+    <div
+      style={{ position: 'absolute', inset: 0, zIndex: 95,
+               background: 'rgba(0,0,0,0.55)',
+               display: 'flex', flexDirection: 'column',
+               alignItems: 'center', justifyContent: 'center',
+               padding: 24 }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div style={{ width: 'min(720px, calc(100% - 48px))',
+                    maxHeight: 'calc(100% - 48px)',
+                    background: 'var(--brand-surface)',
+                    border: '1px solid var(--brand-border)',
+                    borderRadius: 'var(--brand-radius, 6px)',
+                    boxShadow: '0 24px 64px rgba(0,0,0,0.5)',
+                    display: 'flex', flexDirection: 'column',
+                    overflow: 'hidden' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8,
+                       padding: '8px 12px', borderBottom: '1px solid var(--brand-border)',
+                       background: 'var(--brand-bg)' }}>
+          <div style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase',
+                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)' }}>
+            Action
+          </div>
+          <input
+            value={action.name || ''}
+            onChange={(e) => onName(e.target.value)}
+            placeholder="Action name"
+            style={{ flex: 1, fontSize: 13, fontWeight: 600,
+                     padding: '4px 6px', border: '1px solid var(--brand-border)',
+                     borderRadius: 4, background: 'var(--brand-surface)',
+                     color: 'var(--brand-text)' }} />
+          <button onClick={handleDelete}
+            title="Delete this action (cascade-removes references)"
+            style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+                     border: '1px solid var(--brand-border)', borderRadius: 4,
+                     background: 'var(--brand-bg)', color: '#ef4444' }}>
+            Delete
+          </button>
+          <button onClick={onClose}
+            style={{ padding: '4px 10px', fontSize: 11, cursor: 'pointer',
+                     border: '1px solid var(--brand-border)', borderRadius: 4,
+                     background: 'var(--brand-primary)', color: '#fff' }}>
+            Done
+          </button>
+        </div>
+
+        {/* Body — scrolls if content exceeds available height */}
+        <div style={{ padding: 16, overflow: 'auto', display: 'flex',
+                       flexDirection: 'column', gap: 12 }}>
+          {/* Prose */}
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)',
+                           marginBottom: 4 }}>
+              Describe what this action does
+            </div>
+            <textarea
+              value={action.prose || ''}
+              onChange={(e) => onProse(e.target.value)}
+              placeholder='e.g. "Make /caller wiggle horizontally for 500ms, then show a success toast."'
+              rows={6}
+              style={{ width: '100%', boxSizing: 'border-box',
+                       padding: '8px 10px', fontSize: 13,
+                       fontFamily: 'inherit',
+                       border: '1px solid var(--brand-border)',
+                       borderRadius: 4, background: 'var(--brand-bg)',
+                       color: 'var(--brand-text)',
+                       resize: 'vertical' }} />
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginTop: 4 }}>
+              References: <code>/caller</code> (the invoking object),
+              <code> /canvas/&lt;componentId&gt;</code> (a canvas component),
+              <code> /data/&lt;table&gt;</code> (a page-bound data table),
+              <code> /action/&lt;actionId&gt;</code> (another Action).
+            </div>
+          </div>
+
+          {/* Generate */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button onClick={handleGenerate} disabled={generating || !((action.prose || '').trim())}
+              style={{ padding: '8px 14px', fontSize: 12, fontWeight: 600,
+                       cursor: generating ? 'wait' : 'pointer',
+                       border: 'none', borderRadius: 4,
+                       background: generating ? 'var(--brand-text-secondary)' : 'var(--brand-primary)',
+                       color: '#fff', opacity: (!(action.prose || '').trim()) ? 0.5 : 1 }}>
+              {generating ? 'Generating…' : (action.body ? 'Regenerate' : 'Generate')}
+            </button>
+            {proseIsStale && (
+              <div style={{ fontSize: 11, color: '#f59e0b' }}>
+                ⚠ Prose changed since last generation — body may be stale.
+              </div>
+            )}
+            {action.lastGeneratedAt && !proseIsStale && (
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
+                Last generated {new Date(action.lastGeneratedAt).toLocaleString()}
+              </div>
+            )}
+          </div>
+
+          {genError && (
+            <div style={{ padding: '8px 12px', borderRadius: 4,
+                           background: 'rgba(239,68,68,0.1)', color: '#ef4444',
+                           fontSize: 12 }}>
+              {genError}
+            </div>
+          )}
+
+          {/* Generated body (collapsed by default; editable) */}
+          {action.body && (
+            <div>
+              <div
+                onClick={() => setShowBody(s => !s)}
+                style={{ display: 'flex', alignItems: 'center', gap: 6,
+                         cursor: 'pointer', fontSize: 11, fontWeight: 600,
+                         color: 'var(--brand-text-secondary)', marginBottom: 4,
+                         userSelect: 'none' }}>
+                <span>{showBody ? '▾' : '▸'}</span>
+                Generated code ({action.body.length} chars) — editable
+              </div>
+              {showBody && (
+                <textarea
+                  value={action.body || ''}
+                  onChange={(e) => onBody(e.target.value)}
+                  rows={12}
+                  spellCheck={false}
+                  style={{ width: '100%', boxSizing: 'border-box',
+                           padding: '8px 10px', fontSize: 12,
+                           fontFamily: 'ui-monospace, Menlo, Monaco, monospace',
+                           border: '1px solid var(--brand-border)',
+                           borderRadius: 4, background: '#1e1e1e',
+                           color: '#dcdcaa',
+                           resize: 'vertical' }} />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
 // ── ModalDesignOverlay ────────────────────────────────────────────────────────
 // In-canvas overlay that pops up when the user is editing a modal. The user
 // drags widgets from the palette into the modal's inner grid (gridCols ×
@@ -13236,6 +13811,17 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
   const [editingModalId, setEditingModalId] = useState(null);
   const editingModal = editingModalId
     ? findModal(wireframeDoc, editingModalId) : null;
+
+  // editingActionId: when set, render the ActionEditorOverlay above the canvas.
+  // The Action lives in wireframeDoc.actions[]; the overlay edits it in place.
+  const [editingActionId, setEditingActionId] = useState(null);
+  const editingAction = editingActionId
+    ? findAction(wireframeDoc, editingActionId) : null;
+  React.useEffect(() => {
+    if (editingActionId && !findAction(wireframeDoc, editingActionId)) {
+      setEditingActionId(null);
+    }
+  }, [editingActionId, wireframeDoc]);
   // If the modal got deleted underneath us, drop the editing state.
   useEffect(() => {
     if (editingModalId && !findModal(wireframeDoc, editingModalId)) {
@@ -13322,6 +13908,17 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     onOpenModal: (id) => setEditingModalId(id),
   }), [wireframeDoc, onWireframeChange]);
 
+  // Custom Actions helpers — same pattern as modals.
+  const actionsCtxValue = React.useMemo(() => ({
+    actions: (wireframeDoc && wireframeDoc.actions) || [],
+    onCreateAction: () => {
+      const { doc: next, actionId } = addAction(wireframeDoc || emptyWireframeDoc());
+      onWireframeChange(next);
+      return actionId;
+    },
+    onOpenAction: (id) => setEditingActionId(id),
+  }), [wireframeDoc, onWireframeChange]);
+
   const selectionCtxValue = React.useMemo(() => ({
     selectedIds: selectedIds || new Set(),
     onSelect, onToggleSelect, onSetSelection,
@@ -13330,12 +13927,14 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
   return (
     <SelectionContext.Provider value={selectionCtxValue}>
     <ModalsContext.Provider value={modalsCtxValue}>
+    <ActionsContext.Provider value={actionsCtxValue}>
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column',
                   background: 'var(--brand-bg)', overflow: 'hidden' }}>
       <PaletteStrip
         wireframeDoc={wireframeDoc}
         onWireframeChange={onWireframeChange}
-        onOpenModal={setEditingModalId} />
+        onOpenModal={setEditingModalId}
+        onOpenAction={setEditingActionId} />
       {/* Inner canvas wrapper — Canvas + Modal overlay live HERE so the
           modal's absolute-positioned overlay bounds itself to the canvas
           area only, leaving the palette strip above accessible (drag-from-
@@ -13380,6 +13979,14 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
             pageSchema={pageSchema}
             viewport={viewport} />
         )}
+        {editingAction && (
+          <ActionEditorOverlay
+            action={editingAction}
+            wireframeDoc={wireframeDoc}
+            onWireframeChange={onWireframeChange}
+            onClose={() => setEditingActionId(null)}
+            activePage={activePage} />
+        )}
       </div>
       {openPicker && openPicker.type === 'table' && (
         <TablePicker
@@ -13423,6 +14030,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
         );
       })()}
     </div>
+    </ActionsContext.Provider>
     </ModalsContext.Provider>
     </SelectionContext.Provider>
   );

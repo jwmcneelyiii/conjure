@@ -593,7 +593,12 @@ class IconButtonComponent(BaseModel):
     background: Optional[str] = None  # button bg
     icon: ICON_NAMES = 'star'
     iconColor: Optional[str] = None
-    action: 'ButtonAction'
+    # Action(s) fired on click. Accepts either a single action (legacy shape)
+    # or a list of actions; a pre-validator coerces single→list at parse
+    # time. Actions in the list fire in declared order, kicked off in
+    # sequence without awaiting each other (sequential awaiting is folded
+    # into a single Action body when needed).
+    action: list['ButtonAction'] = []
     # Optional state binding. When stateField is set on a field that resolves
     # to truthy, render with stateOnIcon/stateOnColor (each falling back to
     # the default icon/iconColor when absent). At row-template level,
@@ -601,6 +606,17 @@ class IconButtonComponent(BaseModel):
     stateField: Optional[str] = None
     stateOnIcon: Optional[ICON_NAMES] = None
     stateOnColor: Optional[str] = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def _coerce_action_to_list(cls, data):
+        if isinstance(data, dict) and 'action' in data:
+            v = data.get('action')
+            if v is None:
+                data['action'] = []
+            elif isinstance(v, dict):
+                data['action'] = [v]
+        return data
 
 
 # Checkbox — toggleable boolean. Bound to a field for in-place editing OR
@@ -824,6 +840,25 @@ class ButtonRowOpenModalAction(BaseModel):
     targetId: str
 
 
+class ButtonCloseModalAction(BaseModel):
+    """Close the modal with id=targetId. Useful when a user-added button inside
+    a modal needs to close it (the built-in × button handles the simple case)."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['closeModal'] = 'closeModal'
+    targetId: str
+
+
+class ButtonRunActionAction(BaseModel):
+    """Invoke a custom Action defined in WireframeDoc.actions. The custom
+    Action's body is AI-generated JS that runs against a `ctx` object
+    (openModal, closeModal, navigate, runAction, refresh, toast, fetch) plus
+    `caller` (the invoking component's id/element/row/value, depending on
+    trigger). See [[project_actions]] for the full v1 spec."""
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['runAction'] = 'runAction'
+    actionId: str
+
+
 ButtonAction = Annotated[
     Union[
         ButtonNavigateAction, ButtonCreateAction, ButtonCustomAction,
@@ -831,6 +866,7 @@ ButtonAction = Annotated[
         ButtonRowDuplicateAction, ButtonRowToggleAction,
         ButtonDetailSubmitAction, ButtonDetailCancelAction, ButtonDetailDeleteAction,
         ButtonOpenModalAction, ButtonRowOpenModalAction,
+        ButtonCloseModalAction, ButtonRunActionAction,
     ],
     Field(discriminator='type'),
 ]
@@ -849,7 +885,20 @@ class ButtonComponent(BaseModel):
     background: Optional[str] = None  # CSS color string, or None to use brand default
     textColor: Optional[str] = None   # CSS color, or None to use brand default
     label: str
-    action: ButtonAction
+    # Action(s) fired on click. Accepts either a single action (legacy shape)
+    # or a list of actions; pre-validator coerces single→list at parse time.
+    action: list[ButtonAction] = []
+
+    @model_validator(mode='before')
+    @classmethod
+    def _coerce_action_to_list(cls, data):
+        if isinstance(data, dict) and 'action' in data:
+            v = data.get('action')
+            if v is None:
+                data['action'] = []
+            elif isinstance(v, dict):
+                data['action'] = [v]
+        return data
 
 
 # ───── Component tagged union ───────────────────────────────────────────────
@@ -969,6 +1018,62 @@ ModalComponent.model_rebuild()
 
 # ───── Document root ────────────────────────────────────────────────────────
 
+# ───── Actions (custom behaviors authored in prose, generated as JS) ────────
+#
+# An Action is a named bundle of behavior. The user writes prose describing
+# what should happen ("highlight the caller in orange for 2 seconds"); an
+# AI generates the JS body once at author time; the runtime calls the body
+# with a `ctx` object (openModal, closeModal, navigate, runAction, refresh,
+# toast, fetch) plus `caller` (the invoking component's id/element/row/value,
+# depending on trigger). Actions are referenced by ButtonRunActionAction
+# (button onClick lists) and by PageTriggers (page-level lifecycle hooks).
+#
+# Reference integrity: deleting an Action cascade-removes every
+# runAction-typed entry that targeted its id. Enforced in the canvas at
+# delete time and in the server when an action is removed via the wireframe
+# PUT (the validator could re-check, but v1 trusts the client to scrub).
+
+class Action(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    name: str
+    # The author's prose. Slash-tokens (/canvas, /data, /caller, /action)
+    # are stored inline as plain text in the prose; the editor resolves
+    # them visually as chips. The AI generation endpoint receives the
+    # resolved prose plus the trigger context (what `caller` looks like
+    # for this invocation point) when producing `body`.
+    prose: str = ''
+    # The generated JS, stored as a string. Runtime emits this as the body
+    # of an async function: `async function _action_<id>(event, ctx) { <body> }`.
+    body: str = ''
+    # ISO 8601 timestamp of the last successful generation. The editor uses
+    # this to flag "prose has changed since last generation" so the user
+    # knows the body is stale relative to the prose.
+    lastGeneratedAt: Optional[str] = None
+
+
+# ───── Page triggers (lifecycle hooks) ──────────────────────────────────────
+# Page-level invocation slots. Each slot holds 0..N action invocations
+# (same shape as button.action entries). All slots accept the full
+# ButtonAction union for v1 simplicity; the canvas filters to context-
+# appropriate options in the UI, and the runtime no-ops on incompatible
+# entries (a row-context action on a page-load slot quietly does nothing).
+
+class TimerTrigger(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    intervalMs: int = 5000
+    actions: list[ButtonAction] = []
+
+
+class PageTriggers(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    onLoad: list[ButtonAction] = []
+    onReady: list[ButtonAction] = []
+    onUnload: list[ButtonAction] = []
+    onEmbedNavigate: list[ButtonAction] = []
+    timer: Optional[TimerTrigger] = None
+
+
 class WireframeDoc(BaseModel):
     model_config = ConfigDict(extra='forbid')
     schemaVersion: Literal[1] = 1
@@ -978,6 +1083,13 @@ class WireframeDoc(BaseModel):
     # actions. A page can declare zero or many modals; they don't appear on
     # the layout grid until triggered.
     modals: list[ModalComponent] = []
+    # Page-scoped custom Actions (see Action above). Referenced by
+    # ButtonRunActionAction entries. Empty list when the page has no
+    # custom actions authored.
+    actions: list[Action] = []
+    # Page lifecycle trigger hooks. Each slot fires the listed actions at
+    # the corresponding moment in the page's lifecycle.
+    pageTriggers: PageTriggers = Field(default_factory=PageTriggers)
 
 
 def empty_wireframe_doc() -> dict:
