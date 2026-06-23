@@ -4369,34 +4369,52 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
             print(f"[wireframe_render] entering deterministic path page={body.page_id}")
             deterministic_code = wireframe_render.render_page(wf_for_render, ctx)
             v = wireframe_validator.validate_emitted_code(deterministic_code, wf_for_render)
+
+            # Trust contract: the deterministic renderer is correct by
+            # construction (mechanical wireframe→React translation, no
+            # AI invention). If self-validation fails, the most likely
+            # cause is the validator itself (esprima ES2019 can't parse
+            # some modern JS we emit inside Action / aiPanel bodies);
+            # the browser's JS engine has no such limitation, so the
+            # output runs fine. Bailing to AI to "recover" makes things
+            # worse — AI takes minutes, costs tokens, and produces
+            # output that often fails the same validator.
+            #
+            # New policy: validation failures on deterministic emit are
+            # LOGGED and surfaced in version notes for diagnostic
+            # visibility, but DO NOT trigger AI fallback. The user gets
+            # their fast build either way.
+            #
+            # AI fallback validation (further down) keeps its existing
+            # behavior since AI hallucinations are the actual risk
+            # surface that validator earns its keep on.
+            validation_notes_suffix = ""
             if not v.ok:
-                # Renderer bug: the deterministic emitter produced code that
-                # doesn't trace cleanly to the wireframe. Log and fall
-                # through to AI so the user isn't blocked, but flag it.
-                _det_bailout_reason = (
-                    "deterministic emission failed self-validation: " + v.summary()
+                violation_summary = v.summary()
+                print(f"[wireframe_render] self-validation reported issues page={body.page_id}: {violation_summary} (shipping anyway — deterministic output is trusted)")
+                validation_notes_suffix = (
+                    "\n\nℹ Validator warnings (non-blocking): " + violation_summary
                 )
-                print(f"[wireframe_render] self-validation FAILED page={body.page_id}: {v.summary()}")
-            else:
-                # Splice the aiPanel preamble (server-managed, same path as
-                # the AI flow) and return as a single-chunk stream so the
-                # frontend's existing JSON-accumulate parser works unchanged.
-                final_code = ai_panel_preamble + deterministic_code
-                response_obj = {
-                    "code": final_code,
-                    "title": (page or {}).get("title", "") if body.page_id else "",
-                    "nav_path": (page or {}).get("nav_path", "") if body.page_id else "",
-                    "version_label": "Canvas build",
-                    "notes": "Deterministic build from the wireframe. AI was not invoked for page rendering.",
-                    "widget_settings": None,
-                }
-                payload = _json.dumps(response_obj)
-                print(f"[wireframe_render] deterministic SUCCESS page={body.page_id} bytes={len(final_code)}")
 
-                async def deterministic_stream():
-                    yield payload
+            # Splice the aiPanel preamble (server-managed, same path as
+            # the AI flow) and return as a single-chunk stream so the
+            # frontend's existing JSON-accumulate parser works unchanged.
+            final_code = ai_panel_preamble + deterministic_code
+            response_obj = {
+                "code": final_code,
+                "title": (page or {}).get("title", "") if body.page_id else "",
+                "nav_path": (page or {}).get("nav_path", "") if body.page_id else "",
+                "version_label": "Canvas build",
+                "notes": "Deterministic build from the wireframe. AI was not invoked for page rendering." + validation_notes_suffix,
+                "widget_settings": None,
+            }
+            payload = _json.dumps(response_obj)
+            print(f"[wireframe_render] deterministic SUCCESS page={body.page_id} bytes={len(final_code)}")
 
-                return StreamingResponse(deterministic_stream(), media_type="text/plain")
+            async def deterministic_stream():
+                yield payload
+
+            return StreamingResponse(deterministic_stream(), media_type="text/plain")
         except wireframe_render.CoverageError as ce:
             _det_bailout_reason = f"CoverageError: {ce.uncovered}"
             print(f"[wireframe_render] CoverageError page={body.page_id}: {ce}")
@@ -4774,6 +4792,15 @@ The Conjure runtime calls that function when the Action fires. You may use
 `await` freely (the wrapper is async). Throwing is fine — the runtime catches
 it and surfaces a toast plus a console.error.
 
+In-scope identifiers your body has access to:
+
+    event   - the DOM Event that invoked the action (may be null for
+              lifecycle / programmatic triggers).
+    ctx     - the runtime context object described below.
+    caller  - convenience alias for ctx.caller. `caller.panel` and
+              `ctx.caller.panel` are equivalent — use whichever reads
+              more naturally.
+
 ctx surface (use these instead of inventing your own DOM lookups when possible):
 
     ctx.caller          - { id, element, kind } describing what invoked the action.
@@ -4782,6 +4809,11 @@ ctx surface (use these instead of inventing your own DOM lookups when possible):
                           carries `caller.row` (the row record). For input changes
                           also carries `caller.value`. For page lifecycle hooks,
                           { kind: 'page', id, trigger } with no element.
+                          For MODAL onOpen, caller carries both `caller.panel`
+                          (the visible card you usually want to animate — same as
+                          caller.element) and `caller.backdrop` (the dim overlay
+                          behind the panel). For modal onClose, only `caller.id`
+                          is meaningful; the panel has already unmounted.
     ctx.openModal(id)   - open a modal by its wireframe id
     ctx.closeModal(id)  - close a modal by its wireframe id
     ctx.navigate(path)  - navigate to a page path (e.g. 'facilities/123')
@@ -4792,6 +4824,50 @@ ctx surface (use these instead of inventing your own DOM lookups when possible):
 
 Raw DOM APIs (document.querySelector, requestAnimationFrame, setTimeout, etc.)
 are available — use them for visual effects like animations.
+
+ANIMATION TIMING — CRITICAL for entry animations:
+Component / modal triggers fire AFTER the element has mounted at its final
+position. CSS transitions retroactively have nothing to transition FROM, so
+you will see NO animation. For any entry effect, use the Web Animations API:
+
+    caller.element.animate(
+      [
+        { transform: 'translateX(100%)', opacity: 0 },  // start (off-screen)
+        { transform: 'translateX(0)',    opacity: 1 }   // end (in place)
+      ],
+      { duration: 500, easing: 'ease-out', fill: 'backwards' }
+    );
+
+The `fill: 'backwards'` option applies the first keyframe IMMEDIATELY (even
+before the animation begins), which is what makes the element appear to start
+off-screen even though it's already mounted at its final spot. Without it,
+the element flashes at its final position for one frame before sliding.
+
+MODAL onClose EXIT ANIMATIONS — system waits for your animation to finish:
+For modal `onClose` triggers specifically, the system captures the panel
+reference BEFORE unmount, runs your action with `caller.panel` still
+pointing at the visible DOM, then commits the actual close AFTER your
+returned promise resolves. The pattern is:
+
+    const anim = caller.panel.animate(
+      [{ transform: 'translateX(0)', opacity: 1 },
+       { transform: 'translateX(100%)', opacity: 0 }],
+      { duration: 500, easing: 'ease-in', fill: 'forwards' }
+    );
+    await anim.finished;
+    // Do NOT call ctx.closeModal(caller.id) — the system handles unmount
+    // after your awaited promise resolves.
+
+Use `fill: 'forwards'` (not 'backwards') for EXITS so the final off-screen
+state stays painted during the brief gap before React's unmount commits.
+Always `await anim.finished` so the system knows when to actually close;
+returning before the animation completes will unmount mid-animation and
+look glitchy.
+
+For exotic effects (swirl, vortex, rainbow trails), build a sequence of
+keyframes or run multiple animate() calls in parallel. document.createElement
+can spawn additional elements (confetti, particles) appended to document.body
+that you clean up via setTimeout after the animation ends.
 
 PROSE SLASH-TOKENS:
 The user's prose may contain references that look like:

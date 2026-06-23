@@ -472,8 +472,16 @@ def _emit_action_helpers(actions: list, modals: list) -> str:
         body = a.get('body') or ''
         # Bodies are full statement sequences. Wrap as async so `await fetch`
         # etc. just works for the AI's generated code.
+        #
+        # Convenience binding: `caller` aliases `ctx.caller` at the top of
+        # every body. AI-generated code frequently writes `caller.panel`
+        # instead of `ctx.caller.panel` (the system prompt mentions both
+        # forms and the shorthand reads more naturally in prose). With
+        # the alias, both forms work — no spurious ReferenceErrors.
         fn_defs.append(
-            f"async function {fname}(event, ctx) {{\n{body}\n}}"
+            f"async function {fname}(event, ctx) {{\n"
+            f"  var caller = ctx && ctx.caller;\n"
+            f"{body}\n}}"
         )
         registry_entries.append(f"{_js(aid)}: {fname}")
 
@@ -562,6 +570,33 @@ def _emit_action_invocation(action: dict, caller_js: str) -> str:
         return "void 0"
     # 'custom' (legacy notes-only) and anything unknown → no-op statement.
     return "void 0"
+
+
+def _emit_async_action_invocation(action: dict, caller_js: str) -> str:
+    """Like `_emit_action_invocation` but every variant returns a Promise
+    that always resolves (errors are caught and logged but the promise
+    settles). Used by modal onClose dispatch which Promise.all's all
+    trigger invocations and waits for them before committing the close.
+
+    Built-in actions (navigate / openModal / etc.) are synchronous; we
+    wrap them in `Promise.resolve()`. runAction calls an async function
+    body, so its returned promise is forwarded (with a `.catch` so
+    rejections don't break the chain)."""
+    atype = (action or {}).get('type', 'custom')
+    if atype == 'runAction':
+        aid = (action or {}).get('actionId') or ''
+        fname = _action_fn_name(aid)
+        return (
+            f"(function () {{ try {{ "
+            f"var p = {fname}(event, _cjMakeCtx({caller_js})); "
+            f"return (p && typeof p.then === 'function') "
+            f"? p.catch(function (err) {{ console.error('Action {aid} failed:', err); }}) "
+            f": Promise.resolve(); "
+            f"}} catch (err) {{ console.error('Action {aid} threw:', err); return Promise.resolve(); }} }})()"
+        )
+    # Built-in actions: synchronous statement, wrapped in a resolved promise.
+    stmt = _emit_action_invocation(action, caller_js)
+    return f"(function () {{ try {{ {stmt}; }} catch (err) {{ console.error('Action invocation threw:', err); }} return Promise.resolve(); }})()"
 
 
 def _triggers_for_event(comp_triggers, event_name: str) -> list:
@@ -2839,14 +2874,21 @@ def _emit_modal_state(modals: list) -> str:
     """Top-of-App hook plumbing for modal open state. Also dispatches
     per-modal onOpen / onClose trigger actions when state transitions.
 
-    Trigger dispatch is deferred via setTimeout(0) so React has committed
-    the render and the modal element exists in the DOM by the time the
-    Action body looks for it (relevant for `caller.element` on onOpen)."""
+    onOpen: trigger dispatch is deferred via setTimeout(0) so React has
+    committed the render and the panel exists in the DOM by the time
+    the Action body runs.
+
+    onClose: when the modal has onClose triggers, we CAPTURE the panel
+    reference BEFORE setting open:false, fire the triggers synchronously
+    against the still-mounted panel, then commit the close after the
+    returned promises resolve. This is what lets exit animations work —
+    the action animates the visible panel, awaits its own animation,
+    and only THEN does the system unmount the modal. Without triggers,
+    we close immediately (current behavior preserved)."""
     if not modals:
         return "  // (no modals)"
 
-    # Build per-modal trigger dispatch arms. Each modal that has onOpen or
-    # onClose entries gets a guarded statement inside the central handler.
+    # Build per-modal trigger dispatch arms.
     open_arms: list[str] = []
     close_arms: list[str] = []
     for m in modals or []:
@@ -2859,32 +2901,66 @@ def _emit_modal_state(modals: list) -> str:
         open_actions = _triggers_for_event(trigs, 'onOpen')
         close_actions = _triggers_for_event(trigs, 'onClose')
         if open_actions:
+            # See class docstring re: onOpen caller shape + animate() timing.
             caller_js = (
                 "{ kind: 'modal', id: " + _js(mid) +
-                ", element: document.getElementById('cj-mdl-" + mid + "') }"
+                ", element: document.getElementById('cj-mdl-" + mid + "-panel')" +
+                ", panel: document.getElementById('cj-mdl-" + mid + "-panel')" +
+                ", backdrop: document.getElementById('cj-mdl-" + mid + "') }"
             )
             stmts = ";\n          ".join(_emit_action_invocation(a, caller_js) for a in open_actions)
             open_arms.append(f"if (id === {_js(mid)}) {{\n          {stmts};\n        }}")
         if close_actions:
-            # On close, the panel has been (or is being) unmounted, so the
-            # element may not be reachable. Author's body should not assume
-            # caller.element exists for onClose.
-            caller_js = "{ kind: 'modal', id: " + _js(mid) + " }"
-            stmts = ";\n          ".join(_emit_action_invocation(a, caller_js) for a in close_actions)
-            close_arms.append(f"if (id === {_js(mid)}) {{\n          {stmts};\n        }}")
+            # Close arms: panelEl + backdropEl are captured in the handler
+            # BEFORE setModalState, so the action sees still-mounted DOM.
+            # Each action returns a Promise; Promise.all is awaited before
+            # the system commits the actual close (open: false).
+            caller_js = (
+                "{ kind: 'modal', id: " + _js(mid) +
+                ", element: panelEl, panel: panelEl, backdrop: backdropEl }"
+            )
+            promises = ", ".join(_emit_async_action_invocation(a, caller_js) for a in close_actions)
+            close_arms.append(
+                f"if (id === {_js(mid)}) {{\n"
+                f"          return Promise.all([{promises}]);\n"
+                f"        }}"
+            )
 
     open_dispatch = "\n        ".join(open_arms) if open_arms else ""
-    close_dispatch = "\n        ".join(close_arms) if close_arms else ""
+    close_dispatch_arms = "\n        ".join(close_arms) if close_arms else ""
 
-    # When there's no dispatch to do, omit the deferred wrapper entirely.
     open_dispatch_block = (
         f"setTimeout(function () {{\n        var event = e;\n        {open_dispatch}\n      }}, 0);"
         if open_dispatch else ""
     )
-    close_dispatch_block = (
-        f"setTimeout(function () {{\n        var event = e;\n        {close_dispatch}\n      }}, 0);"
-        if close_dispatch else ""
-    )
+
+    # Close flow: when ANY modal has onClose triggers, the handler captures
+    # panel/backdrop refs, runs the matching arm to get its promise, then
+    # commits the close after that promise resolves. If no arm matches
+    # (or modal has no onClose triggers), close immediately.
+    has_close_arms = bool(close_arms)
+    if has_close_arms:
+        close_handler_body = f"""var id = (e && e.detail && e.detail.id) || null;
+      if (!id) return;
+      var panelEl = document.getElementById('cj-mdl-' + id + '-panel');
+      var backdropEl = document.getElementById('cj-mdl-' + id);
+      function commitClose () {{
+        setModalState(function (s) {{ var n = Object.assign({{}}, s); n[id] = {{ open: false, context: null }}; return n; }});
+      }}
+      var triggerPromise = (function () {{
+        var event = e;
+        {close_dispatch_arms}
+        return null;
+      }})();
+      if (triggerPromise && typeof triggerPromise.then === 'function') {{
+        triggerPromise.then(commitClose, commitClose);
+      }} else {{
+        commitClose();
+      }}"""
+    else:
+        close_handler_body = """var id = (e && e.detail && e.detail.id) || null;
+      if (!id) return;
+      setModalState(function (s) { var n = Object.assign({}, s); n[id] = { open: false, context: null }; return n; });"""
 
     return f"""  var modalsOpen = React.useState({{}});
   var modalState = modalsOpen[0]; var setModalState = modalsOpen[1];
@@ -2897,10 +2973,7 @@ def _emit_modal_state(modals: list) -> str:
       {open_dispatch_block}
     }}
     function onClose (e) {{
-      var id = (e && e.detail && e.detail.id) || null;
-      if (!id) return;
-      setModalState(function (s) {{ var n = Object.assign({{}}, s); n[id] = {{ open: false, context: null }}; return n; }});
-      {close_dispatch_block}
+      {close_handler_body}
     }}
     window.addEventListener('cj-open-modal', onOpen);
     window.addEventListener('cj-close-modal', onClose);
