@@ -1318,9 +1318,13 @@ def _emit_button(comp: dict, ctx: RenderContext) -> str:
     # onMouseOver (which fires repeatedly on inner child elements). The
     # author can write the Action to do whatever they want on mouseleave
     # (set up via DOM listener inside the body); v1 only emits the enter
-    # event to keep the surface predictable.
+    # event to keep the surface predictable. `caller.cell` is the grid
+    # wrapper div — animate it for shadow/glow effects that would otherwise
+    # be clipped by the wrapper's overflow:hidden.
     caller_js = (
-        f"{{ kind: 'button', id: {_js(cid)}, element: event && event.currentTarget }}"
+        f"{{ kind: 'button', id: {_js(cid)}, "
+        f"element: event && event.currentTarget, "
+        f"cell: document.getElementById('cj-cmp-{cid}') }}"
     )
     hover_handler = _emit_event_handler(hover_actions, caller_js) if hover_actions else None
 
@@ -1387,7 +1391,9 @@ def _emit_icon_button(comp: dict, ctx: RenderContext) -> str:
     click_handler = _emit_page_button_handler_list(click_actions, cid, 'iconButton')
 
     caller_js = (
-        f"{{ kind: 'iconButton', id: {_js(cid)}, element: event && event.currentTarget }}"
+        f"{{ kind: 'iconButton', id: {_js(cid)}, "
+        f"element: event && event.currentTarget, "
+        f"cell: document.getElementById('cj-cmp-{cid}') }}"
     )
     hover_handler = _emit_event_handler(hover_actions, caller_js) if hover_actions else None
 
@@ -1490,18 +1496,69 @@ def _emit_input(comp: dict, ctx: RenderContext) -> str:
     refers to its own source; we render an editable control without auto-
     fetching. Inside a Table.rowTemplate or Detail, the table/detail
     emitter wraps the cell rendering with the row record in scope and uses
-    a row-context branch (see _emit_table_cell_input)."""
+    a row-context branch (see _emit_table_cell_input).
+
+    Triggers: onChange fires on every value change (every keystroke for
+    plain inputs, every selection for dropdowns); onBlur fires when focus
+    leaves; onEnterKey fires when Enter is pressed while focused. caller
+    carries the current value at the moment of the event (or null for
+    onBlur, since the focus event itself doesn't change the value)."""
     mode = comp.get('mode', 'plain')
     placeholder = comp.get('placeholder') or ''
     read_only = bool(comp.get('readOnly'))
+    cid = comp.get('id') or ''
+
+    triggers = comp.get('triggers') or []
+    change_actions = _triggers_for_event(triggers, 'onChange')
+    blur_actions = _triggers_for_event(triggers, 'onBlur')
+    focus_actions = _triggers_for_event(triggers, 'onFocus')
+    hover_actions = _triggers_for_event(triggers, 'onHover')
+    enter_actions = _triggers_for_event(triggers, 'onEnterKey')
+
+    # Unified caller for input events. All input events pass through the
+    # element's current value so the author can read it without DOM lookup
+    # (handy on focus/hover/blur, not just change). `cell` is the grid
+    # wrapper div around the input — animate it for box-shadow / outline /
+    # glow effects that would otherwise be clipped by the wrapper's
+    # overflow:hidden when applied to the input itself.
+    caller_js = (
+        "{ kind: 'input', id: " + _js(cid)
+        + ", element: event && event.currentTarget"
+        + ", cell: document.getElementById('cj-cmp-" + cid + "')"
+        + ", value: event && event.target ? event.target.value : null }"
+    )
+
+    change_handler = _emit_event_handler(change_actions, caller_js)
+    blur_handler = _emit_event_handler(blur_actions, caller_js)
+    focus_handler = _emit_event_handler(focus_actions, caller_js)
+    hover_handler = _emit_event_handler(hover_actions, caller_js)
+    # onEnterKey: filter onKeyDown to Enter only, then dispatch the trigger.
+    enter_handler = None
+    if enter_actions:
+        enter_stmts = ";\n      ".join(_emit_action_invocation(a, caller_js) for a in enter_actions)
+        enter_handler = (
+            "function (event) {\n"
+            "      if (!event || event.key !== 'Enter') return;\n"
+            f"      {enter_stmts};\n"
+            "    }"
+        )
+
+    extras = []
+    if change_handler: extras.append(f"onChange: {change_handler}")
+    if focus_handler:  extras.append(f"onFocus: {focus_handler}")
+    if blur_handler:   extras.append(f"onBlur: {blur_handler}")
+    if hover_handler:  extras.append(f"onMouseEnter: {hover_handler}")
+    if enter_handler:  extras.append(f"onKeyDown: {enter_handler}")
+    extras_js = ((", " + ", ".join(extras)) if extras else "")
 
     if mode == 'plain':
         inner = (
             "React.createElement('input', { "
             f"type: 'text', placeholder: {_js(placeholder)}, "
             "style: { width: '100%', height: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' }, "
-            f"readOnly: {_js(read_only)} "
-            "})"
+            f"readOnly: {_js(read_only)}"
+            + extras_js +
+            " })"
         )
     else:
         # dropdown — placeholder until full options-source plumbing lands.
@@ -1512,8 +1569,9 @@ def _emit_input(comp: dict, ctx: RenderContext) -> str:
         )
         inner = (
             "React.createElement('select', { "
-            "style: { width: '100%', height: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
-            "}, "
+            "style: { width: '100%', height: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' }"
+            + extras_js +
+            " }, "
             f"React.createElement('option', {{ value: '' }}, {_js(placeholder or 'Select…')})"
             + (', ' + options_js if options_js else '')
             + ")"
@@ -1531,6 +1589,7 @@ def _emit_checkbox(comp: dict, ctx: RenderContext) -> str:
     caller_js = (
         "{ kind: 'checkbox', id: " + _js(cid)
         + ", element: event && event.currentTarget"
+        + ", cell: document.getElementById('cj-cmp-" + cid + "')"
         + ", value: event && event.target ? event.target.checked : null }"
     )
     change_handler = _emit_event_handler(change_actions, caller_js)
@@ -1762,28 +1821,33 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
     elif kind == 'button':
         # Row-context button. Honor action.type variants emitted by the
         # canvas. e.stopPropagation so it doesn't trigger the row click.
-        # v1: row buttons take the FIRST action from the list. Multi-action
-        # row buttons are deferred until there's real demand — most row
-        # buttons do exactly one thing.
+        # Multi-action: every entry in `action` fires in declared order,
+        # each as a (row, e) invocation against the per-entry handler.
         action_list = _normalize_actions(c.get('action'))
-        action = action_list[0] if action_list else {}
-        handler = _emit_row_button_handler(action, parent_table, src)
+        cid = c.get('id') or ''
+        handler_calls = "; ".join(
+            f"({_emit_row_button_handler(a, parent_table, src, cid)})(row, e)"
+            for a in action_list
+        )
         label = c.get('label') or ''
         inner = (
             "React.createElement('button', { "
-            f"onClick: function (e) {{ e.stopPropagation(); ({handler})(row, e); }}, "
+            f"onClick: function (e) {{ e.stopPropagation(); {handler_calls}; }}, "
             "style: { padding: '4px 8px', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-primary)', color: '#fff', border: 'none', cursor: 'pointer' } "
             f"}}, {_js(label)})"
         )
 
     elif kind == 'iconButton':
         action_list = _normalize_actions(c.get('action'))
-        action = action_list[0] if action_list else {}
-        handler = _emit_row_button_handler(action, parent_table, src)
+        cid = c.get('id') or ''
+        handler_calls = "; ".join(
+            f"({_emit_row_button_handler(a, parent_table, src, cid)})(row, e)"
+            for a in action_list
+        )
         icon = c.get('icon') or 'star'
         inner = (
             "React.createElement('button', { "
-            f"onClick: function (e) {{ e.stopPropagation(); ({handler})(row, e); }}, "
+            f"onClick: function (e) {{ e.stopPropagation(); {handler_calls}; }}, "
             "style: { background: 'transparent', border: 'none', cursor: 'pointer' } "
             f"}}, React.createElement('span', null, {_js('[' + icon + ']')}))"
         )
@@ -1824,21 +1888,28 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
     )
 
 
-def _emit_row_button_handler(action: dict, parent_table: str, src: dict) -> str:
+def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id: str = '') -> str:
     """Emit a JS function that takes (row, event) and performs the row
-    action. Returns a JS arrow expression."""
+    action. Returns a JS arrow expression.
+
+    Most branches use the (row) signature historically; `event` is now
+    declared too so the runAction branch (and any future event-aware
+    row action) can pass it through to the action body.
+
+    `comp_id` is the button component's wireframe id; needed by the
+    runAction branch to construct `caller.id` and `caller.cell`."""
     atype = (action or {}).get('type', 'custom')
     conn = src.get('connectionId') or ''
     if atype == 'rowDetail':
         return (
-            "function (row) { if (window.Conjure && window.Conjure.router) "
+            "function (row, event) { if (window.Conjure && window.Conjure.router) "
             f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
         )
     if atype == 'rowDelete':
         confirm_msg = "if (!window.confirm('Delete?')) return; " if action.get('confirm') else ""
         schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
         return (
-            "function (row) { "
+            "function (row, event) { "
             + confirm_msg +
             f"fetch('/data/{conn}/{schema}/{table}/' + row.id, {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}); "
             "}"
@@ -1847,7 +1918,7 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict) -> str:
         field = (action or {}).get('field') or ''
         schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
         return (
-            "function (row) { "
+            "function (row, event) { "
             f"fetch('/data/{conn}/{schema}/{table}/' + row.id, {{ "
             "  method: 'PATCH', "
             "  headers: { 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }, "
@@ -1857,16 +1928,45 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict) -> str:
         )
     if atype == 'rowOpenModal':
         tid = (action or {}).get('targetId') or ''
+        # Publish selection BEFORE dispatching the open event — mirror the
+        # whole-row click handler. The modal's Detail consumes selection
+        # via Conjure.useSelection(parent_table); without this publish it
+        # shows the previously-selected row (or 'Select an item.').
         return (
-            "function (row) { "
+            "function (row, event) { "
+            "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
+            f"{_js(parent_table)}, null, {{ id: row.id, record: row }}); "
             f"window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(tid)}, context: row }} }})); "
             "}"
         )
     if atype == 'rowEdit':
         # No standalone edit page — best effort: navigate to detail.
         return (
-            "function (row) { if (window.Conjure && window.Conjure.router) "
+            "function (row, event) { if (window.Conjure && window.Conjure.router) "
             f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
+        )
+    if atype == 'closeModal':
+        # Useful when a row button sits inside a modal — closes that modal.
+        tid = (action or {}).get('targetId') or ''
+        return (
+            "function (row, event) { "
+            f"window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(tid)} }} }})); "
+            "}"
+        )
+    if atype == 'runAction':
+        aid = (action or {}).get('actionId') or ''
+        fname = _action_fn_name(aid)
+        caller_js = (
+            "{ kind: 'button', id: " + _js(comp_id)
+            + ", row: row, element: event && event.currentTarget"
+            + (", cell: document.getElementById('cj-cmp-" + comp_id + "')" if comp_id else "")
+            + " }"
+        )
+        return (
+            "function (row, event) { try { "
+            f"var p = {fname}(event, _cjMakeCtx({caller_js})); "
+            f"if (p && typeof p.catch === 'function') p.catch(function (err) {{ console.error('Action {aid} failed:', err); }}); "
+            f"}} catch (err) {{ console.error('Action {aid} threw:', err); }} }}"
         )
     # custom and unknowns — no-op.
     return "function () {}"
@@ -1875,14 +1975,20 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict) -> str:
 def _emit_row_click_handler(
     parent_table: str, row_action: str, target: str, schema: str, table: str,
     *, table_id: str = '', row_click_triggers: list | None = None,
+    caller_kind: str = 'table',
 ) -> str:
     """The whole-row click handler. Always publishes selection; runs the
-    configured rowAction (default 'detail'); then fires onRowClick trigger
+    configured rowAction (default 'detail'); then fires onRowClick (or
+    onCardClick — same caller shape, different `caller.kind`) trigger
     actions in declared order with `caller.row` populated. The trigger
     actions chain AFTER the rowAction so the row's primary navigation
     happens first (matching the user's mental "clicking goes to detail").
     Returns an IIFE expression that takes `row` and produces the actual
-    onClick handler with row in closure plus `event` as the handler param."""
+    onClick handler with row in closure plus `event` as the handler param.
+
+    `caller_kind` is used as `caller.kind` in trigger callers — 'table'
+    for table rows, 'cardGrid' for card grid cards, 'kanban' for kanban
+    cards. Lets one Action distinguish where it was invoked from."""
     publish = (
         "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
         f"{_js(parent_table)}, null, {{ id: row.id, record: row }});"
@@ -1906,13 +2012,14 @@ def _emit_row_click_handler(
             f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + row.id);"
         )
 
-    # Append onRowClick trigger dispatches. `row` and `event` are both in
-    # scope inside the inner handler; caller carries them through to the
-    # action body.
+    # Append onRowClick / onCardClick trigger dispatches. `row` and `event`
+    # are both in scope inside the inner handler; caller carries them
+    # through to the action body. `caller.kind` differentiates table
+    # rows from card-grid / kanban cards.
     trigger_stmts = ""
     if row_click_triggers:
         caller_js = (
-            "{ kind: 'table', id: " + _js(table_id)
+            "{ kind: " + _js(caller_kind) + ", id: " + _js(table_id)
             + ", row: row, element: event && event.currentTarget }"
         )
         trigger_stmts = " " + "; ".join(
@@ -1953,6 +2060,28 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
 
     children = ', '.join(_emit_detail_inner(c, qualified, mode) for c in layout.get('components') or [])
 
+    # Post-event trigger dispatch — _detailOnSave / _detailOnCancel /
+    # _detailOnDelete are defined in the helper body below and called by
+    # the detail-context button handlers AFTER their respective actions
+    # complete (Submit/Cancel/Delete). Always emitted (no-op if no
+    # triggers configured) so the button handlers can call them
+    # unconditionally without a defined-check.
+    cid = comp.get('id') or ''
+    caller_js = (
+        "{ kind: 'detail', id: " + _js(cid)
+        + ", element: document.getElementById('cj-cmp-" + cid + "')"
+        + ", cell: document.getElementById('cj-cmp-" + cid + "')"
+        + ", record: rec, row: rec }"
+    )
+    def _detail_trigger_block(event_name: str) -> str:
+        actions = _triggers_for_event(comp.get('triggers'), event_name)
+        if not actions:
+            return ""
+        return "; ".join(_emit_action_invocation(a, caller_js) for a in actions) + ";"
+    on_save_stmts = _detail_trigger_block('onSave')
+    on_cancel_stmts = _detail_trigger_block('onCancel')
+    on_delete_stmts = _detail_trigger_block('onDelete')
+
     title_js = (
         f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(comp.get('title') or '')})"
         if comp.get('title') else "null"
@@ -1977,6 +2106,14 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
   var rec = recState[0] != null ? recState[0] : (selected && selected.record) || null;
   var setRec = recState[1];
   var updateField = function (f, v) {{ setRec(Object.assign({{}}, rec || {{}}, {{ [f]: v }})); }};
+  // Detail post-event triggers — empty no-ops when nothing configured.
+  // Called by detail-context button handlers after Submit/Cancel/Delete
+  // actions complete. `rec` is the form record at the moment of the
+  // event; `event` is null since these fire from fetch.then callbacks
+  // without a DOM event.
+  var _detailOnSave = function () {{ var event = null; {on_save_stmts} }};
+  var _detailOnCancel = function () {{ var event = null; {on_cancel_stmts} }};
+  var _detailOnDelete = function () {{ var event = null; {on_delete_stmts} }};
   var inner = !rec
     ? React.createElement('div', {{ style: {{ padding: 12, color: 'var(--brand-text-secondary)' }} }}, 'Select an item.')
     : React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column' }} }},
@@ -2066,15 +2203,19 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
                 "})"
             )
     elif kind == 'button':
-        # Detail-context button. v1 takes first action from the list;
-        # multi-action detail buttons deferred until demanded.
+        # Detail-context button. Multi-action: every entry in `action`
+        # fires in declared order. Each handler is a `function (event)`
+        # that reads `rec` from the enclosing helper scope.
         action_list = _normalize_actions(c.get('action'))
-        action = action_list[0] if action_list else {}
-        handler = _emit_detail_button_handler(action, parent_table, src)
+        cid = c.get('id') or ''
+        handler_calls = "; ".join(
+            f"({_emit_detail_button_handler(a, parent_table, src, cid)})(event)"
+            for a in action_list
+        )
         label = c.get('label') or ''
         inner = (
             "React.createElement('button', { "
-            f"onClick: {handler}, "
+            f"onClick: function (event) {{ {handler_calls}; }}, "
             "style: { padding: '6px 12px', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-primary)', color: '#fff', border: 'none', cursor: 'pointer' } "
             f"}}, {_js(label)})"
         )
@@ -2097,7 +2238,14 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
     )
 
 
-def _emit_detail_button_handler(action: dict, parent_table: str, src: dict) -> str:
+def _emit_detail_button_handler(action: dict, parent_table: str, src: dict, comp_id: str = '') -> str:
+    """Emit the onClick handler for a button placed INSIDE a Detail's
+    form layout. `rec` (the form's record state) is in scope from the
+    enclosing helper.
+
+    `comp_id` enables the runAction branch to build caller.id/caller.cell.
+    All branches use the parameterless `function ()` signature historically;
+    runAction needs `event` so its handler accepts it explicitly."""
     atype = (action or {}).get('type', 'custom')
     conn = src.get('connectionId') or ''
     schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
@@ -2105,7 +2253,7 @@ def _emit_detail_button_handler(action: dict, parent_table: str, src: dict) -> s
         return (
             "function () { "
             f"var u = '/data/{conn}/{schema}/{table}' + (rec.id ? '/' + rec.id : ''); "
-            f"fetch(u, {{ method: rec.id ? 'PATCH' : 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}, body: JSON.stringify(rec) }}); "
+            f"fetch(u, {{ method: rec.id ? 'PATCH' : 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}, body: JSON.stringify(rec) }}).then(function (r) {{ if (r.ok && typeof _detailOnSave === 'function') _detailOnSave(); }}); "
             "}"
         )
     if atype == 'detailDelete':
@@ -2114,12 +2262,43 @@ def _emit_detail_button_handler(action: dict, parent_table: str, src: dict) -> s
             "function () { "
             + confirm_msg +
             "if (!rec.id) return; "
-            f"fetch('/data/{conn}/{schema}/{table}/' + rec.id, {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}); "
+            f"fetch('/data/{conn}/{schema}/{table}/' + rec.id, {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}).then(function (r) {{ if (r.ok && typeof _detailOnDelete === 'function') _detailOnDelete(); }}); "
             "}"
         )
     if atype == 'detailCancel':
         return (
-            "function () { if (window.history && window.history.length > 1) window.history.back(); }"
+            "function () { if (typeof _detailOnCancel === 'function') _detailOnCancel(); if (window.history && window.history.length > 1) window.history.back(); }"
+        )
+    if atype == 'openModal':
+        tid = (action or {}).get('targetId') or ''
+        return (
+            "function () { "
+            f"window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(tid)}, context: rec }} }})); "
+            "}"
+        )
+    if atype == 'closeModal':
+        tid = (action or {}).get('targetId') or ''
+        return (
+            "function () { "
+            f"window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(tid)} }} }})); "
+            "}"
+        )
+    if atype == 'runAction':
+        aid = (action or {}).get('actionId') or ''
+        fname = _action_fn_name(aid)
+        # caller.record = the in-progress form record (`rec` in scope).
+        # caller.row aliases the same for consistency with row-context.
+        caller_js = (
+            "{ kind: 'button', id: " + _js(comp_id)
+            + ", element: event && event.currentTarget"
+            + (", cell: document.getElementById('cj-cmp-" + comp_id + "')" if comp_id else "")
+            + ", record: rec, row: rec }"
+        )
+        return (
+            "function (event) { try { "
+            f"var p = {fname}(event, _cjMakeCtx({caller_js})); "
+            f"if (p && typeof p.catch === 'function') p.catch(function (err) {{ console.error('Action {aid} failed:', err); }}); "
+            f"}} catch (err) {{ console.error('Action {aid} threw:', err); }} }}"
         )
     return "function () {}"
 
@@ -2199,6 +2378,26 @@ def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
         )
     panels_js = ', '.join(tab_panels) if tab_panels else 'null'
 
+    # onTabChange trigger dispatch. caller carries activeTabId/Index so
+    # the action knows which tab is now showing. Same `caller.cell`
+    # convention as other component triggers so authors can animate the
+    # tabs container (shadow, glow on switch, etc.).
+    cid = comp.get('id') or ''
+    tab_change_actions = _triggers_for_event(comp.get('triggers'), 'onTabChange')
+
+    def _tab_change_dispatch_js(idx: int, tab_id: str) -> str:
+        """Emit the JS statements to fire onTabChange for a specific tab."""
+        if not tab_change_actions:
+            return ""
+        caller_js = (
+            "{ kind: 'tabs', id: " + _js(cid)
+            + ", element: event && event.currentTarget"
+            + ", cell: document.getElementById('cj-cmp-" + cid + "')"
+            + ", activeTabIndex: " + str(idx)
+            + ", activeTabId: " + _js(tab_id) + " }"
+        )
+        return "; " + "; ".join(_emit_action_invocation(a, caller_js) for a in tab_change_actions)
+
     # Tab strip — buttons. Styling per tabStyle.
     button_renders = []
     for i, t in enumerate(tabs):
@@ -2234,11 +2433,12 @@ def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
                 "fontWeight: activeIdx === " + str(i) + " ? 600 : 400"
             )
             strip_bottom = "borderBottom: '1px solid var(--brand-border)'"
+        change_stmts = _tab_change_dispatch_js(i, tid)
         button_renders.append(
             "React.createElement('button', { "
             f"key: {_js(tid)}, "
             f"'data-cj-id': {_js(tid)}, "
-            "onClick: function () { setActiveIdx(" + str(i) + "); }, "
+            "onClick: function (event) { setActiveIdx(" + str(i) + ")" + change_stmts + "; }, "
             f"style: {{ {btn_style} }} "
             f"}}, {_js(label)})"
         )
@@ -2505,7 +2705,13 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
     row_action_target = comp.get('rowActionTarget') or ''
     title = comp.get('title') or ''
 
-    on_click = _emit_row_click_handler(qualified, row_action, row_action_target, schema, table)
+    card_click_triggers = _triggers_for_event(comp.get('triggers'), 'onCardClick')
+    on_click = _emit_row_click_handler(
+        qualified, row_action, row_action_target, schema, table,
+        table_id=comp.get('id') or '',
+        row_click_triggers=card_click_triggers,
+        caller_kind='cardGrid',
+    )
 
     title_el = (
         f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0' }} }}, {_js(title)})"
@@ -2571,7 +2777,13 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
     row_action_target = comp.get('rowActionTarget') or ''
     title = comp.get('title') or ''
 
-    on_click = _emit_row_click_handler(qualified, row_action, row_action_target, schema, table)
+    card_click_triggers = _triggers_for_event(comp.get('triggers'), 'onCardClick')
+    on_click = _emit_row_click_handler(
+        qualified, row_action, row_action_target, schema, table,
+        table_id=comp.get('id') or '',
+        row_click_triggers=card_click_triggers,
+        caller_kind='kanban',
+    )
 
     title_el = (
         f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', flex: 'none' }} }}, {_js(title)})"
@@ -2771,9 +2983,35 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
 # ── richTextEditor ──────────────────────────────────────────────────────────
 
 
+def _rte_trigger_dispatch(comp: dict, cid: str) -> str:
+    """Emit the JS statements that fire onChange triggers from inside the
+    RTE's onChange callback. The callback receives `html` (the new HTML),
+    and there's no DOM event — Quill's API is value-only. We synthesize
+    `event = null` so action invocations that reference `event` don't
+    explode (most don't, but the wrapper is parameterless on `event`)."""
+    change_actions = _triggers_for_event(comp.get('triggers'), 'onChange')
+    if not change_actions:
+        return ""
+    caller_js = (
+        "{ kind: 'richTextEditor', id: " + _js(cid)
+        + ", element: document.getElementById('cj-cmp-" + cid + "')"
+        + ", cell: document.getElementById('cj-cmp-" + cid + "')"
+        + ", value: html }"
+    )
+    stmts = ";\n      ".join(_emit_action_invocation(a, caller_js) for a in change_actions)
+    return f"(function () {{ var event = null; {stmts}; }})();"
+
+
 def _emit_rich_text_editor(comp: dict, ctx: RenderContext) -> str:
     """Editable rich-text bound to source/field. Renders via
-    window.Conjure.RichTextEditor (the Quill-backed runtime primitive)."""
+    window.Conjure.RichTextEditor (the Quill-backed runtime primitive).
+
+    Triggers: onChange fires when the editor's content changes (per
+    keystroke / formatting operation). caller carries the new HTML in
+    caller.value. caller.element and caller.cell both point at the grid
+    wrapper since the editor itself is a runtime component, not a single
+    DOM element. There's no DOM event for an RTE onChange (Quill emits
+    just the HTML string), so `event` is null inside the action body."""
     src = comp.get('source') or {}
     field = comp.get('field') or ''
     placeholder = comp.get('placeholder') or ''
@@ -2781,6 +3019,7 @@ def _emit_rich_text_editor(comp: dict, ctx: RenderContext) -> str:
         'bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link',
     ]
     title = comp.get('title') or ''
+    cid = comp.get('id') or ''
 
     if not src.get('connectionId') or not src.get('table') or not field:
         inner = (
@@ -2826,6 +3065,7 @@ def _emit_rich_text_editor(comp: dict, ctx: RenderContext) -> str:
         body: JSON.stringify({{ [{_js(field)}]: html }})
       }});
     }}
+    {_rte_trigger_dispatch(comp, cid)}
   }};
   return {_wrap_cell(comp, inner_expr)};"""
 

@@ -8994,15 +8994,15 @@ function _DetailSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
   const sourceOptions = _buildDataSourceOptions(pageSchema, permKey);
 
   const setSource = (next) => {
-    if (!next) { onUpdateProps({ source: null, fields: [] }); return; }
-    onUpdateProps({ source: next, fields: [] });
+    if (!next) { onUpdateProp('source', null); return; }
+    onUpdateProp('source', next);
   };
 
   const setMode = (next) => {
     if (next === mode) return;
     // Switching modes can invalidate the source (a read-allowed table isn't
-    // necessarily update- or create-allowed). Clear source + fields atomically.
-    onUpdateProps({ mode: next, source: null, fields: [] });
+    // necessarily update- or create-allowed). Clear source so the user re-picks.
+    onUpdateProps({ mode: next, source: null });
   };
 
   const modeBlurb = mode === 'view'
@@ -9050,6 +9050,22 @@ function _DetailSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
               defaultPreview={defaultKindBackground('detail')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>
+              Post-event hooks: onSave fires after a Submit button's save succeeds.
+              onCancel fires when a Cancel button runs. onDelete fires after a Delete
+              button's deletion succeeds. `caller.record` carries the form record.
+            </div>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onSave', 'On save'],
+                ['onCancel', 'On cancel'],
+                ['onDelete', 'On delete'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -9148,6 +9164,18 @@ function _CardGridSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRi
               defaultPreview={defaultKindBackground('cardGrid')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>
+              Fires AFTER the card action above. `caller.row` carries the clicked record.
+            </div>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onCardClick', 'On card click'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -9201,6 +9229,19 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
               defaultPreview={defaultKindBackground('kanban')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>
+              Fires AFTER the card action above. `caller.row` carries the clicked record.
+              (onCardMove will be added when kanban drag-and-drop ships.)
+            </div>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onCardClick', 'On card click'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -9492,6 +9533,18 @@ function _InputSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
               defaultPreview="var(--brand-text)"
               onPick={(c) => onUpdateProp('textColor', c)}
               onClear={() => onUpdateProp('textColor', null)} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onChange', 'On change'],
+                ['onFocus', 'On focus'],
+                ['onBlur', 'On blur'],
+                ['onHover', 'On hover'],
+                ['onEnterKey', 'On Enter key'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -9846,19 +9899,62 @@ function TriggersInspector({ triggers, onTriggersChange, availableTriggers }) {
 // IconButton settings — Icon, Action, optional State binding (toggle visual).
 function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, pageSchema, inRowTemplate, inDetail, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
+  const modalsCtx = React.useContext(ModalsContext);
+  const actionsCtx = React.useContext(ActionsContext);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const defaultAction = inDetail
     ? { type: 'detailSubmit' }
     : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
-  // button.action is a LIST (per the v1 Actions spec); the inspector
-  // edits the first entry in place. Multi-action editing (+/- UI) is a
-  // v1.5 follow-up. Coerce both shapes on read; wrap on write.
+  // button.action is a LIST. The inspector edits one entry at a time
+  // (the one at activeIdx). The list editor above the picker lets the
+  // user add/reorder/delete entries and switch which one is active.
   const actionList = Array.isArray(comp.action)
     ? comp.action
     : (comp.action ? [comp.action] : []);
-  const action = actionList[0] || defaultAction;
+  const [activeIdx, setActiveIdx] = useState(0);
+  const effectiveIdx = Math.min(activeIdx, Math.max(0, actionList.length - 1));
+  const action = actionList[effectiveIdx] || defaultAction;
   const actionType = action.type || defaultAction.type;
-  const setAction = (a) => onUpdateProp('action', [a]);
+  const setAction = (a) => {
+    const next = actionList.length === 0 ? [a] : actionList.map((e, i) => i === effectiveIdx ? a : e);
+    onUpdateProp('action', next);
+  };
+  const addAction = () => {
+    const next = [...actionList, { ...defaultAction }];
+    onUpdateProp('action', next);
+    setActiveIdx(next.length - 1);
+  };
+  const removeActionAt = (idx) => {
+    const next = actionList.filter((_, i) => i !== idx);
+    onUpdateProp('action', next);
+    if (effectiveIdx >= next.length) setActiveIdx(Math.max(0, next.length - 1));
+  };
+  const moveActionAt = (idx, delta) => {
+    const target = idx + delta;
+    if (target < 0 || target >= actionList.length) return;
+    const next = actionList.slice();
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item);
+    onUpdateProp('action', next);
+    if (effectiveIdx === idx) setActiveIdx(target);
+  };
+  const labelFor = (a) => {
+    const t = (a && a.type) || '?';
+    const found = (actionOptions || []).find(([v]) => v === t);
+    if (found) {
+      let lbl = found[1];
+      if (t === 'runAction' && a.actionId) {
+        const act = (actionsCtx.actions || []).find(x => x.id === a.actionId);
+        lbl += ': ' + (act ? (act.name || 'Untitled') : '?');
+      }
+      if ((t === 'openModal' || t === 'closeModal' || t === 'rowOpenModal') && a.targetId) {
+        const m = (modalsCtx.modals || []).find(x => x.id === a.targetId);
+        lbl += ': ' + (m ? (m.title || 'Untitled') : '?');
+      }
+      return lbl;
+    }
+    return t;
+  };
   const icon = comp.icon || 'star';
   const iconColor = comp.iconColor || '';
   const stateField = comp.stateField || '';
@@ -9875,7 +9971,11 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
         ['detailCancel', 'Cancel'],
         ['detailDelete', 'Delete'],
         ['openModal', 'Open Modal'],
-        ['custom', 'Custom'],
+        ['closeModal', 'Close Modal'],
+        // 'Custom' = run a page-defined Action with the in-progress form
+        // record available as `caller.record` (alias `caller.row`).
+        // Replaces the legacy notes-only 'custom' verb.
+        ['runAction', 'Custom'],
       ]
     : inRowTemplate
       ? [
@@ -9885,7 +9985,10 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
           ['rowDuplicate', 'Duplicate'],
           ['rowToggle', 'Toggle'],
           ['rowOpenModal', 'Open Modal'],
-          ['custom', 'Custom'],
+          ['closeModal', 'Close Modal'],
+          // 'Custom' = run a page-defined Action with `caller.row`
+          // populated. Replaces the legacy notes-only 'custom' verb.
+          ['runAction', 'Custom'],
         ]
       : [
           ['navigate', 'Navigate'],
@@ -9974,7 +10077,62 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
                   ]} />
               </>
             ) : (<>
-            <_SettingsSectionLabel>Action</_SettingsSectionLabel>
+            <_SettingsSectionLabel>Actions</_SettingsSectionLabel>
+            {actionList.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8 }}>
+                {actionList.map((entry, idx) => {
+                  const isActive = idx === effectiveIdx;
+                  return (
+                    <div key={idx}
+                      style={{ display: 'flex', alignItems: 'center', gap: 4,
+                                padding: '4px 6px', borderRadius: 3,
+                                background: isActive ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+                                border: '1px solid ' + (isActive ? 'var(--brand-primary)' : 'var(--brand-border)') }}>
+                      <button onClick={(ev) => { ev.stopPropagation(); moveActionAt(idx, -1); }}
+                        disabled={idx === 0}
+                        title="Move up"
+                        style={{ padding: '0 4px', fontSize: 9, cursor: idx === 0 ? 'default' : 'pointer',
+                                  border: '1px solid var(--brand-border)', borderRadius: 2,
+                                  background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                                  opacity: idx === 0 ? 0.3 : 1 }}>▲</button>
+                      <button onClick={(ev) => { ev.stopPropagation(); moveActionAt(idx, +1); }}
+                        disabled={idx === actionList.length - 1}
+                        title="Move down"
+                        style={{ padding: '0 4px', fontSize: 9, cursor: idx === actionList.length - 1 ? 'default' : 'pointer',
+                                  border: '1px solid var(--brand-border)', borderRadius: 2,
+                                  background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                                  opacity: idx === actionList.length - 1 ? 0.3 : 1 }}>▼</button>
+                      <div onClick={(ev) => { ev.stopPropagation(); setActiveIdx(idx); }}
+                        title="Click to edit"
+                        style={{ flex: 1, fontSize: 11, cursor: 'pointer',
+                                  fontWeight: isActive ? 600 : 400,
+                                  color: 'var(--brand-text)' }}>
+                        {idx + 1}. {labelFor(entry)}
+                      </div>
+                      <button onClick={(ev) => { ev.stopPropagation(); removeActionAt(idx); }}
+                        title="Remove"
+                        style={{ padding: '0 6px', fontSize: 11, cursor: 'pointer',
+                                  border: '1px solid var(--brand-border)', borderRadius: 2,
+                                  background: 'var(--brand-bg)', color: '#ef4444' }}>×</button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <button onClick={(ev) => { ev.stopPropagation(); addAction(); }}
+              style={{ alignSelf: 'flex-start', marginBottom: 8,
+                        padding: '4px 10px', fontSize: 11, fontWeight: 600,
+                        cursor: 'pointer', borderRadius: 4,
+                        border: '1px solid var(--brand-primary)',
+                        color: 'var(--brand-primary)',
+                        background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
+              + Add action
+            </button>
+
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginBottom: 4, marginTop: 4 }}>
+              Editing action {effectiveIdx + 1}:
+            </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               {actionOptions.map(([value, label]) => (
                 <div key={value} onClick={() => setActionType(value)}
@@ -10655,6 +10813,18 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
               defaultPreview={defaultKindBackground('richTextEditor')}
               onPick={(c) => onUpdateProp('background', c)}
               onClear={() => onUpdateProp('background', 'transparent')} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginBottom: 6 }}>
+              Fires after the editor saves the change. `caller.value` carries the new HTML.
+            </div>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onChange', 'On change'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -10669,19 +10839,65 @@ function _RichTextEditorSettingsButton({ comp, onUpdateProp, onUpdateProps, posi
 // and contrast at Build time.
 function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, inRowTemplate, inDetail, openRef, hideGear }) {
   const [anchor, setAnchor] = useState(null);
+  const modalsCtx = React.useContext(ModalsContext);
+  const actionsCtx = React.useContext(ActionsContext);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const defaultAction = inDetail
     ? { type: 'detailSubmit' }
     : (inRowTemplate ? { type: 'rowDetail' } : { type: 'navigate', to: '' });
-  // button.action is a LIST (per the v1 Actions spec); the inspector
-  // edits the first entry in place. Multi-action editing (+/- UI) is a
-  // v1.5 follow-up. Coerce both shapes on read; wrap on write.
+  // button.action is a LIST. The inspector edits one entry at a time
+  // (the one at activeIdx). The list editor above the picker lets the
+  // user add/reorder/delete entries and switch which one is active.
   const actionList = Array.isArray(comp.action)
     ? comp.action
     : (comp.action ? [comp.action] : []);
-  const action = actionList[0] || defaultAction;
+  const [activeIdx, setActiveIdx] = useState(0);
+  // Clamp activeIdx if list shrinks (after delete).
+  const effectiveIdx = Math.min(activeIdx, Math.max(0, actionList.length - 1));
+  const action = actionList[effectiveIdx] || defaultAction;
   const actionType = action.type || defaultAction.type;
-  const setAction = (a) => onUpdateProp('action', [a]);
+  // Writes go to the active index; if list is empty, writes start a fresh
+  // single-entry list (preserving legacy behavior for first-time edits).
+  const setAction = (a) => {
+    const next = actionList.length === 0 ? [a] : actionList.map((e, i) => i === effectiveIdx ? a : e);
+    onUpdateProp('action', next);
+  };
+  const addAction = () => {
+    const next = [...actionList, { ...defaultAction }];
+    onUpdateProp('action', next);
+    setActiveIdx(next.length - 1);
+  };
+  const removeActionAt = (idx) => {
+    const next = actionList.filter((_, i) => i !== idx);
+    onUpdateProp('action', next);
+    if (effectiveIdx >= next.length) setActiveIdx(Math.max(0, next.length - 1));
+  };
+  const moveActionAt = (idx, delta) => {
+    const target = idx + delta;
+    if (target < 0 || target >= actionList.length) return;
+    const next = actionList.slice();
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item);
+    onUpdateProp('action', next);
+    if (effectiveIdx === idx) setActiveIdx(target);
+  };
+  const labelFor = (a) => {
+    const t = (a && a.type) || '?';
+    const found = (actionOptions || []).find(([v]) => v === t);
+    if (found) {
+      let lbl = found[1];
+      if (t === 'runAction' && a.actionId) {
+        const act = (actionsCtx.actions || []).find(x => x.id === a.actionId);
+        lbl += ': ' + (act ? (act.name || 'Untitled') : '?');
+      }
+      if ((t === 'openModal' || t === 'closeModal' || t === 'rowOpenModal') && a.targetId) {
+        const m = (modalsCtx.modals || []).find(x => x.id === a.targetId);
+        lbl += ': ' + (m ? (m.title || 'Untitled') : '?');
+      }
+      return lbl;
+    }
+    return t;
+  };
   const bg = comp.background || '';
   const textColor = comp.textColor || '';
 
@@ -10695,7 +10911,11 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
         ['detailCancel', 'Cancel'],
         ['detailDelete', 'Delete'],
         ['openModal', 'Open Modal'],
-        ['custom', 'Custom'],
+        ['closeModal', 'Close Modal'],
+        // 'Custom' = run a page-defined Action with the in-progress form
+        // record available as `caller.record` (alias `caller.row`).
+        // Replaces the legacy notes-only 'custom' verb.
+        ['runAction', 'Custom'],
       ]
     : inRowTemplate
       ? [
@@ -10705,7 +10925,10 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
           ['rowDuplicate', 'Duplicate'],
           ['rowToggle', 'Toggle'],
           ['rowOpenModal', 'Open Modal'],
-          ['custom', 'Custom'],
+          ['closeModal', 'Close Modal'],
+          // 'Custom' = run a page-defined Action with `caller.row`
+          // populated. Replaces the legacy notes-only 'custom' verb.
+          ['runAction', 'Custom'],
         ]
       : [
           ['navigate', 'Navigate'],
@@ -10805,7 +11028,62 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                   ]} />
               </>
             ) : (<>
-            <_SettingsSectionLabel>Action</_SettingsSectionLabel>
+            <_SettingsSectionLabel>Actions</_SettingsSectionLabel>
+            {actionList.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8 }}>
+                {actionList.map((entry, idx) => {
+                  const isActive = idx === effectiveIdx;
+                  return (
+                    <div key={idx}
+                      style={{ display: 'flex', alignItems: 'center', gap: 4,
+                                padding: '4px 6px', borderRadius: 3,
+                                background: isActive ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+                                border: '1px solid ' + (isActive ? 'var(--brand-primary)' : 'var(--brand-border)') }}>
+                      <button onClick={(ev) => { ev.stopPropagation(); moveActionAt(idx, -1); }}
+                        disabled={idx === 0}
+                        title="Move up"
+                        style={{ padding: '0 4px', fontSize: 9, cursor: idx === 0 ? 'default' : 'pointer',
+                                  border: '1px solid var(--brand-border)', borderRadius: 2,
+                                  background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                                  opacity: idx === 0 ? 0.3 : 1 }}>▲</button>
+                      <button onClick={(ev) => { ev.stopPropagation(); moveActionAt(idx, +1); }}
+                        disabled={idx === actionList.length - 1}
+                        title="Move down"
+                        style={{ padding: '0 4px', fontSize: 9, cursor: idx === actionList.length - 1 ? 'default' : 'pointer',
+                                  border: '1px solid var(--brand-border)', borderRadius: 2,
+                                  background: 'var(--brand-bg)', color: 'var(--brand-text)',
+                                  opacity: idx === actionList.length - 1 ? 0.3 : 1 }}>▼</button>
+                      <div onClick={(ev) => { ev.stopPropagation(); setActiveIdx(idx); }}
+                        title="Click to edit"
+                        style={{ flex: 1, fontSize: 11, cursor: 'pointer',
+                                  fontWeight: isActive ? 600 : 400,
+                                  color: 'var(--brand-text)' }}>
+                        {idx + 1}. {labelFor(entry)}
+                      </div>
+                      <button onClick={(ev) => { ev.stopPropagation(); removeActionAt(idx); }}
+                        title="Remove"
+                        style={{ padding: '0 6px', fontSize: 11, cursor: 'pointer',
+                                  border: '1px solid var(--brand-border)', borderRadius: 2,
+                                  background: 'var(--brand-bg)', color: '#ef4444' }}>×</button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <button onClick={(ev) => { ev.stopPropagation(); addAction(); }}
+              style={{ alignSelf: 'flex-start', marginBottom: 8,
+                        padding: '4px 10px', fontSize: 11, fontWeight: 600,
+                        cursor: 'pointer', borderRadius: 4,
+                        border: '1px solid var(--brand-primary)',
+                        color: 'var(--brand-primary)',
+                        background: 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)' }}>
+              + Add action
+            </button>
+
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                           marginBottom: 4, marginTop: 4 }}>
+              Editing action {effectiveIdx + 1}:
+            </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               {actionOptions.map(([value, label]) => (
                 <div key={value} onClick={() => setActionType(value)}
@@ -11636,6 +11914,14 @@ function _TabsSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideG
                            letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
                            marginTop: 12, marginBottom: 6 }}>Preview</div>
             <_TabsLivePreview comp={comp} />
+
+            <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+            <TriggersInspector
+              triggers={comp.triggers || []}
+              onTriggersChange={(t) => onUpdateProp('triggers', t)}
+              availableTriggers={[
+                ['onTabChange', 'On tab change'],
+              ]} />
           </div>
         </Popover>
       )}
@@ -14497,6 +14783,8 @@ function App() {
     } catch { /* offline / 401 already handled by global wrapper */ }
   }, []);
   const [activePage, setActive]   = useState(null);
+  // DEBUG: expose activePage so console can fetch the page's stored code.
+  React.useEffect(() => { window.__activePage = activePage; }, [activePage]);
   // welcome state removed — render now keys off `activePage` and `activePage.code`.
   // The WelcomeScreen content renders for an active draft with no code.
   const [appReady, setAppReady]   = useState(false);
@@ -14581,6 +14869,8 @@ function App() {
   const [pageSchema, setPageSchema]               = useState(null);   // {connections: [...]}
   const [pageSchemaLoading, setPageSchemaLoading] = useState(false);
   const [wireframeDoc, setWireframeDoc]           = useState(null);   // working draft, mirrors pages.wireframe_doc
+  // DEBUG: expose wireframe + activePage to console for diagnosis. Remove when done.
+  React.useEffect(() => { window.__wireframeDoc = wireframeDoc; }, [wireframeDoc]);
   // Selection model — selectedIds is the authoritative full selection (Set).
   // selectedNodeId is a derived "active widget" used by the properties drawer
   // and existing isSelected checks; it's the only id when exactly one widget
@@ -16194,6 +16484,59 @@ function App() {
         }
       };
 
+      // ── Conjure.toast ─────────────────────────────────────────────────────
+      // Visible toast notifications. Stacks bottom-right, auto-dismisses
+      // after ~3 seconds. Tones: 'info' (default, brand-primary), 'success'
+      // (green), 'error' (red). Called from custom Actions via ctx.toast(msg,
+      // tone) — the action runtime falls back to console.log only if this
+      // function isn't defined (which used to be the case before this
+      // implementation landed).
+      (function() {
+        var stackEl = null;
+        function ensureStack() {
+          if (stackEl && document.body.contains(stackEl)) return stackEl;
+          stackEl = document.createElement('div');
+          stackEl.style.cssText = (
+            'position:fixed; bottom:16px; right:16px; z-index:9999;' +
+            'display:flex; flex-direction:column-reverse; gap:8px; pointer-events:none;'
+          );
+          document.body.appendChild(stackEl);
+          return stackEl;
+        }
+        var toneStyles = {
+          info:    { bg: 'var(--brand-primary, #2563eb)', fg: '#fff' },
+          success: { bg: '#16a34a', fg: '#fff' },
+          error:   { bg: '#dc2626', fg: '#fff' },
+        };
+        window.Conjure.toast = function(msg, tone) {
+          var stack = ensureStack();
+          var styles = toneStyles[tone] || toneStyles.info;
+          var el = document.createElement('div');
+          el.textContent = String(msg);
+          el.style.cssText = (
+            'pointer-events:auto; min-width:200px; max-width:360px;' +
+            'padding:10px 14px; border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,0.25);' +
+            'font-size:13px; line-height:1.4; color:' + styles.fg + ';' +
+            'background:' + styles.bg + ';' +
+            'opacity:0; transform:translateX(20px); transition:opacity 180ms ease, transform 180ms ease;'
+          );
+          stack.appendChild(el);
+          // Force layout, then animate in.
+          requestAnimationFrame(function() {
+            el.style.opacity = '1';
+            el.style.transform = 'translateX(0)';
+          });
+          // Auto-dismiss after 3s (or click to dismiss earlier).
+          var dismiss = function() {
+            el.style.opacity = '0';
+            el.style.transform = 'translateX(20px)';
+            setTimeout(function() { if (el.parentNode) el.parentNode.removeChild(el); }, 220);
+          };
+          el.addEventListener('click', dismiss);
+          setTimeout(dismiss, 3000);
+        };
+      })();
+
       // ── Conjure.selection ─────────────────────────────────────────────────
       // Per-entity-type shared selection state for a page. Keyed by qualified
       // table name (e.g. "module_cj_crm.projects") and a slot name ("primary"
@@ -17736,6 +18079,7 @@ RULES FOR THIS REBUILD:
     if (!doc || typeof doc !== 'object') return doc;
     const STALE_BY_KIND = {
       table: ['columns'],  // pre-rowTemplate leftover from setSource
+      detail: ['fields'],  // leftover from a copy-paste setSource bug (Detail has no fields, only layout)
     };
     const walk = (comps) => {
       if (!Array.isArray(comps)) return;
@@ -19074,9 +19418,10 @@ RULES FOR THIS REBUILD:
             {(() => {
               const currentPurpose = activePage ? (activePage.purpose || 'internal') : (isWidget ? 'widget' : (isPublicTarget ? 'web_page' : 'internal'));
               const preCreation = !activePage;
-              return ['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'options']
+              return ['settings', 'data', 'embeds', 'media', 'versions', 'annotations', 'actions', 'options']
               .filter(tab => !(tab === 'options' && currentPurpose === 'widget'))
-              .filter(tab => !preCreation || ['settings', 'media', 'options'].includes(tab));
+              .filter(tab => !preCreation || ['settings', 'media', 'options'].includes(tab))
+              .filter(tab => !(tab === 'actions' && preCreation));
             })().map(tab => (
               <div key={tab}
                 onClick={() => { setDrawerTab(tab); if (tab === 'media' || tab === 'settings') loadMedia(); if (tab === 'versions' && activePage) handleShowVersions(); if (tab === 'annotations') loadAvailTables(); if (tab === 'data') loadAvailConnections(); if (tab === 'settings') { loadAvailConnections(); loadAvailTables(); } }}
@@ -20059,6 +20404,129 @@ RULES FOR THIS REBUILD:
                 </button>
               </div>
             )}
+
+            {/* Actions tab — page-level lifecycle triggers. Each slot
+                (onLoad / onReady / onUnload / onEmbedNavigate / timer) holds
+                a list of action invocations that fire at the corresponding
+                moment. caller for these is { kind: 'page', id, trigger }
+                with no element since there's no DOM event at page lifecycle. */}
+            {drawerTab === 'actions' && (() => {
+              const pageTriggers = (wireframeDoc && wireframeDoc.pageTriggers) || {};
+              const setSlot = (slot, value) => {
+                const next = JSON.parse(JSON.stringify(wireframeDoc || emptyWireframeDoc()));
+                next.pageTriggers = next.pageTriggers || {};
+                if (value == null) delete next.pageTriggers[slot];
+                else next.pageTriggers[slot] = value;
+                handleWireframeChange(next);
+              };
+              // ActionsContext/ModalsContext are provided by DesignSurface,
+              // but the page-settings drawer is mounted at App level (outside
+              // DesignSurface). Re-provide them here so the Action / Modal
+              // target pickers inside TriggersInspector see the page's
+              // actions and modals. onOpenAction/onOpenModal route through
+              // the drawer-level setters when wired (App owns no editing
+              // overlay state today, so edit/create-from-drawer is a no-op
+              // — manage actions/modals from the palette tiles up top).
+              const drawerActionsCtxValue = {
+                actions: (wireframeDoc && wireframeDoc.actions) || [],
+                onCreateAction: () => {
+                  const { doc: next, actionId } = addAction(wireframeDoc || emptyWireframeDoc());
+                  handleWireframeChange(next);
+                  return actionId;
+                },
+                onOpenAction: () => {},
+              };
+              const drawerModalsCtxValue = {
+                modals: (wireframeDoc && wireframeDoc.modals) || [],
+                onCreateModal: () => {
+                  const { doc: next, modalId } = addModal(wireframeDoc || emptyWireframeDoc());
+                  handleWireframeChange(next);
+                  return modalId;
+                },
+                onOpenModal: () => {},
+              };
+              // Lifecycle slots get unified into one TriggersInspector list —
+              // each entry's trigger value picks which lifecycle moment it
+              // fires at. Reads flatten pageTriggers[slot] → TriggerEntry[];
+              // writes group back into per-slot lists. Timer stays separate
+              // since it has its own interval config.
+              const LIFECYCLE_SLOTS = [
+                ['onLoad', 'On page load'],
+                ['onReady', 'On page ready'],
+                ['onUnload', 'On page unload'],
+                ['onEmbedNavigate', 'On embed navigate'],
+              ];
+              const lifecycleSlotKeys = LIFECYCLE_SLOTS.map(([k]) => k);
+              const lifecycleEntries = [];
+              for (const [slot] of LIFECYCLE_SLOTS) {
+                for (const a of (pageTriggers[slot] || [])) {
+                  lifecycleEntries.push({ trigger: slot, action: a });
+                }
+              }
+              const setLifecycleEntries = (entries) => {
+                const next = JSON.parse(JSON.stringify(wireframeDoc || emptyWireframeDoc()));
+                next.pageTriggers = next.pageTriggers || {};
+                // Clear all lifecycle slots first, preserve timer + any unknown keys.
+                for (const k of lifecycleSlotKeys) delete next.pageTriggers[k];
+                for (const entry of entries) {
+                  if (!lifecycleSlotKeys.includes(entry.trigger)) continue;
+                  if (!next.pageTriggers[entry.trigger]) next.pageTriggers[entry.trigger] = [];
+                  next.pageTriggers[entry.trigger].push(entry.action);
+                }
+                handleWireframeChange(next);
+              };
+              const timer = pageTriggers.timer || null;
+              return (
+                <ActionsContext.Provider value={drawerActionsCtxValue}>
+                <ModalsContext.Provider value={drawerModalsCtxValue}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, color: 'var(--brand-text)' }}>
+                  <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)',
+                                  marginBottom: 16, lineHeight: 1.5 }}>
+                    Page-level triggers fire at moments in the page's lifecycle.
+                    Each entry picks both a trigger (when) and an action (what).
+                    {` `}caller is <code>{`{ kind: 'page', id, trigger }`}</code> — no element since
+                    these don't come from a click.
+                  </div>
+                  <div style={{ marginBottom: 18 }}>
+                    <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
+                    <TriggersInspector
+                      triggers={lifecycleEntries}
+                      onTriggersChange={setLifecycleEntries}
+                      availableTriggers={LIFECYCLE_SLOTS} />
+                  </div>
+                  <div style={{ marginBottom: 18 }}>
+                    <_SettingsSectionLabel>Timer</_SettingsSectionLabel>
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                    marginBottom: 8 }}>
+                      Fires the configured actions every N milliseconds while the
+                      page is mounted. Leave interval at 0 / empty to disable.
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                      <span style={{ fontSize: 12 }}>Interval (ms):</span>
+                      <input type="number" min={0}
+                        value={(timer && timer.intervalMs) || ''}
+                        onChange={(e) => {
+                          const ms = parseInt(e.target.value, 10) || 0;
+                          if (ms <= 0) { setSlot('timer', null); return; }
+                          setSlot('timer', { intervalMs: ms, actions: (timer && timer.actions) || [] });
+                        }}
+                        placeholder="e.g. 5000"
+                        style={{ width: 100, padding: '4px 6px', fontSize: 12,
+                                  border: '1px solid var(--brand-border)', borderRadius: 4,
+                                  background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+                    </div>
+                    {timer && timer.intervalMs > 0 && (
+                      <TriggersInspector
+                        triggers={(timer.actions || []).map(a => ({ trigger: 'onTimer', action: a }))}
+                        onTriggersChange={(t) => setSlot('timer', { intervalMs: timer.intervalMs, actions: t.map(e => e.action) })}
+                        availableTriggers={[['onTimer', 'Every ' + timer.intervalMs + 'ms']]} />
+                    )}
+                  </div>
+                </div>
+                </ModalsContext.Provider>
+                </ActionsContext.Provider>
+              );
+            })()}
 
             {/* Options tab — toggleable build modifiers that get appended to
                 the system prompt at generate time. Catalog is loaded once from

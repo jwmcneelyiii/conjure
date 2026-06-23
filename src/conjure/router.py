@@ -4814,6 +4814,12 @@ ctx surface (use these instead of inventing your own DOM lookups when possible):
                           caller.element) and `caller.backdrop` (the dim overlay
                           behind the panel). For modal onClose, only `caller.id`
                           is meaningful; the panel has already unmounted.
+                          For component triggers (button / iconButton / input /
+                          checkbox), caller also carries `caller.cell` — the grid
+                          wrapper div around the component. Use it for visual
+                          effects that extend OUTSIDE the element's box (shadows,
+                          glows, outlines, scale-up). See the "CELL CLIPPING"
+                          note below for why.
     ctx.openModal(id)   - open a modal by its wireframe id
     ctx.closeModal(id)  - close a modal by its wireframe id
     ctx.navigate(path)  - navigate to a page path (e.g. 'facilities/123')
@@ -4868,6 +4874,25 @@ For exotic effects (swirl, vortex, rainbow trails), build a sequence of
 keyframes or run multiple animate() calls in parallel. document.createElement
 can spawn additional elements (confetti, particles) appended to document.body
 that you clean up via setTimeout after the animation ends.
+
+CELL CLIPPING — when to animate caller.cell instead of caller.element:
+Every component is wrapped in a grid cell div with `overflow: hidden` so
+cells can't bleed past their grid slot. This clips ANY visual effect that
+extends outside the element's bounding box: box-shadow, glow, outline,
+ring, scale-up beyond bounds. If the user asks for a shadow, glow, or
+"highlight around the field" effect, animate `caller.cell` (the wrapper),
+NOT `caller.element` (the input/button itself) — the cell's parent (the
+section) doesn't clip, so the effect renders into the section's space
+around the cell.
+
+Inset effects (`boxShadow: 'inset ...'`, background color changes, border
+thickness changes) stay WITHIN the element and can be animated on
+caller.element directly.
+
+CSS variables: the brand color palette uses `--brand-primary`,
+`--brand-secondary`, `--brand-text`, `--brand-bg`, `--brand-surface`,
+`--brand-border`, `--brand-text-secondary`. NOT `--color-primary`. Read
+via `getComputedStyle(document.documentElement).getPropertyValue('--brand-primary').trim()`.
 
 PROSE SLASH-TOKENS:
 The user's prose may contain references that look like:

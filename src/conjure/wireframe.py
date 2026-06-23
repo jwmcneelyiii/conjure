@@ -242,6 +242,10 @@ class TabsComponent(BaseModel):
     tabs: list[Tab] = []
     tabStyle: Literal['traditional', 'pills', 'underline'] = 'traditional'
     tabColors: TabColors = Field(default_factory=TabColors)
+    # Unified trigger→action wiring. v1 wires onTabChange (fires when the
+    # user switches to a different tab). caller carries `activeTabId`
+    # and `activeTabIndex` so the action knows which tab is now showing.
+    triggers: list['TriggerEntry'] = []
 
 
 # ───── Data components ──────────────────────────────────────────────────────
@@ -318,6 +322,10 @@ class CardGridComponent(BaseModel):
     # Whole-card click action — same vocabulary as TableComponent.rowAction.
     rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
     rowActionTarget: Optional[str] = None
+    # Unified trigger→action wiring. v1 wires onCardClick (fires after the
+    # legacy rowAction runs). caller carries `caller.row` with the clicked
+    # record.
+    triggers: list['TriggerEntry'] = []
 
 
 class KanbanComponent(BaseModel):
@@ -339,6 +347,11 @@ class KanbanComponent(BaseModel):
     # Whole-card click action — same vocabulary as TableComponent.rowAction.
     rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
     rowActionTarget: Optional[str] = None
+    # Unified trigger→action wiring. v1 wires onCardClick (fires after the
+    # legacy rowAction runs); onCardMove is reserved for when kanban
+    # drag-drop ships (the renderer ignores it until then). caller carries
+    # `caller.row` with the clicked record.
+    triggers: list['TriggerEntry'] = []
 
 
 class DetailLayout(BaseModel):
@@ -380,6 +393,12 @@ class DetailComponent(BaseModel):
     source: Optional[SourceRef] = None
     mode: Literal['view', 'edit', 'create'] = 'view'
     layout: DetailLayout = Field(default_factory=DetailLayout)
+    # Unified trigger→action wiring. Post-event hooks: onSave fires after a
+    # detailSubmit fetch succeeds (HTTP 2xx); onCancel fires when a
+    # detailCancel button runs; onDelete fires after a detailDelete fetch
+    # succeeds. caller carries `caller.record` with the form's record
+    # at the moment the action completed.
+    triggers: list['TriggerEntry'] = []
 
 
 class KpiComponent(BaseModel):
@@ -570,6 +589,11 @@ class InputComponent(BaseModel):
     optionsLabelField: str = ''   # field on optionsSource to display
     optionsValueField: Optional[str] = None  # field stored as value (defaults to id)
     optionsStatic: list[str] = []  # alt to optionsSource — fixed list
+    # Unified trigger→action wiring. v1 wires onChange (fires on every
+    # value change), onBlur (focus leaves the input), and onEnterKey
+    # (Enter pressed while focused). caller.value carries the current
+    # value at the moment the trigger fires.
+    triggers: list['TriggerEntry'] = []
 
 
 # Curated icon set for IconButtonComponent. Names map to lucide-style SVGs at
@@ -693,6 +717,10 @@ class RichTextEditorComponent(BaseModel):
     toolbar: list[RTE_TOOLBAR_FEATURES] = [  # which formatting controls to show
         'bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link',
     ]
+    # Unified trigger→action wiring. v1 wires onChange (fires when the
+    # editor's content changes — typically per keystroke or formatting
+    # operation). caller carries `caller.value` with the new HTML string.
+    triggers: list['TriggerEntry'] = []
 
 
 class AIPanelComponent(BaseModel):
