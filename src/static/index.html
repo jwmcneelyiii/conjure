@@ -7386,12 +7386,15 @@ function _ColorRow({ label, value, defaultPreview, onPick, onClear }) {
 // — every kind-specific settings popover uses this same button + the standard
 // Popover shell, so the chrome is uniform across widget kinds.
 function _SettingsGearButton({ title, positionRight, onOpen, notesActive }) {
-  // notesActive tints the gear when the component carries non-empty
-  // behavior notes — at-a-glance signal that this widget has annotations
-  // (replaces the standalone notes-icon button on the canvas chrome).
-  const accentBorder = notesActive ? 'var(--brand-primary)' : 'var(--brand-border)';
-  const accentBg     = notesActive ? 'var(--brand-primary)' : 'var(--brand-bg)';
-  const accentColor  = notesActive ? 'var(--brand-bg)'      : 'var(--brand-text)';
+  // notesActive used to tint the gear when the component had non-empty
+  // behavior notes. Notes are dead now (see [[project_actions_v1]]);
+  // force the visual to the neutral state regardless of any leftover
+  // notes on existing wireframe data. The prop is preserved so the
+  // many call sites that pass it don't need surgery.
+  void notesActive;
+  const accentBorder = 'var(--brand-border)';
+  const accentBg     = 'var(--brand-bg)';
+  const accentColor  = 'var(--brand-text)';
   return (
     <button
       onMouseDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
@@ -7404,9 +7407,7 @@ function _SettingsGearButton({ title, positionRight, onOpen, notesActive }) {
         const r = ev.currentTarget.getBoundingClientRect();
         onOpen({ x: r.right - 280, y: r.bottom + 4, triggerEl: ev.currentTarget });
       }}
-      title={notesActive
-        ? (title || 'Widget settings') + ' — notes set'
-        : (title || 'Widget settings')}
+      title={title || 'Widget settings'}
       style={{
         position: 'absolute', top: 4, right: positionRight, zIndex: 3,
         width: 22, height: 22, borderRadius: 4, padding: 0,
@@ -7435,34 +7436,14 @@ function _SettingsSectionLabel({ children }) {
   );
 }
 
-// Inline notes field rendered at the bottom of every settings popover.
-// Writes free-text behavior / styling instructions for the component into
-// comp.notes; the build-time AI honors these as authoritative per-node
-// guidance.
-function _NotesField({ comp, onUpdateProp }) {
-  return (
-    <>
-      <_SettingsSectionLabel>Behavior notes</_SettingsSectionLabel>
-      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
-                     marginBottom: 6, lineHeight: 1.4 }}>
-        Free-text behavior, styling, and animation instructions for this
-        component. Honored by the AI at build time.
-      </div>
-      <textarea
-        value={comp.notes || ''}
-        onChange={(e) => onUpdateProp('notes', e.target.value)}
-        onMouseDown={(ev) => ev.stopPropagation()}
-        onClick={(ev) => ev.stopPropagation()}
-        placeholder={'e.g. Turn green when checked.\nAnimate fade-in on mount.\nFilter to rows where status = \'open\'.'}
-        rows={5}
-        style={{ width: '100%', padding: '8px 10px', fontSize: 12,
-                 border: '1px solid var(--brand-border)', borderRadius: 4,
-                 background: 'var(--brand-bg)', color: 'var(--brand-text)',
-                 resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.45,
-                 boxSizing: 'border-box' }} />
-    </>
-  );
-}
+// Notes field: HISTORICAL. Used to write free-text behavior / styling
+// instructions for the AI to honor at build time. With the deterministic
+// renderer + Custom Actions ([[project_actions_v1]]) handling behavior,
+// notes are dead — the renderer doesn't read them. Returning null keeps
+// the chrome mechanism in Popover working without rendering anything.
+// Schema field `notes` stays on Components for backward parse compat;
+// existing values are silently retained but invisible.
+function _NotesField() { return null; }
 
 // Heading widget settings — Level radio + Background fill + Text color.
 // Both color rows show the resolved brand default; user only overrides when
@@ -9639,8 +9620,10 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
           ['create', 'Create'],
           ['openModal', 'Open Modal'],
           ['closeModal', 'Close Modal'],
-          ['runAction', 'Run Custom Action'],
-          ['custom', 'Custom'],
+          // 'Custom' = run a custom Action (the new behavior surface).
+          // The legacy notes-only no-op 'custom' option is dropped — it
+          // never did anything at runtime once AI left the emit path.
+          ['runAction', 'Custom'],
         ];
 
   const setActionType = (next) => {
@@ -9659,7 +9642,6 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
     else if (next === 'closeModal')  setAction({ type: 'closeModal', targetId: '' });
     else if (next === 'rowOpenModal')setAction({ type: 'rowOpenModal', targetId: '' });
     else if (next === 'runAction')   setAction({ type: 'runAction', actionId: '' });
-    else                             setAction({ type: 'custom', description: '' });
   };
   const updateActionField = (field, value) =>
     setAction({ ...action, [field]: value });
@@ -10429,8 +10411,10 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
           ['create', 'Create'],
           ['openModal', 'Open Modal'],
           ['closeModal', 'Close Modal'],
-          ['runAction', 'Run Custom Action'],
-          ['custom', 'Custom'],
+          // 'Custom' = run a custom Action (the new behavior surface).
+          // The legacy notes-only no-op 'custom' option is dropped — it
+          // never did anything at runtime once AI left the emit path.
+          ['runAction', 'Custom'],
         ];
 
   const setActionType = (next) => {
@@ -10449,7 +10433,6 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
     else if (next === 'closeModal')  setAction({ type: 'closeModal', targetId: '' });
     else if (next === 'rowOpenModal')setAction({ type: 'rowOpenModal', targetId: '' });
     else if (next === 'runAction')   setAction({ type: 'runAction', actionId: '' });
-    else                             setAction({ type: 'custom', description: '' });
   };
 
   const updateActionField = (field, value) => {
