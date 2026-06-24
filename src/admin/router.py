@@ -559,6 +559,26 @@ async def introspect(connection_id: str):
         if left_exists and right_exists:
             new_catalog.setdefault("joins", []).append(old_j)
 
+    # Preserve user-edited permissions and descriptions on MCP catalog items
+    # across re-introspection. Items removed from the upstream server are
+    # dropped; items still present keep their user edits.
+    _MCP_KEYS = (
+        ("tools", "name"),
+        ("resources", "uri"),
+        ("resource_templates", "uri_template"),
+        ("prompts", "name"),
+    )
+    for collection_key, id_key in _MCP_KEYS:
+        old_items = {it.get(id_key): it for it in old_catalog.get(collection_key, []) if it.get(id_key)}
+        for new_item in new_catalog.get(collection_key, []):
+            old_item = old_items.get(new_item.get(id_key))
+            if not old_item:
+                continue
+            if old_item.get("permissions"):
+                new_item["permissions"] = old_item["permissions"]
+            if old_item.get("description"):
+                new_item["description"] = old_item["description"]
+
     updated = await q.update_catalog(pool, connection_id, json.dumps(new_catalog))
     return dict(updated)
 

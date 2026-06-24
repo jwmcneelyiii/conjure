@@ -1,0 +1,348 @@
+{
+  "terms": {
+    "vei": {
+      "term": "VEI",
+      "full_name": "Volcanic Explosivity Index",
+      "definition": "A logarithmic scale from 0 to 8 measuring the explosivity of volcanic eruptions, based on ejecta volume, plume height, and qualitative observations. Each step represents roughly a tenfold increase in explosivity. VEI 0 is non-explosive (Hawaiian-style effusive), VEI 8 is a supercolossal eruption like Toba 74,000 years ago."
+    },
+    "pyroclastic_flow": {
+      "term": "Pyroclastic flow",
+      "definition": "A fast-moving current of hot gas and volcanic matter (ash, pumice, rock fragments) that flows along the ground away from a volcano. Temperatures can exceed 1,000°C and speeds can exceed 700 km/h. Pyroclastic flows are the deadliest volcanic hazard."
+    },
+    "caldera": {
+      "term": "Caldera",
+      "definition": "A large depression formed when a volcano collapses into itself after a major eruption empties its magma chamber. Calderas can be many kilometers across. Examples include Yellowstone, Crater Lake, and Santorini."
+    },
+    "stratovolcano": {
+      "term": "Stratovolcano",
+      "definition": "A tall, steep-sided conical volcano built from alternating layers of lava flows, ash, and other ejecta. Also called composite volcanoes. They tend to produce explosive eruptions. Mount Fuji, Vesuvius, and St. Helens are stratovolcanoes."
+    },
+    "shield_volcano": {
+      "term": "Shield volcano",
+      "definition": "A broad, gently sloping volcano built primarily from fluid basaltic lava flows. Shaped like a warrior's shield lying on the ground. Eruptions are typically effusive rather than explosive. Mauna Loa and Kilauea are classic shield volcanoes."
+    },
+    "lahar": {
+      "term": "Lahar",
+      "definition": "A violent mudflow or debris flow of volcanic material, water, and rock. Lahars can travel tens of kilometers from a volcano at high speed and are responsible for some of the deadliest volcanic disasters (e.g., Nevado del Ruiz, 1985)."
+    },
+    "magma": {
+      "term": "Magma",
+      "definition": "Molten rock beneath Earth's surface, including dissolved gases and crystals. When magma erupts onto the surface it is called lava."
+    },
+    "lava": {
+      "term": "Lava",
+      "definition": "Molten rock that has erupted onto Earth's surface. Lava composition (basaltic, andesitic, rhyolitic) controls viscosity and eruption style."
+    },
+    "tephra": {
+      "term": "Tephra",
+      "definition": "Any fragmental material produced by a volcanic eruption, regardless of size. Includes ash (<2mm), lapilli (2-64mm), and volcanic blocks/bombs (>64mm)."
+    },
+    "subduction_zone": {
+      "term": "Subduction zone",
+      "definition": "A tectonic plate boundary where one plate slides beneath another into the mantle. Water released from the descending slab lowers the melting point of overlying mantle, producing magma that feeds arc volcanoes. The Pacific Ring of Fire is a chain of subduction-zone volcanic arcs."
+    },
+    "hotspot": {
+      "term": "Hotspot",
+      "definition": "A volcanic region thought to be fed by an underlying mantle plume that rises independently of plate boundaries. As plates drift over a hotspot, chains of volcanoes form. Hawaii and Yellowstone are classic hotspot examples."
+    },
+    "ring_of_fire": {
+      "term": "Ring of Fire",
+      "definition": "A roughly horseshoe-shaped belt around the Pacific Ocean where about 75% of the world's active volcanoes and 90% of earthquakes occur. Driven by subduction at the margins of the Pacific Plate."
+    },
+    "phreatic_eruption": {
+      "term": "Phreatic eruption",
+      "definition": "A steam-driven explosion that occurs when groundwater contacts hot rock or magma but the magma itself is not ejected. Often a precursor to larger magmatic eruptions."
+    },
+    "fumarole": {
+      "term": "Fumarole",
+      "definition": "An opening in or near a volcano that emits steam and volcanic gases like sulfur dioxide. A common feature of dormant and active volcanic systems."
+    },
+    "tuff": {
+      "term": "Tuff",
+      "definition": "A rock made of compacted volcanic ash. Welded tuff forms when the ash is hot enough at deposition to fuse together."
+    }
+  },
+  "volcanoes": {
+    "mount_st_helens": {
+      "name": "Mount St. Helens",
+      "country": "USA",
+      "region": "ring_of_fire",
+      "type": "stratovolcano",
+      "elevation_m": 2549,
+      "last_major_eruption": "1980-05-18",
+      "last_major_vei": 5,
+      "notable_for": "Catastrophic 1980 lateral blast that removed the northern flank, killed 57 people, and reduced the summit by 400m. The textbook case of a directed blast eruption.",
+      "tectonic_setting": "Cascadia subduction zone (Juan de Fuca plate descending beneath North American plate)."
+    },
+    "kilauea": {
+      "name": "Kilauea",
+      "country": "USA",
+      "region": "hawaiian_hotspot",
+      "type": "shield_volcano",
+      "elevation_m": 1247,
+      "last_major_eruption": "2018-05",
+      "last_major_vei": 1,
+      "notable_for": "Among the world's most active volcanoes. The 2018 Lower East Rift Zone eruption destroyed over 700 homes. Hawaiian-style effusive eruptions of basaltic lava.",
+      "tectonic_setting": "Hawaiian hotspot, intraplate."
+    },
+    "mount_fuji": {
+      "name": "Mount Fuji",
+      "country": "Japan",
+      "region": "ring_of_fire",
+      "type": "stratovolcano",
+      "elevation_m": 3776,
+      "last_major_eruption": "1707-12-16",
+      "last_major_vei": 5,
+      "notable_for": "Japan's tallest mountain and a cultural icon. The 1707 Hoei eruption deposited ash on Edo (Tokyo). Currently dormant but classified as active.",
+      "tectonic_setting": "Triple junction of the Pacific, Philippine Sea, and Eurasian plates."
+    },
+    "vesuvius": {
+      "name": "Mount Vesuvius",
+      "country": "Italy",
+      "region": "mediterranean",
+      "type": "stratovolcano",
+      "elevation_m": 1281,
+      "last_major_eruption": "1944-03-17",
+      "last_major_vei": 3,
+      "notable_for": "Destroyed Pompeii and Herculaneum in 79 AD (VEI 5). The most densely populated volcanic region on Earth - over 3 million people live in the danger zone.",
+      "tectonic_setting": "African plate subducting beneath the Eurasian plate."
+    },
+    "etna": {
+      "name": "Mount Etna",
+      "country": "Italy",
+      "region": "mediterranean",
+      "type": "stratovolcano",
+      "elevation_m": 3357,
+      "last_major_eruption": "2024-08",
+      "last_major_vei": 2,
+      "notable_for": "Europe's tallest active volcano and one of the most continuously active in the world. UNESCO World Heritage site since 2013.",
+      "tectonic_setting": "Complex tectonic setting at the boundary of the African and Eurasian plates."
+    },
+    "krakatoa": {
+      "name": "Krakatoa",
+      "country": "Indonesia",
+      "region": "ring_of_fire",
+      "type": "caldera",
+      "elevation_m": 813,
+      "last_major_eruption": "1883-08-27",
+      "last_major_vei": 6,
+      "notable_for": "The 1883 eruption was one of the most violent in recorded history. Sound was heard 4,800 km away. Caused global temperature drop and vivid sunsets for years. Anak Krakatau (Child of Krakatoa) emerged in 1927.",
+      "tectonic_setting": "Sunda Arc subduction zone (Indo-Australian plate beneath Sunda plate)."
+    },
+    "pinatubo": {
+      "name": "Mount Pinatubo",
+      "country": "Philippines",
+      "region": "ring_of_fire",
+      "type": "stratovolcano",
+      "elevation_m": 1486,
+      "last_major_eruption": "1991-06-15",
+      "last_major_vei": 6,
+      "notable_for": "Second-largest eruption of the 20th century. Cooled global average temperature by ~0.5°C for two years due to sulfate aerosol injection into the stratosphere. Successful prediction saved thousands of lives.",
+      "tectonic_setting": "Manila Trench subduction zone."
+    },
+    "eyjafjallajokull": {
+      "name": "Eyjafjallajökull",
+      "country": "Iceland",
+      "region": "iceland_ridge",
+      "type": "stratovolcano",
+      "elevation_m": 1651,
+      "last_major_eruption": "2010-04-14",
+      "last_major_vei": 4,
+      "notable_for": "The 2010 eruption grounded European air traffic for six days, the largest air travel disruption since WWII. Ash plume reached 9km altitude.",
+      "tectonic_setting": "Mid-Atlantic Ridge divergent boundary, plus the Iceland hotspot."
+    },
+    "nyiragongo": {
+      "name": "Nyiragongo",
+      "country": "Democratic Republic of the Congo",
+      "region": "east_african_rift",
+      "type": "stratovolcano",
+      "elevation_m": 3470,
+      "last_major_eruption": "2021-05-22",
+      "last_major_vei": 1,
+      "notable_for": "Hosts one of the few persistent lava lakes on Earth. The 2002 eruption sent lava through the city of Goma. The unusual silica-poor lava flows extraordinarily fast (up to 60 km/h).",
+      "tectonic_setting": "East African Rift, a continental divergent boundary."
+    },
+    "popocatepetl": {
+      "name": "Popocatépetl",
+      "country": "Mexico",
+      "region": "ring_of_fire",
+      "type": "stratovolcano",
+      "elevation_m": 5426,
+      "last_major_eruption": "2023-05",
+      "last_major_vei": 3,
+      "notable_for": "Second-tallest volcano in North America. Frequent ash emissions affect Mexico City (70km away). 'El Popo' is one of the most continuously monitored volcanoes in the world.",
+      "tectonic_setting": "Cocos plate subducting beneath North American plate."
+    },
+    "tambora": {
+      "name": "Mount Tambora",
+      "country": "Indonesia",
+      "region": "ring_of_fire",
+      "type": "stratovolcano",
+      "elevation_m": 2850,
+      "last_major_eruption": "1815-04-10",
+      "last_major_vei": 7,
+      "notable_for": "Largest known eruption in recorded history. Caused the 'Year Without a Summer' in 1816, killing crops worldwide and triggering famines. The eruption removed about 1,500m from the summit.",
+      "tectonic_setting": "Sunda Arc subduction zone."
+    },
+    "yellowstone": {
+      "name": "Yellowstone Caldera",
+      "country": "USA",
+      "region": "yellowstone_hotspot",
+      "type": "caldera",
+      "elevation_m": 2805,
+      "last_major_eruption": "640000 years ago",
+      "last_major_vei": 8,
+      "notable_for": "A supervolcano. The Lava Creek eruption 640,000 years ago ejected ~1,000 km³ of material. Subject of much speculation about future eruptions, though current evidence shows no signs of imminent activity.",
+      "tectonic_setting": "Yellowstone hotspot, intraplate, beneath the North American plate."
+    },
+    "rainier": {
+      "name": "Mount Rainier",
+      "country": "USA",
+      "region": "ring_of_fire",
+      "type": "stratovolcano",
+      "elevation_m": 4392,
+      "last_major_eruption": "1894",
+      "last_major_vei": 2,
+      "notable_for": "The most glaciated peak in the contiguous US. Lahars are the primary hazard - prehistoric Osceola Mudflow reached Puget Sound, 100km away. Threatens Seattle/Tacoma metro area.",
+      "tectonic_setting": "Cascadia subduction zone."
+    },
+    "sakurajima": {
+      "name": "Sakurajima",
+      "country": "Japan",
+      "region": "ring_of_fire",
+      "type": "stratovolcano",
+      "elevation_m": 1117,
+      "last_major_eruption": "2024",
+      "last_major_vei": 2,
+      "notable_for": "One of the most active volcanoes in the world, with hundreds of small explosive eruptions per year. The city of Kagoshima sits across the bay and conducts regular evacuation drills.",
+      "tectonic_setting": "Aira caldera, within the Ryukyu arc subduction zone."
+    }
+  },
+  "regions": {
+    "ring_of_fire": {
+      "name": "Pacific Ring of Fire",
+      "essay": "The Ring of Fire is a roughly 40,000 km horseshoe-shaped belt of volcanism and seismicity around the Pacific Ocean. It contains about 75% of the world's active and dormant volcanoes and is the site of 90% of all earthquakes.\n\nThe Ring is driven by subduction: the Pacific Plate (and adjacent plates like Juan de Fuca and Cocos) descends beneath surrounding plates along deep ocean trenches. As the descending slab heats up, water trapped in hydrated minerals is released into the overlying mantle wedge. This water dramatically lowers the mantle's melting point, generating magma that rises to form arc volcanoes.\n\nThe arcs of the Ring of Fire include the Cascades (USA), the Aleutian Arc (Alaska), the Kamchatka Peninsula (Russia), the Japanese arc, the Philippine arc, the Sunda Arc (Indonesia), the Tonga-Kermadec arc, the New Zealand volcanic region, and the Andean Volcanic Belt (South America). Central American volcanoes connect these via the subduction of the Cocos Plate.\n\nNotable Ring of Fire eruptions include Krakatoa (1883), Mount St. Helens (1980), Pinatubo (1991), and the ongoing activity at Kilauea, Sakurajima, and Popocatépetl."
+    },
+    "east_african_rift": {
+      "name": "East African Rift System",
+      "essay": "The East African Rift is one of the geological wonders of our planet: an active continental rift zone where the African Plate is splitting into the Somali and Nubian sub-plates. Over millions of years, this rifting will likely create a new ocean.\n\nUnlike subduction-zone volcanoes, EAR volcanism is driven by rifting and possibly an underlying mantle plume. The thinning crust allows mantle material to rise and partially melt, producing distinctive magmas. The region's lavas are unusually alkaline and silica-poor, which gives volcanoes like Nyiragongo their famously fluid, fast-moving lava flows.\n\nKey volcanoes include Nyiragongo and Nyamuragira (DR Congo), Ol Doinyo Lengai (Tanzania) - the only volcano in the world that erupts natrocarbonatite lava - and the Erta Ale lava lake in Ethiopia's Afar region.\n\nThe Rift is also one of the most important paleoanthropological regions in the world: Olduvai Gorge, Hadar, and many other hominid fossil sites lie within or adjacent to the rift."
+    },
+    "mediterranean": {
+      "name": "Mediterranean Volcanic Province",
+      "essay": "Mediterranean volcanism is driven by the slow, complex collision of the African and Eurasian plates. Unlike a clean subduction arc, the region features a patchwork of subducting slabs, slab rollback, and crustal extension.\n\nThe most famous volcanoes are in Italy: Vesuvius near Naples, Etna in Sicily, and Stromboli in the Aeolian Islands (the 'Lighthouse of the Mediterranean,' continuously erupting for over 2,000 years). The Phlegraean Fields (Campi Flegrei) west of Naples is a large caldera that has shown signs of unrest in recent decades.\n\nGreek volcanism includes Santorini (Thera), whose massive Late Bronze Age eruption (~1600 BCE) may have contributed to the decline of the Minoan civilization.\n\nMediterranean volcanism is geopolitically significant because of the dense populations near its volcanoes. Over 3 million people live in the Vesuvius red zone - the densest population near any active volcano in the world."
+    },
+    "iceland_ridge": {
+      "name": "Iceland and the Mid-Atlantic Ridge",
+      "essay": "Iceland is one of the very few places on Earth where a mid-ocean ridge - a divergent plate boundary - rises above sea level. The Mid-Atlantic Ridge bisects the island, with the North American Plate on the west and the Eurasian Plate on the east. The two plates separate at about 2 cm per year.\n\nWhat makes Iceland extraordinary is the coincidence of the ridge with a powerful mantle plume (the Iceland hotspot). The plume produces a thicker-than-normal volcanic crust and dramatic, voluminous eruptions.\n\nThe 1783 Laki fissure eruption ejected enormous quantities of sulfur dioxide, killing a quarter of Iceland's population and causing crop failures across Europe. The 2010 Eyjafjallajökull eruption grounded European air traffic for six days. The recent Reykjanes peninsula eruptions (2021-2024) ended an 800-year quiet period for that region.\n\nIceland's volcanoes interact uniquely with its glaciers, producing jokulhlaup (glacial floods) when subglacial eruptions melt large volumes of ice rapidly."
+    },
+    "hawaiian_hotspot": {
+      "name": "Hawaiian Hotspot",
+      "essay": "The Hawaiian Islands are the textbook example of intraplate hotspot volcanism. A persistent plume of unusually hot mantle material rises beneath the Pacific Plate. As the plate drifts northwest at about 10 cm per year, new volcanoes form over the plume and older ones drift away, cool, and erode.\n\nThe result is a chain of progressively older islands and submerged seamounts stretching 6,000 km northwest from the active volcanoes of the Big Island to the Emperor Seamounts near the Aleutian Trench. The Big Island itself hosts Kilauea (active), Mauna Loa (the largest volcano on Earth by volume), Mauna Kea (dormant), Hualalai, and Kohala (extinct).\n\nThe Hawaiian magmas are basaltic, low in silica, and low in dissolved gas - so eruptions are typically effusive lava flows rather than explosive blasts. This is why we have a 'Hawaiian-style' eruption category. It also makes Hawaiian volcanoes broad shield volcanoes rather than steep stratovolcanoes.\n\nLoihi seamount, southeast of the Big Island, is the next volcano in the chain - currently submerged, but expected to break the surface in tens of thousands of years."
+    },
+    "yellowstone_hotspot": {
+      "name": "Yellowstone Hotspot",
+      "essay": "The Yellowstone hotspot is one of the most powerful and most studied intraplate volcanic systems in the world. Unlike Hawaii, where the hotspot sits beneath thin oceanic crust, Yellowstone underlies thick continental crust - which dramatically changes its character.\n\nAs the North American Plate drifts southwest over the hotspot, the hotspot's track is preserved in a chain of progressively older calderas across Nevada, Idaho, and Wyoming. The Snake River Plain is the geological scar of past activity. The currently active caldera is in northwest Wyoming, in Yellowstone National Park.\n\nYellowstone has had three caldera-forming super-eruptions: 2.1 million years ago (Huckleberry Ridge, ~2,500 km³), 1.3 million years ago (Mesa Falls, ~280 km³), and 640,000 years ago (Lava Creek, ~1,000 km³). Despite popular speculation, current monitoring shows no signs of imminent eruption - ground deformation, gas emissions, and seismicity are within normal ranges.\n\nThe hotspot also powers Yellowstone's hydrothermal system: ~10,000 geothermal features including Old Faithful, the largest concentration of geysers on Earth."
+    }
+  },
+  "readiness": {
+    "_disclaimer": "DEMO DATA ONLY. Not for operational use. Real-time readiness comes from USGS Volcano Hazards Program, JMA, INGV, and other national agencies.",
+    "mount_st_helens": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "USGS Cascades Volcano Observatory",
+      "last_assessment": "2026-06-01",
+      "notes": "Background seismicity. No surface deformation detected."
+    },
+    "kilauea": {
+      "alert_level": "Advisory",
+      "color_code": "Yellow",
+      "monitoring_agency": "USGS Hawaiian Volcano Observatory",
+      "last_assessment": "2026-06-15",
+      "notes": "Summit caldera showing inflation. Possible renewed eruption within weeks."
+    },
+    "mount_fuji": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "Japan Meteorological Agency (JMA)",
+      "last_assessment": "2026-06-10",
+      "notes": "Dormant. Continued monitoring per national protocol."
+    },
+    "vesuvius": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "INGV Osservatorio Vesuviano",
+      "last_assessment": "2026-06-12",
+      "notes": "Background activity. Evacuation plan covers 3M+ residents in red and yellow zones."
+    },
+    "etna": {
+      "alert_level": "Advisory",
+      "color_code": "Yellow",
+      "monitoring_agency": "INGV Osservatorio Etneo",
+      "last_assessment": "2026-06-20",
+      "notes": "Persistent strombolian activity at summit craters. Aviation ash advisories in effect intermittently."
+    },
+    "krakatoa": {
+      "alert_level": "Advisory",
+      "color_code": "Yellow",
+      "monitoring_agency": "PVMBG (Indonesia)",
+      "last_assessment": "2026-06-18",
+      "notes": "Anak Krakatau exhibiting elevated seismicity. 5km exclusion zone in effect."
+    },
+    "pinatubo": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "PHIVOLCS",
+      "last_assessment": "2026-05-30",
+      "notes": "Quiet since 1991. Crater lake stable."
+    },
+    "eyjafjallajokull": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "Icelandic Meteorological Office",
+      "last_assessment": "2026-06-05",
+      "notes": "No unrest detected since 2010 eruption ended."
+    },
+    "nyiragongo": {
+      "alert_level": "Watch",
+      "color_code": "Orange",
+      "monitoring_agency": "Goma Volcano Observatory",
+      "last_assessment": "2026-06-22",
+      "notes": "Lava lake level rising. Renewed concern about flank eruption affecting Goma."
+    },
+    "popocatepetl": {
+      "alert_level": "Watch",
+      "color_code": "Orange",
+      "monitoring_agency": "CENAPRED",
+      "last_assessment": "2026-06-21",
+      "notes": "Elevated explosive activity. Ash emissions reaching Mexico City area. 12km exclusion zone."
+    },
+    "tambora": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "PVMBG (Indonesia)",
+      "last_assessment": "2026-05-15",
+      "notes": "Quiet. Background seismicity only."
+    },
+    "yellowstone": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "USGS Yellowstone Volcano Observatory",
+      "last_assessment": "2026-06-15",
+      "notes": "Background activity. Hydrothermal system normal. No magmatic unrest."
+    },
+    "rainier": {
+      "alert_level": "Normal",
+      "color_code": "Green",
+      "monitoring_agency": "USGS Cascades Volcano Observatory",
+      "last_assessment": "2026-06-01",
+      "notes": "Background seismicity. Lahar warning system operational in Puyallup and Carbon River valleys."
+    },
+    "sakurajima": {
+      "alert_level": "Watch",
+      "color_code": "Orange",
+      "monitoring_agency": "Japan Meteorological Agency (JMA)",
+      "last_assessment": "2026-06-23",
+      "notes": "Vulcanian explosions ongoing. Routine ash fall in Kagoshima City."
+    }
+  }
+}

@@ -697,10 +697,108 @@ def _openapi_type_to_conjure(schema: dict) -> str:
     return "text"
 
 
+async def introspect_mcp(config: dict) -> dict:
+    """Introspect an MCP server by opening a Streamable HTTP session and
+    calling list_tools / list_resources / list_resource_templates / list_prompts.
+
+    Returns a catalog dict shaped:
+      {
+        "server_info": {"name": str, "version": str, "protocol": str},
+        "tools": [{"name", "description", "input_schema"}],
+        "resources": [{"uri", "name", "description", "mime_type"}],
+        "resource_templates": [{"uri_template", "name", "description"}],
+        "prompts": [{"name", "description", "arguments": [{"name", "required"}]}],
+      }
+    Each list call is wrapped so a server that does not implement one
+    primitive type still produces a usable catalog for the others.
+    """
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    url = config["url"]
+    headers = {}
+    if config.get("auth_token"):
+        headers["Authorization"] = f"Bearer {config['auth_token']}"
+
+    async with streamablehttp_client(url, headers=headers) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            init = await session.initialize()
+
+            async def _safe(coro, fallback):
+                try:
+                    return await coro
+                except Exception:
+                    return fallback
+
+            tools_resp = await _safe(session.list_tools(), None)
+            resources_resp = await _safe(session.list_resources(), None)
+            templates_resp = await _safe(session.list_resource_templates(), None)
+            prompts_resp = await _safe(session.list_prompts(), None)
+
+    # `permissions` on every item starts empty (default-deny). Runtime
+    # enforcement at tool-invoke / resource-read time consults this map and
+    # refuses if the caller's role isn't explicitly allowed. The introspect
+    # endpoint's merge logic preserves user-edited permissions across
+    # re-introspects (see admin/router.py).
+    tools = [
+        {
+            "name": t.name,
+            "description": t.description or "",
+            "input_schema": t.inputSchema or {},
+            "permissions": {},
+        }
+        for t in (tools_resp.tools if tools_resp else [])
+    ]
+    resources = [
+        {
+            "uri": str(r.uri),
+            "name": r.name,
+            "description": r.description or "",
+            "mime_type": r.mimeType or "",
+            "permissions": {},
+        }
+        for r in (resources_resp.resources if resources_resp else [])
+    ]
+    resource_templates = [
+        {
+            "uri_template": t.uriTemplate,
+            "name": t.name,
+            "description": t.description or "",
+            "permissions": {},
+        }
+        for t in (templates_resp.resourceTemplates if templates_resp else [])
+    ]
+    prompts = [
+        {
+            "name": p.name,
+            "description": p.description or "",
+            "arguments": [
+                {"name": a.name, "description": a.description or "", "required": bool(a.required)}
+                for a in (p.arguments or [])
+            ],
+            "permissions": {},
+        }
+        for p in (prompts_resp.prompts if prompts_resp else [])
+    ]
+
+    return {
+        "server_info": {
+            "name": init.serverInfo.name,
+            "version": init.serverInfo.version,
+            "protocol": init.protocolVersion,
+        },
+        "tools": tools,
+        "resources": resources,
+        "resource_templates": resource_templates,
+        "prompts": prompts,
+    }
+
+
 INTROSPECTORS = {
     "postgres": introspect_postgres,
     "script": introspect_script,
     "api": introspect_api,
+    "mcp": introspect_mcp,
 }
 
 

@@ -45,4 +45,14 @@ TEMPLATES = {
              "help": "Function that returns a list of dicts"},
         ],
     },
+    "mcp": {
+        "label": "MCP Server",
+        "fields": [
+            {"key": "url", "label": "Server URL", "type": "text", "required": True,
+             "placeholder": "http://127.0.0.1:8901/mcp",
+             "help": "Streamable HTTP endpoint of the MCP server"},
+            {"key": "auth_token", "label": "Bearer Token", "type": "password", "secret": True,
+             "help": "Optional. Sent as Authorization: Bearer <token>"},
+        ],
+    },
 }

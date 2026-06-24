@@ -837,7 +837,10 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
   useEffect(() => {
     const raw = connection.catalog;
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    const c = parsed && parsed.schemas ? parsed : { schemas: [] };
+    // Preserve all catalog fields (MCP catalogs have tools/resources/prompts
+    // instead of schemas); only default schemas to [] so existing tree code
+    // doesn't NPE.
+    const c = parsed ? { schemas: [], ...parsed } : { schemas: [] };
     setCatalog(c);
     catalogRef.current = c;
   }, [connection.id, connection.updated_at]);
@@ -900,6 +903,30 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
     perms[roleName][perm] = val;
     c.schemas[si].tables[ti].permissions = perms;
     persistCatalog(c);
+  }
+
+  // MCP items: a single-bit allow/deny per role. Stored as
+  // permissions[roleName] = true; `false` and missing both mean denied.
+  function updateMcpItemPerm(kind, idx, roleName, val) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    const item = (c[kind] || [])[idx];
+    if (!item) return;
+    item.permissions = item.permissions || {};
+    if (val) {
+      item.permissions[roleName] = true;
+    } else {
+      delete item.permissions[roleName];
+    }
+    persistCatalog(c);
+  }
+
+  function updateMcpItemDesc(kind, idx, desc) {
+    const c = JSON.parse(JSON.stringify(catalogRef.current));
+    const item = (c[kind] || [])[idx];
+    if (!item) return;
+    item.description = desc;
+    setCatalog(c);
+    catalogRef.current = c;
   }
 
   function updateFieldVisibility(si, ti, fi, roleName, val) {
@@ -1008,9 +1035,58 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
             {catalog.description}
           </div>
         )}
-        {catalog.schemas.length === 0 && (
-          <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--brand-text-secondary)' }}>No catalog data. Click the refresh icon above.</div>
+        {(() => {
+          const mcpCount = (catalog.tools || []).length + (catalog.resources || []).length
+                         + (catalog.resource_templates || []).length + (catalog.prompts || []).length;
+          if (catalog.schemas.length === 0 && mcpCount === 0) {
+            return <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--brand-text-secondary)' }}>No catalog data. Click the refresh icon above.</div>;
+          }
+          return null;
+        })()}
+        {catalog.server_info && (
+          <div style={{ padding: '4px 12px 8px', fontSize: 11, color: 'var(--brand-text-secondary)',
+                        borderBottom: '1px solid var(--brand-surface)', marginBottom: 4 }}>
+            <div>{catalog.server_info.name} <span style={{ opacity: 0.6 }}>v{catalog.server_info.version}</span></div>
+            <div style={{ opacity: 0.6 }}>protocol {catalog.server_info.protocol}</div>
+          </div>
         )}
+        {(() => {
+          // MCP catalog sections: tools, resources, resource_templates, prompts.
+          // Each is a flat list with a header and count. Not currently
+          // selectable (Phase A is read-only display); selection/wiring lands
+          // with the Actions integration.
+          const sections = [
+            { key: 'tools', label: 'Tools', items: catalog.tools, getName: (x) => x.name, getDesc: (x) => x.description },
+            { key: 'resources', label: 'Resources', items: catalog.resources, getName: (x) => x.uri, getDesc: (x) => x.name || x.description },
+            { key: 'resource_templates', label: 'Resource Templates', items: catalog.resource_templates, getName: (x) => x.uri_template, getDesc: (x) => x.name || x.description },
+            { key: 'prompts', label: 'Prompts', items: catalog.prompts, getName: (x) => x.name, getDesc: (x) => x.description },
+          ];
+          return sections.filter(s => (s.items || []).length > 0).map(s => (
+            <div key={s.key} style={{ marginBottom: 6 }}>
+              <div style={{ padding: '4px 12px', fontSize: 12, fontWeight: 600,
+                            color: 'var(--brand-text-secondary)',
+                            display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span>{s.label}</span>
+                <span style={{ marginLeft: 'auto', fontSize: 10 }}>{s.items.length}</span>
+              </div>
+              {s.items.map((item, i) => {
+                const isSelMcp = sel?.type === 'mcp_item' && sel.kind === s.key && sel.idx === i;
+                return (
+                  <div key={`${s.key}-${i}`} title={s.getDesc(item) || ''}
+                    onClick={() => setSelectedNode({ type: 'mcp_item', kind: s.key, idx: i })}
+                    style={{ padding: '2px 12px 2px 24px', fontSize: 12,
+                             color: 'var(--brand-text-primary)', cursor: 'pointer',
+                             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                             fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                             background: isSelMcp ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent',
+                             borderRadius: 4, margin: '0 4px' }}>
+                    {s.getName(item)}
+                  </div>
+                );
+              })}
+            </div>
+          ));
+        })()}
         {(() => {
           // Always visible so users can open the panel to add manual joins,
           // even when introspection found none.
@@ -1385,7 +1461,117 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                 onConfirm={() => { deleteJoin(confirmDeleteJoin); setConfirmDeleteJoin(null); }} />
             )}
           </div>
-        ) : (
+        ) : sel?.type === 'mcp_item' ? (() => {
+          const item = (catalog[sel.kind] || [])[sel.idx];
+          if (!item) return null;
+          const verbLabel = { tools: 'Invoke', resources: 'Read', resource_templates: 'Read', prompts: 'Use' }[sel.kind] || 'Allow';
+          const kindLabel = { tools: 'Tool', resources: 'Resource', resource_templates: 'Resource Template', prompts: 'Prompt' }[sel.kind] || 'Item';
+          const displayName = item.name || item.uri || item.uri_template || '(unnamed)';
+          return (
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                <span style={{ fontSize: 15, fontWeight: 600, fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}>{displayName}</span>
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)', background: 'var(--brand-surface)', padding: '2px 6px', borderRadius: 4 }}>{kindLabel}</span>
+              </div>
+              {sel.kind === 'resources' && item.uri && (
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 2, fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}>{item.uri}</div>
+              )}
+              {sel.kind === 'resources' && item.mime_type && (
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>mime: {item.mime_type}</div>
+              )}
+
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)', display: 'block', marginTop: 12 }}>Description
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+                  Helps Claude understand when to suggest this {kindLabel.toLowerCase()}. Edits are preserved across re-introspect.
+                </div>
+                <textarea value={item.description || ''} rows={3}
+                  onChange={e => updateMcpItemDesc(sel.kind, sel.idx, e.target.value)}
+                  onBlur={flushSave}
+                  className={inputCls + ' resize-none'} />
+              </label>
+
+              {sel.kind === 'tools' && item.input_schema && Object.keys(item.input_schema.properties || {}).length > 0 && (
+                <div style={{ marginTop: 16, padding: 12, background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-surface)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>Inputs</div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                    <tbody>
+                      {Object.entries(item.input_schema.properties).map(([argName, argSchema]) => {
+                        const required = (item.input_schema.required || []).includes(argName);
+                        return (
+                          <tr key={argName} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                            <td style={{ padding: '4px 8px 4px 0', color: 'var(--brand-text)', fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}>
+                              {argName}{required && <span style={{ color: '#f87171' }}>*</span>}
+                            </td>
+                            <td style={{ padding: '4px 8px', color: 'var(--brand-text-secondary)' }}>
+                              {argSchema.type || 'any'}
+                            </td>
+                            <td style={{ padding: '4px 0', color: 'var(--brand-text-secondary)' }}>
+                              {argSchema.description || ''}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {sel.kind === 'prompts' && item.arguments && item.arguments.length > 0 && (
+                <div style={{ marginTop: 16, padding: 12, background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-surface)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>Arguments</div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                    <tbody>
+                      {item.arguments.map(arg => (
+                        <tr key={arg.name} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                          <td style={{ padding: '4px 8px 4px 0', color: 'var(--brand-text)', fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}>
+                            {arg.name}{arg.required && <span style={{ color: '#f87171' }}>*</span>}
+                          </td>
+                          <td style={{ padding: '4px 0', color: 'var(--brand-text-secondary)' }}>
+                            {arg.description || ''}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <hr style={{ border: 'none', borderTop: '1px solid color-mix(in srgb, var(--brand-text-secondary) 30%, transparent)', margin: '16px 0' }} />
+
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>{verbLabel} permission by role</div>
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginBottom: 8, lineHeight: 1.5 }}>
+                  Default-deny. A role must be explicitly granted to {verbLabel.toLowerCase()} this {kindLabel.toLowerCase()}. Enforcement happens at call time.
+                </div>
+                <div style={{ background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius)', overflow: 'hidden' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                        <th style={{ textAlign: 'left', padding: '8px 12px', color: 'var(--brand-text-secondary)', fontWeight: 500 }}>Role</th>
+                        <th style={{ padding: '8px 8px', color: 'var(--brand-text-secondary)', fontWeight: 500, textAlign: 'center' }}>{verbLabel}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {roles.map(role => {
+                        const allowed = !!(item.permissions || {})[role.name];
+                        return (
+                          <tr key={role.id} style={{ borderBottom: '1px solid var(--brand-surface)' }}>
+                            <td style={{ padding: '8px 12px', color: 'var(--brand-text)' }}>{role.name}</td>
+                            <td style={{ padding: '8px 8px', textAlign: 'center' }}>
+                              <input type="checkbox" checked={allowed}
+                                onChange={e => updateMcpItemPerm(sel.kind, sel.idx, role.name, e.target.checked)}
+                                className={checkCls} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        })() : (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 13 }}>
             Select a table or field to edit descriptions and permissions
           </div>
