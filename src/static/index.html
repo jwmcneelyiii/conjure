@@ -3689,8 +3689,18 @@ function TablePicker({ anchor, pageSchema, currentSource, onPick, onUnbind, onCl
         }
       }
     }
-    return { conn, tables };
-  }).filter(g => g.tables.length > 0);
+    // MCP connections expose resources (and later: tools). For Slice 1 we
+    // show only resources here; the picker emits source.kind='mcp_resource'.
+    const mcpResources = [];
+    if (conn.conn_type === 'mcp' && conn.mcp) {
+      for (const r of (conn.mcp.resources || [])) {
+        if (!lc || matches(r.uri) || matches(r.name) || matches(r.description)) {
+          mcpResources.push(r);
+        }
+      }
+    }
+    return { conn, tables, mcpResources };
+  }).filter(g => g.tables.length > 0 || g.mcpResources.length > 0);
 
   return (
     <Popover anchor={anchor} onClose={onClose}>
@@ -3713,19 +3723,26 @@ function TablePicker({ anchor, pageSchema, currentSource, onPick, onUnbind, onCl
             No connections attached. Add data sources via Settings.
           </div>
         )}
-        {groups.map(({ conn, tables }) => (
+        {groups.map(({ conn, tables, mcpResources }) => (
           <div key={conn.id} style={{ marginBottom: 4 }}>
             <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
                            letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
-                           padding: '4px 12px' }}>
-              {conn.name}
+                           padding: '4px 12px',
+                           display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span>{conn.name}</span>
+              {conn.conn_type === 'mcp' && (
+                <span style={{ fontSize: 9, padding: '1px 5px', borderRadius: 3,
+                                background: 'var(--brand-surface)',
+                                color: 'var(--brand-text-secondary)' }}>MCP</span>
+              )}
             </div>
             {tables.map(t => {
               const isCurrent = currentSource && currentSource.connectionId === conn.id
-                              && currentSource.table === t.qualified;
+                              && currentSource.table === t.qualified
+                              && (currentSource.kind || 'table') === 'table';
               return (
                 <div key={conn.id + '|' + t.qualified}
-                  onClick={() => onPick({ connectionId: conn.id, table: t.qualified })}
+                  onClick={() => onPick({ connectionId: conn.id, kind: 'table', table: t.qualified })}
                   style={{ padding: '4px 14px', fontSize: 12, cursor: 'pointer',
                            color: isCurrent ? 'var(--brand-primary)' : 'var(--brand-text)',
                            background: isCurrent ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
@@ -3733,6 +3750,31 @@ function TablePicker({ anchor, pageSchema, currentSource, onPick, onUnbind, onCl
                   onMouseEnter={e => { if (!isCurrent) e.currentTarget.style.background = 'var(--brand-bg)'; }}
                   onMouseLeave={e => { if (!isCurrent) e.currentTarget.style.background = 'transparent'; }}>
                   <span style={{ flex: 1 }}>{t.qualified}</span>
+                  {isCurrent && <span style={{ fontSize: 10 }}>✓</span>}
+                </div>
+              );
+            })}
+            {mcpResources.length > 0 && (
+              <div style={{ fontSize: 9, color: 'var(--brand-text-secondary)',
+                            padding: '4px 14px 2px', textTransform: 'uppercase',
+                            letterSpacing: 0.5, opacity: 0.7 }}>Resources</div>
+            )}
+            {mcpResources.map(r => {
+              const isCurrent = currentSource && currentSource.connectionId === conn.id
+                              && currentSource.kind === 'mcp_resource'
+                              && currentSource.uri === r.uri;
+              return (
+                <div key={conn.id + '|mcp_resource|' + r.uri}
+                  onClick={() => onPick({ connectionId: conn.id, kind: 'mcp_resource', uri: r.uri })}
+                  title={r.description || r.uri}
+                  style={{ padding: '4px 14px', fontSize: 12, cursor: 'pointer',
+                           color: isCurrent ? 'var(--brand-primary)' : 'var(--brand-text)',
+                           background: isCurrent ? 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)' : 'transparent',
+                           display: 'flex', alignItems: 'center', gap: 6,
+                           fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}
+                  onMouseEnter={e => { if (!isCurrent) e.currentTarget.style.background = 'var(--brand-bg)'; }}
+                  onMouseLeave={e => { if (!isCurrent) e.currentTarget.style.background = 'transparent'; }}>
+                  <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.uri}</span>
                   {isCurrent && <span style={{ fontSize: 10 }}>✓</span>}
                 </div>
               );
@@ -7805,16 +7847,67 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
   const [anchor, setAnchor] = useState(null);
   if (openRef) openRef.current = (a) => setAnchor(a);
   const source = comp.source || null;
+  const sourceKind = (source && source.kind) || 'table';
   const bg = comp.background || '';
-  const tableOptions = _buildDataSourceOptions(pageSchema, 'read');
 
-  const setSource = (next) => {
-    // Tables don't have a top-level `columns` array anymore — header titles
-    // live in `headerStrip` and per-row cells in `rowTemplate`. Writing
-    // `columns: []` here was a leftover from the pre-rowTemplate schema and
-    // got rejected by the wireframe validator (Pydantic extra='forbid').
-    if (next === null) { onUpdateProp('source', null); return; }
-    onUpdateProp('source', next);
+  // Combined source options: SQL tables + MCP tools (no-required-inputs only
+  // for v1 simplicity — input form lives in the v2 virtual-tables work).
+  const sourceOptions = (() => {
+    const conns = (pageSchema && pageSchema.connections) || [];
+    const groups = [];
+    for (const conn of conns) {
+      const items = [];
+      for (const sch of (conn.schemas || [])) {
+        for (const t of (sch.tables || [])) {
+          if (t.permissions && t.permissions.read) {
+            items.push({
+              kind: 'table',
+              label: t.qualified,
+              value: 'table:' + t.qualified,
+            });
+          }
+        }
+      }
+      if (conn.conn_type === 'mcp' && conn.mcp) {
+        for (const tool of (conn.mcp.tools || [])) {
+          const required = ((tool.input_schema || {}).required) || [];
+          if (required.length > 0) continue;  // v1: skip tools needing inputs
+          items.push({
+            kind: 'mcp_tool',
+            label: tool.name + '()',
+            value: 'mcp_tool:' + tool.name,
+            description: tool.description || '',
+          });
+        }
+      }
+      if (items.length > 0) groups.push({ id: conn.id, name: conn.name, items });
+    }
+    return groups;
+  })();
+
+  const sourceValue = (() => {
+    if (!source) return '';
+    if (sourceKind === 'mcp_tool' && source.tool) {
+      return source.connectionId + '|mcp_tool:' + source.tool;
+    }
+    return source.connectionId + '|table:' + (source.table || '');
+  })();
+
+  const setSource = (v) => {
+    if (!v) { onUpdateProp('source', null); return; }
+    const sep = v.indexOf('|');
+    const connectionId = v.slice(0, sep);
+    const rest = v.slice(sep + 1);
+    const colon = rest.indexOf(':');
+    const kind = rest.slice(0, colon);
+    const ident = rest.slice(colon + 1);
+    if (kind === 'mcp_tool') {
+      onUpdateProp('source', {
+        connectionId, kind: 'mcp_tool', tool: ident, inputs: {},
+      });
+    } else {
+      onUpdateProp('source', { connectionId, kind: 'table', table: ident });
+    }
   };
 
   return (
@@ -7835,11 +7928,42 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
               placeholder="e.g. Open Bugs" />
 
             <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
-            <_DataSourceRow
-              source={source}
-              options={tableOptions}
-              onSourceChange={setSource}
-              emptyMessage="No tables available — the page's target audience doesn't have read permission on any attached table." />
+            {sourceOptions.length === 0 ? (
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                              fontStyle: 'italic', padding: '8px 10px',
+                              border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                No tables or MCP tools available — the page's target audience can't read any attached source.
+              </div>
+            ) : (
+              <select
+                value={sourceValue}
+                onChange={(e) => setSource(e.target.value)}
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => ev.stopPropagation()}
+                style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                          border: '1px solid var(--brand-border)', borderRadius: 4,
+                          background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                <option value="">— pick a source —</option>
+                {sourceOptions.map(g => (
+                  <optgroup key={g.id} label={g.name}>
+                    {g.items.map(item => (
+                      <option key={g.id + '|' + item.value}
+                              value={g.id + '|' + item.value}
+                              title={item.description || ''}>
+                        {item.kind === 'mcp_tool' ? '⚙ ' : ''}{item.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+            {sourceKind === 'mcp_tool' && (
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                              marginTop: 4, fontStyle: 'italic' }}>
+                MCP tool results render with auto-detected columns. Per-column
+                customization comes with the v2 virtual-tables refactor.
+              </div>
+            )}
 
             <_RowActionPicker comp={comp}
               onUpdateProp={onUpdateProp}
@@ -11602,49 +11726,115 @@ function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
   const bg = comp.background || '';
   const source = comp.source || null;
   const fieldName = comp.field || '';
-  const isBound = !!source && !!fieldName;
+  const sourceKind = (source && source.kind) || 'table';
+  // Bound mode is true if there's a SQL source+field, or an MCP resource source
+  // (which renders its content directly with no field selection).
+  const isBound = !!source && (
+    (sourceKind === 'mcp_resource' && !!source.uri) ||
+    (sourceKind === 'table' && !!fieldName)
+  );
   const [mode, setMode] = useState(isBound ? 'bound' : 'authored');
   // Sync local mode if the comp updates externally (e.g. AI rebuild).
   useEffect(() => { setMode(isBound ? 'bound' : 'authored'); }, [isBound]);
 
-  const tableOptions = (() => {
+  // Build the source dropdown options. Mixes SQL tables and MCP resources
+  // from a given connection into a single optgroup; the option `value` is
+  // encoded "connectionId|kind:identifier" so setSource can route correctly.
+  const sourceOptions = (() => {
     const conns = (pageSchema && pageSchema.connections) || [];
     const groups = [];
     for (const conn of conns) {
-      const tables = [];
+      const items = [];
       for (const sch of (conn.schemas || [])) {
         for (const t of (sch.tables || [])) {
-          // Read permission only — display widget.
           if (t.permissions && t.permissions.read) {
-            tables.push({ qualified: t.qualified, fields: t.fields || [] });
+            items.push({
+              kind: 'table',
+              label: t.qualified,
+              fields: t.fields || [],
+              value: 'table:' + t.qualified,
+            });
           }
         }
       }
-      if (tables.length > 0) groups.push({ id: conn.id, name: conn.name, tables });
+      if (conn.conn_type === 'mcp' && conn.mcp) {
+        for (const r of (conn.mcp.resources || [])) {
+          items.push({
+            kind: 'mcp_resource',
+            label: r.uri,
+            value: 'mcp_resource:' + r.uri,
+            mimeType: r.mime_type || '',
+          });
+        }
+      }
+      if (items.length > 0) groups.push({ id: conn.id, name: conn.name, items });
     }
     return groups;
   })();
 
+  // Map a mime_type string to the renderAs format we should default to.
+  // Servers that don't set mime fall through to 'plain'; the author can
+  // still override via the Treat-as dropdown.
+  function _renderAsFromMime(mime) {
+    var m = (mime || '').toLowerCase();
+    if (m.indexOf('markdown') >= 0) return 'markdown';
+    if (m.indexOf('html') >= 0) return 'html';
+    return 'plain';
+  }
+
   const TEXT_TYPES = /^(text|character varying|varchar|character|char)/i;
   const fieldOptions = (() => {
-    if (!source) return [];
-    for (const g of tableOptions) {
+    if (!source || sourceKind !== 'table') return [];
+    for (const g of sourceOptions) {
       if (g.id !== source.connectionId) continue;
-      for (const t of g.tables) {
-        if (t.qualified !== source.table) continue;
-        return t.fields.filter(f => TEXT_TYPES.test(f.data_type || ''));
+      for (const item of g.items) {
+        if (item.kind !== 'table' || item.label !== source.table) continue;
+        return item.fields.filter(f => TEXT_TYPES.test(f.data_type || ''));
       }
     }
     return [];
   })();
 
+  const sourceValue = (() => {
+    if (!source) return '';
+    if (sourceKind === 'mcp_resource' && source.uri) {
+      return source.connectionId + '|mcp_resource:' + source.uri;
+    }
+    return source.connectionId + '|table:' + (source.table || '');
+  })();
+
   const setSource = (v) => {
-    if (!v) { onUpdateProps({ source: null, field: '' }); return; }
+    if (!v) { onUpdateProps({ source: null, field: '', renderAs: 'plain' }); return; }
     const sep = v.indexOf('|');
-    onUpdateProps({
-      source: { connectionId: v.slice(0, sep), table: v.slice(sep + 1) },
-      field: '',
-    });
+    const connectionId = v.slice(0, sep);
+    const rest = v.slice(sep + 1);
+    const colon = rest.indexOf(':');
+    const kind = rest.slice(0, colon);
+    const ident = rest.slice(colon + 1);
+    if (kind === 'mcp_resource') {
+      // Find the picked resource in sourceOptions to read its mime_type and
+      // seed renderAs. Trust the upstream's declared mime; author can change.
+      let mime = '';
+      for (const g of sourceOptions) {
+        if (g.id !== connectionId) continue;
+        for (const item of g.items) {
+          if (item.kind === 'mcp_resource' && item.value === 'mcp_resource:' + ident) {
+            mime = item.mimeType || '';
+            break;
+          }
+        }
+      }
+      onUpdateProps({
+        source: { connectionId, kind: 'mcp_resource', uri: ident },
+        field: '',
+        renderAs: _renderAsFromMime(mime),
+      });
+    } else {
+      onUpdateProps({
+        source: { connectionId, kind: 'table', table: ident },
+        field: '',
+      });
+    }
   };
 
   const switchMode = (next) => {
@@ -11718,60 +11908,86 @@ function _BlockTextSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
             {mode === 'bound' && (
               <>
                 <_SettingsSectionLabel>Data source</_SettingsSectionLabel>
-                {tableOptions.length === 0 ? (
+                {sourceOptions.length === 0 ? (
                   <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
                                   fontStyle: 'italic', padding: '8px 10px',
                                   border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
-                    No tables available — the target audience can't read any
-                    attached table.
+                    No sources available — the target audience can't read any
+                    attached table or MCP resource.
                   </div>
                 ) : (
                   <select
-                    value={source ? (source.connectionId + '|' + source.table) : ''}
+                    value={sourceValue}
                     onChange={(e) => setSource(e.target.value)}
                     onMouseDown={(ev) => ev.stopPropagation()}
                     onClick={(ev) => ev.stopPropagation()}
                     style={{ padding: '6px 8px', fontSize: 12, width: '100%',
                               border: '1px solid var(--brand-border)', borderRadius: 4,
                               background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
-                    <option value="">— pick a table —</option>
-                    {tableOptions.map(g => (
+                    <option value="">— pick a source —</option>
+                    {sourceOptions.map(g => (
                       <optgroup key={g.id} label={g.name}>
-                        {g.tables.map(t => (
-                          <option key={g.id + '|' + t.qualified}
-                                  value={g.id + '|' + t.qualified}>{t.qualified}</option>
+                        {g.items.map(item => (
+                          <option key={g.id + '|' + item.value}
+                                  value={g.id + '|' + item.value}>
+                            {item.kind === 'mcp_resource' ? '📄 ' : ''}{item.label}
+                          </option>
                         ))}
                       </optgroup>
                     ))}
                   </select>
                 )}
 
-                <_SettingsSectionLabel>Field</_SettingsSectionLabel>
-                {!source ? (
-                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
-                                  fontStyle: 'italic' }}>Pick a table first.</div>
-                ) : fieldOptions.length === 0 ? (
-                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
-                                  fontStyle: 'italic', padding: '8px 10px',
-                                  border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
-                    No text fields visible on this table.
-                  </div>
+                {sourceKind === 'mcp_resource' ? (
+                  <>
+                    <_SettingsSectionLabel>Treat as</_SettingsSectionLabel>
+                    <select
+                      value={comp.renderAs || 'plain'}
+                      onChange={(e) => onUpdateProp('renderAs', e.target.value)}
+                      onMouseDown={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => ev.stopPropagation()}
+                      style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                                border: '1px solid var(--brand-border)', borderRadius: 4,
+                                background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                      <option value="plain">Plain text</option>
+                      <option value="markdown">Markdown</option>
+                      <option value="html">HTML</option>
+                    </select>
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                    marginTop: 4, fontStyle: 'italic' }}>
+                      Seeded from the resource's mime type when you bound it. Override if the server declares the wrong format.
+                    </div>
+                  </>
                 ) : (
-                  <select
-                    value={fieldName}
-                    onChange={(e) => onUpdateProp('field', e.target.value)}
-                    onMouseDown={(ev) => ev.stopPropagation()}
-                    onClick={(ev) => ev.stopPropagation()}
-                    style={{ padding: '6px 8px', fontSize: 12, width: '100%',
-                              border: '1px solid var(--brand-border)', borderRadius: 4,
-                              background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
-                    <option value="">— pick a field —</option>
-                    {fieldOptions.map(f => (
-                      <option key={f.name} value={f.name}>
-                        {f.name} <span style={{ color: 'var(--brand-text-secondary)' }}>({f.data_type})</span>
-                      </option>
-                    ))}
-                  </select>
+                  <>
+                    <_SettingsSectionLabel>Field</_SettingsSectionLabel>
+                    {!source ? (
+                      <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                      fontStyle: 'italic' }}>Pick a table first.</div>
+                    ) : fieldOptions.length === 0 ? (
+                      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                                      fontStyle: 'italic', padding: '8px 10px',
+                                      border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+                        No text fields visible on this table.
+                      </div>
+                    ) : (
+                      <select
+                        value={fieldName}
+                        onChange={(e) => onUpdateProp('field', e.target.value)}
+                        onMouseDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => ev.stopPropagation()}
+                        style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                                  border: '1px solid var(--brand-border)', borderRadius: 4,
+                                  background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+                        <option value="">— pick a field —</option>
+                        {fieldOptions.map(f => (
+                          <option key={f.name} value={f.name}>
+                            {f.name} <span style={{ color: 'var(--brand-text-secondary)' }}>({f.data_type})</span>
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -16121,6 +16337,7 @@ function App() {
   <script src="/static/vendor/prop-types-15.8.1.min.js"><\/script>
   <script src="/static/vendor/recharts-2.15.4.js"><\/script>
   <script src="/static/vendor/leaflet-1.9.4.js"><\/script>
+  <script src="/static/vendor/marked-14.1.3.min.js"><\/script>
   <link  rel="stylesheet" href="/static/vendor/quill-2.0.2.snow.css"/>
   <script src="/static/vendor/quill-2.0.2.js"><\/script>
   <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}

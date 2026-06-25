@@ -2,15 +2,18 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
 from typing import Optional
 from src.auth import require_user_or_public
+from pydantic import BaseModel
 from src.data.permissions import (
     get_user_roles, get_connection_catalog,
     check_table_permission, get_visible_fields,
+    check_mcp_permission, find_mcp_item,
 )
 from src.data.annotations import get_annotations, get_annotation, upsert_annotation
 from src.data.handlers import postgres as pg_handler
 from src.data.handlers import api as api_handler
 from src.data.handlers import aws as aws_handler
 from src.data.handlers import script as script_handler
+from src.data.handlers import mcp as mcp_handler
 
 router = APIRouter(prefix="/data", tags=["data"])
 
@@ -376,6 +379,103 @@ async def read_row(
     return row
 
 
+# ── MCP invocation ────────────────────────────────────────────────────────────
+# REGISTERED BEFORE the SQL POST route so its literal-prefix path
+# (`/mcp/{conn_id}/invoke`) wins matching over `/{conn_id}/{schema}/{table}` —
+# Starlette is first-match-wins on registration order, so both POST routes
+# would otherwise collide on three-segment URLs like /data/mcp/<id>/invoke.
+class MCPInvokeRequest(BaseModel):
+    kind: str  # "tool" or "resource"
+    name: str | None = None
+    uri: str | None = None
+    inputs: dict | None = None
+
+
+async def _resolve_mcp(connection_id: str, user_id: str) -> tuple[dict, dict, list[str]]:
+    """Load roles + catalog for an MCP connection. 401/403/404 on failure."""
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if user_id == "__public__":
+        roles = [{"id": None, "name": "Public", "description": "Unauthenticated public visitors",
+                  "can_build": False, "can_publish_to": None}]
+    else:
+        roles = await get_user_roles(user_id)
+    if not roles:
+        raise HTTPException(status_code=403, detail="User has no roles assigned")
+    role_names = [r["name"] for r in roles]
+
+    config, catalog, conn_type = await get_connection_catalog(connection_id)
+    if config is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    if conn_type != "mcp":
+        raise HTTPException(status_code=400, detail=f"Not an MCP connection: {conn_type}")
+    return config, catalog, role_names
+
+
+@router.post("/mcp/{connection_id}/invoke")
+async def mcp_invoke(
+    connection_id: str,
+    body: MCPInvokeRequest,
+    user_id: str = Depends(require_user_or_public),
+):
+    """Invoke a tool or read a resource on an MCP connection. The catalog's
+    per-role permissions are checked first; default-deny."""
+    config, catalog, role_names = await _resolve_mcp(connection_id, user_id)
+
+    if body.kind == "tool":
+        if not body.name:
+            raise HTTPException(status_code=400, detail="kind=tool requires 'name'")
+        if not find_mcp_item(catalog, "tools", body.name):
+            raise HTTPException(status_code=404, detail=f"Tool '{body.name}' not in catalog")
+        if not check_mcp_permission(catalog, "tools", body.name, role_names):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Role(s) {role_names} cannot invoke tool '{body.name}'",
+            )
+        try:
+            return await mcp_handler.call_tool(config, body.name, body.inputs or {})
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"MCP tool call failed: {e}")
+
+    if body.kind == "resource":
+        if not body.uri:
+            raise HTTPException(status_code=400, detail="kind=resource requires 'uri'")
+        concrete = find_mcp_item(catalog, "resources", body.uri)
+        if concrete:
+            if not check_mcp_permission(catalog, "resources", body.uri, role_names):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Role(s) {role_names} cannot read resource '{body.uri}'",
+                )
+        else:
+            import re
+            matched_template = None
+            for tmpl in catalog.get("resource_templates", []):
+                pattern = "^" + re.sub(r"\{[^}]+\}", r"[^/]+", tmpl.get("uri_template", "")) + "$"
+                if re.match(pattern, body.uri):
+                    matched_template = tmpl
+                    break
+            if not matched_template:
+                raise HTTPException(status_code=404, detail=f"Resource '{body.uri}' not in catalog")
+            if not check_mcp_permission(
+                catalog, "resource_templates", matched_template["uri_template"], role_names
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Role(s) {role_names} cannot read templated resource '{body.uri}'",
+                )
+        try:
+            return await mcp_handler.read_resource(config, body.uri)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"MCP resource read failed: {e}")
+
+    raise HTTPException(status_code=400, detail=f"Unknown kind: {body.kind}")
+
+
 # ── CREATE ───────────────────────────────────────────────────────────────────
 @router.post("/{connection_id}/{schema}/{table}")
 async def create_row(
@@ -540,3 +640,5 @@ async def delete_row(
     if not result:
         raise HTTPException(status_code=404, detail="Row not found")
     return {"deleted": result}
+
+

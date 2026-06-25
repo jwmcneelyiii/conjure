@@ -65,9 +65,22 @@ class GridLayout(BaseModel):
 # ───── Bindings ─────────────────────────────────────────────────────────────
 
 class SourceRef(BaseModel):
+    """Binding from a component to a data source. `kind` discriminates:
+
+      'table'        — SQL-shaped (connectionId + table='schema.table')
+      'mcp_resource' — MCP resource (connectionId + uri)
+      'mcp_tool'     — MCP tool (connectionId + tool + optional inputs)
+
+    Defaults preserve historical behavior: wireframes saved before MCP bindings
+    existed had only connectionId + table; loading them yields kind='table'.
+    """
     model_config = ConfigDict(extra='forbid')
     connectionId: str
-    table: str  # 'schema.table'
+    table: str = ''  # 'schema.table' (kind='table')
+    kind: Literal['table', 'mcp_resource', 'mcp_tool'] = 'table'
+    uri: Optional[str] = None       # kind='mcp_resource'
+    tool: Optional[str] = None      # kind='mcp_tool'
+    inputs: Optional[dict] = None   # kind='mcp_tool'
 
 
 # ───── Visual components ────────────────────────────────────────────────────
@@ -142,6 +155,10 @@ class BlockTextComponent(BaseModel):
     # runtime ignores comp.text and reads the field instead.
     source: Optional[SourceRef] = None
     field: str = ''
+    # For MCP resource bindings only: how to render the fetched content.
+    # Seeded from the resource's mime_type at bind time; author can override
+    # via the "Treat as" dropdown in settings. Ignored for SQL/authored modes.
+    renderAs: Literal['plain', 'markdown', 'html'] = 'plain'
 
 
 class ImageComponent(BaseModel):

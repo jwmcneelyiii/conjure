@@ -5090,7 +5090,57 @@ async def available_connections(user_id: str, caller_id: str = Depends(require_u
         catalog = conn["catalog"]
         if isinstance(catalog, str):
             catalog = _json.loads(catalog)
-        if not catalog or not catalog.get("schemas"):
+        if not catalog:
+            continue
+
+        # MCP connections: surface the connection if the user's roles have
+        # been granted at least one item (default-deny, single-bit grant).
+        if conn["conn_type"] == "mcp":
+            def _mcp_role_can(item):
+                perms = item.get("permissions", {})
+                return any(perms.get(rn, False) for rn in role_names)
+
+            tools = [t for t in catalog.get("tools", []) if _mcp_role_can(t)]
+            resources = [r for r in catalog.get("resources", []) if _mcp_role_can(r)]
+            templates = [t for t in catalog.get("resource_templates", []) if _mcp_role_can(t)]
+            prompts = [p for p in catalog.get("prompts", []) if _mcp_role_can(p)]
+            total = len(tools) + len(resources) + len(templates) + len(prompts)
+            if total > 0:
+                result.append({
+                    "id": str(conn["id"]),
+                    "name": conn["name"],
+                    "conn_type": conn["conn_type"],
+                    "is_upload_store": False,
+                    "table_count": total,
+                    "tables": [],
+                    "table_descriptions": [],
+                    "mcp": {
+                        "tools": [
+                            {"name": t["name"], "description": t.get("description", ""),
+                             "input_schema": t.get("input_schema", {})}
+                            for t in tools
+                        ],
+                        "resources": [
+                            {"uri": r["uri"], "name": r.get("name", ""),
+                             "description": r.get("description", ""),
+                             "mime_type": r.get("mime_type", "")}
+                            for r in resources
+                        ],
+                        "resource_templates": [
+                            {"uri_template": t["uri_template"], "name": t.get("name", ""),
+                             "description": t.get("description", "")}
+                            for t in templates
+                        ],
+                        "prompts": [
+                            {"name": p["name"], "description": p.get("description", ""),
+                             "arguments": p.get("arguments", [])}
+                            for p in prompts
+                        ],
+                    },
+                })
+            continue
+
+        if not catalog.get("schemas"):
             continue
         # Collect accessible table names. The "*" wildcard in permissions
         # grants read to every non-Public role (used by substrate connections
@@ -5213,7 +5263,73 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
         catalog = conn["catalog"]
         if isinstance(catalog, str):
             catalog = _json.loads(catalog)
-        if not catalog or not catalog.get("schemas"):
+        if not catalog:
+            conn_diag["dropped"] = "no catalog"
+            diagnostics["per_connection"].append(conn_diag)
+            continue
+
+        # MCP connections short-circuit the SQL schemas/tables path. Each MCP
+        # primitive item (tool, resource, resource template, prompt) is
+        # filtered by the intersection of creator and target role grants
+        # (default-deny: a role must be explicitly granted).
+        if conn["conn_type"] == "mcp":
+            def _mcp_allowed(item: dict) -> bool:
+                perms = item.get("permissions", {})
+                creator_ok = any(perms.get(rn, False) for rn in creator_role_names)
+                if not creator_ok:
+                    return False
+                if target_role_names is not None:
+                    target_ok = any(perms.get(rn, False) for rn in target_role_names)
+                    if not target_ok:
+                        return False
+                return True
+
+            mcp_tools = [
+                {"name": t["name"], "description": t.get("description", ""),
+                 "input_schema": t.get("input_schema", {})}
+                for t in catalog.get("tools", []) if _mcp_allowed(t)
+            ]
+            mcp_resources = [
+                {"uri": r["uri"], "name": r.get("name", ""),
+                 "description": r.get("description", ""),
+                 "mime_type": r.get("mime_type", "")}
+                for r in catalog.get("resources", []) if _mcp_allowed(r)
+            ]
+            mcp_templates = [
+                {"uri_template": t["uri_template"], "name": t.get("name", ""),
+                 "description": t.get("description", "")}
+                for t in catalog.get("resource_templates", []) if _mcp_allowed(t)
+            ]
+            mcp_prompts = [
+                {"name": p["name"], "description": p.get("description", ""),
+                 "arguments": p.get("arguments", [])}
+                for p in catalog.get("prompts", []) if _mcp_allowed(p)
+            ]
+            if mcp_tools or mcp_resources or mcp_templates or mcp_prompts:
+                out_connections.append({
+                    "id": str(conn["id"]),
+                    "name": conn["name"],
+                    "conn_type": "mcp",
+                    "schemas": [],
+                    "joins": [],
+                    "mcp": {
+                        "tools": mcp_tools,
+                        "resources": mcp_resources,
+                        "resource_templates": mcp_templates,
+                        "prompts": mcp_prompts,
+                    },
+                })
+                conn_diag["kept"] = True
+                conn_diag["mcp_counts"] = {
+                    "tools": len(mcp_tools), "resources": len(mcp_resources),
+                    "resource_templates": len(mcp_templates), "prompts": len(mcp_prompts),
+                }
+            else:
+                conn_diag["dropped"] = "no MCP items survived role filter"
+            diagnostics["per_connection"].append(conn_diag)
+            continue
+
+        if not catalog.get("schemas"):
             conn_diag["dropped"] = "catalog has no schemas"
             diagnostics["per_connection"].append(conn_diag)
             continue

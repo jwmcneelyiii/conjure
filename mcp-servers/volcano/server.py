@@ -153,7 +153,7 @@ def get_eruption_readiness(volcano_name: str) -> dict:
 
 # ----- Resources (application-selectable context) -------------------------
 
-@mcp.resource("volcano://region/{region_id}")
+@mcp.resource("volcano://region/{region_id}", mime_type="text/markdown")
 def region_essay(region_id: str) -> str:
     """An essay on the geology and history of a volcanic region."""
     region = DATA["regions"].get(_slugify(region_id))
@@ -163,7 +163,7 @@ def region_essay(region_id: str) -> str:
     return f"# {region['name']}\n\n{region['essay']}"
 
 
-@mcp.resource("volcano://reference/vei-scale")
+@mcp.resource("volcano://reference/vei-scale", mime_type="text/markdown")
 def vei_scale_reference() -> str:
     """The Volcanic Explosivity Index scale, with examples at each step."""
     return (
@@ -183,7 +183,7 @@ def vei_scale_reference() -> str:
     )
 
 
-@mcp.resource("volcano://reference/alert-levels")
+@mcp.resource("volcano://reference/alert-levels", mime_type="text/markdown")
 def alert_levels_reference() -> str:
     """The four-level volcano alert system used by the USGS and many other agencies."""
     return (

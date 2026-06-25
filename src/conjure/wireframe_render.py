@@ -1132,11 +1132,83 @@ def _emit_text(comp: dict, ctx: RenderContext) -> str:
 
 
 def _emit_blocktext(comp: dict, ctx: RenderContext) -> str:
-    """Multi-paragraph rich-text. Authored mode renders comp.text via
-    dangerouslySetInnerHTML. Bound mode (source+field set) fetches the row
-    and renders the field's HTML."""
+    """Multi-paragraph rich-text. Three modes:
+      - Authored: comp.text holds HTML, rendered directly.
+      - SQL bound: source.kind='table' + field set. Fetch one row, render row[field].
+      - MCP resource bound: source.kind='mcp_resource' + uri. POST to the
+        invoke endpoint, render the content. Permission denial returns 403
+        which surfaces as a clear error in the block.
+    """
     src = comp.get('source')
+    src_kind = (src or {}).get('kind') or 'table'
     field = comp.get('field') or ''
+
+    if src and src_kind == 'mcp_resource' and src.get('uri'):
+        conn_id = src['connectionId']
+        uri = src['uri']
+        # Three render paths driven by comp.renderAs (seeded from the
+        # resource's mime_type at bind time, overrideable by the author):
+        #   plain    — preformatted text, no HTML injection
+        #   markdown — marked.parse → HTML → dangerouslySetInnerHTML
+        #   html     — content is already HTML → dangerouslySetInnerHTML
+        # Same trust model as SQL-bound BlockText for the html/markdown paths.
+        render_as = comp.get('renderAs') or 'plain'
+        loading_el = "React.createElement('div', { style: { padding: 8, color: 'var(--brand-text-secondary)' } }, 'Loading…')"
+        error_el = "React.createElement('div', { style: { padding: 8, color: '#b00' } }, s.error)"
+        if render_as == 'markdown':
+            content_el = (
+                "React.createElement('div', { "
+                "className: 'mcp-md', "
+                "style: { padding: 12, height: '100%', overflow: 'auto' }, "
+                "dangerouslySetInnerHTML: { __html: "
+                "  (window.marked ? window.marked.parse(s.content || '') "
+                "                 : '<pre>' + (s.content || '') + '</pre>') } "
+                "})"
+            )
+        elif render_as == 'html':
+            content_el = (
+                "React.createElement('div', { "
+                "className: 'mcp-html', "
+                "style: { padding: 12, height: '100%', overflow: 'auto' }, "
+                "dangerouslySetInnerHTML: { __html: (s.content || '') } "
+                "})"
+            )
+        else:  # plain
+            content_el = (
+                "React.createElement('div', { "
+                "style: { padding: 12, whiteSpace: 'pre-wrap', "
+                "fontFamily: 'var(--brand-font-body)', "
+                "height: '100%', overflow: 'auto' } "
+                "}, s.content)"
+            )
+        inner_expr = f"(s.loading ? {loading_el} : s.error ? {error_el} : {content_el})"
+
+        body = f"""  var state = React.useState({{ content: '', loading: true, error: null }});
+  var s = state[0]; var setS = state[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/mcp/' + {_js(conn_id)} + '/invoke', {{
+      method: 'POST', credentials: 'include',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ kind: 'resource', uri: {_js(uri)} }})
+    }})
+      .then(function (r) {{
+        if (r.status === 403) return r.json().then(function (j) {{ throw new Error('Permission denied: ' + (j.detail || '')); }});
+        if (!r.ok) return r.text().then(function (t) {{ throw new Error('HTTP ' + r.status + ': ' + t); }});
+        return r.json();
+      }})
+      .then(function (data) {{
+        if (cancelled) return;
+        setS({{ content: (data && data.content) || '', loading: false, error: null }});
+      }})
+      .catch(function (e) {{ if (!cancelled) setS({{ content: '', loading: false, error: String(e.message || e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+  return {_wrap_cell(comp, inner_expr)};"""
+
+        name = ctx.register_helper(comp['id'], 'blockText', body)
+        return f"React.createElement({name}, null)"
+
     if src and field:
         # Bound mode — fetch one row, render row[field] as HTML.
         conn, schema, table = _qualified_split(src)
@@ -1614,8 +1686,18 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
 
     Each header/row cell is one of the per-kind emitters above (text, input,
     button, etc.), with cell.source matching the parent table's source
-    handled as row-context binding: text uses tokens; input writes row[field]."""
+    handled as row-context binding: text uses tokens; input writes row[field].
+
+    MCP-tool sources take a different path entirely: the row template is
+    bypassed and columns are inferred from the first row's keys. Per-column
+    customization waits for the v2 virtual-tables refactor."""
     src = comp.get('source') or {}
+    src_kind = src.get('kind') or 'table'
+
+    # ── MCP tool source: auto-render table from POST /data/mcp/{id}/invoke ──
+    if src_kind == 'mcp_tool' and src.get('tool') and src.get('connectionId'):
+        return _emit_table_mcp_auto(comp, ctx)
+
     if not src.get('connectionId') or not src.get('table'):
         # Unbound — render a placeholder.
         inner = (
@@ -1706,6 +1788,113 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
   return {_wrap_cell(comp, '(' + inner_expr + ')')};"""
 
     name = ctx.register_helper(comp['id'], 'table', body)
+    return f"React.createElement({name}, null)"
+
+
+def _emit_table_mcp_auto(comp: dict, ctx: RenderContext) -> str:
+    """Auto-render a Table widget bound to an MCP tool. POSTs to the data
+    /mcp/{id}/invoke endpoint, takes the returned list[dict] result, infers
+    column names from the first row's keys, and renders a basic HTML table.
+
+    Bypasses the standard Table machinery (headerStrip / rowTemplate) — those
+    are SQL-shape concerns. The MCP path is intentionally minimal for v1; the
+    v2 virtual-tables refactor will unify them through a shared row source.
+    """
+    src = comp.get('source') or {}
+    conn_id = src['connectionId']
+    tool = src['tool']
+    inputs = src.get('inputs') or {}
+    title = comp.get('title')
+
+    title_js = (
+        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(title)})"
+        if title else "null"
+    )
+
+    body = f"""  var state = React.useState({{ rows: [], loading: true, error: null }});
+  var s = state[0]; var setS = state[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/mcp/' + {_js(conn_id)} + '/invoke', {{
+      method: 'POST', credentials: 'include',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ kind: 'tool', name: {_js(tool)}, inputs: {_js(inputs)} }})
+    }})
+      .then(function (r) {{
+        if (r.status === 403) return r.json().then(function (j) {{ throw new Error('Permission denied: ' + (j.detail || '')); }});
+        if (!r.ok) return r.text().then(function (t) {{ throw new Error('HTTP ' + r.status + ': ' + t); }});
+        return r.json();
+      }})
+      .then(function (data) {{
+        if (cancelled) return;
+        // Tool returned {{result: <value>, is_error: bool}}. We expect result
+        // to be a list of dicts; coerce a single dict to a one-row list, and
+        // refuse scalars (string/number) — those aren't tabular.
+        var result = (data && data.result);
+        var rows;
+        if (Array.isArray(result)) rows = result;
+        else if (result && typeof result === 'object') rows = [result];
+        else throw new Error('Tool returned non-tabular data (' + (typeof result) + '); use a BlockText instead');
+        setS({{ rows: rows, loading: false, error: null }});
+      }})
+      .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e.message || e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);
+
+  var loadingEl = React.createElement('div', {{ style: {{ padding: 12, color: 'var(--brand-text-secondary)' }} }}, 'Loading…');
+  var errorEl = React.createElement('div', {{ style: {{ padding: 12, color: '#b00' }} }}, 'Failed to load: ' + (s.error || ''));
+  if (s.loading) return {_wrap_cell(comp, '(loadingEl)')};
+  if (s.error)   return {_wrap_cell(comp, '(errorEl)')};
+
+  var rows = s.rows || [];
+  // Tools may return list[dict] (rich rows) or list[scalar] (list of strings/
+  // numbers — e.g. list_volcanoes returns names). For scalar lists, wrap each
+  // value in a one-column 'Value' row so we don't explode strings into one
+  // character per column via Object.keys.
+  var isScalarRows = rows.length > 0 && (rows[0] === null || typeof rows[0] !== 'object');
+  var cols;
+  if (isScalarRows) {{
+    cols = ['Value'];
+    rows = rows.map(function (r) {{ return {{ Value: r }}; }});
+  }} else {{
+    cols = rows.length > 0 ? Object.keys(rows[0]) : [];
+  }}
+  var headerCells = cols.map(function (c) {{
+    return React.createElement('th', {{
+      key: c,
+      style: {{ padding: '6px 10px', textAlign: 'left', fontSize: 11,
+                fontWeight: 600, color: 'var(--brand-text-secondary)',
+                borderBottom: '1px solid var(--brand-border)' }}
+    }}, c);
+  }});
+  var bodyRows = rows.map(function (row, i) {{
+    return React.createElement('tr', {{ key: i }},
+      cols.map(function (c) {{
+        var v = row[c];
+        var disp = (v === null || v === undefined) ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+        return React.createElement('td', {{
+          key: c,
+          style: {{ padding: '6px 10px', fontSize: 12,
+                    borderBottom: '1px solid var(--brand-border)' }}
+        }}, disp);
+      }})
+    );
+  }});
+
+  var tableEl = React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }} }},
+    {title_js},
+    React.createElement('div', {{ style: {{ flex: 1, minHeight: 0, overflow: 'auto' }} }},
+      React.createElement('table', {{ style: {{ width: '100%', borderCollapse: 'collapse' }} }},
+        React.createElement('thead', null,
+          React.createElement('tr', null, headerCells)
+        ),
+        React.createElement('tbody', null, bodyRows)
+      )
+    )
+  );
+  return {_wrap_cell(comp, '(tableEl)')};"""
+
+    name = ctx.register_helper(comp['id'], 'tableMcp', body)
     return f"React.createElement({name}, null)"
 
 

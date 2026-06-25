@@ -38,6 +38,7 @@ shouldn't), this lets us notice.
 | `leaflet-images/marker-icon.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png` | `574c3a5cca85f4114085b6841596d62f00d7c892c7b03f28cbfa301deb1dc437` |
 | `leaflet-images/marker-icon-2x.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png` | `00179c4c1ee830d3a108412ae0d294f55776cfeb085c60129a39aa6fc4ae2528` |
 | `leaflet-images/marker-shadow.png` | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png` | `264f5c640339f042dd729062cfc04c17f8ea0f29882b538e3848ed8f10edb4da` |
+| `marked-14.1.3.min.js` | 14.1.3 | `unpkg.com/marked@14.1.3/marked.min.js` | `1092c3ce33dd737edd02e780263f1476bf18278d81817af6403df6840f8034ab` |
 
 ## Leaflet CSS patch
 

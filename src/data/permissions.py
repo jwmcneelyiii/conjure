@@ -64,6 +64,40 @@ def check_table_permission(catalog: dict, schema_name: str, table_name: str,
     return False
 
 
+_MCP_ID_FIELDS = {
+    "tools": "name",
+    "resources": "uri",
+    "resource_templates": "uri_template",
+    "prompts": "name",
+}
+
+
+def find_mcp_item(catalog: dict, kind: str, identifier: str) -> dict | None:
+    """Look up an MCP catalog item by its identifying field (name or uri).
+    Returns the item dict or None if not found.
+    """
+    id_field = _MCP_ID_FIELDS.get(kind)
+    if not id_field:
+        return None
+    for item in catalog.get(kind, []):
+        if item.get(id_field) == identifier:
+            return item
+    return None
+
+
+def check_mcp_permission(catalog: dict, kind: str, identifier: str,
+                         role_names: list[str]) -> bool:
+    """Check if any of the given roles has permission to use an MCP catalog
+    item. Permissions are a single-bit grant per role (default-deny): the
+    item is allowed if any role in role_names has been explicitly granted.
+    """
+    item = find_mcp_item(catalog, kind, identifier)
+    if not item:
+        return False
+    perms = item.get("permissions", {})
+    return any(perms.get(role_name, False) for role_name in role_names)
+
+
 def get_visible_fields(catalog: dict, schema_name: str, table_name: str,
                        role_names: list[str]) -> list[str] | None:
     """Return list of field names visible to any of the given roles.
