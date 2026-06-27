@@ -3405,15 +3405,17 @@
       // Outer page container — flex column with explicit height so the
       // flex:1 sections inside get a defined height to divide via
       // grid-template-rows: repeat(N, 1fr). Mirrors _emit_App in
-      // wireframe_render.py. `height: 100%` fills the parent (iframe body
-      // OR the canvas's content area OR a test harness container).
+      // wireframe_render.py: live (non-canvas) uses 100vh because the
+      // iframe body has no defined height; canvas mode uses 100% so the
+      // designer's content area governs sizing.
       var anyScrollable = (wf.layout || []).some(function (s) {
         return s && s.scrollable;
       });
+      var heightVal = ctx.canvasMode ? '100%' : '100vh';
       return h('div', {
         style: {
-          height: anyScrollable ? undefined : '100%',
-          minHeight: anyScrollable ? '100%' : undefined,
+          height: anyScrollable ? undefined : heightVal,
+          minHeight: anyScrollable ? heightVal : undefined,
           display: 'flex', flexDirection: 'column', margin: 0,
           background: 'var(--brand-bg)',
         },

@@ -15829,7 +15829,7 @@ function App() {
     setLastBuiltWireframe(loaded);
     setSelectedNodeId(null);
     setShowVersions(false);
-    renderPage(updated.code);
+    renderPage(updated.code, undefined, undefined, updated.wireframe_doc);
   }
 
   async function handleSetPublishedVersion(versionId) {
@@ -16236,7 +16236,7 @@ function App() {
         setPrompt(text);
         setGen(false);
         // Still render the code so the user sees what was generated
-        renderPage(code);
+        renderPage(code, undefined, undefined, currentDocRef.current);
         return;
       }
       savedPage = await r.json();
@@ -16245,7 +16245,7 @@ function App() {
       setPageError({ message: 'Failed to save page: ' + String(err), detail: { errorType: 'save', message: String(err) } });
       setPrompt(text);
       setGen(false);
-      renderPage(code);
+      renderPage(code, undefined, undefined, currentDocRef.current);
       return;
     }
 
@@ -16283,12 +16283,24 @@ function App() {
     // and the iframe's display has flipped from 'none' to 'block'. Without this
     // defer, renderPage can write content into a hidden iframe that fails to
     // mount, and the user sees a blank page until they reload.
-    setTimeout(() => renderPage(code), 0);
+    setTimeout(() => renderPage(code, undefined, undefined,
+      (savedPage && savedPage.wireframe_doc) || currentDocRef.current), 0);
   }
 
-  async function renderPage(code, embedsOverride, pageId) {
+  async function renderPage(code, embedsOverride, pageId, wireframeDoc) {
     if (!iframeRef.current) return;
-    if (!code) return;   // nothing to render (empty page / embedding shell)
+    // asyncpg returns jsonb columns as text without a json codec configured,
+    // so activePage.wireframe_doc reaches us as a JSON string. Parse to an
+    // object before any downstream use — otherwise JSON.stringify produces a
+    // quoted string and the iframe's renderer sees garbage.
+    if (typeof wireframeDoc === 'string') {
+      try { wireframeDoc = JSON.parse(wireframeDoc); } catch { wireframeDoc = null; }
+    }
+    // Either the legacy code OR a wireframe_doc is enough to render. Old
+    // vibe-code pages have code but no wireframe; design-canvas pages now
+    // ride entirely on wireframe_doc (Phase 4). Bail only when neither is
+    // present (empty shell, brand-new page).
+    if (!code && !wireframeDoc) return;
     setPageError(null);
     setReportSent(false);
 
@@ -16342,6 +16354,12 @@ function App() {
       }
     }
     const embedMetaJson = JSON.stringify(embedMeta);
+    // Serialize the wireframe doc for the iframe's unified-renderer path.
+    // `<` followed by `/` is escaped so an inline closing script token in
+    // any string field can't break out of our JSON script block.
+    const wireframeDocJson = wireframeDoc
+      ? JSON.stringify(wireframeDoc).replace(/<\//g, '<\\/')
+      : 'null';
     const b = _brandingCache || BRANDING_DEFAULTS;
     const textOnPrimary = textOnColor(b.color_primary || '#2563eb');
     const brandCSS = `:root {
@@ -16385,6 +16403,10 @@ function App() {
   <script src="/static/vendor/marked-14.1.3.min.js"><\/script>
   <link  rel="stylesheet" href="/static/vendor/quill-2.0.2.snow.css"/>
   <script src="/static/vendor/quill-2.0.2.js"><\/script>
+  <!-- Unified wireframe renderer — Phase 4: the iframe renders from
+       wireframe_doc directly via window.Conjure.render, no Python build
+       step required. See src/static/wireframe_render.js. -->
+  <script src="/static/wireframe_render.js"><\/script>
   <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}
   /* Defensive specificity bump for typography elements. Tailwind's preflight
      resets font-size:inherit on h1-h6, ul, ol — bumping specificity with
@@ -17451,11 +17473,41 @@ function App() {
     // parent page's responsibility via Conjure.router.go() — widgets stay out
     // of URL concerns. Inter-widget coordination happens on Conjure.bus.
   <\/script>
-  <script id="__conjure_page_code" type="text/plain">${code.replace(/<\//g, '<\\/')}<\/script>
+  <script id="__conjure_page_code" type="text/plain">${(code || '').replace(/<\//g, '<\\/')}<\/script>
+  <script id="__conjure_wireframe_doc" type="application/json">${wireframeDocJson}<\/script>
   <script>
     try {
-      var _code = document.getElementById('__conjure_page_code').textContent + '\\nreturn App;';
-      var App = new Function(_code)();
+      // Phase 4: when a wireframe doc is present and the unified JS
+      // renderer is loaded, render directly from the wireframe — no
+      // Python build step, no eval of pages.code. The legacy code-eval
+      // path is kept as a fallback for vibe-code pages (purpose='internal'
+      // pages with no wireframe_doc) and as a safety net while we shake
+      // out Phase 4 in production.
+      var _wfText = document.getElementById('__conjure_wireframe_doc').textContent;
+      var _wf = null;
+      try { _wf = _wfText && _wfText !== 'null' ? JSON.parse(_wfText) : null; } catch (e) { _wf = null; }
+      var _useUnified = _wf && window.Conjure && window.Conjure.render
+                        && typeof window.Conjure.render.renderPage === 'function';
+
+      var App;
+      if (_useUnified) {
+        // Wrap the unified renderer's output in a function component so
+        // RootRouter below can pass it subRoute props the same way it
+        // does for the eval'd App. Conjure.render.renderPage already
+        // returns a React element (a PageRoot wrapper that owns hooks
+        // for modals + page-trigger lifecycle), so we just re-emit it
+        // on each render and let React reconcile.
+        App = function (props) {
+          return window.Conjure.render.renderPage(_wf, {
+            canvasMode: false,
+            pageId: (props && props.pageId) || (window.__CONJURE_PAGE_ID || ''),
+          });
+        };
+      } else {
+        // Legacy path: eval the Python-emitted code and use its App.
+        var _code = document.getElementById('__conjure_page_code').textContent + '\\nreturn App;';
+        App = new Function(_code)();
+      }
       // If the page being rendered is itself a widget (viewed standalone, not
       // embedded), provide it with a scoped bus + its own widget_settings so
       // widget code that destructures { bus } still works.
@@ -17926,8 +17978,11 @@ RULES FOR THIS REBUILD:
         loadAvailConnections();
         loadAvailTables();
       }
-      // renderPage resolves embeds internally — no need to pass them
-      renderPage(activePage.code);
+      // renderPage resolves embeds internally — no need to pass them.
+      // wireframe_doc passed in so Phase 4's unified-renderer path kicks
+      // in for design-canvas pages; vibe-code pages without a wireframe
+      // fall back to eval(code).
+      renderPage(activePage.code, undefined, undefined, activePage.wireframe_doc);
       // Preload versions and annotations for the summary line
       handleShowVersions();
       loadAvailTables();
@@ -17946,8 +18001,8 @@ RULES FOR THIS REBUILD:
   // Re-render page when returning from versions/debug views (iframe gets remounted).
   // Only when there's actually code to render — drafts have no code yet.
   useEffect(() => {
-    if (activePage && activePage.code && !generating && !designMode) {
-      renderPage(activePage.code);
+    if (activePage && (activePage.code || activePage.wireframe_doc) && !generating && !designMode) {
+      renderPage(activePage.code, undefined, undefined, activePage.wireframe_doc);
     }
   }, [showVersions, debugPrompt]);
 
@@ -19078,12 +19133,12 @@ RULES FOR THIS REBUILD:
                   const latestNum = versions.length > 0 ? versions[0].version_num : '?';
                   const hasDrift = activePage && activePage.published_version_id && pubNum !== latestNum;
                   return React.createElement(React.Fragment, null,
-                    React.createElement('button', { onClick: () => { setViewingPublished(true); if (pubVer) renderPage(pubVer.code); },
+                    React.createElement('button', { onClick: () => { setViewingPublished(true); if (pubVer) renderPage(pubVer.code, undefined, undefined, pubVer.wireframe_doc); },
                       style: { padding: '3px 10px', borderRadius: '4px 0 0 4px', border: '1px solid var(--brand-border)',
                                background: viewingPublished ? '#22c55e' : 'var(--brand-bg)',
                                color: viewingPublished ? '#fff' : 'var(--brand-text)', fontWeight: viewingPublished ? 600 : 400,
                                cursor: 'pointer', fontSize: 11 } }, 'Published v' + pubNum),
-                    React.createElement('button', { onClick: () => { setViewingPublished(false); renderPage(activePage.code); },
+                    React.createElement('button', { onClick: () => { setViewingPublished(false); renderPage(activePage.code, undefined, undefined, activePage.wireframe_doc); },
                       style: { padding: '3px 10px', borderRadius: '0 4px 4px 0', border: '1px solid var(--brand-border)', borderLeft: 'none',
                                background: !viewingPublished ? 'var(--brand-primary)' : 'var(--brand-bg)',
                                color: !viewingPublished ? '#fff' : 'var(--brand-text)', fontWeight: !viewingPublished ? 600 : 400,
