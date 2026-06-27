@@ -52,6 +52,9 @@
   <link  rel="stylesheet" href="/static/vendor/quill-2.0.2.snow.css"/>
   <script defer src="/static/vendor/quill-2.0.2.js"></script>
   <script defer src="/static/vendor/qrcode-generator-1.4.4.js"></script>
+  <!-- Unified wireframe renderer — single source of truth for canvas + runtime.
+       Exposed as window.Conjure.render. See src/static/wireframe_render.js. -->
+  <script defer src="/static/wireframe_render.js"></script>
   <style>
     :root {
       --brand-primary: #2563eb;
@@ -12492,6 +12495,24 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   } : baseStyle;
 
   const Renderer = KIND_RENDERERS[comp.kind] || MockUnknown;
+  // Phase 3 of the unified-render refactor: leaf widgets without inline
+  // editing render via the single JS renderer at window.Conjure.render so
+  // the canvas matches Live byte-for-byte. Editable kinds fall back to
+  // their Mock only while actively editing; containers stay on Mocks
+  // because their per-child selection chrome lives there (port lands in
+  // Phase 3.5). Until then, the kinds listed here are immune to drift.
+  const _UNIFIED_LEAVES = new Set([
+    'button', 'iconButton', 'image', 'divider', 'verticalLine',
+    'checkbox', 'kpi', 'chart', 'filterBar', 'aiPanel',
+  ]);
+  const _EDITABLE_LEAVES = new Set([
+    'text', 'blockText', 'input', 'richTextEditor',
+  ]);
+  const _useUnified = (
+    window.Conjure && window.Conjure.render
+    && (_UNIFIED_LEAVES.has(comp.kind)
+        || (_EDITABLE_LEAVES.has(comp.kind) && !isEditing))
+  );
 
   return (
     <div
@@ -12841,39 +12862,53 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
         ));
       })()}
 
-      <Renderer
-        comp={comp}
-        isSelected={isSelected}
-        // Source inherited from the parent container (Detail layout). Mock
-        // renderers for field-bound child widgets use it to label the canvas
-        // chip with "table.field" even when the child itself has no `source`.
-        parentSource={parentSource}
-        // Scoped to this component (existing convenience for the renderer's own component).
-        onOpenFieldPicker={(slot, index, mode, anchor) =>
-          onOpenFieldPicker(comp.id, slot, index, mode, anchor)}
-        onRemoveField={(slot, index) => onRemoveField(comp.id, slot, index)}
-        onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
-        openSettings={openSettings}
-        activePage={activePage}
-        onPageMediaChange={onPageMediaChange}
-        // Unscoped raw callbacks — needed by container renderers (MockTabs)
-        // that nest ComponentCards for child components.
-        rawOnOpenFieldPicker={onOpenFieldPicker}
-        rawOnRemoveField={onRemoveField}
-        rawOnUpdateProp={onUpdateProp}
-        rawOnUpdateProps={onUpdateProps}
-        tabsHandlers={tabsHandlers}
-        tableHandlers={tableHandlers}
-        detailHandlers={detailHandlers}
-        draggingComponent={draggingComponent}
-        selectedNodeId={selectedNodeId}
-        onOpenTablePicker={onOpenTablePicker}
-        onSelect={onSelect}
-        onDelete={onDelete}
-        onResize={onResize}
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
-        pageSchema={pageSchema} />
+      {_useUnified ? (
+        // Unified renderer path: render the same React output the live
+        // runtime renders, then layer canvas chrome on top via the
+        // ComponentCard wrapper. Anything that's drift-prone (button
+        // padding, icon SVG, source inheritance, etc.) only exists once.
+        window.Conjure.render.renderComponent(comp, {
+          canvasMode: true,
+          actions: {},
+          aiPanelIds: new Set(),
+          schemaCatalog: null,
+          parentSource: parentSource || null,
+        })
+      ) : (
+        <Renderer
+          comp={comp}
+          isSelected={isSelected}
+          // Source inherited from the parent container (Detail layout). Mock
+          // renderers for field-bound child widgets use it to label the canvas
+          // chip with "table.field" even when the child itself has no `source`.
+          parentSource={parentSource}
+          // Scoped to this component (existing convenience for the renderer's own component).
+          onOpenFieldPicker={(slot, index, mode, anchor) =>
+            onOpenFieldPicker(comp.id, slot, index, mode, anchor)}
+          onRemoveField={(slot, index) => onRemoveField(comp.id, slot, index)}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          openSettings={openSettings}
+          activePage={activePage}
+          onPageMediaChange={onPageMediaChange}
+          // Unscoped raw callbacks — needed by container renderers (MockTabs)
+          // that nest ComponentCards for child components.
+          rawOnOpenFieldPicker={onOpenFieldPicker}
+          rawOnRemoveField={onRemoveField}
+          rawOnUpdateProp={onUpdateProp}
+          rawOnUpdateProps={onUpdateProps}
+          tabsHandlers={tabsHandlers}
+          tableHandlers={tableHandlers}
+          detailHandlers={detailHandlers}
+          draggingComponent={draggingComponent}
+          selectedNodeId={selectedNodeId}
+          onOpenTablePicker={onOpenTablePicker}
+          onSelect={onSelect}
+          onDelete={onDelete}
+          onResize={onResize}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          pageSchema={pageSchema} />
+      )}
     </div>
   );
 }
@@ -16007,20 +16042,30 @@ function App() {
     const userId = user.id;
     const pageId = activePage ? activePage.id : null;
 
-    // Flush any pending wireframe autosave before generation. The autosave
-    // debounce is 500ms; if the user clicks Build inside that window the
-    // server-side fetch would read a stale wireframe_doc. Cancel the timer
-    // and fire an immediate PUT so /generate sees current state.
-    if (pageId && wireframeSaveTimer.current) {
-      clearTimeout(wireframeSaveTimer.current);
-      wireframeSaveTimer.current = null;
-      try {
-        await fetch('/conjure/pages/' + pageId + '/wireframe-doc', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ wireframe_doc: wireframeDoc }),
-        });
-      } catch (e) { console.error('Failed to flush wireframe before Build', e); }
+    // Flush the wireframe to the DB before generation. The autosave
+    // debounce is 500ms — earlier this code only flushed when a timer was
+    // pending, but the symptom of "I added a button, clicked Build, it
+    // didn't appear in Live" traced to a stale-build race that the
+    // timer-gated branch silently missed (any number of subtle reasons
+    // could cause the PUT to be lost or sent with stale data). Always
+    // flushing the latest ref is idempotent — if the DB already has it,
+    // the second PUT is a no-op — and removes the entire class of "Live
+    // doesn't reflect canvas" bugs.
+    if (pageId) {
+      if (wireframeSaveTimer.current) {
+        clearTimeout(wireframeSaveTimer.current);
+        wireframeSaveTimer.current = null;
+      }
+      const docToFlush = currentDocRef.current || wireframeDoc;
+      if (docToFlush) {
+        try {
+          await fetch('/conjure/pages/' + pageId + '/wireframe-doc', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ wireframe_doc: docToFlush }),
+          });
+        } catch (e) { console.error('Failed to flush wireframe before Build', e); }
+      }
     }
 
     // Use page's saved target if editing, otherwise use current picker state

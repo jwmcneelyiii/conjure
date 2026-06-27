@@ -40,25 +40,30 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # ───── Grid placement ───────────────────────────────────────────────────────
 
 class GridLayout(BaseModel):
-    """Where on the section's 24×24 grid this component sits. 1-indexed.
-    col+colSpan must be ≤ 25; row+rowSpan must be ≤ 25.
+    """Where on a section's grid this component sits. 1-indexed.
+    Used for desktop (24-col × 24-row), tablet (12-col), AND mobile (4-col)
+    layouts. Mobile and tablet layouts stack components vertically (each
+    component on its own row), so they legitimately need many more rows
+    than the desktop grid — a Detail with 26 fields needs 26 mobile rows.
 
-    Tighter bounds for tablet (12-col) and mobile (4-col) viewports are
-    enforced contextually by validate_wireframe_doc; the structural cap
-    here covers the desktop grid (the loosest case) so out-of-bounds
-    values are rejected at construction time."""
+    Therefore: cols cap at 24 (desktop is the widest grid) but rows cap at
+    a much looser bound so mobile/tablet rows aren't constrained. Per-
+    breakpoint contextual validation (when needed) lives in
+    validate_wireframe_doc."""
     model_config = ConfigDict(extra='forbid')
     col: int = Field(default=1, ge=1, le=24)
-    row: int = Field(default=1, ge=1, le=24)
+    row: int = Field(default=1, ge=1, le=200)
     colSpan: int = Field(default=2, ge=1, le=24)
-    rowSpan: int = Field(default=1, ge=1, le=24)
+    rowSpan: int = Field(default=1, ge=1, le=200)
 
     @model_validator(mode='after')
     def _within_grid(self):
+        # Cols cap at 24 (desktop grid width). Rows are uncapped at this
+        # layer because mobile/tablet stacking legitimately produces tall
+        # grids; per-breakpoint validation (when present) takes the tighter
+        # contextual bound.
         if self.col + self.colSpan - 1 > 24:
             raise ValueError(f'col+colSpan exceeds grid width (col={self.col}, colSpan={self.colSpan})')
-        if self.row + self.rowSpan - 1 > 24:
-            raise ValueError(f'row+rowSpan exceeds grid height (row={self.row}, rowSpan={self.rowSpan})')
         return self
 
 
@@ -1536,13 +1541,18 @@ def validate_wireframe_doc(
             return
 
         if kind == 'button':
-            if comp.action.type == 'create' and comp.action.source is not None:
-                validate_source(comp.action.source, f'{path}.action.source')
+            # `action` is a list of ButtonAction (legacy single→list coerced
+            # at parse time). Walk it so create-actions with explicit sources
+            # are catalog-validated.
+            for a_idx, a in enumerate(comp.action or []):
+                if getattr(a, 'type', None) == 'create' and getattr(a, 'source', None) is not None:
+                    validate_source(a.source, f'{path}.action[{a_idx}].source')
             return
 
         if kind == 'iconButton':
-            if comp.action.type == 'create' and comp.action.source is not None:
-                validate_source(comp.action.source, f'{path}.action.source')
+            for a_idx, a in enumerate(comp.action or []):
+                if getattr(a, 'type', None) == 'create' and getattr(a, 'source', None) is not None:
+                    validate_source(a.source, f'{path}.action[{a_idx}].source')
             # State binding lives on the row record at row-template-time, so
             # there's no source to validate here. The row-template validator
             # (future) will enforce stateField against the row's table.

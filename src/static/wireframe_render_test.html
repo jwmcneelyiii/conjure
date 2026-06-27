@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Conjure renderer parity test</title>
+  <style>
+    :root {
+      --brand-primary: #2563eb;
+      --brand-bg: #0f172a;
+      --brand-surface: #1e293b;
+      --brand-border: #334155;
+      --brand-text: #f1f5f9;
+      --brand-text-secondary: #94a3b8;
+      --brand-text-on-primary: #ffffff;
+      --brand-radius: 6px;
+      --brand-font-heading: 'Inter', system-ui, sans-serif;
+      --brand-font-body: 'Inter', system-ui, sans-serif;
+    }
+    body {
+      margin: 0; padding: 24px;
+      font-family: system-ui, sans-serif;
+      background: var(--brand-bg);
+      color: var(--brand-text);
+    }
+    h1 { margin: 0 0 8px 0; }
+    .test-case {
+      margin: 24px 0;
+      border: 1px solid var(--brand-border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .test-case header {
+      padding: 12px 16px;
+      background: var(--brand-surface);
+      border-bottom: 1px solid var(--brand-border);
+    }
+    .test-case h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .test-case .meta {
+      font-size: 11px;
+      color: var(--brand-text-secondary);
+      margin-top: 4px;
+    }
+    .test-case .render-box {
+      background: var(--brand-bg);
+      padding: 8px;
+      min-height: 100px;
+    }
+    .test-case details {
+      padding: 8px 16px;
+      background: #0a1224;
+      font-size: 12px;
+    }
+    .test-case details pre {
+      background: #000;
+      color: #ccc;
+      padding: 8px;
+      border-radius: 4px;
+      overflow-x: auto;
+      font-size: 11px;
+    }
+    .mode-toggle {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+      margin: 12px 0 8px 0;
+    }
+    .mode-toggle button {
+      padding: 6px 12px;
+      background: transparent;
+      color: var(--brand-text);
+      border: 1px solid var(--brand-border);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .mode-toggle button.on {
+      background: var(--brand-primary);
+      color: white;
+      border-color: var(--brand-primary);
+    }
+    .status {
+      padding: 12px;
+      background: var(--brand-surface);
+      border-radius: 6px;
+      margin: 16px 0;
+      font-family: ui-monospace, monospace;
+      font-size: 12px;
+    }
+    .status .ok { color: #4ade80; }
+    .status .skip { color: #fbbf24; }
+    .status .fail { color: #f87171; }
+  </style>
+  <script src="/static/vendor/react-18.3.1.min.js"></script>
+  <script src="/static/vendor/react-dom-18.3.1.min.js"></script>
+  <script src="/static/wireframe_render.js"></script>
+</head>
+<body>
+  <h1>Conjure renderer parity test</h1>
+  <p>
+    Each test case renders a canonical wireframe via the JS renderer
+    (<code>window.Conjure.render.renderPage</code>). Visually compare each
+    against the matching Python-rendered output on a live page.
+  </p>
+
+  <div class="mode-toggle">
+    Mode:
+    <button id="btn-live" class="on" onclick="setMode(false)">Live</button>
+    <button id="btn-canvas" onclick="setMode(true)">Canvas</button>
+  </div>
+
+  <details style="margin: 16px 0; background: var(--brand-surface); border: 1px solid var(--brand-border); border-radius: 6px; padding: 12px;">
+    <summary style="cursor: pointer; font-weight: 600;">
+      Smoke-test a real wireframe (paste JSON)
+    </summary>
+    <div style="margin-top: 12px;">
+      <p style="font-size: 12px; color: var(--brand-text-secondary); margin: 0 0 8px 0;">
+        In the main Conjure tab's console, run:
+        <code style="background: #000; padding: 2px 6px; border-radius: 3px;">copy(JSON.stringify(window.__wireframeDoc))</code>
+        then paste here.
+      </p>
+      <textarea id="real-wf" rows="6" style="width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 11px; padding: 8px; background: var(--brand-bg); color: var(--brand-text); border: 1px solid var(--brand-border); border-radius: 4px;" placeholder='{"layout": [...], "modals": [...], ...}'></textarea>
+      <div style="display: flex; gap: 8px; margin-top: 8px;">
+        <button onclick="loadRealWireframe()" style="padding: 6px 14px; background: var(--brand-primary); color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: 600;">
+          Render this wireframe
+        </button>
+        <button onclick="clearRealWireframe()" style="padding: 6px 14px; background: transparent; color: var(--brand-text); border: 1px solid var(--brand-border); border-radius: 4px; cursor: pointer;">
+          Clear
+        </button>
+      </div>
+      <div id="real-wf-status" style="margin-top: 8px; font-size: 12px;"></div>
+    </div>
+  </details>
+
+  <div id="status" class="status">Loading…</div>
+  <div id="cases"></div>
+
+  <script>
+    // ── Canonical wireframes ─────────────────────────────────────────────
+    //
+    // Each entry: { name, kindsExercised, wireframe }. As more component
+    // emitters are ported in the JS renderer, add more cases here.
+
+    var TEST_CASES = [
+      {
+        name: 'Plain text headings',
+        kindsExercised: ['text'],
+        wireframe: {
+          layout: [{
+            id: 'sec-1', gridCols: 24, gridRows: 6,
+            components: [
+              { id: 't1', kind: 'text', text: 'Welcome to Conjure',
+                level: 1, weight: 'bold',
+                gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 1 } },
+              { id: 't2', kind: 'text', text: 'A heading 2',
+                level: 2, gridLayout: { col: 1, row: 2, colSpan: 12, rowSpan: 1 } },
+              { id: 't3', kind: 'text', text: 'A heading 3',
+                level: 3, gridLayout: { col: 13, row: 2, colSpan: 12, rowSpan: 1 } },
+              { id: 't4', kind: 'text', text: 'Body text, normal weight.',
+                level: 'normal',
+                gridLayout: { col: 1, row: 3, colSpan: 24, rowSpan: 1 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Mail-merge token (raw in canvas, resolved in live)',
+        kindsExercised: ['text'],
+        wireframe: {
+          layout: [{
+            id: 'sec-2', gridCols: 24, gridRows: 4,
+            components: [
+              { id: 'tmm', kind: 'text',
+                text: 'Hello {{public.users.name}}',
+                level: 2, weight: 'bold',
+                gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 1 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Divider + vertical line',
+        kindsExercised: ['divider', 'verticalLine'],
+        wireframe: {
+          layout: [{
+            id: 'sec-3', gridCols: 12, gridRows: 4,
+            components: [
+              { id: 'd1', kind: 'divider',
+                gridLayout: { col: 1, row: 2, colSpan: 12, rowSpan: 1 } },
+              { id: 'v1', kind: 'verticalLine',
+                gridLayout: { col: 6, row: 3, colSpan: 1, rowSpan: 2 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Italic + underlined + colored text',
+        kindsExercised: ['text'],
+        wireframe: {
+          layout: [{
+            id: 'sec-4', gridCols: 24, gridRows: 4,
+            components: [
+              { id: 'ti', kind: 'text', text: 'Italic line',
+                italic: true, level: 'normal',
+                gridLayout: { col: 1, row: 1, colSpan: 12, rowSpan: 1 } },
+              { id: 'tu', kind: 'text', text: 'Underlined line',
+                underline: true, level: 'normal',
+                gridLayout: { col: 13, row: 1, colSpan: 12, rowSpan: 1 } },
+              { id: 'tc', kind: 'text', text: 'Primary-colored line',
+                color: 'var(--brand-primary)', weight: 'bold', level: 'normal',
+                gridLayout: { col: 1, row: 2, colSpan: 24, rowSpan: 1 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Buttons — filled, outlined, with hover trigger',
+        kindsExercised: ['button'],
+        wireframe: {
+          layout: [{
+            id: 'sec-5', gridCols: 12, gridRows: 4,
+            components: [
+              { id: 'b-filled', kind: 'button', label: 'Save',
+                gridLayout: { col: 1, row: 1, colSpan: 4, rowSpan: 1 } },
+              { id: 'b-outline', kind: 'button', label: 'Cancel',
+                background: 'transparent',
+                gridLayout: { col: 5, row: 1, colSpan: 4, rowSpan: 1 } },
+              { id: 'b-tall', kind: 'button', label: '+ Add Eruption',
+                gridLayout: { col: 9, row: 1, colSpan: 4, rowSpan: 2 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Icon buttons (eye, edit, trash, plus)',
+        kindsExercised: ['iconButton'],
+        wireframe: {
+          layout: [{
+            id: 'sec-6', gridCols: 12, gridRows: 2,
+            components: [
+              { id: 'ib-eye',   kind: 'iconButton', icon: 'eye',
+                gridLayout: { col: 1, row: 1, colSpan: 1, rowSpan: 1 } },
+              { id: 'ib-edit',  kind: 'iconButton', icon: 'edit',
+                gridLayout: { col: 2, row: 1, colSpan: 1, rowSpan: 1 } },
+              { id: 'ib-trash', kind: 'iconButton', icon: 'trash',
+                gridLayout: { col: 3, row: 1, colSpan: 1, rowSpan: 1 } },
+              { id: 'ib-plus',  kind: 'iconButton', icon: 'plus',
+                gridLayout: { col: 4, row: 1, colSpan: 1, rowSpan: 1 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Inputs — plain + dropdown + checkbox',
+        kindsExercised: ['input', 'checkbox'],
+        wireframe: {
+          layout: [{
+            id: 'sec-7', gridCols: 24, gridRows: 4,
+            components: [
+              { id: 'i-plain', kind: 'input', placeholder: 'Enter name…',
+                gridLayout: { col: 1, row: 1, colSpan: 8, rowSpan: 1 } },
+              { id: 'i-drop', kind: 'input', mode: 'dropdown',
+                placeholder: 'Pick one',
+                options: [
+                  { value: 'low', label: 'Low' },
+                  { value: 'mid', label: 'Medium' },
+                  { value: 'high', label: 'High' },
+                ],
+                gridLayout: { col: 9, row: 1, colSpan: 8, rowSpan: 1 } },
+              { id: 'i-chk', kind: 'checkbox', label: 'Notify on save',
+                gridLayout: { col: 17, row: 1, colSpan: 8, rowSpan: 1 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'BlockText authored (HTML)',
+        kindsExercised: ['blockText'],
+        wireframe: {
+          layout: [{
+            id: 'sec-8', gridCols: 12, gridRows: 4,
+            components: [
+              { id: 'bt-1', kind: 'blockText',
+                text: '<h3>Authored Content</h3><p>This is a <em>multi-paragraph</em> rich-text block.</p>',
+                gridLayout: { col: 1, row: 1, colSpan: 12, rowSpan: 4 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'BlockText bound (shows binding placeholder)',
+        kindsExercised: ['blockText'],
+        wireframe: {
+          layout: [{
+            id: 'sec-9', gridCols: 12, gridRows: 3,
+            components: [
+              { id: 'bt-2', kind: 'blockText',
+                source: { kind: 'table',
+                          connectionId: '00000000-0000-0000-0000-000000000000',
+                          table: 'cms.posts' },
+                field: 'body_html',
+                gridLayout: { col: 1, row: 1, colSpan: 12, rowSpan: 3 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Image — decorative and unbound placeholder',
+        kindsExercised: ['image'],
+        wireframe: {
+          layout: [{
+            id: 'sec-10', gridCols: 12, gridRows: 3,
+            components: [
+              { id: 'img-deco', kind: 'image',
+                src: 'https://placehold.co/200x100/444/fff?text=Decorative',
+                gridLayout: { col: 1, row: 1, colSpan: 6, rowSpan: 3 } },
+              { id: 'img-empty', kind: 'image',
+                gridLayout: { col: 7, row: 1, colSpan: 6, rowSpan: 3 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'KPI — unbound placeholder',
+        kindsExercised: ['kpi'],
+        wireframe: {
+          layout: [{
+            id: 'sec-11', gridCols: 12, gridRows: 4,
+            components: [
+              { id: 'k-unbound', kind: 'kpi',
+                label: 'Total Sales', metric: 'amount', aggregation: 'sum',
+                prefix: '$', decimals: 0,
+                gridLayout: { col: 1, row: 1, colSpan: 4, rowSpan: 4 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Tabs — traditional, three tabs with text inside',
+        kindsExercised: ['tabs', 'text'],
+        wireframe: {
+          layout: [{
+            id: 'sec-12', gridCols: 24, gridRows: 6,
+            components: [
+              { id: 'tabs-1', kind: 'tabs', tabStyle: 'traditional',
+                gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 6 },
+                tabs: [
+                  { id: 'tab-a', label: 'Overview', components: [
+                    { id: 'ta-text', kind: 'text', text: 'Overview content',
+                      level: 3,
+                      gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 1 } },
+                  ] },
+                  { id: 'tab-b', label: 'Details', components: [
+                    { id: 'tb-text', kind: 'text', text: 'Detail content',
+                      level: 3,
+                      gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 1 } },
+                  ] },
+                  { id: 'tab-c', label: 'History', components: [
+                    { id: 'tc-text', kind: 'text', text: 'History content',
+                      level: 3,
+                      gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 1 } },
+                  ] },
+                ] },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Tabs — pills style',
+        kindsExercised: ['tabs'],
+        wireframe: {
+          layout: [{
+            id: 'sec-13', gridCols: 24, gridRows: 6,
+            components: [
+              { id: 'tabs-2', kind: 'tabs', tabStyle: 'pills',
+                gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 6 },
+                tabs: [
+                  { id: 'p1', label: 'One', components: [] },
+                  { id: 'p2', label: 'Two', components: [] },
+                ] },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Table — unbound placeholder',
+        kindsExercised: ['table'],
+        wireframe: {
+          layout: [{
+            id: 'sec-tbl', gridCols: 24, gridRows: 8,
+            components: [
+              { id: 'tbl-1', kind: 'table', title: 'My table',
+                gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 8 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Table — bound (Live mode shows error; Canvas mode shows shell)',
+        kindsExercised: ['table'],
+        wireframe: {
+          layout: [{
+            id: 'sec-tbl2', gridCols: 24, gridRows: 8,
+            components: [
+              { id: 'tbl-2', kind: 'table', title: 'Volcanoes',
+                source: { kind: 'table',
+                          connectionId: '00000000-0000-0000-0000-000000000000',
+                          table: 'public.volcanoes' },
+                rowAction: 'detail',
+                rowTemplate: {
+                  cols: 12, rows: 1, rowHeightPx: 36,
+                  components: [
+                    { id: 'rt-name', kind: 'text', text: '{{name}}',
+                      gridLayout: { col: 1, row: 1, colSpan: 6, rowSpan: 1 } },
+                    { id: 'rt-vei', kind: 'text', text: '{{vei}}',
+                      gridLayout: { col: 7, row: 1, colSpan: 6, rowSpan: 1 } },
+                  ],
+                },
+                headerStrip: {
+                  cols: 12,
+                  components: [
+                    { id: 'h-name', kind: 'text', text: 'Volcano',
+                      gridLayout: { col: 1, row: 1, colSpan: 6, rowSpan: 1 } },
+                    { id: 'h-vei', kind: 'text', text: 'VEI',
+                      gridLayout: { col: 7, row: 1, colSpan: 6, rowSpan: 1 } },
+                  ],
+                },
+                gridLayout: { col: 1, row: 1, colSpan: 24, rowSpan: 8 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Detail — unbound placeholder',
+        kindsExercised: ['detail'],
+        wireframe: {
+          layout: [{
+            id: 'sec-det', gridCols: 12, gridRows: 8,
+            components: [
+              { id: 'det-1', kind: 'detail',
+                gridLayout: { col: 1, row: 1, colSpan: 12, rowSpan: 8 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Detail — bound, no selection (shows "Select an item.")',
+        kindsExercised: ['detail'],
+        wireframe: {
+          layout: [{
+            id: 'sec-det2', gridCols: 12, gridRows: 8,
+            components: [
+              { id: 'det-2', kind: 'detail',
+                source: { kind: 'table',
+                          connectionId: '00000000-0000-0000-0000-000000000000',
+                          table: 'public.volcanoes' },
+                mode: 'view', title: 'Volcano detail',
+                layout: {
+                  components: [
+                    { id: 'd-name-lbl', kind: 'text', text: 'Name',
+                      level: 4, weight: 'bold',
+                      gridLayout: { col: 1, row: 1, colSpan: 4, rowSpan: 1 } },
+                    { id: 'd-name', kind: 'input', field: 'name',
+                      gridLayout: { col: 5, row: 1, colSpan: 8, rowSpan: 1 } },
+                  ],
+                },
+                gridLayout: { col: 1, row: 1, colSpan: 12, rowSpan: 8 } },
+            ],
+          }],
+        },
+      },
+      {
+        name: 'Modal — page button opens it; close X dismisses',
+        kindsExercised: ['button', 'modal'],
+        wireframe: {
+          layout: [{
+            id: 'sec-14', gridCols: 12, gridRows: 3,
+            components: [
+              { id: 'b-open', kind: 'button', label: 'Open modal',
+                triggers: [{
+                  trigger: 'onClick',
+                  action: { type: 'openModal', targetId: 'm-demo' },
+                }],
+                gridLayout: { col: 1, row: 1, colSpan: 4, rowSpan: 1 } },
+            ],
+          }],
+          modals: [{
+            id: 'm-demo', kind: 'modal',
+            title: 'Demo Modal',
+            gridCols: 12, gridRows: 6,
+            previewWidth: 600, previewHeight: 400,
+            components: [
+              { id: 'm-text', kind: 'text', text: 'Hello from a modal!',
+                level: 2,
+                gridLayout: { col: 1, row: 1, colSpan: 12, rowSpan: 1 } },
+              { id: 'm-close', kind: 'button', label: 'Close',
+                background: 'transparent',
+                triggers: [{
+                  trigger: 'onClick',
+                  action: { type: 'closeModal', targetId: 'm-demo' },
+                }],
+                gridLayout: { col: 1, row: 6, colSpan: 4, rowSpan: 1 } },
+            ],
+          }],
+        },
+      },
+    ];
+
+    // ── Test runner ──────────────────────────────────────────────────────
+
+    var canvasMode = false;
+    var rendered = [];
+    var realWireframe = null; // populated by loadRealWireframe()
+
+    function setMode(cm) {
+      canvasMode = cm;
+      document.getElementById('btn-live').classList.toggle('on', !cm);
+      document.getElementById('btn-canvas').classList.toggle('on', cm);
+      renderAll();
+    }
+
+    function loadRealWireframe() {
+      var raw = document.getElementById('real-wf').value.trim();
+      var statusEl = document.getElementById('real-wf-status');
+      if (!raw) {
+        statusEl.innerHTML = '<span style="color:#fbbf24;">Paste a wireframe JSON first.</span>';
+        return;
+      }
+      try {
+        realWireframe = JSON.parse(raw);
+        statusEl.innerHTML = '<span style="color:#4ade80;">Loaded ✓ — see "REAL WIREFRAME" at top of cases.</span>';
+        renderAll();
+        // Scroll to the real wireframe card.
+        setTimeout(function () {
+          var el = document.getElementById('case-real');
+          if (el) el.scrollIntoView({ behavior: 'smooth' });
+        }, 50);
+      } catch (e) {
+        statusEl.innerHTML = '<span style="color:#f87171;">JSON parse error: ' + e.message + '</span>';
+        realWireframe = null;
+      }
+    }
+
+    function clearRealWireframe() {
+      realWireframe = null;
+      document.getElementById('real-wf').value = '';
+      document.getElementById('real-wf-status').innerHTML = '';
+      renderAll();
+    }
+
+    function renderAll() {
+      // Clear previous mounts
+      rendered.forEach(function (root) { try { root.unmount(); } catch (e) {} });
+      rendered = [];
+
+      var container = document.getElementById('cases');
+      container.innerHTML = '';
+
+      var ok = 0, skipped = 0, failed = 0;
+      var R = (window.Conjure && window.Conjure.render) || null;
+
+      // Build the list of cases. If a real wireframe is loaded, it goes
+      // first so the user doesn't have to scroll.
+      var casesToRun = TEST_CASES.slice();
+      if (realWireframe) {
+        casesToRun.unshift({
+          name: 'REAL WIREFRAME (from main app)',
+          kindsExercised: ['*'],
+          wireframe: realWireframe,
+          isReal: true,
+        });
+      }
+
+      casesToRun.forEach(function (tc, idx) {
+        var card = document.createElement('div');
+        card.className = 'test-case';
+        if (tc.isReal) card.id = 'case-real';
+
+        var header = document.createElement('header');
+        if (tc.isReal) {
+          header.style.background = 'var(--brand-primary)';
+        }
+        var h3 = document.createElement('h3');
+        h3.textContent = (idx + 1) + '. ' + tc.name;
+        var meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = 'Exercises: ' + tc.kindsExercised.join(', ');
+        header.appendChild(h3);
+        header.appendChild(meta);
+        card.appendChild(header);
+
+        var box = document.createElement('div');
+        box.className = 'render-box';
+        if (tc.isReal) {
+          // Real wireframes need real estate — give them a tall canvas.
+          box.style.height = '70vh';
+        }
+        card.appendChild(box);
+
+        var det = document.createElement('details');
+        var sum = document.createElement('summary');
+        sum.textContent = 'Wireframe JSON';
+        det.appendChild(sum);
+        var pre = document.createElement('pre');
+        pre.textContent = JSON.stringify(tc.wireframe, null, 2);
+        det.appendChild(pre);
+        card.appendChild(det);
+
+        container.appendChild(card);
+
+        if (!R) { skipped++; return; }
+
+        try {
+          var root = ReactDOM.createRoot(box);
+          var tree = R.renderPage(tc.wireframe, { canvasMode: canvasMode });
+          root.render(tree);
+          rendered.push(root);
+          ok++;
+        } catch (e) {
+          failed++;
+          box.innerHTML =
+            '<pre style="color:#f87171;font-size:11px;padding:8px;">' +
+            (e && e.stack ? e.stack : String(e)) +
+            '</pre>';
+        }
+      });
+
+      var s = document.getElementById('status');
+      s.innerHTML =
+        'Renderer: ' +
+        (R ? '<span class="ok">loaded (v' + R._version + ')</span>' :
+              '<span class="fail">NOT LOADED</span>') +
+        ' &middot; ' +
+        '<span class="ok">' + ok + ' rendered</span> &middot; ' +
+        '<span class="skip">' + skipped + ' skipped</span> &middot; ' +
+        '<span class="fail">' + failed + ' failed</span> &middot; ' +
+        'Mode: ' + (canvasMode ? 'canvas' : 'live');
+    }
+
+    document.addEventListener('DOMContentLoaded', renderAll);
+  </script>
+</body>
+</html>
