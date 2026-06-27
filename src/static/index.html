@@ -15079,6 +15079,14 @@ function App() {
   const [chatStreaming, setChatStreaming] = useState(false);
   const chatEndRef = useRef(null);
 
+  // Edit-with-AI slide-out (design-mode prompt surface). The persistent prompt
+  // textarea is collapsed behind a single button in design mode; clicking the
+  // button opens this surface with Edit/Discuss tabs. Edit = wireframe-edit
+  // prompt + Submit; Discuss = chat (folded in from chatMode). Auto-collapses
+  // on submit; ESC also closes.
+  const [editWithAIOpen, setEditWithAIOpen] = useState(false);
+  const [editWithAITab, setEditWithAITab]   = useState('edit'); // 'edit' | 'discuss'
+
   // Design Mode state — peer to chatMode. When true, the render area shows the
   // design surface (schema browser + canvas) instead of the iframe.
   const [designMode, setDesignMode]               = useState(false);
@@ -15187,6 +15195,11 @@ function App() {
       return JSON.stringify(wireframeDoc) !== JSON.stringify(lastBuiltWireframe);
     } catch { return true; }
   })();
+  // Page mode is committed at first Build/Design click on the new-page screen.
+  // Until then, `mode` is NULL and the editor is in the pre-commit gate (Code
+  // and Design buttons both visible, both populate prompt → commit + build).
+  const pageMode    = activePage ? (activePage.mode || null) : null;
+  const isPreCommit = !!activePage && !pageMode;
   const [showAddField, setShowAddField]     = useState(false);
   const [availTables, setAvailTables]       = useState([]);
   const [availConnections, setAvailConnections] = useState([]);
@@ -15233,6 +15246,9 @@ function App() {
     }
   }, [user && user.id]);
   const [newItemDialog, setNewItemDialog] = useState(null); // null or {preselectedFolder: idx|null}
+  // Design-generation error modal. Held as a string so the user can select
+  // and copy the text — alert() prevents that.
+  const [designError, setDesignError] = useState(null); // null or { title, body }
   const [newItemMode, setNewItemMode] = useState(null);     // null = choosing, 'folder', 'page'
   const [newFolderName, setNewFolderName] = useState('');
   const [newItemFolderPath, setNewItemFolderPath] = useState('[]'); // JSON path string for selected parent
@@ -15964,6 +15980,11 @@ function App() {
       setSelectedNodeId(null);
       if (chatMode) setChatMode(false);
       setDesignMode(true);
+      // Optimistically commit the page to design mode so the UI (metadata
+      // bar, Edit-with-AI button, Design ⇄ Live toggle) switches over
+      // immediately without waiting for a page-list refresh. The /wireframe-
+      // doc PUT above sets the same value server-side via COALESCE.
+      setActive(prev => prev ? { ...prev, mode: prev.mode || 'design', wireframe_doc: data.wireframe_doc } : prev);
 
       if (data.validation && !data.validation.ok) {
         console.warn('Generated wireframe has validation issues:',
@@ -15979,10 +16000,15 @@ function App() {
       // Restore the prompt so the user can edit/retry without retyping —
       // losing it after a failed multi-minute generation is unforgivable UX.
       setPrompt(text);
-      alert(
-        'Design generation failed:\n\n' + e.message +
-        '\n\n(Full structured detail also in browser console — F12 → Console tab.)'
-      );
+      // Surface the failure in a copyable modal (vs. window.alert, which
+      // blocks text selection). Detail object is stringified so the user
+      // can paste the full thing into a bug report.
+      setDesignError({
+        title: 'Design generation failed',
+        body: e.message + (
+          _rawGenError ? '\n\nStructured detail:\n' + JSON.stringify(_rawGenError, null, 2) : ''
+        ),
+      });
     } finally {
       setGen(false);
     }
@@ -17944,7 +17970,36 @@ RULES FOR THIS REBUILD:
     // this as the dirty-comparison baseline until the next Build refreshes it.
     setLastBuiltWireframe(loaded);
     wireframeLoadedFor.current = activePage.id;
+    // Design pages open in Design view by default — that's the editing surface
+    // and matches the page's identity. Code pages and pre-commit (mode=null)
+    // pages always render through the iframe path, so designMode stays false.
+    //
+    // Defer the flip to next frame so the parent flex layout (prompt-bar
+    // height, sidebar width, etc.) has fully settled before DesignSurface
+    // mounts and the PaletteStrip measures its button positions for the
+    // hover-dropdown portals. Without this, palette dropdowns intermittently
+    // open at a stale location and immediately close as the mouse "leaves"
+    // the wrong rect — visible as "hover does nothing until I toggle to Live
+    // and back."
+    const wantDesign = activePage.mode === 'design';
+    requestAnimationFrame(() => setDesignMode(wantDesign));
+    // Always close the Edit-with-AI slide-out when switching pages — its state
+    // belongs to the previous page's editing session.
+    setEditWithAIOpen(false);
+    // Design pages route chat through the slide-out's Discuss tab, never the
+    // inline chat history. Drop any lingering chatMode flag from a code page
+    // we may have just navigated from so the toolbar label stays consistent.
+    if (wantDesign) setChatMode(false);
   }, [activePage && activePage.id]);
+
+  // ESC closes the Edit-with-AI slide-out (only while it's open, so we don't
+  // shadow other ESC handlers like modal dismissals).
+  useEffect(() => {
+    if (!editWithAIOpen) return;
+    const onKey = (e) => { if (e.key === 'Escape') setEditWithAIOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editWithAIOpen]);
 
   // Track the cursor position globally so Cmd+V (a keyboard event with no
   // x/y) can paste at the visible cursor location. Active only in design
@@ -19243,12 +19298,56 @@ RULES FOR THIS REBUILD:
             <div style={{ width: 40, height: 4, borderRadius: 2, background: 'color-mix(in srgb, var(--brand-surface) 30%, black 70%)' }} />
           </div>
           <div className="prompt-bar" style={{ flexDirection: 'column', gap: 4, height: promptHeight ? promptHeight + 'px' : undefined, maxHeight: 'calc(100vh - 100px)', overflow: 'hidden' }}>
-            {/* Summary info line */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 2, flexWrap: 'wrap' }}>
-              {activePage ? (
+            {/* Summary info line — three-column layout so the metadata sits
+                centered. Left slot carries the design-mode Edit/Discuss tabs
+                (when the AI slide-out is open); center is the metadata text;
+                right is the toolbar (viewport, AI auto-fill, Enter chat for
+                code mode, Settings). */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 2 }}>
+              {/* Left slot — Edit/Discuss tabs when the slide-out is open
+                  (design mode only). When closed or not design mode, this
+                  slot is empty but still claims its share of horizontal
+                  space so the centered metadata doesn't jump on toggle. */}
+              <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, gap: 8,
+                            flex: '0 0 auto' }}>
+                {pageMode === 'design' && (
+                  <div style={{
+                    display: 'inline-flex',
+                    border: '1px solid var(--brand-border)',
+                    borderRadius: 6, overflow: 'hidden', background: 'var(--brand-bg)',
+                    opacity: editWithAIOpen ? 1 : 0,
+                    transform: editWithAIOpen ? 'translateX(0)' : 'translateX(-8px)',
+                    transition: 'opacity 0.22s ease 0.1s, transform 0.25s ease 0.1s',
+                    pointerEvents: editWithAIOpen ? 'auto' : 'none',
+                  }}>
+                    {['edit', 'discuss'].map((tab, i) => {
+                      const active = editWithAITab === tab;
+                      return (
+                        <button key={tab} onClick={() => setEditWithAITab(tab)}
+                          tabIndex={editWithAIOpen ? 0 : -1}
+                          style={{ background: active ? 'var(--brand-primary)' : 'transparent',
+                                   color: active ? '#fff' : 'var(--brand-text-secondary)',
+                                   fontWeight: active ? 600 : 400,
+                                   fontSize: 12, border: 'none',
+                                   borderLeft: i > 0 ? '1px solid var(--brand-border)' : 'none',
+                                   padding: '6px 16px', cursor: 'pointer' }}>
+                          {tab === 'edit' ? 'Edit' : 'Discuss'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              {/* Center slot — metadata, centered via flex:1 + justifyContent. */}
+              <div style={{ flex: 1, display: 'flex', justifyContent: 'center',
+                            alignItems: 'center', gap: 12, flexWrap: 'wrap', minWidth: 0 }}>
+              {activePage && pageMode ? (
                 <>
                   <span style={{ fontSize: 11, color: 'var(--brand-text)', fontWeight: 600 }}>
                     {activePage.title || activePage.nav_path}
+                  </span>
+                  <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                    Mode: <span style={{ color: 'var(--brand-text)' }}>{pageMode === 'design' ? 'Design' : 'Code'}</span>
                   </span>
                   <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
                     Purpose: <span style={{ color: 'var(--brand-text)' }}>{activePage.purpose === 'widget' ? 'Widget' : activePage.purpose === 'web_page' ? 'Web Page' : 'Internal'}</span>
@@ -19285,13 +19384,17 @@ RULES FOR THIS REBUILD:
                     );
                   })()}
                 </>
-              ) : (
+              ) : !activePage ? (
                 <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)' }}>
                   New {isWidget ? 'widget' : isPublicTarget ? 'web page' : 'page'}
                   {!isWidget && (' — ' + (targetType === 'role' ? (allRoles.find(r => r.id === targetRoleId)?.name || 'Role') : 'Myself'))}
                 </span>
-              )}
-              <span style={{ marginLeft: 'auto' }} />
+              ) : null /* pre-commit (page exists, mode not yet chosen): metadata is hidden until the user picks Code or Design */ }
+              </div>
+              {/* Right slot — viewport, AI auto-fill, Enter chat (code only),
+                  Settings. Sized to content; metadata centers between the
+                  two slots above. */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 0, flex: '0 0 auto' }}>
               {/* Viewport toggle — icon-only segmented control. Always present
                   when there's a renderable page (preview + design modes).
                   Narrows the iframe (preview mode) or design surface (design
@@ -19384,79 +19487,40 @@ RULES FOR THIS REBUILD:
                   React.createElement('span', null, isLoading ? 'Filling…' : 'Auto-fill'),
                 );
               })()}
-              <button
-                onClick={() => { setChatMode(!chatMode); }}
-                className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
-                style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
-                title={chatMode ? 'Return to build mode' : 'Discuss your idea with AI before building'}
-              >
-                {chatMode ? 'Exit chat' : 'Enter chat'}
-              </button>
-              {designMode ? (
-                (designDirty || saveDesignStatus) ? (
-                  <>
-                    <button
-                      onClick={async () => { await saveDesignVersion(); }}
-                      disabled={saveDesignStatus === 'saving'}
-                      className={
-                        saveDesignStatus === 'saved' ? 'bg-green-600 text-white text-xs rounded transition-colors'
-                      : saveDesignStatus === 'error' ? 'bg-red-600 text-white text-xs rounded transition-colors'
-                      :                                'bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors'
-                      }
-                      style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 6, minWidth: 56 }}
-                      title="Save the current canvas as a new version"
-                    >
-                      {saveDesignStatus === 'saving' ? 'Saving…'
-                     : saveDesignStatus === 'saved'  ? 'Saved ✓'
-                     : saveDesignStatus === 'error'  ? 'Failed'
-                     :                                 'Save'}
-                    </button>
-                    <button
-                      onClick={async () => {
-                        if (designDirty) {
-                          const ok = await saveDesignVersion();
-                          if (ok) setDesignMode(false);
-                        } else {
-                          // Post-save flash window: nothing to save, just exit
-                          setDesignMode(false);
-                        }
-                      }}
-                      disabled={saveDesignStatus === 'saving'}
-                      className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
-                      style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
-                      title="Save the current canvas and return to build mode"
-                    >
-                      Save &amp; Exit
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    onClick={() => setDesignMode(false)}
-                    className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
-                    style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
-                    title="Return to build mode (no changes to save)"
-                  >
-                    Exit Design
-                  </button>
-                )
-              ) : (
+              {/* Enter chat — code-mode pages only. Design pages access chat
+                  through the AI slide-out's Discuss tab, so a separate
+                  toolbar entry would be a redundant second door to the
+                  same conversation. */}
+              {!isPreCommit && pageMode !== 'design' && !editWithAIOpen && (
                 <button
-                  onClick={() => { setDesignMode(true); setDesignDirty(false); setSaveDesignStatus(null); if (chatMode) setChatMode(false); }}
+                  onClick={() => setChatMode(!chatMode)}
                   className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
                   style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px', marginRight: 10 }}
-                  title="Design the page visually with a wireframe"
+                  title={chatMode ? 'Return to build mode' : 'Discuss your idea with AI before building'}
                 >
-                  Enter Design
+                  {chatMode ? 'Exit chat' : 'Enter chat'}
                 </button>
               )}
-              <span onClick={() => openDrawer('settings')}
-                style={{ fontSize: 11, color: 'var(--brand-primary)', cursor: 'pointer' }}
-                onMouseEnter={e => e.currentTarget.style.color = 'color-mix(in srgb, var(--brand-primary) 70%, white 30%)'}
-                onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-primary)'}>
-                <span style={{ fontSize: 14 }}>&#9881;</span> Settings
-              </span>
+              {/* Settings — styled like Enter chat so the toolbar reads as a
+                  consistent row of buttons rather than a button + a link. The
+                  gear glyph is sized up so the icon is unambiguous at a
+                  glance. Always visible; the slide-out is an inline row
+                  below, not an overlay, so there's no reason for it to yield. */}
+              <button
+                onClick={() => openDrawer('settings')}
+                className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
+                style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px',
+                         display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                title="Open page settings"
+              >
+                <span style={{ fontSize: 16, lineHeight: 1 }}>&#9881;</span> Settings
+              </button>
+              </div> {/* /right slot */}
             </div>
-            {promptImage && (
+            {/* Image attachment preview — visible whenever the image can be
+                used (everywhere except design pages with the slide-out closed,
+                since the design input lives inside the slide-out). */}
+            {promptImage && (pageMode !== 'design' || editWithAIOpen) && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
                 {promptImage.startsWith('data:application/pdf') ? (
                   <div style={{ height: 48, width: 40, borderRadius: 'var(--brand-radius)', border: '1px solid var(--brand-border)',
@@ -19472,8 +19536,10 @@ RULES FOR THIS REBUILD:
                   onMouseLeave={e => e.currentTarget.style.color = 'var(--brand-text-secondary)'}>&#x2715;</span>
               </div>
             )}
-            {/* Chat message history — above input in chat mode, takes all the flex space */}
-            {chatMode && (
+            {/* Chat message history — inline above the input row for code mode
+                + pre-commit pages. Design mode renders the same chat inside
+                the Edit-with-AI slide-out's Discuss tab instead. */}
+            {chatMode && pageMode !== 'design' && (
               <div ref={el => { if (el) el.scrollTop = el.scrollHeight; }}
                 style={{ flex: 1, overflowY: 'auto', background: 'transparent', border: 'none',
                          fontSize: 13, padding: '4px 2px', minHeight: 60 }}>
@@ -19505,12 +19571,13 @@ RULES FOR THIS REBUILD:
                 ))}
               </div>
             )}
-            {/* Wireframe-edited chip — informs the user that the next Build
-                will pick up wireframe changes, especially useful when prose is
-                empty so they can tell what's actually being sent. Shown when
-                the wireframe has changed since the last build (or, for new
-                drafts, when the wireframe has any content). */}
-            {!chatMode && wireframeDirty && !prompt.trim() && !promptImage && (
+            {/* Wireframe-edited chip — informs the user that the next emit
+                (Build for code-mode pages, Live for design-mode pages) will
+                pick up the canvas changes. Useful when prose is empty so they
+                can see what's actually being sent. Design-mode pages render
+                the chip alongside the Edit-with-AI button below; here we
+                only render it inline for code-mode/pre-commit. */}
+            {!chatMode && wireframeDirty && !prompt.trim() && !promptImage && pageMode !== 'design' && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                 <span title="Build will use the current wireframe as authoritative layout"
                   style={{ fontSize: 11, color: 'var(--brand-primary)',
@@ -19524,8 +19591,10 @@ RULES FOR THIS REBUILD:
             )}
             {/* Active build options chips — surfaces what extra guidance the
                 AI will receive on top of the user's typed prompt. Click a chip
-                to deactivate the option (also updates the Options tab). */}
-            {!chatMode && (() => {
+                to deactivate the option (also updates the Options tab).
+                Hidden in design mode to keep its compact surface uncluttered;
+                build options still apply on Live emit. */}
+            {!chatMode && pageMode !== 'design' && (() => {
               const activeKeys = Object.keys(buildOptions).filter(k => buildOptions[k]);
               if (activeKeys.length === 0) return null;
               const labelFor = (k) => {
@@ -19559,7 +19628,10 @@ RULES FOR THIS REBUILD:
                 </div>
               );
             })()}
-            {/* Input row */}
+            {/* Input row — code-mode pages and the pre-commit new-page screen.
+                Design-mode pages collapse this entire row behind the
+                Edit-with-AI button rendered below. */}
+            {pageMode !== 'design' && (
             <div style={{ display: 'flex', gap: 8, flex: (promptHeight && !chatMode) ? 1 : undefined, minHeight: 0 }}>
               <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
                 <textarea
@@ -19567,6 +19639,11 @@ RULES FOR THIS REBUILD:
                   value={prompt} onChange={e => setPrompt(e.target.value)}
                   onKeyDown={e => {
                     if (e.key === 'Enter' && !e.shiftKey) {
+                      // Pre-commit gate (no mode chosen yet) deliberately
+                      // disables Enter-to-commit so the user must mouse-click
+                      // either Code or Design — the decision is too
+                      // load-bearing to make by muscle memory.
+                      if (isPreCommit) { e.preventDefault(); return; }
                       e.preventDefault();
                       if (chatMode) {
                         if (prompt.trim() && !chatStreaming) handleChat(prompt);
@@ -19595,16 +19672,20 @@ RULES FOR THIS REBUILD:
                   disabled={chatMode ? (chatStreaming || !prompt.trim()) : (generating || (!prompt.trim() && !promptImage && !wireframeDirty) || !publicSlugValid || !homeConflictResolved)}
                   className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
                              font-medium px-4 py-2 rounded-lg text-sm transition-colors"
+                  title={isPreCommit ? 'Commit this page as a vibe-code page and build it from the prompt' : undefined}
                 >
-                  {chatMode ? 'Send' : (activePage ? 'Code' : 'Build')}
+                  {chatMode ? 'Send' : (isPreCommit ? 'Code' : 'Build')}
                 </button>
-                {!chatMode && activePage && (
+                {/* Design button — only on the pre-commit gate. Code-mode
+                    pages don't get to commit to design (that's a one-way
+                    door); design-mode pages don't use this input row at all. */}
+                {!chatMode && isPreCommit && (
                   <button
                     onClick={() => {
                       if ((prompt.trim() || promptImage) && !generating && publicSlugValid && homeConflictResolved) handleDesign(prompt);
                     }}
                     disabled={generating || (!prompt.trim() && !promptImage) || !publicSlugValid || !homeConflictResolved}
-                    title="Generate a wireframe from your prompt and open the design canvas"
+                    title="Commit this page as a design page: generate a wireframe from your prompt and open the canvas"
                     className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
                                font-medium px-4 py-2 rounded-lg text-sm transition-colors"
                   >
@@ -19613,6 +19694,206 @@ RULES FOR THIS REBUILD:
                 )}
               </div>
             </div>
+            )}
+            {/* Design-mode editing surface. Collapsed by default to a single
+                row: [Edit with AI ↔ × morph] [Design ⇄ Live] [Live-rebuild chip].
+                Clicking Edit with AI morphs the button into an X and slides
+                the prompt + tabs + Submit out beneath it. ESC and the X
+                button close. Auto-collapses on submit. */}
+            {pageMode === 'design' && (() => {
+              const morphBase = {
+                position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                transition: 'opacity 0.22s ease, transform 0.28s ease',
+                pointerEvents: 'none',
+              };
+              const submitOrSend = () => {
+                if (editWithAITab === 'discuss') {
+                  if (prompt.trim() && !chatStreaming) handleChat(prompt);
+                } else {
+                  if ((prompt.trim() || promptImage) && !generating) {
+                    handleDesign(prompt);
+                    setEditWithAIOpen(false);
+                  }
+                }
+              };
+              return (
+              <>
+                {/* Discuss-tab chat history — animated vertical reveal above
+                    the action row. Edit tab keeps the design-mode surface
+                    compact; Discuss tab opens it up since chat needs space. */}
+                <div style={{
+                  overflow: 'hidden',
+                  maxHeight: (editWithAIOpen && editWithAITab === 'discuss') ? '40vh' : 0,
+                  opacity:   (editWithAIOpen && editWithAITab === 'discuss') ? 1 : 0,
+                  paddingTop: (editWithAIOpen && editWithAITab === 'discuss') ? 6 : 0,
+                  transition: 'max-height 0.3s ease, opacity 0.25s ease 0.05s, padding-top 0.25s ease',
+                  flex: (editWithAIOpen && editWithAITab === 'discuss') ? 1 : undefined,
+                  minHeight: 0,
+                }}>
+                  <div ref={el => { if (el) el.scrollTop = el.scrollHeight; }}
+                    style={{ height: '100%', overflowY: 'auto', background: 'transparent', border: 'none',
+                             fontSize: 13, padding: '4px 2px' }}>
+                    {chatMessages.length === 0 && (
+                      <span style={{ color: 'var(--brand-text-secondary)', fontSize: 12, fontStyle: 'italic' }}>
+                        Discuss your idea with the advisor before applying it as a design edit…
+                      </span>
+                    )}
+                    {chatMessages.map((m, i) => (
+                      <div key={i} style={{ marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <div style={{ fontSize: 10, fontWeight: 600,
+                          color: m.role === 'user' ? 'var(--brand-primary)' : '#10b981' }}>
+                          {m.role === 'user' ? 'You' : 'Advisor'}
+                        </div>
+                        <div style={{ color: 'var(--brand-text)', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{m.content}</div>
+                        {m.role === 'assistant' && m.content && !chatStreaming && (
+                          <button onClick={() => {
+                            const blocks = [...m.content.matchAll(/```prompt\s*\n([\s\S]*?)```/g)];
+                            const textToUse = blocks.length > 0 ? blocks[blocks.length - 1][1].trim() : m.content;
+                            setPrompt(textToUse);
+                            setEditWithAITab('edit');
+                          }}
+                          style={{ alignSelf: 'flex-start', fontSize: 10, color: 'var(--brand-primary)', cursor: 'pointer',
+                                   background: 'none', border: 'none', padding: '2px 0', textDecoration: 'underline' }}>
+                            Use as prompt
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                {/* Action row — single horizontal line. Closed: [AI][spacer]
+                    [chip][Design/Live]. Open: [X][textarea grows][Submit]
+                    [Design/Live]. The morphing button shrinks from 80→36px,
+                    the textarea wrapper grows from 0→flex:1, and Submit
+                    fades in from width:0→88px so the transition reads as a
+                    horizontal reveal. */}
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, paddingLeft: 2 }}>
+                  {/* Morphing toggle: "AI" ⇄ "×". */}
+                  <button
+                    onClick={() => {
+                      const willOpen = !editWithAIOpen;
+                      setEditWithAIOpen(willOpen);
+                      if (willOpen) {
+                        setEditWithAITab('edit');
+                        setTimeout(() => { if (promptInputRef.current) promptInputRef.current.focus(); }, 0);
+                      }
+                    }}
+                    disabled={generating}
+                    title={editWithAIOpen ? 'Close (Esc)' : 'Ask AI to modify this design'}
+                    style={{
+                      position: 'relative',
+                      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                      width: editWithAIOpen ? 36 : 80, height: 36,
+                      transition: 'width 0.28s ease',
+                      border: '1px solid var(--brand-primary)', borderRadius: 6,
+                      background: 'transparent', color: 'var(--brand-primary)',
+                      cursor: generating ? 'wait' : 'pointer',
+                      fontSize: 13, fontWeight: 600,
+                      overflow: 'hidden', flexShrink: 0,
+                    }}
+                    onMouseEnter={e => e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 10%, transparent 90%)'}
+                    onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
+                    <span style={{ ...morphBase,
+                      opacity: editWithAIOpen ? 0 : 1,
+                      transform: editWithAIOpen ? 'rotate(-90deg) scale(0.6)' : 'rotate(0) scale(1)' }}>
+                      AI
+                    </span>
+                    <span style={{ ...morphBase,
+                      fontSize: 22, lineHeight: '22px',
+                      opacity: editWithAIOpen ? 1 : 0,
+                      transform: editWithAIOpen ? 'rotate(0) scale(1)' : 'rotate(90deg) scale(0.6)' }}>
+                      &#x2715;
+                    </span>
+                  </button>
+                  {/* Textarea wrapper — grows from 0→flex:1 when opening.
+                      Renders even when closed so its ref is stable; the
+                      collapsed state is achieved via flex:0 + max-width:0
+                      + opacity:0 (max-width animates more reliably than
+                      flex-basis cross-browser). */}
+                  <div style={{
+                    flex: editWithAIOpen ? '1 1 0' : '0 0 0',
+                    minWidth: 0,
+                    maxWidth: editWithAIOpen ? '2000px' : 0,
+                    opacity: editWithAIOpen ? 1 : 0,
+                    overflow: 'hidden',
+                    transition: 'flex-grow 0.3s ease, flex-basis 0.3s ease, max-width 0.3s ease, opacity 0.22s ease 0.08s',
+                  }}>
+                    <textarea
+                      ref={promptInputRef}
+                      value={prompt} onChange={e => setPrompt(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          submitOrSend();
+                        }
+                      }}
+                      placeholder={editWithAITab === 'discuss' ? 'Type a message…' : (promptImage ? 'Optionally describe what to change from this image…' : 'Describe a change to the design…')}
+                      rows={2}
+                      disabled={generating || (chatStreaming && editWithAITab === 'discuss')}
+                      tabIndex={editWithAIOpen ? 0 : -1}
+                      className="bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 resize-none"
+                      style={{ color: 'var(--brand-text)', width: '100%', minHeight: 36, overflowY: 'auto' }}
+                    />
+                  </div>
+                  {/* Submit wrapper — fades in alongside the textarea reveal. */}
+                  <div style={{
+                    width: editWithAIOpen ? 88 : 0,
+                    opacity: editWithAIOpen ? 1 : 0,
+                    overflow: 'hidden',
+                    transition: 'width 0.28s ease, opacity 0.22s ease 0.08s',
+                    flexShrink: 0,
+                  }}>
+                    <button
+                      onClick={submitOrSend}
+                      disabled={editWithAITab === 'discuss' ? (chatStreaming || !prompt.trim()) : (generating || (!prompt.trim() && !promptImage))}
+                      tabIndex={editWithAIOpen ? 0 : -1}
+                      className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white
+                                 font-medium px-4 py-2 rounded-lg text-sm transition-colors"
+                      style={{ width: 88, height: 36 }}>
+                      {editWithAITab === 'discuss' ? 'Send' : 'Submit'}
+                    </button>
+                  </div>
+                  {/* Spacer when closed — pushes the chip + Design/Live to
+                      the right edge. Collapses to nothing when open since
+                      the textarea is now eating the remainder. */}
+                  <span style={{ flex: editWithAIOpen ? '0 0 0' : '1 1 0', minWidth: 0 }} />
+                  {/* Live-rebuild chip — only when closed. */}
+                  {wireframeDirty && !editWithAIOpen && (
+                    <span title="The canvas has changes since the last Live build — toggling to Live will re-emit code"
+                      style={{ fontSize: 11, color: 'var(--brand-primary)',
+                               background: 'color-mix(in srgb, var(--brand-primary) 12%, transparent 88%)',
+                               border: '1px solid color-mix(in srgb, var(--brand-primary) 40%, transparent 60%)',
+                               borderRadius: 999, padding: '2px 8px',
+                               display: 'inline-flex', alignItems: 'center', gap: 4,
+                               alignSelf: 'center', flexShrink: 0 }}>
+                      ⌗ Live will rebuild
+                    </span>
+                  )}
+                  {/* Design ⇄ Live — always present on the right of this row. */}
+                  <button onClick={async () => {
+                      if (editWithAIOpen) setEditWithAIOpen(false);
+                      if (designMode) {
+                        if (wireframeDirty) await handlePrompt('');
+                        setDesignMode(false);
+                      } else {
+                        setDesignMode(true);
+                      }
+                    }}
+                    disabled={generating}
+                    title={designMode ? 'Build & switch to the rendered Live preview' : 'Return to the design canvas'}
+                    style={{ height: 36, padding: '0 20px',
+                             border: '1px solid var(--brand-primary)', borderRadius: 6,
+                             background: 'var(--brand-primary)', color: '#fff',
+                             cursor: generating ? 'wait' : 'pointer',
+                             fontSize: 13, fontWeight: 600, minWidth: 90,
+                             opacity: generating ? 0.6 : 1, flexShrink: 0 }}>
+                    {generating ? 'Building…' : (designMode ? 'Live' : 'Design')}
+                  </button>
+                </div>
+              </>
+              );
+            })()}
           </div>
           </>
         )}
@@ -20903,6 +21184,42 @@ RULES FOR THIS REBUILD:
                                               });
                                             setSaveAsAppTarget(null);
                                           }} />}
+      {designError && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex',
+                      alignItems: 'center', justifyContent: 'center', zIndex: 1100 }}
+          onClick={() => setDesignError(null)}>
+          <div onClick={e => e.stopPropagation()}
+            style={{ background: 'var(--brand-surface)', borderRadius: 8, padding: 20,
+                     maxWidth: 720, width: '90%', maxHeight: '80vh',
+                     display: 'flex', flexDirection: 'column', gap: 12,
+                     border: '1px solid var(--brand-border)',
+                     boxShadow: '0 12px 36px rgba(0,0,0,0.4)' }}>
+            <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--brand-text)' }}>
+              {designError.title}
+            </div>
+            <textarea readOnly value={designError.body}
+              ref={el => { if (el) { el.scrollTop = 0; } }}
+              style={{ flex: 1, minHeight: 200, fontFamily: 'ui-monospace, monospace',
+                       fontSize: 12, padding: 12, color: 'var(--brand-text)',
+                       background: 'var(--brand-bg)', border: '1px solid var(--brand-border)',
+                       borderRadius: 6, resize: 'vertical', whiteSpace: 'pre-wrap' }} />
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button onClick={() => {
+                navigator.clipboard.writeText(designError.title + '\n\n' + designError.body);
+              }}
+                className="bg-slate-700 hover:bg-slate-600 text-white text-sm rounded transition-colors"
+                style={{ padding: '8px 14px', fontWeight: 500 }}>
+                Copy
+              </button>
+              <button onClick={() => setDesignError(null)}
+                className="bg-blue-600 hover:bg-blue-500 text-white text-sm rounded transition-colors"
+                style={{ padding: '8px 14px', fontWeight: 600 }}>
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {deleteGroupTarget && (() => {
         const arr = getChildrenAtPath(navTree, deleteGroupTarget.path);
         const folder = arr && arr[deleteGroupTarget.idx];

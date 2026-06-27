@@ -136,7 +136,101 @@ async def build_capability_context(user_id: str, target_type: str = "self",
         if isinstance(catalog, str):
             catalog = json.loads(catalog)
 
-        if not catalog or not catalog.get("schemas"):
+        if not catalog:
+            continue
+
+        # ── MCP catalogs ─────────────────────────────────────────────────
+        # MCP connections expose tools/resources/prompts instead of SQL
+        # schemas, with a single-bit per-role grant model (no CRUD). Emit
+        # a dedicated --- Data Source: section so the build-time AI knows
+        # the tools exist and how to invoke them.
+        if conn["conn_type"] == "mcp":
+            def _mcp_allowed(item: dict) -> bool:
+                perms = item.get("permissions", {})
+                if not any(perms.get(rn, False) for rn in creator_role_names):
+                    return False
+                if target_role_names is not None:
+                    if not any(perms.get(rn, False) for rn in target_role_names):
+                        return False
+                return True
+
+            mcp_tools     = [t for t in catalog.get("tools", [])              if _mcp_allowed(t)]
+            mcp_resources = [r for r in catalog.get("resources", [])          if _mcp_allowed(r)]
+            mcp_templates = [t for t in catalog.get("resource_templates", []) if _mcp_allowed(t)]
+            mcp_prompts   = [p for p in catalog.get("prompts", [])            if _mcp_allowed(p)]
+
+            if not (mcp_tools or mcp_resources or mcp_templates or mcp_prompts):
+                continue
+
+            conn_section = [f"\n--- Data Source: {conn['name']} (mcp) ---"]
+            conn_section.append(f"Connection ID: {conn['id']}")
+            if catalog.get("description"):
+                conn_section.append(f"Description: {catalog['description']}")
+
+            conn_section.append(
+                "This is an MCP (Model Context Protocol) data source. Invoke "
+                "its tools by POSTing to:\n"
+                f"  {_data_base_url()}/data/mcp/{conn['id']}/invoke\n"
+                "  Body: {\"name\": \"<tool_name>\", \"inputs\": { ...arguments matching the tool's input_schema... }}\n"
+                "  Response: raw JSON result from the tool (shape varies per tool).\n"
+                "The same auth model as SQL data sources applies — the host shell "
+                "passes the session cookie automatically; do NOT add Authorization "
+                "or x-user-id headers."
+            )
+
+            if mcp_tools:
+                tool_lines = ["\nTools:"]
+                for t in mcp_tools:
+                    line = f"  - {t['name']}"
+                    if t.get("description"):
+                        line += f" — {t['description']}"
+                    tool_lines.append(line)
+                    schema = t.get("input_schema") or {}
+                    if schema:
+                        tool_lines.append(f"    input_schema: {json.dumps(schema)}")
+                conn_section.append("\n".join(tool_lines))
+
+            if mcp_resources:
+                res_lines = ["\nResources:"]
+                for r in mcp_resources:
+                    line = f"  - {r['uri']}"
+                    if r.get("name"):
+                        line += f" ({r['name']})"
+                    if r.get("description"):
+                        line += f" — {r['description']}"
+                    res_lines.append(line)
+                conn_section.append("\n".join(res_lines))
+
+            if mcp_templates:
+                tpl_lines = ["\nResource templates:"]
+                for t in mcp_templates:
+                    line = f"  - {t['uri_template']}"
+                    if t.get("name"):
+                        line += f" ({t['name']})"
+                    if t.get("description"):
+                        line += f" — {t['description']}"
+                    tpl_lines.append(line)
+                conn_section.append("\n".join(tpl_lines))
+
+            if mcp_prompts:
+                prompt_lines = ["\nPrompts:"]
+                for p in mcp_prompts:
+                    line = f"  - {p['name']}"
+                    if p.get("description"):
+                        line += f" — {p['description']}"
+                    prompt_lines.append(line)
+                    args = p.get("arguments") or []
+                    if args:
+                        arg_names = ", ".join(a.get("name", "") for a in args if a.get("name"))
+                        if arg_names:
+                            prompt_lines.append(f"    args: {arg_names}")
+                conn_section.append("\n".join(prompt_lines))
+
+            sections.append("\n".join(conn_section))
+            continue
+
+        # ── SQL catalogs ─────────────────────────────────────────────────
+        if not catalog.get("schemas"):
             continue
 
         conn_section = [f"\n--- Data Source: {conn['name']} ({conn['conn_type']}) ---"]

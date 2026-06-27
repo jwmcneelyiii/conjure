@@ -316,6 +316,14 @@ DATA BINDINGS
   the connection ids and `schema.table` names listed in the SCHEMA section
   below — never invent one. The `table` value must be the qualified form,
   exactly as shown (e.g. `module_cj_crm.deals`, not bare `deals`).
+- MCP tools (when listed in the SCHEMA under an MCP connection) bind via a
+  DIFFERENT source shape: `{ kind: 'mcp_tool', connectionId, tool, inputs? }`.
+  Use this shape when a widget should display the rows returned by an MCP
+  tool invocation. `tool` is the tool name; `inputs` is an optional object
+  matching the tool's input_schema. NEVER use the SQL-style `{ connectionId,
+  table }` shape with an MCP connection — that produces an empty table.
+  Table widgets are the most common host for `kind: 'mcp_tool'` sources;
+  the runtime infers columns from the first returned row.
 - Field references inside a widget are bare column names from that widget's
   bound table (e.g. `title`, `value`, `expected_close`).
 - One-hop joins are allowed on READ widgets via dotted notation: prefix is
@@ -467,6 +475,39 @@ def _format_schema_for_prompt(schema_data: dict) -> str:
                     f"    {j['left_table']}.{j['left_column']}"
                     f"  --[{j['label']}]-->  {j['right_table']}.{j['right_column']}"
                 )
+
+        # MCP connections expose tools/resources/templates/prompts instead of
+        # SQL tables. List them so the AI can bind data widgets via
+        # `source: { kind: 'mcp_tool', connectionId, tool, inputs }` and the
+        # runtime auto-renders the tool's response as rows.
+        mcp = conn.get("mcp") or {}
+        mcp_tools     = mcp.get("tools")              or []
+        mcp_resources = mcp.get("resources")          or []
+        mcp_templates = mcp.get("resource_templates") or []
+        mcp_prompts   = mcp.get("prompts")            or []
+        if mcp_tools:
+            parts.append("  mcp tools (bind via source.kind='mcp_tool'):")
+            for t in mcp_tools:
+                tdesc = f" — {t['description']}" if t.get("description") else ""
+                parts.append(f"    tool: {t['name']}{tdesc}")
+                schema = t.get("input_schema") or {}
+                if schema:
+                    parts.append(f"      input_schema: {json.dumps(schema)}")
+        if mcp_resources:
+            parts.append("  mcp resources:")
+            for r in mcp_resources:
+                rdesc = f" — {r['description']}" if r.get("description") else ""
+                parts.append(f"    resource: {r['uri']}{rdesc}")
+        if mcp_templates:
+            parts.append("  mcp resource templates:")
+            for t in mcp_templates:
+                tdesc = f" — {t['description']}" if t.get("description") else ""
+                parts.append(f"    template: {t['uri_template']}{tdesc}")
+        if mcp_prompts:
+            parts.append("  mcp prompts:")
+            for p in mcp_prompts:
+                pdesc = f" — {p['description']}" if p.get("description") else ""
+                parts.append(f"    prompt: {p['name']}{pdesc}")
 
     return "\n".join(parts)
 

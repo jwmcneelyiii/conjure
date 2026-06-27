@@ -5855,8 +5855,10 @@ async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest, user_id:
     await _assert_page_access(pool, page_id, user_id)
     import json as _json
     payload = _json.dumps(body.wireframe_doc) if body.wireframe_doc is not None else None
+    # Persisting a wireframe to a page commits it to design mode if not
+    # already committed. COALESCE keeps any existing mode untouched.
     row = await pool.fetchrow(
-        "UPDATE pages SET wireframe_doc = $1::jsonb, updated_at = now() WHERE id = $2 RETURNING id, wireframe_doc",
+        "UPDATE pages SET wireframe_doc = $1::jsonb, mode = COALESCE(mode, 'design'), updated_at = now() WHERE id = $2 RETURNING id, wireframe_doc",
         payload, page_id,
     )
     if not row:

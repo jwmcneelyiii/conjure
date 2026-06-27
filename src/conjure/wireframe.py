@@ -75,12 +75,38 @@ class SourceRef(BaseModel):
     existed had only connectionId + table; loading them yields kind='table'.
     """
     model_config = ConfigDict(extra='forbid')
-    connectionId: str
-    table: str = ''  # 'schema.table' (kind='table')
-    kind: Literal['table', 'mcp_resource', 'mcp_tool'] = 'table'
-    uri: Optional[str] = None       # kind='mcp_resource'
-    tool: Optional[str] = None      # kind='mcp_tool'
-    inputs: Optional[dict] = None   # kind='mcp_tool'
+    connectionId: str = Field(
+        description="Connection ID — must match a connection listed in SCHEMA. "
+                    "If the SCHEMA shows it as type 'mcp', set kind='mcp_tool' "
+                    "(or 'mcp_resource') instead of leaving it as the default 'table'."
+    )
+    table: str = Field(
+        default='',
+        description="Qualified 'schema.table'. ONLY for kind='table'. Leave empty "
+                    "and DO NOT use this field when kind='mcp_tool' or 'mcp_resource'."
+    )
+    kind: Literal['table', 'mcp_resource', 'mcp_tool'] = Field(
+        default='table',
+        description="Source kind. Set to 'mcp_tool' when binding to an MCP "
+                    "connection's tool (then fill `tool`, optionally `inputs`). "
+                    "Set to 'mcp_resource' when binding to a static MCP resource "
+                    "(then fill `uri`). Only use the default 'table' when the "
+                    "connection is SQL-shaped with schemas/tables in SCHEMA."
+    )
+    uri: Optional[str] = Field(
+        default=None,
+        description="Resource URI. ONLY for kind='mcp_resource'."
+    )
+    tool: Optional[str] = Field(
+        default=None,
+        description="MCP tool name (matches an entry in SCHEMA's 'mcp tools' list "
+                    "for this connection). REQUIRED when kind='mcp_tool'."
+    )
+    inputs: Optional[dict] = Field(
+        default=None,
+        description="Optional inputs object passed to the MCP tool, shape matches "
+                    "the tool's input_schema. ONLY for kind='mcp_tool'."
+    )
 
 
 # ───── Visual components ────────────────────────────────────────────────────
@@ -1536,13 +1562,18 @@ def validate_wireframe_doc(
             return
 
         if kind == 'button':
-            if comp.action.type == 'create' and comp.action.source is not None:
-                validate_source(comp.action.source, f'{path}.action.source')
+            # `action` is a list of ButtonAction (legacy single→list coerced
+            # at parse time). Walk it so create-actions with explicit sources
+            # are catalog-validated.
+            for a_idx, a in enumerate(comp.action or []):
+                if getattr(a, 'type', None) == 'create' and getattr(a, 'source', None) is not None:
+                    validate_source(a.source, f'{path}.action[{a_idx}].source')
             return
 
         if kind == 'iconButton':
-            if comp.action.type == 'create' and comp.action.source is not None:
-                validate_source(comp.action.source, f'{path}.action.source')
+            for a_idx, a in enumerate(comp.action or []):
+                if getattr(a, 'type', None) == 'create' and getattr(a, 'source', None) is not None:
+                    validate_source(a.source, f'{path}.action[{a_idx}].source')
             # State binding lives on the row record at row-template-time, so
             # there's no source to validate here. The row-template validator
             # (future) will enforce stateField against the row's table.

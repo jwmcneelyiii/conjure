@@ -253,17 +253,25 @@ async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = No
                 wf_payload, user_id,
             )
             if wireframe_doc is not None:
+                # Build emitted from a wireframe → design page. COALESCE pins
+                # the mode on first commit and is a no-op once set, so a
+                # pre-redesign page that already has a mode keeps it.
                 return await conn.fetchrow(
                     """
-                    UPDATE pages SET code = $1, wireframe_doc = $2::jsonb, updated_at = now()
+                    UPDATE pages SET code = $1, wireframe_doc = $2::jsonb,
+                                     mode = COALESCE(mode, 'design'),
+                                     updated_at = now()
                     WHERE id = $3
                     RETURNING *
                     """,
                     code, wf_payload, page_id,
                 )
+            # Plain code build → vibe-code page. Same COALESCE rule.
             return await conn.fetchrow(
                 """
-                UPDATE pages SET code = $1, updated_at = now()
+                UPDATE pages SET code = $1,
+                                 mode = COALESCE(mode, 'code'),
+                                 updated_at = now()
                 WHERE id = $2
                 RETURNING *
                 """,
@@ -293,7 +301,9 @@ async def save_design(pool: Pool, page_id: str, wireframe_doc: dict,
             )
             return await conn.fetchrow(
                 """
-                UPDATE pages SET wireframe_doc = $1::jsonb, updated_at = now()
+                UPDATE pages SET wireframe_doc = $1::jsonb,
+                                 mode = COALESCE(mode, 'design'),
+                                 updated_at = now()
                 WHERE id = $2
                 RETURNING *
                 """,

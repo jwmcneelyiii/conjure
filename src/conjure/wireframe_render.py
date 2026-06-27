@@ -1400,20 +1400,36 @@ def _emit_button(comp: dict, ctx: RenderContext) -> str:
     )
     hover_handler = _emit_event_handler(hover_actions, caller_js) if hover_actions else None
 
+    # Match the canvas's MockButton structure exactly: an outer flex
+    # wrapper with alignItems:stretch so the button fills the grid cell
+    # vertically, and the button itself is a flex:1 centered control.
+    # Without this the live <button> shrank to its label's intrinsic
+    # height and read totally different from the canvas preview.
+    outlined = (comp.get('background') == 'transparent')
+    if outlined:
+        border_color = 'var(--brand-primary)'
+    else:
+        border_color = 'transparent'
     props = f"onClick: {click_handler}"
     if hover_handler:
         props += f", onMouseEnter: {hover_handler}"
     props += (
-        ", style: { padding: '8px 16px', "
-        "borderRadius: 'var(--brand-radius, 6px)', "
+        ", style: { flex: 1, minWidth: 0, minHeight: 0, "
+        "padding: '6px 16px', "
+        f"border: '1.5px solid {border_color}', "
         f"background: {bg}, color: {color}, "
-        "border: 'none', cursor: 'pointer', fontWeight: 600 }"
+        "borderRadius: 'var(--brand-radius, 6px)', "
+        "display: 'flex', alignItems: 'center', justifyContent: 'center', "
+        "cursor: 'pointer', fontSize: 12, fontWeight: 600, "
+        "fontFamily: 'inherit', overflow: 'hidden' }"
     )
 
     inner = (
-        "React.createElement('button', { "
+        "React.createElement('div', { style: { "
+        "height: '100%', width: '100%', display: 'flex', alignItems: 'stretch' "
+        "} }, React.createElement('button', { "
         + props +
-        f" }}, {_js(label)})"
+        f" }}, {_js(label)}))"
     )
     return _wrap_cell(comp, inner, suppress_bg=True)
 
@@ -1953,7 +1969,14 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
     field = c.get('field') or ''
     src = c.get('source') or {}
     src_table = src.get('table') or ''
-    sources_match = bool(src) and src_table == parent_table
+    # Same inheritance + bare-vs-qualified tolerance as Detail inner cells:
+    # row-template cells without their own `source` inherit the table's row
+    # context; cells with a matching table (bare or qualified) bind to it;
+    # cells with a different explicit table are treated as foreign.
+    sources_match = (not src_table) or (
+        src_table == parent_table
+        or src_table == parent_table.split('.')[-1]
+    )
 
     if kind == 'text':
         # Resolve mail-merge tokens against the row when shorthand is used
@@ -2034,11 +2057,17 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
             for a in action_list
         )
         icon = c.get('icon') or 'star'
+        icon_color = c.get('iconColor') or ''
+        button_style = (
+            "background: 'transparent', border: 'none', cursor: 'pointer', "
+            "padding: 4, display: 'inline-flex', alignItems: 'center', justifyContent: 'center'"
+            + (f", color: {_js(icon_color)}" if icon_color else ", color: 'var(--brand-primary)'")
+        )
         inner = (
             "React.createElement('button', { "
             f"onClick: function (e) {{ e.stopPropagation(); {handler_calls}; }}, "
-            "style: { background: 'transparent', border: 'none', cursor: 'pointer' } "
-            f"}}, React.createElement('span', null, {_js('[' + icon + ']')}))"
+            f"style: {{ {button_style} }} "
+            f"}}, {_emit_icon_svg(icon, size=16)})"
         )
 
     elif kind == 'image' and sources_match and field:
@@ -2331,7 +2360,16 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
     cid = c.get('id') or ''
     field = c.get('field') or ''
     src = c.get('source') or {}
-    sources_match = bool(src) and src.get('table') == parent_table
+    # Inner cells inherit the Detail's row context when they omit `source`
+    # entirely (the common shape — the AI prompt discourages repeating the
+    # parent's binding) OR when they specify the same table in either
+    # qualified or bare form. Only a different explicit table is treated
+    # as a real foreign binding that doesn't inherit.
+    src_table = (src.get('table') or '') if src else ''
+    sources_match = (not src_table) or (
+        src_table == parent_table
+        or src_table == parent_table.split('.')[-1]
+    )
 
     # Reusable inline span for single-line, ellipsis-truncated text.
     def truncated_span(value_js: str, *, weight: str = 'normal') -> str:
