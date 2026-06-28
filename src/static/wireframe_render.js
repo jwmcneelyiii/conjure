@@ -105,11 +105,16 @@
     // their track by default) but harmless.
     function wrapCell(comp, inner, opts) {
       var suppressBg = opts && opts.suppressBg;
+      // `padding` is universal on every Component. Defaults to 0 (content
+      // flush to cell edges). Numeric px — applied symmetrically.
+      var pad = (comp && typeof comp.padding === 'number') ? comp.padding : 0;
       var style = Object.assign({}, gridStyle(comp.gridLayout), {
         background: suppressBg ? 'transparent' : bgExpr(comp),
         borderRadius: 'var(--brand-radius, 6px)',
         width: '100%',
         height: '100%',
+        padding: pad || undefined,
+        boxSizing: pad ? 'border-box' : undefined,
       });
       return h('div', {
         id: 'cj-cmp-' + comp.id,
@@ -1839,12 +1844,13 @@
         onDelete: function () { fireTrigger('onDelete'); },
       };
 
-      // Inner-grid columns template — first column auto-sized for labels,
-      // the rest minmax(0,1fr). Matches the Python emitter so the
-      // "label in column 1" layout reads identically.
-      var colsTemplate = innerCols <= 1
-        ? 'auto'
-        : 'auto repeat(' + (innerCols - 1) + ', minmax(0, 1fr))';
+      // Inner-grid columns template — N equal 1fr columns. Matches the
+      // canvas's MockDetail so authored positions render at the same
+      // visual cell coords in both surfaces, and so cells scale
+      // proportionally on narrower viewports instead of collapsing the
+      // first column to its content size (which truncated labels at
+      // tablet/mobile width when nothing else lived in column 1).
+      var colsTemplate = 'repeat(' + innerCols + ', 1fr)';
 
       var titleEl = comp.title
         ? h('h3', {
@@ -1878,7 +1884,7 @@
               display: 'grid',
               gridTemplateColumns: colsTemplate,
               gridTemplateRows: 'repeat(' + innerRows + ', 1fr)',
-              gap: 8, height: '100%',
+              gap: 0, height: '100%',
               containerType: 'inline-size',
             },
           }, children),
@@ -2094,20 +2100,132 @@
 
     // ── aiPanel ──────────────────────────────────────────────────────────
     //
-    // AI Panel is a user-authored function compiled at design time. The
-    // function lives at window.AiPanel_<id> when compiled; this renderer
-    // just invokes it. Uncompiled panels show a placeholder so the author
-    // knows to open settings and click Regenerate.
+    // AI Panel is a user-authored function compiled at design time. Each
+    // panel's compiled JS lives at comp.code on the wireframe. In the
+    // legacy Python-emit path, those bodies were concatenated as a
+    // preamble in front of pages.code; the iframe's eval put each one on
+    // window.AiPanel_<id>. With the unified renderer driving the iframe
+    // directly (Phase 4), nothing evals that preamble, so PageRoot has
+    // to compile and register the bodies itself before any panel renders.
+    // See _build_ai_panel_preamble in src/conjure/router.py for the
+    // original.
+
+    var _AiPanelBoundary = (function () {
+      function _AiPanelBoundary(props) {
+        React.Component.call(this, props);
+        this.state = { error: null };
+      }
+      _AiPanelBoundary.prototype = Object.create(React.Component.prototype);
+      _AiPanelBoundary.prototype.constructor = _AiPanelBoundary;
+      _AiPanelBoundary.getDerivedStateFromError = function (error) {
+        return { error: error };
+      };
+      _AiPanelBoundary.prototype.render = function () {
+        if (this.state.error) {
+          var msg = (this.state.error && this.state.error.message)
+            ? this.state.error.message
+            : String(this.state.error);
+          return h('div', {
+            className: 'p-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded',
+          }, (this.props.panelName || 'Panel') + ' encountered an error: ' + msg);
+        }
+        return this.props.children;
+      };
+      return _AiPanelBoundary;
+    })();
+    // Expose for pages whose code might reference it (back-compat with
+    // the Python preamble, which defined it at top-level).
+    if (typeof window !== 'undefined' && !window._AiPanelBoundary) {
+      window._AiPanelBoundary = _AiPanelBoundary;
+    }
+
+    var _AI_PANEL_FN_DECL_RE = /function\s+(AiPanel_[A-Za-z0-9_]+)\s*\(/;
+
+    function _compileOneAiPanel(comp) {
+      // Compile comp.code into a React component and register it at
+      // window.AiPanel_<comp.id>. Canonicalizes the function name to the
+      // current comp.id so duplicated panels (which inherit their source
+      // panel's id-baked-into-fn-name) still resolve correctly. Mirrors
+      // _build_ai_panel_preamble's rewrite step.
+      var raw = comp && comp.code;
+      if (typeof raw !== 'string' || !raw.trim()) return false;
+      var code = raw.trim();
+      var compId = comp.id || '';
+      var expectedFn = 'AiPanel_' + compId.replace(/-/g, '_');
+      var m = code.match(_AI_PANEL_FN_DECL_RE);
+      if (m && m[1] !== expectedFn) {
+        code = code.split(m[1]).join(expectedFn);
+      }
+      try {
+        var factory = new Function(code + '\nreturn ' + expectedFn + ';');
+        window[expectedFn] = factory();
+        return true;
+      } catch (e) {
+        console.error('Conjure: failed to compile ' + expectedFn, e);
+        return false;
+      }
+    }
+
+    function _walkAiPanels(wf, visit) {
+      // Walk every aiPanel anywhere in the wireframe (sections, tabs,
+      // detail layouts, table strips, modals). Mirrors _walk_aipanels
+      // in router.py.
+      if (!wf || typeof wf !== 'object') return;
+      function walk(comps) {
+        if (!Array.isArray(comps)) return;
+        for (var i = 0; i < comps.length; i++) {
+          var c = comps[i];
+          if (!c || typeof c !== 'object') continue;
+          if (c.kind === 'aiPanel') visit(c);
+          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+            for (var j = 0; j < c.tabs.length; j++) {
+              walk((c.tabs[j] || {}).components);
+            }
+          }
+          if (c.kind === 'detail') {
+            walk(((c.layout) || {}).components);
+          }
+          if (c.kind === 'table') {
+            walk(((c.headerStrip) || {}).components);
+            walk(((c.rowTemplate) || {}).components);
+          }
+        }
+      }
+      (wf.layout || []).forEach(function (s) { walk(s && s.components); });
+      (wf.modals || []).forEach(function (m) { walk(m && m.components); });
+    }
+
+    function compileAndRegisterAiPanels(wf) {
+      // Returns the set of comp.ids that have a successfully-compiled
+      // function on window. The renderer uses this set (via ctx) to
+      // decide whether to invoke window.AiPanel_<id> or show the
+      // not-yet-compiled placeholder.
+      var registered = new Set();
+      _walkAiPanels(wf, function (comp) {
+        if (_compileOneAiPanel(comp)) {
+          registered.add(comp.id);
+        }
+      });
+      return registered;
+    }
 
     function renderAiPanel(comp, ctx) {
       var cid = comp.id || '';
-      var hasCode = !!comp._hasCode || (ctx.aiPanelIds && ctx.aiPanelIds.has && ctx.aiPanelIds.has(cid));
+      // Three signals of "compiled": (1) the server-stripped flag the
+      // page-AI sees, (2) the live ctx set populated by PageRoot at
+      // mount, (3) the wireframe's own comp.code field (present on
+      // raw wireframe_doc reads from the DB). Any one is sufficient.
+      var hasCode = !!comp._hasCode
+                 || (ctx.aiPanelIds && ctx.aiPanelIds.has && ctx.aiPanelIds.has(cid))
+                 || (typeof comp.code === 'string' && comp.code.trim().length > 0);
       var inner;
       if (hasCode) {
         var fnName = 'AiPanel_' + cid.replace(/-/g, '_');
         var Fn = window[fnName];
         if (typeof Fn === 'function') {
-          inner = h(Fn, {});
+          inner = h(_AiPanelBoundary,
+            { panelName: comp.title || 'Panel' },
+            h(Fn, {}));
         } else {
           inner = h('div', {
             style: {
@@ -3103,7 +3221,7 @@
             flex: 1, display: 'grid',
             gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
             gridTemplateRows: 'repeat(' + rows + ', 1fr)',
-            gap: 8, minHeight: 0, overflow: 'auto',
+            gap: 0, minHeight: 0, overflow: 'auto',
           },
         }, children),
       ]));
@@ -3276,7 +3394,7 @@
           display: 'grid',
           gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
           gridAutoRows: 'minmax(40px, auto)',
-          gap: 8,
+          gap: 0,
           padding: 12,
           minHeight: 0,
           containerType: 'inline-size',
@@ -3287,7 +3405,7 @@
           display: 'grid',
           gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
           gridTemplateRows: 'repeat(' + rows + ', 1fr)',
-          gap: 8,
+          gap: 0,
           padding: 12,
           minHeight: 0,
           containerType: 'inline-size',
@@ -3372,6 +3490,230 @@
       }, []);
     }
 
+    // ── Responsive (@media) style emit ───────────────────────────────────
+    //
+    // The Python emitter generates a <style> element with @media-wrapped
+    // rules that (a) reposition components carrying tablet/mobile grid
+    // overrides and (b) regrid the immediate container (section, modal,
+    // detail) to the breakpoint's column count. Without this, mobile-
+    // authored layouts collapse to the desktop grid and look nothing like
+    // the canvas's mobile preview. Mirrors _emit_responsive_style in
+    // src/conjure/wireframe_render.py — keep them in sync.
+
+    var _MODAL_BREAKPOINT_FIELDS = [
+      'tabletPreviewWidth', 'tabletPreviewHeight', 'tabletGridCols', 'tabletGridRows',
+      'mobilePreviewWidth', 'mobilePreviewHeight', 'mobileGridCols', 'mobileGridRows',
+    ];
+
+    function _hasAnyResponsive(wf) {
+      var found = false;
+      function walk(comps) {
+        if (!Array.isArray(comps)) return;
+        for (var i = 0; i < comps.length; i++) {
+          var c = comps[i];
+          if (!c || typeof c !== 'object') continue;
+          if (c.tabletGridLayout || c.mobileGridLayout) found = true;
+          if (c.hiddenOnTablet || c.hiddenOnMobile) found = true;
+          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+            for (var j = 0; j < c.tabs.length; j++) walk((c.tabs[j] || {}).components);
+          } else if (c.kind === 'detail') {
+            walk(((c.layout) || {}).components);
+          } else if (c.kind === 'table') {
+            walk(((c.headerStrip) || {}).components);
+            walk(((c.rowTemplate) || {}).components);
+          }
+        }
+      }
+      (wf.layout || []).forEach(function (s) { walk(s && s.components); });
+      (wf.modals || []).forEach(function (m) {
+        walk(m && m.components);
+        for (var k = 0; k < _MODAL_BREAKPOINT_FIELDS.length; k++) {
+          if (m && m[_MODAL_BREAKPOINT_FIELDS[k]] != null) { found = true; break; }
+        }
+      });
+      return found;
+    }
+
+    function _regridRule(selector, cols, kind) {
+      // Sections keep a 40px row floor for legitimately empty/placeholder
+      // cells. Modals and details use plain auto — they hold real content
+      // and a 40px floor multiplies any oversized rowSpan into wasted height.
+      var autoRows = (kind === 'section') ? 'minmax(40px, auto)' : 'auto';
+      var chrome = (kind === 'section') ? 'flex: 0 0 auto !important; ' : '';
+      return selector + ' { '
+        + 'grid-template-columns: repeat(' + cols + ', 1fr) !important; '
+        + 'grid-template-rows: none !important; '
+        + 'grid-auto-rows: ' + autoRows + ' !important; '
+        + chrome
+        + '}';
+    }
+
+    function _modalPanelSizeRule(mid, width, height, desktopW, desktopH) {
+      var w = (width != null) ? width : desktopW;
+      var h = (height != null) ? height : desktopH;
+      if (w == null && h == null) return '';
+      var parts = [];
+      if (w != null) parts.push('width: ' + parseInt(w, 10) + 'px !important');
+      if (h != null) parts.push('height: ' + parseInt(h, 10) + 'px !important');
+      return '#cj-mdl-' + mid + '-panel { ' + parts.join('; ') + '; }';
+    }
+
+    function buildResponsiveCss(wf) {
+      if (!_hasAnyResponsive(wf)) return '';
+
+      var tabletRules = [];
+      var mobileRules = [];
+      var sectionsTablet = new Set();
+      var sectionsMobile = new Set();
+      var modalsTablet = new Set();
+      var modalsMobile = new Set();
+      var detailsTablet = new Set();
+      var detailsMobile = new Set();
+
+      function markTablet(sid, mid, did) {
+        if (did) detailsTablet.add(did);
+        else if (mid) modalsTablet.add(mid);
+        else if (sid) sectionsTablet.add(sid);
+      }
+      function markMobile(sid, mid, did) {
+        if (did) detailsMobile.add(did);
+        else if (mid) modalsMobile.add(mid);
+        else if (sid) sectionsMobile.add(sid);
+      }
+
+      function visit(c, sid, mid, did) {
+        var cid = c && c.id;
+        if (!cid) return;
+        if (c.tabletGridLayout) {
+          var gl = c.tabletGridLayout;
+          markTablet(sid, mid, did);
+          tabletRules.push(
+            '#cj-cmp-' + cid + ' { '
+            + 'grid-column: ' + (gl.col || 1) + ' / span ' + (gl.colSpan || 1) + ' !important; '
+            + 'grid-row: ' + (gl.row || 1) + ' / span ' + (gl.rowSpan || 1) + ' !important; '
+            + '}'
+          );
+        }
+        if (c.hiddenOnTablet) {
+          tabletRules.push('#cj-cmp-' + cid + ' { display: none !important; }');
+        }
+        if (c.mobileGridLayout) {
+          var glm = c.mobileGridLayout;
+          markMobile(sid, mid, did);
+          mobileRules.push(
+            '#cj-cmp-' + cid + ' { '
+            + 'grid-column: ' + (glm.col || 1) + ' / span ' + (glm.colSpan || 1) + ' !important; '
+            + 'grid-row: ' + (glm.row || 1) + ' / span ' + (glm.rowSpan || 1) + ' !important; '
+            + '}'
+          );
+        }
+        if (c.hiddenOnMobile) {
+          mobileRules.push('#cj-cmp-' + cid + ' { display: none !important; }');
+        }
+      }
+
+      function walk(comps, sid, mid, did) {
+        if (!Array.isArray(comps)) return;
+        for (var i = 0; i < comps.length; i++) {
+          var c = comps[i];
+          if (!c || typeof c !== 'object') continue;
+          visit(c, sid, mid, did);
+          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+            for (var j = 0; j < c.tabs.length; j++) {
+              walk((c.tabs[j] || {}).components, sid, mid, did);
+            }
+          } else if (c.kind === 'detail') {
+            walk(((c.layout) || {}).components, sid, mid, c.id || '');
+          } else if (c.kind === 'table') {
+            walk(((c.headerStrip) || {}).components, sid, mid, did);
+            walk(((c.rowTemplate) || {}).components, sid, mid, did);
+          }
+        }
+      }
+
+      (wf.layout || []).forEach(function (s) {
+        var sid = (s && s.id) || '';
+        walk(s && s.components, sid, '', '');
+      });
+      (wf.modals || []).forEach(function (m) {
+        var mid = (m && m.id) || '';
+        walk(m && m.components, '', mid, '');
+      });
+
+      var tabletModalRules = '';
+      var mobileModalRules = '';
+      (wf.modals || []).forEach(function (m) {
+        if (!m || typeof m !== 'object') return;
+        var mid = m.id || '';
+        if (!mid) return;
+        var dw = m.previewWidth;
+        var dh = m.previewHeight;
+
+        var tabletDimsSet = (m.tabletPreviewWidth != null || m.tabletPreviewHeight != null);
+        var tabletGridOverride = m.tabletGridCols;
+        if (tabletDimsSet) {
+          tabletModalRules += _modalPanelSizeRule(mid, m.tabletPreviewWidth, m.tabletPreviewHeight, dw, dh);
+        }
+        if (tabletGridOverride != null || modalsTablet.has(mid)) {
+          var tCols = (tabletGridOverride != null) ? parseInt(tabletGridOverride, 10) : 12;
+          tabletModalRules += _regridRule('#cj-modal-' + mid + '-inner', tCols, 'modal');
+        }
+
+        var mobileDimsSet = (m.mobilePreviewWidth != null || m.mobilePreviewHeight != null);
+        var mobileGridOverride = m.mobileGridCols;
+        if (mobileDimsSet) {
+          mobileModalRules += _modalPanelSizeRule(mid, m.mobilePreviewWidth, m.mobilePreviewHeight, dw, dh);
+        }
+        if (mobileGridOverride != null || modalsMobile.has(mid)) {
+          var mCols = (mobileGridOverride != null) ? parseInt(mobileGridOverride, 10) : 4;
+          mobileModalRules += _regridRule('#cj-modal-' + mid + '-inner', mCols, 'modal');
+        }
+      });
+
+      var tabletContainer = '';
+      sectionsTablet.forEach(function (sid) {
+        tabletContainer += _regridRule('#cj-sec-' + sid, 12, 'section');
+      });
+      tabletContainer += tabletModalRules;
+      detailsTablet.forEach(function (did) {
+        tabletContainer += _regridRule('#cj-cmp-' + did + '-inner', 12, 'detail');
+      });
+
+      var mobileContainer = '';
+      sectionsMobile.forEach(function (sid) {
+        mobileContainer += _regridRule('#cj-sec-' + sid, 4, 'section');
+      });
+      mobileContainer += mobileModalRules;
+      detailsMobile.forEach(function (did) {
+        mobileContainer += _regridRule('#cj-cmp-' + did + '-inner', 4, 'detail');
+      });
+
+      var parts = [];
+      if (tabletRules.length || tabletContainer) {
+        parts.push(
+          '@media (max-width: 1023px) and (min-width: 768px) { '
+          + tabletContainer
+          + tabletRules.join('')
+          + ' }'
+        );
+      }
+      if (mobileRules.length || mobileContainer) {
+        parts.push(
+          '@media (max-width: 767px) { '
+          + mobileContainer
+          + mobileRules.join('')
+          + ' }'
+        );
+      }
+      return parts.join(' ');
+    }
+
+    function emitResponsiveStyleElement(wf) {
+      var css = buildResponsiveCss(wf);
+      if (!css) return null;
+      return h('style', { dangerouslySetInnerHTML: { __html: css } });
+    }
+
     // Page root component — owns the modal state hook and the page
     // lifecycle hooks. The renderPage entry point hands back this
     // component so the consumer can mount it anywhere in their React
@@ -3380,10 +3722,26 @@
     function PageRoot(props) {
       var wf = props.wf || {};
       var opts = props.opts || {};
+      // Compile + register every aiPanel's function body before the first
+      // render so renderAiPanel can call window.AiPanel_<id> synchronously.
+      // useMemo with [wf] keeps it idempotent across re-renders and re-runs
+      // when the wireframe doc changes (canvas edits, regen). Mirrors the
+      // Python preamble splicing done in router.py / wireframe_render.py.
+      // Canvas reads use a stripped wireframe (comp.code removed, _hasCode
+      // boolean only), so compile is a no-op there and the explicit
+      // aiPanelIds opt feeds the renderer instead.
+      var registeredIds = React.useMemo(function () {
+        var fromCode = compileAndRegisterAiPanels(wf);
+        var explicit = opts.aiPanelIds;
+        if (explicit && explicit.forEach) {
+          explicit.forEach(function (id) { fromCode.add(id); });
+        }
+        return fromCode;
+      }, [wf]);
       var ctx = {
         canvasMode: !!opts.canvasMode,
         schemaCatalog: opts.schemaCatalog || null,
-        aiPanelIds: opts.aiPanelIds || new Set(),
+        aiPanelIds: registeredIds,
         // Compiled custom-action registry (id → AsyncFunction). Empty in
         // canvasMode — actions are never fired during authoring anyway,
         // and skipping compilation avoids surfacing author syntax errors
@@ -3402,6 +3760,12 @@
       var modals = (wf.modals || []).map(function (m) {
         return renderModal(m, modalState, ctx);
       });
+      // Per-breakpoint <style> block — repositions components and regrids
+      // their containers at tablet/mobile. Returns null when the page has
+      // no responsive overrides anywhere.
+      var responsiveStyle = React.useMemo(function () {
+        return emitResponsiveStyleElement(wf);
+      }, [wf]);
       // Outer page container — flex column with explicit height so the
       // flex:1 sections inside get a defined height to divide via
       // grid-template-rows: repeat(N, 1fr). Mirrors _emit_App in
@@ -3412,6 +3776,8 @@
         return s && s.scrollable;
       });
       var heightVal = ctx.canvasMode ? '100%' : '100vh';
+      var children = sections.concat(modals);
+      if (responsiveStyle) children.unshift(responsiveStyle);
       return h('div', {
         style: {
           height: anyScrollable ? undefined : heightVal,
@@ -3419,7 +3785,7 @@
           display: 'flex', flexDirection: 'column', margin: 0,
           background: 'var(--brand-bg)',
         },
-      }, sections.concat(modals));
+      }, children);
     }
 
     function renderPage(wf, opts) {

@@ -55,6 +55,10 @@ def _strip_discriminator(node):
 _FORBIDDEN_FIELDS_GLOBAL = {
     "tabletGridLayout", "mobileGridLayout",
     "hiddenOnTablet", "hiddenOnMobile",
+    # padding: universal cell-internal padding (px). Inspector-editable when
+    # the affordance lands; until then, drop from AI menu per the
+    # "AI schema = strict subset of inspector" principle above.
+    "padding",
 }
 _FORBIDDEN_FIELDS_BY_KIND = {
     "aiPanel": {"image_url"},

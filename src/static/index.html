@@ -2386,7 +2386,10 @@ function moveComponentTo(doc, componentId, targetSectionId, gridLayout, field = 
 }
 
 // Move an existing component into a specific tab of a Tabs component.
-function moveComponentToTab(doc, componentId, targetTabsComponentId, targetTabIdx, gridLayout) {
+// `field` selects which placement field receives the new layout — default
+// 'gridLayout' (desktop); pass 'mobileGridLayout'/'tabletGridLayout' to
+// author a per-breakpoint position without touching desktop.
+function moveComponentToTab(doc, componentId, targetTabsComponentId, targetTabIdx, gridLayout, field = 'gridLayout') {
   const next = JSON.parse(JSON.stringify(doc));
   const src = findComponentContext(next, componentId);
   if (!src) return doc;
@@ -2396,7 +2399,7 @@ function moveComponentToTab(doc, componentId, targetTabsComponentId, targetTabId
   src.parentComponents.splice(src.compIdx, 1);
   const tgt = findTabContext(next, targetTabsComponentId, targetTabIdx);
   if (!tgt) return doc;
-  tgt.parentComponents.push({ ...moving, gridLayout });
+  tgt.parentComponents.push({ ...moving, [field]: gridLayout });
   return next;
 }
 
@@ -2449,8 +2452,9 @@ function placeComponentInTableStrip(doc, tableId, container, comp, gridLayout) {
 }
 
 // Move an existing component (from anywhere) into a table strip. Rejects
-// the no-op "move table into itself" case.
-function moveComponentToTableStrip(doc, componentId, targetTableId, container, gridLayout) {
+// the no-op "move table into itself" case. `field` selects the placement
+// field receiving the new layout — default 'gridLayout' (desktop).
+function moveComponentToTableStrip(doc, componentId, targetTableId, container, gridLayout, field = 'gridLayout') {
   const next = JSON.parse(JSON.stringify(doc));
   const src = findComponentContext(next, componentId);
   if (!src) return doc;
@@ -2459,7 +2463,7 @@ function moveComponentToTableStrip(doc, componentId, targetTableId, container, g
   src.parentComponents.splice(src.compIdx, 1);
   const tgt = findTableStripContext(next, targetTableId, container);
   if (!tgt) return doc;
-  tgt.parentComponents.push({ ...moving, gridLayout });
+  tgt.parentComponents.push({ ...moving, [field]: gridLayout });
   return next;
 }
 
@@ -2497,7 +2501,7 @@ function placeComponentInDetailLayout(doc, detailId, comp, gridLayout) {
   return next;
 }
 
-function moveComponentToDetailLayout(doc, componentId, targetDetailId, gridLayout) {
+function moveComponentToDetailLayout(doc, componentId, targetDetailId, gridLayout, field = 'gridLayout') {
   const next = JSON.parse(JSON.stringify(doc));
   const src = findComponentContext(next, componentId);
   if (!src) return doc;
@@ -2506,7 +2510,7 @@ function moveComponentToDetailLayout(doc, componentId, targetDetailId, gridLayou
   src.parentComponents.splice(src.compIdx, 1);
   const tgt = findDetailLayoutContext(next, targetDetailId);
   if (!tgt) return doc;
-  tgt.parentComponents.push({ ...moving, gridLayout });
+  tgt.parentComponents.push({ ...moving, [field]: gridLayout });
   return next;
 }
 
@@ -2541,6 +2545,13 @@ const SelectionContext = React.createContext({
   onToggleSelect: () => {},    // cmd/ctrl-click on a widget
   onSetSelection: () => {},    // marquee result (array of ids)
 });
+
+// Active design-canvas preview viewport ('desktop' | 'tablet' | 'mobile').
+// Every nested ComponentCard reads this to compute its effective layout via
+// getActiveLayout(comp, viewport). Without this, nested widgets (inside
+// detail/tabs/table/modal) would fall back to comp.gridLayout (desktop) and
+// mobile/tablet authoring would never show visual feedback in the canvas.
+const ViewportContext = React.createContext('desktop');
 
 // ── Modal helpers ───────────────────────────────────────────────────────────
 // Modals live on doc.modals (page-scoped). Addressed by id from openModal /
@@ -2596,11 +2607,19 @@ function _modalFieldNamesForViewport(viewport) {
 }
 function _modalDimsForViewport(modal, viewport) {
   const f = _modalFieldNamesForViewport(viewport);
+  // Cols/rows fall back to the breakpoint's standard grid at non-desktop
+  // (4 cols mobile, 12 cols tablet) — matches what the AI prefill is told
+  // the grid looks like AND what the live runtime's @media regrid does when
+  // any child has a per-viewport override. The author can still pin a
+  // custom value via mobileGridCols / tabletGridCols.
+  const bp = VIEWPORT_GRID[viewport] || VIEWPORT_GRID.desktop;
+  const fallbackCols = viewport === 'desktop' ? modal.gridCols : bp.cols;
+  const fallbackRows = viewport === 'desktop' ? modal.gridRows : bp.rows;
   return {
     width:  modal[f.w] != null ? modal[f.w] : modal.previewWidth,
     height: modal[f.h] != null ? modal[f.h] : modal.previewHeight,
-    cols:   modal[f.c] != null ? modal[f.c] : modal.gridCols,
-    rows:   modal[f.r] != null ? modal[f.r] : modal.gridRows,
+    cols:   modal[f.c] != null ? modal[f.c] : fallbackCols,
+    rows:   modal[f.r] != null ? modal[f.r] : fallbackRows,
   };
 }
 
@@ -2859,7 +2878,7 @@ function placeComponentInModal(doc, modalId, comp, gridLayout) {
   return next;
 }
 
-function moveComponentToModal(doc, componentId, modalId, gridLayout) {
+function moveComponentToModal(doc, componentId, modalId, gridLayout, field = 'gridLayout') {
   if (componentId === modalId) return doc;
   const next = JSON.parse(JSON.stringify(doc));
   const ctx = findComponentContext(next, componentId);
@@ -2869,7 +2888,7 @@ function moveComponentToModal(doc, componentId, modalId, gridLayout) {
   const m = (next.modals || []).find(m => m.id === modalId);
   if (!m) return doc;
   if (!Array.isArray(m.components)) m.components = [];
-  m.components.push({ ...moving, gridLayout });
+  m.components.push({ ...moving, [field]: gridLayout });
   return next;
 }
 
@@ -5908,9 +5927,13 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
 
   // Inner grid dimensions derived from parent widget cell size. The tab strip
   // takes the equivalent of "row 1"; remaining (rowSpan-1) rows form the inner
-  // canvas. Width is the full colSpan.
+  // canvas. Width is the full colSpan. At non-desktop preview the inner cols
+  // switch to the breakpoint's standard grid so AI auto-fill positions
+  // render at their authored locations — matches MockDetail + live @media.
+  const ctxViewportForTabs = React.useContext(ViewportContext);
   const cgl = comp.gridLayout || DEFAULT_GRID_LAYOUT;
-  const innerCols = cgl.colSpan;
+  const _vpGridTabs = VIEWPORT_GRID[ctxViewportForTabs] || VIEWPORT_GRID.desktop;
+  const innerCols = ctxViewportForTabs === 'desktop' ? cgl.colSpan : _vpGridTabs.cols;
   const innerRows = Math.max(1, cgl.rowSpan - 1);
   const innerSectionId = 'tab-' + comp.id + '-' + safeActiveIdx;
 
@@ -6514,8 +6537,14 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
   const components = layout.components || [];
 
   // Inner grid dimensions auto-derive from outer placement (Tabs-style 1:1).
+  // At non-desktop preview, switch the inner grid to the breakpoint's
+  // standard col count (4 mobile, 12 tablet) so positions the AI auto-fill
+  // writes — which assume that standard grid — render at their authored
+  // locations. Mirrors buildResponsiveCss's @media regrid on the live side.
+  const ctxViewportForDetail = React.useContext(ViewportContext);
   const cgl = comp.gridLayout || DEFAULT_GRID_LAYOUT;
-  const innerCols = cgl.colSpan;
+  const _vpGrid = VIEWPORT_GRID[ctxViewportForDetail] || VIEWPORT_GRID.desktop;
+  const innerCols = ctxViewportForDetail === 'desktop' ? cgl.colSpan : _vpGrid.cols;
   const innerRows = Math.max(1, cgl.rowSpan);
   const innerSectionId = 'detail-' + comp.id;
 
@@ -12246,11 +12275,19 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
 
   const isDataWidget = DATA_WIDGET_KINDS.has(comp.kind);
   const isUnbound = isDataWidget && !comp.source;
-  // Placement: prefer effectiveLayout (Bundle 1 viewport-aware override) when
-  // set; fall back to the component's own desktop gridLayout for back-compat
-  // (nested ComponentCard contexts that don't pass effectiveLayout yet — tabs,
-  // detail, table rowTemplate, modal inner).
-  const layout = effectiveLayout || comp.gridLayout || DEFAULT_GRID_LAYOUT;
+  // Placement: prefer the effectiveLayout prop (top-level section path that
+  // already computes viewport placements + auto-flow). If not provided —
+  // happens when this card is nested inside a Mock container (Detail, Tabs,
+  // Table strip, Modal grid) — derive the layout from the active viewport
+  // context. That gives nested widgets per-breakpoint visual feedback in the
+  // canvas to match what the runtime renders.
+  const ctxViewport = React.useContext(ViewportContext);
+  const ctxResolvedLayout = React.useMemo(() => {
+    if (effectiveLayout) return null;
+    const res = getActiveLayout(comp, ctxViewport);
+    return (res && res.layout) || null;
+  }, [effectiveLayout, comp, ctxViewport]);
+  const layout = effectiveLayout || ctxResolvedLayout || comp.gridLayout || DEFAULT_GRID_LAYOUT;
   // Container dimensions — defaults to top-level section grid; tab children
   // pass their parent Tabs widget's auto-derived inner dimensions.
   const cols = parentCols || GRID_COLS;
@@ -12867,6 +12904,8 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
         // runtime renders, then layer canvas chrome on top via the
         // ComponentCard wrapper. Anything that's drift-prone (button
         // padding, icon SVG, source inheritance, etc.) only exists once.
+        // Note: comp.padding is applied inside wrapCell on the unified side,
+        // so we don't double-wrap here.
         window.Conjure.render.renderComponent(comp, {
           canvasMode: true,
           actions: {},
@@ -12874,41 +12913,50 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           schemaCatalog: null,
           parentSource: parentSource || null,
         })
-      ) : (
-        <Renderer
-          comp={comp}
-          isSelected={isSelected}
-          // Source inherited from the parent container (Detail layout). Mock
-          // renderers for field-bound child widgets use it to label the canvas
-          // chip with "table.field" even when the child itself has no `source`.
-          parentSource={parentSource}
-          // Scoped to this component (existing convenience for the renderer's own component).
-          onOpenFieldPicker={(slot, index, mode, anchor) =>
-            onOpenFieldPicker(comp.id, slot, index, mode, anchor)}
-          onRemoveField={(slot, index) => onRemoveField(comp.id, slot, index)}
-          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
-          openSettings={openSettings}
-          activePage={activePage}
-          onPageMediaChange={onPageMediaChange}
-          // Unscoped raw callbacks — needed by container renderers (MockTabs)
-          // that nest ComponentCards for child components.
-          rawOnOpenFieldPicker={onOpenFieldPicker}
-          rawOnRemoveField={onRemoveField}
-          rawOnUpdateProp={onUpdateProp}
-          rawOnUpdateProps={onUpdateProps}
-          tabsHandlers={tabsHandlers}
-          tableHandlers={tableHandlers}
-          detailHandlers={detailHandlers}
-          draggingComponent={draggingComponent}
-          selectedNodeId={selectedNodeId}
-          onOpenTablePicker={onOpenTablePicker}
-          onSelect={onSelect}
-          onDelete={onDelete}
-          onResize={onResize}
-          onDragStart={onDragStart}
-          onDragEnd={onDragEnd}
-          pageSchema={pageSchema} />
-      )}
+      ) : (() => {
+        // Mock-rendered path. Wrap in a padding div so author-set
+        // comp.padding shows up in canvas the same way it shows up in live
+        // (where the unified renderer's wrapCell applies it).
+        // Zero-padding is a no-op — render the Renderer directly.
+        const rendered = (
+          <Renderer
+            comp={comp}
+            isSelected={isSelected}
+            // Source inherited from the parent container (Detail layout). Mock
+            // renderers for field-bound child widgets use it to label the canvas
+            // chip with "table.field" even when the child itself has no `source`.
+            parentSource={parentSource}
+            // Scoped to this component (existing convenience for the renderer's own component).
+            onOpenFieldPicker={(slot, index, mode, anchor) =>
+              onOpenFieldPicker(comp.id, slot, index, mode, anchor)}
+            onRemoveField={(slot, index) => onRemoveField(comp.id, slot, index)}
+            onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+            openSettings={openSettings}
+            activePage={activePage}
+            onPageMediaChange={onPageMediaChange}
+            // Unscoped raw callbacks — needed by container renderers (MockTabs)
+            // that nest ComponentCards for child components.
+            rawOnOpenFieldPicker={onOpenFieldPicker}
+            rawOnRemoveField={onRemoveField}
+            rawOnUpdateProp={onUpdateProp}
+            rawOnUpdateProps={onUpdateProps}
+            tabsHandlers={tabsHandlers}
+            tableHandlers={tableHandlers}
+            detailHandlers={detailHandlers}
+            draggingComponent={draggingComponent}
+            selectedNodeId={selectedNodeId}
+            onOpenTablePicker={onOpenTablePicker}
+            onSelect={onSelect}
+            onDelete={onDelete}
+            onResize={onResize}
+            onDragStart={onDragStart}
+            onDragEnd={onDragEnd}
+            pageSchema={pageSchema} />
+        );
+        return comp.padding
+          ? <div style={{ padding: comp.padding, height: '100%', boxSizing: 'border-box' }}>{rendered}</div>
+          : rendered;
+      })()}
     </div>
   );
 }
@@ -13594,17 +13642,14 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
   // Resize fires many times per drag (one per cell-boundary cross). Pass a
   // coalesceKey so the entire drag becomes ONE undo entry, not dozens.
   //
-  // Per-breakpoint authoring only applies to top-level section widgets.
-  // Widgets nested inside container kinds (tabs, tables, detail) aren't
-  // viewport-aware — their renderers always read gridLayout. Routing a
-  // nested resize through mobileGridLayout/tabletGridLayout would write to
-  // a field the renderer never reads, so the resize would visually do
-  // nothing. Detect nested components and write to gridLayout for them.
+  // Per-breakpoint authoring applies to every widget regardless of nesting.
+  // The renderer (Mock canvas + unified live) reads each widget's effective
+  // layout via getActiveLayout(comp, viewport) — overrides on nested
+  // components (inside tabs, tables, detail layouts, modal grids) are now
+  // honored on both surfaces.
   const handleResize = (componentId, newLayout) => {
-    const nested = findAncestorContainerId(doc, componentId) !== null;
-    const field = nested ? 'gridLayout' : layoutField;
-    onChange(updateComponentLayout(doc, componentId, newLayout, field),
-             'resize:' + componentId + ':' + field);
+    onChange(updateComponentLayout(doc, componentId, newLayout, layoutField),
+             'resize:' + componentId + ':' + layoutField);
   };
 
   // Inline-edit a scalar prop on a component (e.g. Heading/Text typed text).
@@ -13671,11 +13716,13 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (duplicate) {
           onChange(duplicateComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
         } else {
-          onChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+          // Same-container moves write to the active viewport's field so
+          // mobile/tablet authoring doesn't clobber the desktop position.
+          onChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout, layoutField));
         }
       }
     },
-  }), [doc, onChange, onSetSelection]);
+  }), [doc, onChange, onSetSelection, layoutField]);
 
   // Table operations — drop targeting for both header strip and row template.
   // Mirrors tabsHandlers but for the two sub-grids inside a Table widget.
@@ -13714,11 +13761,11 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (duplicate) {
           onChange(duplicateComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
         } else {
-          onChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+          onChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout, layoutField));
         }
       }
     },
-  }), [doc, onChange, onSetSelection]);
+  }), [doc, onChange, onSetSelection, layoutField]);
 
   // Form operations — drop targeting for the form layout grid.
   const detailHandlers = React.useMemo(() => ({
@@ -13756,11 +13803,11 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (duplicate) {
           onChange(duplicateComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
         } else {
-          onChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+          onChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout, layoutField));
         }
       }
     },
-  }), [doc, onChange, onSetSelection]);
+  }), [doc, onChange, onSetSelection, layoutField]);
 
   const sections = doc.layout || [];
 
@@ -14095,6 +14142,9 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
   const cols = dims.cols || 12;
   const rows = dims.rows || 12;
   const modalFields = _modalFieldNamesForViewport(viewport);
+  // Active per-viewport placement field for nested moves/resizes inside the
+  // modal. Same convention as Canvas.layoutField (top-level sections).
+  const modalLayoutField = VIEWPORT_LAYOUT_FIELD[viewport] || 'gridLayout';
   const gridRef = useRef(null);
   const [ghost, setGhost] = useState(null);
   const [draggingComponentId, setDraggingComponentId] = useState(null);
@@ -14204,7 +14254,7 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
       if (e.altKey) {
         onWireframeChange(duplicateComponentToModal(doc, payload.componentId, modal.id, local.layout));
       } else {
-        onWireframeChange(moveComponentToModal(doc, payload.componentId, modal.id, local.layout));
+        onWireframeChange(moveComponentToModal(doc, payload.componentId, modal.id, local.layout, modalLayoutField));
       }
     }
   };
@@ -14215,8 +14265,12 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
   };
   // Coalesce keystroke-rate edits the same way the Canvas-level handlers do
   // — see Canvas.handleUpdateProp / handleResize for the rationale.
+  // Per-viewport authoring: at tablet/mobile preview the resize writes to
+  // the matching breakpoint field instead of clobbering desktop. Mirrors
+  // the section-level handleResize lift.
   const handleResize = (componentId, newLayout) => {
-    onWireframeChange(updateComponentLayout(doc, componentId, newLayout), 'resize:' + componentId);
+    onWireframeChange(updateComponentLayout(doc, componentId, newLayout, modalLayoutField),
+                      'resize:' + componentId + ':' + modalLayoutField);
   };
   const handleUpdateProp = (componentId, slot, value) => {
     onWireframeChange(setComponentField(doc, componentId, slot, value), 'prop:' + componentId + ':' + slot);
@@ -14267,11 +14321,11 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         if (duplicate) {
           onWireframeChange(duplicateComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
         } else {
-          onWireframeChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
+          onWireframeChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout, modalLayoutField));
         }
       }
     },
-  }), [doc, onWireframeChange, onSetSelection]);
+  }), [doc, onWireframeChange, onSetSelection, modalLayoutField]);
   const tableHandlers = React.useMemo(() => ({
     placeInStrip: (tableId, container, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
@@ -14306,11 +14360,11 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         if (duplicate) {
           onWireframeChange(duplicateComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
         } else {
-          onWireframeChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
+          onWireframeChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout, modalLayoutField));
         }
       }
     },
-  }), [doc, onWireframeChange, onSetSelection]);
+  }), [doc, onWireframeChange, onSetSelection, modalLayoutField]);
   const detailHandlers = React.useMemo(() => ({
     placeInLayout: (detailId, payload, gridLayout, duplicate) => {
       if (payload.kind === 'palette') {
@@ -14345,11 +14399,11 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
         if (duplicate) {
           onWireframeChange(duplicateComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
         } else {
-          onWireframeChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
+          onWireframeChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout, modalLayoutField));
         }
       }
     },
-  }), [doc, onWireframeChange, onSetSelection]);
+  }), [doc, onWireframeChange, onSetSelection, modalLayoutField]);
 
   // Backdrop grid + ghost.
   const placeholders = [];
@@ -14802,6 +14856,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
   }), [selectedIds, onSelect, onToggleSelect, onSetSelection]);
 
   return (
+    <ViewportContext.Provider value={viewport}>
     <SelectionContext.Provider value={selectionCtxValue}>
     <ModalsContext.Provider value={modalsCtxValue}>
     <ActionsContext.Provider value={actionsCtxValue}>
@@ -14910,6 +14965,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     </ActionsContext.Provider>
     </ModalsContext.Provider>
     </SelectionContext.Provider>
+    </ViewportContext.Provider>
   );
 }
 
@@ -16405,8 +16461,10 @@ function App() {
   <script src="/static/vendor/quill-2.0.2.js"><\/script>
   <!-- Unified wireframe renderer — Phase 4: the iframe renders from
        wireframe_doc directly via window.Conjure.render, no Python build
-       step required. See src/static/wireframe_render.js. -->
-  <script src="/static/wireframe_render.js"><\/script>
+       step required. See src/static/wireframe_render.js. The ?v=<ts>
+       query param defeats blob-iframe caching during active development;
+       parent-page hard reloads don't always bust iframe subresources. -->
+  <script src="/static/wireframe_render.js?v=${Date.now()}"><\/script>
   <style>${fontImport}${brandCSS}body{margin:0;font-family:var(--brand-font-body, system-ui, sans-serif);}
   /* Defensive specificity bump for typography elements. Tailwind's preflight
      resets font-size:inherit on h1-h6, ul, ol — bumping specificity with
@@ -17488,6 +17546,12 @@ function App() {
       try { _wf = _wfText && _wfText !== 'null' ? JSON.parse(_wfText) : null; } catch (e) { _wf = null; }
       var _useUnified = _wf && window.Conjure && window.Conjure.render
                         && typeof window.Conjure.render.renderPage === 'function';
+      // Diagnostic log so we can confirm which render path the iframe
+      // took without poking at React internals. Shows up in the iframe's
+      // own devtools console.
+      console.log('[Conjure] render path:',
+        _useUnified ? 'unified (wireframe_doc)' : 'legacy (eval pages.code)',
+        '— renderer version:', (window.Conjure && window.Conjure.render && window.Conjure.render._version) || 'absent');
 
       var App;
       if (_useUnified) {

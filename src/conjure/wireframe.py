@@ -107,6 +107,11 @@ class TextComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     text: str
     # Size: 1-5 selects a heading level (h1-h5 with brand-pack font sizes);
     # 'normal' opts out of heading semantics and uses fontSize instead.
@@ -154,6 +159,11 @@ class BlockTextComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     text: str = ''                    # authored HTML (or legacy TipTap JSON)
     # Bound-mode binding (optional). When source+field are both set, the
@@ -191,6 +201,11 @@ class ImageComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     src: Optional[str] = None
     alt: Optional[str] = None
@@ -208,6 +223,11 @@ class DividerComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
     thickness: int = 1                # px
@@ -223,6 +243,11 @@ class VerticalLineComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
     thickness: int = 1                # px
@@ -260,6 +285,11 @@ class TabsComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     tabs: list[Tab] = []
     tabStyle: Literal['traditional', 'pills', 'underline'] = 'traditional'
@@ -305,6 +335,11 @@ class TableComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied heading rendered above the table. When None or
     # empty, the AI picks one at Build time from context (source table,
@@ -335,6 +370,11 @@ class CardGridComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the grid; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -360,6 +400,11 @@ class KanbanComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the board; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -410,6 +455,11 @@ class DetailComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the detail; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -450,6 +500,11 @@ class KpiComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
     mode: Literal['simple', 'ratio', 'percentOfTotal', 'percentChange'] = 'simple'
@@ -498,6 +553,11 @@ class ChartComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied title rendered above the chart. When None or
     # empty, the AI picks a title from context at Build time. When set, the
@@ -554,6 +614,11 @@ class FilterBarComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # short label like "Filters"; AI fills if None/empty
     source: Optional[SourceRef] = None
@@ -591,6 +656,11 @@ class InputComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None
     textColor: Optional[str] = None
     mode: Literal['plain', 'dropdownSingle', 'dropdownMulti'] = 'plain'
@@ -640,6 +710,11 @@ class IconButtonComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # button bg
     icon: ICON_NAMES = 'star'
     iconColor: Optional[str] = None
@@ -691,6 +766,11 @@ class CheckboxComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None
     textColor: Optional[str] = None
     source: Optional[SourceRef] = None
@@ -731,6 +811,11 @@ class RichTextEditorComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the editor; AI fills if None/empty
     source: Optional[SourceRef] = None  # table containing the editable field
@@ -783,6 +868,11 @@ class AIPanelComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the panel; AI fills if None/empty
     prompt: str = ''             # user's natural-language description
@@ -993,6 +1083,11 @@ class ButtonComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
+    # Symmetric internal padding in px between the cell's outer edge (its
+    # grid position) and its inner content. Default 0 = content flush to
+    # cell edges; cells touch when authored adjacent. Authors / AI bump this
+    # when a card needs visual breathing inside its grid slot.
+    padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use brand default
     textColor: Optional[str] = None   # CSS color, or None to use brand default
     label: str
