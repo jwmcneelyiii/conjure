@@ -2382,6 +2382,10 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
         text = c.get('text') or ''
         align = c.get('align', 'left')
         weight = c.get('weight') or ('bold' if c.get('level') != 'normal' else 'normal')
+        # Map align → justifyContent. textAlign on a flex container doesn't
+        # position block children (truncated_span is display:block) — only
+        # inline content inside one. Mirrors _emit_text.
+        justify = {'left': 'flex-start', 'right': 'flex-end'}.get(align, 'center')
         if '{{' in text:
             value_js = (
                 "window.Conjure.renderTokens(" + _js(text) +
@@ -2392,6 +2396,7 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
         inner = (
             "React.createElement('div', { style: { "
             f"textAlign: {_js(align)}, height: '100%', "
+            f"justifyContent: {_js(justify)}, "
             "display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' "
             "} }, "
             + truncated_span(value_js, weight=weight) + ")"

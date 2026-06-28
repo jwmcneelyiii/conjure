@@ -1929,10 +1929,17 @@
             detailRecords: dr, parentTable: parentTable,
           });
         }
+        // Map align → justifyContent (parent is flex; textAlign on a flex
+        // container doesn't position block children, only inline content
+        // inside one). Mirrors renderText so author-set alignment works
+        // identically whether the text lives at the page top level or
+        // inside a Detail layout.
+        var justify = align === 'left' ? 'flex-start'
+                    : align === 'right' ? 'flex-end' : 'center';
         inner = h('div', {
           style: {
             textAlign: align, height: '100%',
-            display: 'flex', alignItems: 'center',
+            display: 'flex', alignItems: 'center', justifyContent: justify,
             minWidth: 0, overflow: 'hidden',
           },
         }, truncatedSpan(rendered, weight));

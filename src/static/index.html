@@ -3667,6 +3667,7 @@ function Popover({ anchor, onClose, children, width: widthProp, triggerEl, chrom
           <div style={{ padding: '0 12px 12px 12px', width: '100%',
                          maxWidth: '90vw', boxSizing: 'border-box' }}>
             <_NotesField comp={chromeComp} onUpdateProp={chromeOnUpdateProp} />
+            <_PaddingField comp={chromeComp} onUpdateProp={chromeOnUpdateProp} />
           </div>
         )}
       </div>
@@ -7596,6 +7597,48 @@ function _SettingsSectionLabel({ children }) {
 // Schema field `notes` stays on Components for backward parse compat;
 // existing values are silently retained but invisible.
 function _NotesField() { return null; }
+
+// Universal cell-padding control. Lives on every Component (default 0).
+// Numeric px — symmetric breathing inside the cell, between the cell
+// background and its content. Wired into wrapCell (live) and
+// ComponentCard's Mock wrapper (canvas) so authoring shows up identically
+// on both surfaces. Mounted in the Popover chrome so every widget's
+// settings popover gets this control for free.
+function _PaddingField({ comp, onUpdateProp }) {
+  if (!comp || !onUpdateProp) return null;
+  const current = (typeof comp.padding === 'number' && comp.padding >= 0)
+    ? comp.padding : 0;
+  const setPad = (next) => {
+    const n = Math.max(0, Math.min(200, parseInt(next, 10) || 0));
+    onUpdateProp('padding', n);
+  };
+  return (
+    <div style={{ marginTop: 8 }}>
+      <_SettingsSectionLabel>Padding (px)</_SettingsSectionLabel>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <input
+          type="number"
+          min={0}
+          max={200}
+          step={1}
+          value={current}
+          onChange={(e) => setPad(e.target.value)}
+          style={{
+            width: 80, padding: '4px 6px',
+            border: '1px solid var(--brand-border)',
+            borderRadius: 4,
+            background: 'var(--brand-bg)',
+            color: 'var(--brand-text)',
+            fontSize: 12,
+          }}
+        />
+        <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+          space inside the cell between the background and the content
+        </span>
+      </div>
+    </div>
+  );
+}
 
 // Heading widget settings — Level radio + Background fill + Text color.
 // Both color rows show the resolved brand default; user only overrides when
