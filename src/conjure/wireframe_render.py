@@ -1406,10 +1406,7 @@ def _emit_button(comp: dict, ctx: RenderContext) -> str:
     # Without this the live <button> shrank to its label's intrinsic
     # height and read totally different from the canvas preview.
     outlined = (comp.get('background') == 'transparent')
-    if outlined:
-        border_color = 'var(--brand-primary)'
-    else:
-        border_color = 'transparent'
+    border_color = 'var(--brand-primary)' if outlined else 'transparent'
     props = f"onClick: {click_handler}"
     if hover_handler:
         props += f", onMouseEnter: {hover_handler}"
@@ -1969,10 +1966,10 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
     field = c.get('field') or ''
     src = c.get('source') or {}
     src_table = src.get('table') or ''
-    # Same inheritance + bare-vs-qualified tolerance as Detail inner cells:
-    # row-template cells without their own `source` inherit the table's row
-    # context; cells with a matching table (bare or qualified) bind to it;
-    # cells with a different explicit table are treated as foreign.
+    # Inheritance + bare-vs-qualified tolerance: row-template cells without
+    # their own `source` inherit the table's row context; cells with a
+    # matching table (bare or qualified) bind to it; cells with a
+    # different explicit table are treated as foreign.
     sources_match = (not src_table) or (
         src_table == parent_table
         or src_table == parent_table.split('.')[-1]
@@ -2360,11 +2357,11 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
     cid = c.get('id') or ''
     field = c.get('field') or ''
     src = c.get('source') or {}
-    # Inner cells inherit the Detail's row context when they omit `source`
-    # entirely (the common shape — the AI prompt discourages repeating the
-    # parent's binding) OR when they specify the same table in either
-    # qualified or bare form. Only a different explicit table is treated
-    # as a real foreign binding that doesn't inherit.
+    # Inheritance + bare-vs-qualified tolerance: inner cells inherit the
+    # Detail's row context when they omit `source` entirely (the common
+    # shape — the AI prompt discourages repeating the parent's binding)
+    # OR specify the same table in either qualified or bare form. Only a
+    # different explicit table is treated as a foreign binding.
     src_table = (src.get('table') or '') if src else ''
     sources_match = (not src_table) or (
         src_table == parent_table
@@ -2386,6 +2383,10 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
         text = c.get('text') or ''
         align = c.get('align', 'left')
         weight = c.get('weight') or ('bold' if c.get('level') != 'normal' else 'normal')
+        # Map align → justifyContent. textAlign on a flex container doesn't
+        # position block children (truncated_span is display:block) — only
+        # inline content inside one. Mirrors _emit_text.
+        justify = {'left': 'flex-start', 'right': 'flex-end'}.get(align, 'center')
         if '{{' in text:
             value_js = (
                 "window.Conjure.renderTokens(" + _js(text) +
@@ -2396,6 +2397,7 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
         inner = (
             "React.createElement('div', { style: { "
             f"textAlign: {_js(align)}, height: '100%', "
+            f"justifyContent: {_js(justify)}, "
             "display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' "
             "} }, "
             + truncated_span(value_js, weight=weight) + ")"

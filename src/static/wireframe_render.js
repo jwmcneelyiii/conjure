@@ -1,0 +1,3853 @@
+// Deterministic wireframe → React renderer.
+//
+// Single source of truth for both the design canvas and the live runtime
+// iframe. Replaces the Python emitter at src/conjure/wireframe_render.py.
+//
+// The renderer takes a wireframe doc and returns a React element tree.
+// Same code path serves both surfaces; `ctx.canvasMode` switches off
+// interactivity (data fetches, navigation, form submits) so the canvas
+// renders the same DOM as the runtime but as a static preview that the
+// editing chrome overlays on top of.
+//
+// Loaded as a plain script (no module system) — exposes everything on
+// window.Conjure.render so the iframe shell and the canvas can both
+// grab it.
+
+(function () {
+  'use strict';
+
+  function init() {
+    var h = React.createElement;
+
+    // ── Icon paths (Lucide-style) ────────────────────────────────────────
+    // Ported verbatim from _ICON_PATHS in wireframe_render.py. Keep in
+    // sync with the canvas's icon palette.
+    var ICON_PATHS = {
+      'search':         'M21 21l-4.3-4.3 M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16z',
+      'edit':           'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7 M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z',
+      'trash':          'M3 6h18 M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2 M10 11v6 M14 11v6',
+      'eye':            'M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+      'copy':           'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2 M9 2h6a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z',
+      'star':           'M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z',
+      'heart':          'M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z',
+      'share':          'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8 M16 6l-4-4-4 4 M12 2v13',
+      'download':       'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+      'upload':         'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12',
+      'plus':           'M12 5v14 M5 12h14',
+      'minus':          'M5 12h14',
+      'check':          'M20 6L9 17l-5-5',
+      'x':              'M18 6L6 18 M6 6l12 12',
+      'more':           'M5 12h.01 M12 12h.01 M19 12h.01',
+      'chevron-right':  'M9 18l6-6-6-6',
+      'chevron-left':   'M15 18l-6-6 6-6',
+      'chevron-down':   'M6 9l6 6 6-6',
+      'chevron-up':     'M18 15l-6-6-6 6',
+      'settings':       'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+      'monitor':        'M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8 21h8 M12 17v4',
+      'tablet':         'M5 2h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M12 18h.01',
+      'smartphone':     'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M12 18h.01',
+      'sparkles':       'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z M19 14l.75 2.25L22 17l-2.25.75L19 20l-.75-2.25L16 17l2.25-.75L19 14z M5 14l.75 2.25L8 17l-2.25.75L5 20l-.75-2.25L2 17l2.25-.75L5 14z',
+      'info':           'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01',
+      'bell':           'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.73 21a2 2 0 0 1-3.46 0',
+      'bookmark':       'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z',
+      'filter':         'M22 3H2l8 9.46V19l4 2v-8.54L22 3z',
+      'image':          'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z M8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M21 15l-5-5L5 21',
+      'help':           'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3 M12 17h.01',
+    };
+
+    // ── Helpers ──────────────────────────────────────────────────────────
+
+    // Per-kind cell background default: transparent for visually-light or
+    // overlay-style widgets, surface color for data-bearing widgets.
+    // Mirrors _brand_default_bg in wireframe_render.py.
+    var TRANSPARENT_BG_KINDS = new Set([
+      'text', 'button', 'iconButton', 'image', 'divider', 'verticalLine',
+      'aiPanel', 'tabs', 'bottomTabs',
+    ]);
+
+    function brandDefaultBg(kind) {
+      return TRANSPARENT_BG_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
+    }
+
+    function bgExpr(comp) {
+      var explicit = comp && comp.background;
+      if (explicit) return explicit;
+      return brandDefaultBg(comp && comp.kind);
+    }
+
+    function gridStyle(gl) {
+      var layout = gl || {};
+      return {
+        gridColumn: (layout.col || 1) + ' / span ' + (layout.colSpan || 1),
+        gridRow:    (layout.row || 1) + ' / span ' + (layout.rowSpan || 1),
+        minWidth: 0, minHeight: 0, overflow: 'hidden',
+      };
+    }
+
+    function qualifiedSplit(src) {
+      var conn = (src && src.connectionId) || '';
+      var qt = (src && src.table) || '';
+      var idx = qt.indexOf('.');
+      if (idx >= 0) return [conn, qt.slice(0, idx), qt.slice(idx + 1)];
+      return [conn, '', qt];
+    }
+
+    // Wraps a per-kind inner React element in the standard cell div.
+    // `suppressBg` is used for buttons that carry their own fill.
+    //
+    // gridColumn/gridRow position the cell in a CSS-grid parent (live
+    // runtime path). When the parent is NOT a grid — as happens in the
+    // design canvas where `ComponentCard` wraps each rendered cell in
+    // its own positioned div — the grid props are no-ops, so we also
+    // pin width/height to 100% so the inner content fills the wrapping
+    // div instead of collapsing to its intrinsic size. Belt-and-
+    // suspenders: in a grid parent this is redundant (items stretch to
+    // their track by default) but harmless.
+    function wrapCell(comp, inner, opts) {
+      var suppressBg = opts && opts.suppressBg;
+      // `padding` is universal on every Component. Defaults to 0 (content
+      // flush to cell edges). Numeric px — applied symmetrically.
+      var pad = (comp && typeof comp.padding === 'number') ? comp.padding : 0;
+      var style = Object.assign({}, gridStyle(comp.gridLayout), {
+        background: suppressBg ? 'transparent' : bgExpr(comp),
+        borderRadius: 'var(--brand-radius, 6px)',
+        width: '100%',
+        height: '100%',
+        padding: pad || undefined,
+        boxSizing: pad ? 'border-box' : undefined,
+      });
+      return h('div', {
+        id: 'cj-cmp-' + comp.id,
+        'data-cj-kind': comp.kind,
+        'data-cj-id': comp.id,
+        key: comp.id,
+        style: style,
+      }, inner);
+    }
+
+    // Lucide-style icon as inline SVG. Splits the path string on `M`
+    // markers so each subpath becomes its own <path>, exactly like the
+    // canvas Icon component does.
+    function emitIconSvg(name, size, strokeWidth) {
+      size = size || 18;
+      strokeWidth = strokeWidth || 2;
+      var raw = ICON_PATHS[name];
+      if (!raw) {
+        // Unknown icon — placeholder square, name carried via data attr.
+        return h('span', {
+          'data-cj-icon': name,
+          style: {
+            display: 'inline-block',
+            width: size, height: size,
+            border: '1px dashed currentColor',
+          },
+        });
+      }
+      var segments = raw.split('M').map(function (s) { return s.trim(); })
+                                   .filter(function (s) { return s.length > 0; });
+      var paths = segments.map(function (s, i) {
+        return h('path', { key: i, d: 'M' + s });
+      });
+      return h('svg', {
+        'data-cj-icon': name,
+        width: size, height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: strokeWidth,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        style: { display: 'block', flexShrink: 0 },
+      }, paths);
+    }
+
+    // Coerce ButtonComponent.action (legacy single | new list) into a list.
+    function normalizeActions(value) {
+      if (value == null) return [];
+      if (Array.isArray(value)) return value;
+      if (typeof value === 'object') return [value];
+      return [];
+    }
+
+    // ── Action system ────────────────────────────────────────────────────
+    //
+    // Authors wire UI events (button clicks, input changes, page lifecycle,
+    // etc.) to actions defined on the wireframe. Action types:
+    //   navigate     → router.go(to)
+    //   openModal    → dispatch cj-open-modal event
+    //   closeModal   → dispatch cj-close-modal event
+    //   create       → router.go(<table>/new) (kept for backward compat)
+    //   runAction    → invoke ctx.actions[id] (custom JS body)
+    //   custom       → legacy no-op
+    // Mirrors _emit_action_invocation in wireframe_render.py.
+
+    // AsyncFunction constructor — same shape as Function(...) but produces
+    // an async function so authored bodies can use `await fetch(...)`.
+    var AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
+    function compileAction(action) {
+      if (!action || !action.id || !action.body) return null;
+      try {
+        // Match the Python emitter's `_emit_action_helpers`: top-of-body
+        // `var caller = ctx && ctx.caller;` so authors can write
+        // `caller.row` instead of `ctx.caller.row`.
+        return new AsyncFunction('event', 'ctx',
+          'var caller = ctx && ctx.caller;\n' + action.body
+        );
+      } catch (e) {
+        console.error('Conjure: failed to compile action ' + action.id, e);
+        return null;
+      }
+    }
+
+    function buildActionRegistry(wf) {
+      var registry = {};
+      var actions = (wf && wf.actions) || [];
+      for (var i = 0; i < actions.length; i++) {
+        var a = actions[i];
+        var fn = compileAction(a);
+        if (fn) registry[a.id] = fn;
+      }
+      return registry;
+    }
+
+    function makeActionCtx(caller, renderCtx) {
+      // Mirrors `_cjMakeCtx` in wireframe_render.py — the surface authored
+      // action bodies receive.
+      var ctx = {
+        caller: caller,
+        openModal: function (id) {
+          window.dispatchEvent(new CustomEvent('cj-open-modal', { detail: { id: id } }));
+        },
+        closeModal: function (id) {
+          window.dispatchEvent(new CustomEvent('cj-close-modal', { detail: { id: id } }));
+        },
+        navigate: function (path) {
+          if (window.Conjure && window.Conjure.router) window.Conjure.router.go(path);
+        },
+        runAction: function (id) {
+          var fn = renderCtx.actions && renderCtx.actions[id];
+          if (typeof fn !== 'function') {
+            console.warn('Conjure: unknown action ' + id);
+            return;
+          }
+          try {
+            var p = fn(null, makeActionCtx(caller, renderCtx));
+            if (p && typeof p.catch === 'function') {
+              p.catch(function (err) { console.error('Action ' + id + ' failed:', err); });
+            }
+          } catch (err) { console.error('Action ' + id + ' threw:', err); }
+        },
+        refresh: function (table) {
+          if (window.Conjure && window.Conjure.bus) window.Conjure.bus.emit('refresh', { table: table });
+        },
+        toast: function (msg, tone) {
+          if (window.Conjure && window.Conjure.toast) {
+            window.Conjure.toast(String(msg), tone || 'info');
+          } else {
+            console.log('[toast/' + (tone || 'info') + ']', msg);
+          }
+        },
+        fetch: function (url, opts) { return fetch(url, opts); },
+      };
+      return ctx;
+    }
+
+    function invokeAction(action, caller, renderCtx, event) {
+      // canvasMode suppresses all action behavior — the canvas surface
+      // routes clicks to selection instead. Components handle that at the
+      // event-handler level, but as a defense-in-depth this also short-
+      // circuits anything that slipped through.
+      if (renderCtx.canvasMode) return;
+      var atype = (action && action.type) || 'custom';
+      if (atype === 'runAction') {
+        var aid = action.actionId || '';
+        var fn = renderCtx.actions && renderCtx.actions[aid];
+        if (typeof fn !== 'function') {
+          console.warn('Conjure: unknown action ' + aid);
+          return;
+        }
+        try {
+          var p = fn(event || null, makeActionCtx(caller, renderCtx));
+          if (p && typeof p.catch === 'function') {
+            p.catch(function (err) { console.error('Action ' + aid + ' failed:', err); });
+          }
+        } catch (err) { console.error('Action ' + aid + ' threw:', err); }
+        return;
+      }
+      if (atype === 'navigate') {
+        var to = action.to || '';
+        if (window.Conjure && window.Conjure.router) window.Conjure.router.go(to);
+        return;
+      }
+      if (atype === 'openModal') {
+        window.dispatchEvent(new CustomEvent('cj-open-modal', {
+          detail: { id: action.targetId || '' },
+        }));
+        return;
+      }
+      if (atype === 'closeModal') {
+        window.dispatchEvent(new CustomEvent('cj-close-modal', {
+          detail: { id: action.targetId || '' },
+        }));
+        return;
+      }
+      if (atype === 'create') {
+        var src = action.source || {};
+        var parts = qualifiedSplit(src);
+        if (parts[0] && parts[1] && parts[2]) {
+          if (window.Conjure && window.Conjure.router) {
+            window.Conjure.router.go(parts[2] + '/new');
+          }
+        }
+        return;
+      }
+      // 'custom' (legacy notes-only) and unknowns — no-op.
+    }
+
+    function runActions(actions, caller, renderCtx, event) {
+      var list = normalizeActions(actions);
+      for (var i = 0; i < list.length; i++) {
+        invokeAction(list[i], caller, renderCtx, event);
+      }
+    }
+
+    function triggersForEvent(triggers, eventName) {
+      if (!triggers || !triggers.length) return [];
+      var out = [];
+      for (var i = 0; i < triggers.length; i++) {
+        var entry = triggers[i];
+        if (entry && entry.trigger === eventName
+              && entry.action && typeof entry.action === 'object') {
+          out.push(entry.action);
+        }
+      }
+      return out;
+    }
+
+    function buttonClickAndHoverActions(comp) {
+      // New `triggers` field wins when present; legacy `action` field is
+      // treated as a list of onClick actions for backward compat.
+      var triggers = comp.triggers || [];
+      if (triggers.length) {
+        return [
+          triggersForEvent(triggers, 'onClick'),
+          triggersForEvent(triggers, 'onHover'),
+        ];
+      }
+      return [normalizeActions(comp.action), []];
+    }
+
+    function makeButtonCaller(comp, event) {
+      return {
+        kind: comp.kind || 'button',
+        id: comp.id || '',
+        element: event && event.currentTarget,
+        cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+      };
+    }
+
+    // ── Component renderers ──────────────────────────────────────────────
+    //
+    // Each renderer takes (comp, ctx) and returns a React element.
+    // `ctx.canvasMode` toggles interactivity-suppressing variants.
+
+    function renderText(comp, ctx) {
+      // Mirrors _emit_text in wireframe_render.py.
+      //   level 1-5  → h1-h5, default weight bold
+      //   level=normal → <span>, default weight normal, optional fontSize override
+      // Outer flex container handles vertical centering + horizontal align.
+      // Inner span owns the truncation (white-space:nowrap + ellipsis) so
+      // long text clips at the cell boundary instead of wrapping.
+      var text = comp.text || '';
+      var level = comp.level == null ? 2 : comp.level;
+      var align = comp.align || 'center';
+      var italic = comp.italic ? 'italic' : 'normal';
+      var decoration = comp.underline ? 'underline' : 'none';
+      var color = comp.textColor || 'var(--brand-text)';
+      var fontFamily = comp.fontFamily === 'body'
+        ? 'var(--brand-font-body)'
+        : 'var(--brand-font-heading)';
+
+      var tag, defaultWeight;
+      var fontSizeOverride = null;
+      if (level === 'normal') {
+        tag = 'span';
+        defaultWeight = 'normal';
+        if (comp.fontSize) fontSizeOverride = comp.fontSize + 'px';
+      } else {
+        tag = 'h' + (parseInt(level, 10) || 2);
+        defaultWeight = 'bold';
+      }
+      var weight = comp.weight || defaultWeight;
+
+      // Resolve mail-merge tokens. canvasMode shows raw template so the
+      // author can see what they're editing; live mode interpolates against
+      // the selection store at render time.
+      var resolved = text;
+      var hasToken = text.indexOf('{{') >= 0 && text.indexOf('}}') >= 0;
+      if (hasToken && !ctx.canvasMode
+            && window.Conjure && window.Conjure.useRenderedTokens) {
+        resolved = window.Conjure.useRenderedTokens(text);
+      }
+      var titleAttr = typeof resolved === 'string' ? resolved : undefined;
+
+      var justify = align === 'left' ? 'flex-start'
+                  : align === 'right' ? 'flex-end' : 'center';
+
+      var innerSpanStyle = {
+        display: 'block', minWidth: 0, maxWidth: '100%',
+        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        fontFamily: fontFamily,
+        textAlign: align,
+        fontWeight: weight,
+        fontStyle: italic,
+        textDecoration: decoration,
+        color: color,
+      };
+      if (fontSizeOverride) innerSpanStyle.fontSize = fontSizeOverride;
+
+      var outer = h(tag, {
+        style: {
+          margin: 0,
+          display: 'flex', alignItems: 'center', justifyContent: justify,
+          height: '100%', width: '100%',
+          minWidth: 0, overflow: 'hidden',
+        },
+      }, h('span', { style: innerSpanStyle, title: titleAttr }, resolved));
+
+      return wrapCell(comp, outer);
+    }
+
+    function renderDivider(comp, ctx) {
+      var thickness = parseInt(comp.thickness, 10) || 1;
+      var color = comp.lineColor || 'var(--brand-text-secondary)';
+      return wrapCell(comp, h('div', {
+        style: { height: '100%', display: 'flex', alignItems: 'center' },
+      }, h('div', {
+        style: { flex: 1, borderTop: thickness + 'px solid ' + color },
+      })));
+    }
+
+    function renderVerticalLine(comp, ctx) {
+      var thickness = parseInt(comp.thickness, 10) || 1;
+      var color = comp.lineColor || 'var(--brand-text-secondary)';
+      return wrapCell(comp, h('div', {
+        style: { height: '100%', display: 'flex', justifyContent: 'center' },
+      }, h('div', {
+        style: { height: '100%', borderLeft: thickness + 'px solid ' + color },
+      })));
+    }
+
+    // ── button / iconButton ──────────────────────────────────────────────
+    //
+    // Matches the canvas's MockButton DOM exactly: outer flex-stretch
+    // wrapper fills the cell, inner <button> is flex:1 with centered
+    // label. Without this the button shrinks to its label's intrinsic
+    // height and reads completely different from the canvas preview —
+    // see the bug we fixed yesterday.
+
+    function renderButton(comp, ctx) {
+      var label = comp.label || 'Button';
+      var explicitBg = comp.background;
+      var outlined = explicitBg === 'transparent';
+      var bg = explicitBg || 'var(--brand-primary)';
+      var color = comp.textColor
+        || (outlined ? 'var(--brand-primary)' : '#fff');
+      var borderColor = outlined ? 'var(--brand-primary)' : 'transparent';
+
+      var clickAndHover = buttonClickAndHoverActions(comp);
+      var clickActions = clickAndHover[0];
+      var hoverActions = clickAndHover[1];
+
+      var onClick = ctx.canvasMode
+        ? null
+        : function (event) {
+            var caller = makeButtonCaller(comp, event);
+            runActions(clickActions, caller, ctx, event);
+          };
+      var onMouseEnter = ctx.canvasMode || !hoverActions.length
+        ? null
+        : function (event) {
+            var caller = makeButtonCaller(comp, event);
+            runActions(hoverActions, caller, ctx, event);
+          };
+
+      var btn = h('button', {
+        onClick: onClick,
+        onMouseEnter: onMouseEnter,
+        style: {
+          flex: 1, minWidth: 0, minHeight: 0,
+          padding: '6px 16px',
+          border: '1.5px solid ' + borderColor,
+          background: bg, color: color,
+          borderRadius: 'var(--brand-radius, 6px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          cursor: ctx.canvasMode ? 'default' : 'pointer',
+          fontSize: 12, fontWeight: 600,
+          fontFamily: 'inherit', overflow: 'hidden',
+        },
+      }, label);
+
+      var inner = h('div', {
+        style: {
+          height: '100%', width: '100%',
+          display: 'flex', alignItems: 'stretch',
+        },
+      }, btn);
+
+      return wrapCell(comp, inner, { suppressBg: true });
+    }
+
+    function renderIconButton(comp, ctx) {
+      var iconName = comp.icon || 'star';
+      var iconSize = comp.iconSize || 18;
+      var iconColor = comp.iconColor || 'var(--brand-primary)';
+      var background = comp.background || 'transparent';
+
+      var clickAndHover = buttonClickAndHoverActions(comp);
+      var clickActions = clickAndHover[0];
+      var hoverActions = clickAndHover[1];
+
+      var onClick = ctx.canvasMode
+        ? null
+        : function (event) {
+            var caller = makeButtonCaller(comp, event);
+            runActions(clickActions, caller, ctx, event);
+          };
+      var onMouseEnter = ctx.canvasMode || !hoverActions.length
+        ? null
+        : function (event) {
+            var caller = makeButtonCaller(comp, event);
+            runActions(hoverActions, caller, ctx, event);
+          };
+
+      var btn = h('button', {
+        onClick: onClick,
+        onMouseEnter: onMouseEnter,
+        style: {
+          width: '100%', height: '100%',
+          background: background, border: 'none',
+          cursor: ctx.canvasMode ? 'default' : 'pointer',
+          padding: 4,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          color: iconColor,
+        },
+      }, emitIconSvg(iconName, iconSize));
+
+      return wrapCell(comp, btn, { suppressBg: true });
+    }
+
+    // ── input / checkbox (page context) ─────────────────────────────────
+    //
+    // Page-context inputs are unbound or refer to their own source; we
+    // render an editable control without auto-fetching. Inside a Table.row
+    // template or Detail.layout, the parent emitter wraps the cell with
+    // row context and uses a row-context branch (ported later).
+
+    function renderInput(comp, ctx) {
+      var mode = comp.mode || 'plain';
+      var placeholder = comp.placeholder || '';
+      var readOnly = !!comp.readOnly;
+      var triggers = comp.triggers || [];
+      var changeActions = triggersForEvent(triggers, 'onChange');
+      var blurActions = triggersForEvent(triggers, 'onBlur');
+      var focusActions = triggersForEvent(triggers, 'onFocus');
+      var hoverActions = triggersForEvent(triggers, 'onHover');
+      var enterActions = triggersForEvent(triggers, 'onEnterKey');
+
+      function caller(event) {
+        return {
+          kind: 'input',
+          id: comp.id || '',
+          element: event && event.currentTarget,
+          cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+          value: event && event.target ? event.target.value : null,
+        };
+      }
+
+      var inputStyle = {
+        width: '100%', height: '100%',
+        padding: '6px 10px',
+        background: 'var(--brand-bg)',
+        color: 'var(--brand-text)',
+        border: '1px solid var(--brand-border)',
+        borderRadius: 'var(--brand-radius, 4px)',
+        outline: 'none', fontSize: 13,
+        boxSizing: 'border-box',
+      };
+
+      var wrap = function (control) {
+        return wrapCell(comp, h('div', {
+          style: {
+            width: '100%', height: '100%',
+            display: 'flex', alignItems: 'center',
+          },
+        }, control));
+      };
+
+      var onEvents = ctx.canvasMode ? {} : {
+        onChange: changeActions.length
+          ? function (e) { runActions(changeActions, caller(e), ctx, e); }
+          : undefined,
+        onBlur: blurActions.length
+          ? function (e) { runActions(blurActions, caller(e), ctx, e); }
+          : undefined,
+        onFocus: focusActions.length
+          ? function (e) { runActions(focusActions, caller(e), ctx, e); }
+          : undefined,
+        onMouseEnter: hoverActions.length
+          ? function (e) { runActions(hoverActions, caller(e), ctx, e); }
+          : undefined,
+        onKeyDown: enterActions.length
+          ? function (e) {
+              if (e.key === 'Enter') runActions(enterActions, caller(e), ctx, e);
+            }
+          : undefined,
+      };
+
+      if (mode === 'dropdown') {
+        var opts = (comp.options || []).map(function (o, i) {
+          return h('option', { key: i, value: o.value },
+            o.label != null ? o.label : o.value);
+        });
+        opts.unshift(h('option', { key: '__placeholder', value: '' },
+          placeholder || 'Select…'));
+        var select = h('select', Object.assign({
+          disabled: readOnly || ctx.canvasMode,
+          defaultValue: '',
+          style: inputStyle,
+        }, onEvents), opts);
+        return wrap(select);
+      }
+
+      // plain
+      var input = h('input', Object.assign({
+        type: 'text',
+        placeholder: placeholder,
+        readOnly: readOnly || ctx.canvasMode,
+        style: inputStyle,
+      }, onEvents));
+      return wrap(input);
+    }
+
+    function renderCheckbox(comp, ctx) {
+      var triggers = comp.triggers || [];
+      var changeActions = triggersForEvent(triggers, 'onChange');
+      var label = comp.label || '';
+
+      function caller(event) {
+        return {
+          kind: 'checkbox',
+          id: comp.id || '',
+          element: event && event.currentTarget,
+          cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+          value: event && event.target ? !!event.target.checked : null,
+        };
+      }
+
+      var onChange = ctx.canvasMode || !changeActions.length
+        ? undefined
+        : function (e) { runActions(changeActions, caller(e), ctx, e); };
+
+      var box = h('input', {
+        type: 'checkbox',
+        disabled: ctx.canvasMode,
+        onChange: onChange,
+        style: { margin: 0, cursor: ctx.canvasMode ? 'default' : 'pointer' },
+      });
+
+      return wrapCell(comp, h('div', {
+        style: {
+          height: '100%',
+          display: 'inline-flex', alignItems: 'center', gap: 8,
+          padding: '0 8px',
+        },
+      }, [
+        h(React.Fragment, { key: 'box' }, box),
+        label
+          ? h('span', { key: 'lbl', style: { fontSize: 13 } }, label)
+          : null,
+      ]));
+    }
+
+    // ── blockText ────────────────────────────────────────────────────────
+    //
+    // Three modes:
+    //   1. Authored — comp.text is HTML, rendered directly.
+    //   2. SQL bound — source.kind='table' + field. Fetch one row, render
+    //      row[field] as HTML.
+    //   3. MCP resource bound — source.kind='mcp_resource' + uri. POST to
+    //      the invoke endpoint, render content.
+    // In canvas mode, bound modes render a static placeholder (matches the
+    // canvas's MockBlockText "binding label" preview).
+
+    function renderBlockText(comp, ctx) {
+      var src = comp.source;
+      var srcKind = (src && src.kind) || 'table';
+      var field = comp.field || '';
+
+      // Canvas-mode preview for bound modes.
+      if (ctx.canvasMode && src && (field || src.uri)) {
+        return wrapCell(comp, h('div', {
+          style: {
+            height: '100%', padding: 12,
+            display: 'flex', flexDirection: 'column', gap: 6,
+            fontSize: 11, color: 'var(--brand-text-secondary)',
+          },
+        }, [
+          h('div', { key: 'lbl' }, [
+            src.table || src.uri || '',
+            h('span', {
+              key: 'f',
+              style: { color: 'var(--brand-primary)' },
+            }, '.' + field),
+            h('span', {
+              key: 'mode',
+              style: { marginLeft: 6, fontStyle: 'italic' },
+            }, '(rendered ' + (srcKind === 'mcp_resource' ? 'MCP' : 'HTML') + ')'),
+          ]),
+        ]));
+      }
+
+      // MCP resource bound — fetch via the invoke endpoint.
+      if (src && srcKind === 'mcp_resource' && src.uri) {
+        return h(McpResourceBlock, {
+          key: comp.id,
+          comp: comp, connId: src.connectionId, uri: src.uri,
+          renderAs: comp.renderAs || 'plain',
+        });
+      }
+
+      // SQL bound — fetch one row, render row[field] as HTML.
+      if (src && field) {
+        var parts = qualifiedSplit(src);
+        return h(SqlBoundBlock, {
+          key: comp.id, comp: comp,
+          conn: parts[0], schema: parts[1], table: parts[2], field: field,
+        });
+      }
+
+      // Authored — comp.text is HTML.
+      var html = comp.text || '';
+      return wrapCell(comp, h('div', {
+        dangerouslySetInnerHTML: { __html: html },
+        style: { padding: 12, height: '100%', overflow: 'auto' },
+      }));
+    }
+
+    function SqlBoundBlock(props) {
+      var comp = props.comp;
+      var stateHook = React.useState({ html: '', loading: true, error: null });
+      var s = stateHook[0]; var setS = stateHook[1];
+      React.useEffect(function () {
+        var cancelled = false;
+        fetch('/data/' + props.conn + '/' + props.schema + '/' + props.table + '?limit=1')
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (cancelled) return;
+            var row = (rows && rows[0]) || {};
+            setS({ html: row[props.field] || '', loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({ html: '', loading: false, error: String(e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+      var inner = s.loading
+        ? h('div', { style: { padding: 8, color: 'var(--brand-text-secondary)' } }, 'Loading…')
+        : s.error
+          ? h('div', { style: { padding: 8, color: '#b00' } }, s.error)
+          : h('div', {
+              dangerouslySetInnerHTML: { __html: s.html },
+              style: { padding: 12 },
+            });
+      return wrapCell(comp, inner);
+    }
+
+    function McpResourceBlock(props) {
+      var comp = props.comp;
+      var stateHook = React.useState({ content: '', loading: true, error: null });
+      var s = stateHook[0]; var setS = stateHook[1];
+      React.useEffect(function () {
+        var cancelled = false;
+        fetch('/data/mcp/' + props.connId + '/invoke', {
+          method: 'POST', credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'resource', uri: props.uri }),
+        })
+          .then(function (r) {
+            if (r.status === 403) {
+              return r.json().then(function (j) {
+                throw new Error('Permission denied: ' + (j.detail || ''));
+              });
+            }
+            if (!r.ok) {
+              return r.text().then(function (t) {
+                throw new Error('HTTP ' + r.status + ': ' + t);
+              });
+            }
+            return r.json();
+          })
+          .then(function (data) {
+            if (cancelled) return;
+            setS({ content: (data && data.content) || '', loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({ content: '', loading: false, error: String(e.message || e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      var content;
+      if (s.loading) {
+        content = h('div', {
+          style: { padding: 8, color: 'var(--brand-text-secondary)' },
+        }, 'Loading…');
+      } else if (s.error) {
+        content = h('div', { style: { padding: 8, color: '#b00' } }, s.error);
+      } else if (props.renderAs === 'markdown') {
+        var md = window.marked
+          ? window.marked.parse(s.content || '')
+          : '<pre>' + (s.content || '') + '</pre>';
+        content = h('div', {
+          className: 'mcp-md',
+          style: { padding: 12, height: '100%', overflow: 'auto' },
+          dangerouslySetInnerHTML: { __html: md },
+        });
+      } else if (props.renderAs === 'html') {
+        content = h('div', {
+          className: 'mcp-html',
+          style: { padding: 12, height: '100%', overflow: 'auto' },
+          dangerouslySetInnerHTML: { __html: s.content || '' },
+        });
+      } else {
+        content = h('div', {
+          style: {
+            padding: 12, whiteSpace: 'pre-wrap',
+            fontFamily: 'var(--brand-font-body)',
+            height: '100%', overflow: 'auto',
+          },
+        }, s.content);
+      }
+      return wrapCell(comp, content);
+    }
+
+    // ── Source-inheritance match (shared by Table row cells + Detail inner)
+    //
+    // An inner cell inherits its container's source when its own `source`
+    // is absent or empty; otherwise we accept either the qualified
+    // ('schema.table') or bare ('table') form because the AI emits these
+    // inconsistently. Only a different explicit table is treated as a
+    // foreign binding.
+    function sourcesMatch(src, parentTable) {
+      var srcTable = (src && src.table) || '';
+      if (!srcTable) return true;
+      if (srcTable === parentTable) return true;
+      var bare = parentTable.indexOf('.') >= 0
+        ? parentTable.slice(parentTable.lastIndexOf('.') + 1)
+        : parentTable;
+      return srcTable === bare;
+    }
+
+    // ── Filter plumbing (shared by data widgets) ─────────────────────────
+    //
+    // Every data widget (Table, CardGrid, Kanban, KPI, Chart) subscribes
+    // to filter events for its qualified source. A FilterBar sharing the
+    // same source publishes a `{fieldName: {value, type}}` map; widgets
+    // narrow their fetched rows accordingly. Mirrors _cjApplyFilters +
+    // _cj_filter_subscribe_block in wireframe_render.py.
+
+    function applyFilters(rows, filters) {
+      if (!rows || !filters) return rows || [];
+      var keys = Object.keys(filters);
+      if (keys.length === 0) return rows;
+      return rows.filter(function (row) {
+        for (var i = 0; i < keys.length; i++) {
+          var key = keys[i];
+          var spec = filters[key];
+          if (!spec) continue;
+          var v = spec.value;
+          if (v == null || v === '') continue;
+          var cell = row[key];
+          if (spec.type === 'search') {
+            if (cell == null) return false;
+            if (String(cell).toLowerCase().indexOf(String(v).toLowerCase()) < 0) return false;
+          } else {
+            // dropdown: exact-match
+            if (String(cell) !== String(v)) return false;
+          }
+        }
+        return true;
+      });
+    }
+
+    function useFilters(qualified) {
+      var fst = React.useState({});
+      var filters = fst[0]; var setFilters = fst[1];
+      React.useEffect(function () {
+        if (!qualified || !window.Conjure || !window.Conjure.bus) return undefined;
+        return window.Conjure.bus.subscribe('filter', function (payload) {
+          if (!payload || payload.source !== qualified) return;
+          setFilters(payload.filters || {});
+        });
+      }, []);
+      return filters;
+    }
+
+    // ── kpi ──────────────────────────────────────────────────────────────
+    //
+    // Large-number tile. Fetches the source, computes the aggregation
+    // client-side, formats with prefix/suffix/decimals. Modes: simple,
+    // ratio, percentOfTotal, percentChange.
+
+    function renderKpi(comp, ctx) {
+      var src = comp.source || {};
+      if (!src.connectionId || !src.table) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Unbound KPI'));
+      }
+      return h(KpiCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function KpiCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var parts = qualifiedSplit(comp.source);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var qualified = schema + '.' + table;
+      var mode = comp.mode || 'simple';
+      var metric = comp.metric || '';
+      var agg = comp.aggregation || 'sum';
+      var metric2 = comp.metric2 || '';
+      var agg2 = comp.aggregation2 || 'count';
+      var prefix = comp.prefix || '';
+      var suffix = comp.suffix || '';
+      var decimals = comp.decimals;
+      var label = comp.label || '';
+
+      var st = React.useState({ rows: [], loading: true, error: null });
+      var s = st[0]; var setS = st[1];
+      var filters = useFilters(qualified);
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) {
+          setS({ rows: [], loading: false, error: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!cancelled) setS({ rows: rows || [], loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      function aggregate(rows, field, op) {
+        if (op === 'count') return rows.length;
+        if (op === 'distinctCount') {
+          var seen = {};
+          for (var i = 0; i < rows.length; i++) seen[rows[i][field]] = true;
+          return Object.keys(seen).length;
+        }
+        var vals = rows.map(function (r) { return Number(r[field]); })
+                       .filter(function (v) { return !isNaN(v); });
+        if (vals.length === 0) return 0;
+        if (op === 'sum') return vals.reduce(function (a, b) { return a + b; }, 0);
+        if (op === 'avg') return vals.reduce(function (a, b) { return a + b; }, 0) / vals.length;
+        if (op === 'min') return Math.min.apply(null, vals);
+        if (op === 'max') return Math.max.apply(null, vals);
+        if (op === 'median') {
+          var sorted = vals.slice().sort(function (a, b) { return a - b; });
+          var mid = Math.floor(sorted.length / 2);
+          return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+        }
+        return 0;
+      }
+
+      function format(n) {
+        var d = decimals;
+        if (d == null) d = (mode === 'simple') ? 0 : (mode === 'ratio') ? 2 : 1;
+        if (mode === 'percentOfTotal' || mode === 'percentChange') n = n * 100;
+        var fixed = (typeof n === 'number' && isFinite(n)) ? n.toFixed(d) : '—';
+        var sp = fixed.split('.');
+        sp[0] = sp[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        fixed = sp.join('.');
+        var autoSuffix = (mode === 'percentOfTotal' || mode === 'percentChange') ? '%' : '';
+        return prefix + fixed + (autoSuffix || suffix);
+      }
+
+      var visibleRows = applyFilters(s.rows, filters);
+      var v = 0;
+      if (!s.loading && !s.error) {
+        if (mode === 'simple') v = aggregate(visibleRows, metric, agg);
+        else if (mode === 'ratio' || mode === 'percentOfTotal') {
+          var num = aggregate(visibleRows, metric, agg);
+          var denom = aggregate(visibleRows, metric2 || metric, agg2);
+          v = denom !== 0 ? num / denom : 0;
+        }
+      }
+
+      var inner;
+      if (s.loading) {
+        inner = h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, '…');
+      } else if (s.error) {
+        inner = h('div', { style: { padding: 12, color: '#b00' } }, s.error);
+      } else {
+        inner = h('div', {
+          style: {
+            height: '100%',
+            display: 'flex', flexDirection: 'column',
+            alignItems: 'center', justifyContent: 'center',
+            padding: 12,
+          },
+        }, [
+          h('div', {
+            key: 'val',
+            style: {
+              fontSize: 36, fontWeight: 700,
+              fontFamily: 'var(--brand-font-heading)',
+              color: 'var(--brand-text)',
+            },
+          }, format(v)),
+          label
+            ? h('div', {
+                key: 'lbl',
+                style: {
+                  marginTop: 4, fontSize: 12,
+                  color: 'var(--brand-text-secondary)',
+                },
+              }, label)
+            : null,
+        ]);
+      }
+      return wrapCell(comp, inner);
+    }
+
+    // ── tabs ─────────────────────────────────────────────────────────────
+    //
+    // Tabbed UI. Inner grid is derived from the outer tabs widget's
+    // colSpan/rowSpan (minus one row for the tab strip). Three styles:
+    // traditional, pills, underline. onTabChange triggers fire when the
+    // user switches tabs.
+
+    function renderTabs(comp, ctx) {
+      return h(TabsCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function TabsCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var st = React.useState(0);
+      var activeIdx = st[0]; var setActiveIdx = st[1];
+      var gl = comp.gridLayout || {};
+      var innerCols = parseInt(gl.colSpan, 10) || 12;
+      var innerRows = Math.max(1, (parseInt(gl.rowSpan, 10) || 6) - 1);
+      var tabs = comp.tabs || [];
+      var style = comp.tabStyle || 'traditional';
+      var colors = comp.tabColors || {};
+      var contentBg = colors.contentBg || 'var(--brand-bg)';
+      var tabUnselBg = colors.tabUnselectedBg
+        || (style === 'pills' ? 'transparent'
+                              : 'color-mix(in srgb, var(--brand-text-secondary) 8%, transparent 92%)');
+      var tabSelBg = colors.tabSelectedBg || 'var(--brand-primary)';
+      var textSel = colors.textSelected || 'var(--brand-text)';
+      var textUnsel = colors.textUnselected || 'var(--brand-text-secondary)';
+      var underlineColor = colors.underlineColor || 'var(--brand-primary)';
+
+      var tabChangeActions = triggersForEvent(comp.triggers, 'onTabChange');
+
+      function tabBtnStyle(i) {
+        if (style === 'traditional') {
+          return {
+            padding: '6px 12px', cursor: 'pointer',
+            border: '1px solid var(--brand-border)', borderBottom: 'none',
+            borderTopLeftRadius: 6, borderTopRightRadius: 6,
+            marginBottom: -1,
+            background: activeIdx === i ? contentBg : tabUnselBg,
+            color: activeIdx === i ? textSel : textUnsel,
+            fontWeight: activeIdx === i ? 600 : 400,
+          };
+        }
+        if (style === 'pills') {
+          return {
+            padding: '6px 12px', cursor: 'pointer', border: 'none',
+            borderRadius: 6,
+            background: activeIdx === i ? tabSelBg : tabUnselBg,
+            color: activeIdx === i ? textSel : textUnsel,
+            fontWeight: activeIdx === i ? 600 : 400,
+          };
+        }
+        // underline
+        return {
+          padding: '6px 12px', cursor: 'pointer',
+          background: 'transparent', border: 'none',
+          borderBottom: activeIdx === i ? ('2px solid ' + underlineColor) : 'none',
+          marginBottom: -1,
+          color: activeIdx === i ? textSel : textUnsel,
+          fontWeight: activeIdx === i ? 600 : 400,
+        };
+      }
+      var stripStyle = {
+        display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto',
+      };
+      if (style !== 'pills') {
+        stripStyle.borderBottom = '1px solid var(--brand-border)';
+      }
+
+      var stripChildren = tabs.map(function (t, i) {
+        var tid = t.id || ('tab-' + i);
+        return h('button', {
+          key: tid,
+          'data-cj-id': tid,
+          onClick: function (event) {
+            setActiveIdx(i);
+            if (tabChangeActions.length) {
+              var caller = {
+                kind: 'tabs', id: comp.id || '',
+                element: event && event.currentTarget,
+                cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+                activeTabIndex: i, activeTabId: tid,
+              };
+              runActions(tabChangeActions, caller, ctx, event);
+            }
+          },
+          style: tabBtnStyle(i),
+        }, t.label || ('Tab ' + (i + 1)));
+      });
+
+      var panel = null;
+      var active = tabs[activeIdx];
+      if (active) {
+        var kids = (active.components || []).map(function (c) {
+          // Tab inner components inherit the tabs widget's inner grid.
+          return renderComponent(c, ctx);
+        });
+        panel = h('div', {
+          style: {
+            flex: '1 1 auto', display: 'grid',
+            gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
+            gridTemplateRows: 'repeat(' + innerRows + ', 1fr)',
+            minHeight: 0, background: contentBg,
+          },
+        }, kids);
+      }
+
+      var inner = h('div', {
+        style: {
+          height: '100%', display: 'flex', flexDirection: 'column',
+          minHeight: 0,
+        },
+      }, [
+        h('div', { key: 'strip', style: stripStyle }, stripChildren),
+        h(React.Fragment, { key: 'panel' }, panel),
+      ]);
+      return wrapCell(comp, inner);
+    }
+
+    function renderBottomTabs(comp, ctx) {
+      // Same logic as renderTabs but tab strip rendered below the panel.
+      // Reuses TabsCell with a `bottom: true` flag.
+      return h(BottomTabsCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function BottomTabsCell(props) {
+      // Identical to TabsCell except strip is rendered after the panel.
+      var comp = props.comp; var ctx = props.ctx;
+      var st = React.useState(0);
+      var activeIdx = st[0]; var setActiveIdx = st[1];
+      var gl = comp.gridLayout || {};
+      var innerCols = parseInt(gl.colSpan, 10) || 12;
+      var innerRows = Math.max(1, (parseInt(gl.rowSpan, 10) || 6) - 1);
+      var tabs = comp.tabs || [];
+      var colors = comp.tabColors || {};
+      var contentBg = colors.contentBg || 'var(--brand-bg)';
+      var textSel = colors.textSelected || 'var(--brand-text)';
+      var textUnsel = colors.textUnselected || 'var(--brand-text-secondary)';
+      var tabChangeActions = triggersForEvent(comp.triggers, 'onTabChange');
+
+      var stripChildren = tabs.map(function (t, i) {
+        var tid = t.id || ('tab-' + i);
+        return h('button', {
+          key: tid,
+          'data-cj-id': tid,
+          onClick: function (event) {
+            setActiveIdx(i);
+            if (tabChangeActions.length) {
+              var caller = {
+                kind: 'bottomTabs', id: comp.id || '',
+                element: event && event.currentTarget,
+                cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+                activeTabIndex: i, activeTabId: tid,
+              };
+              runActions(tabChangeActions, caller, ctx, event);
+            }
+          },
+          style: {
+            padding: '6px 12px', cursor: 'pointer',
+            background: 'transparent', border: 'none',
+            borderTop: activeIdx === i ? '2px solid var(--brand-primary)' : 'none',
+            marginTop: -1,
+            color: activeIdx === i ? textSel : textUnsel,
+            fontWeight: activeIdx === i ? 600 : 400,
+            flex: 1,
+          },
+        }, t.label || ('Tab ' + (i + 1)));
+      });
+
+      var active = tabs[activeIdx];
+      var panel = active ? h('div', {
+        style: {
+          flex: '1 1 auto', display: 'grid',
+          gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
+          gridTemplateRows: 'repeat(' + innerRows + ', 1fr)',
+          minHeight: 0, background: contentBg,
+        },
+      }, (active.components || []).map(function (c) {
+        return renderComponent(c, ctx);
+      })) : null;
+
+      var inner = h('div', {
+        style: {
+          height: '100%', display: 'flex', flexDirection: 'column',
+          minHeight: 0,
+        },
+      }, [
+        h(React.Fragment, { key: 'panel' }, panel),
+        h('div', {
+          key: 'strip',
+          style: {
+            display: 'flex', flexWrap: 'wrap', gap: 0,
+            flex: '0 0 auto',
+            borderTop: '1px solid var(--brand-border)',
+          },
+        }, stripChildren),
+      ]);
+      return wrapCell(comp, inner);
+    }
+
+    // ── table ────────────────────────────────────────────────────────────
+    //
+    // Three paths: MCP-tool source (auto-render via /data/mcp/invoke),
+    // unbound (placeholder), and SQL (headerStrip + rowTemplate per row).
+    // Row clicks publish selection to the Conjure store + run the
+    // configured rowAction + fire onRowClick triggers. Row cells inherit
+    // the table's source — same inheritance rule as Detail inner cells.
+
+    function renderTable(comp, ctx) {
+      var src = comp.source || {};
+      var srcKind = src.kind || 'table';
+      if (srcKind === 'mcp_tool' && src.tool && src.connectionId) {
+        return h(TableMcp, { key: comp.id, comp: comp, ctx: ctx });
+      }
+      if (!src.connectionId || !src.table) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Unbound table'));
+      }
+      return h(TableSql, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function TableSql(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var parts = qualifiedSplit(comp.source);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var qualified = schema ? schema + '.' + table : table;
+      var rowTemplate = comp.rowTemplate || {};
+      var headerStrip = comp.headerStrip || {};
+      var cols = parseInt(rowTemplate.cols, 10) || 12;
+      var rtRows = parseInt(rowTemplate.rows, 10) || 1;
+      var rowHeight = parseInt(rowTemplate.rowHeightPx, 10) || 44;
+      var rowAction = comp.rowAction || 'detail';
+      var rowActionTarget = comp.rowActionTarget || '';
+      var rowClickTriggers = triggersForEvent(comp.triggers, 'onRowClick');
+      var title = comp.title;
+
+      var st = React.useState({ rows: [], loading: true, error: null });
+      var s = st[0]; var setS = st[1];
+      var filters = useFilters(qualified);
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) {
+          setS({ rows: [], loading: false, error: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!cancelled) setS({ rows: rows || [], loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      if (s.loading) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Loading…'));
+      }
+      if (s.error) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: '#b00' },
+        }, 'Failed to load: ' + s.error));
+      }
+
+      var visibleRows = applyFilters(s.rows, filters);
+
+      function rowOnClick(row) {
+        return function (event) {
+          if (ctx.canvasMode) return;
+          // Publish selection then run rowAction then fire onRowClick triggers.
+          if (window.Conjure && window.Conjure.selection) {
+            window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
+          }
+          if (rowAction === 'openModal' && rowActionTarget) {
+            window.dispatchEvent(new CustomEvent('cj-open-modal', {
+              detail: { id: rowActionTarget, context: row },
+            }));
+          } else if (rowAction === 'edit' || rowAction === 'detail') {
+            if (window.Conjure && window.Conjure.router) {
+              window.Conjure.router.go(table + '/' + row.id);
+            }
+          }
+          if (rowClickTriggers.length) {
+            var caller = {
+              kind: 'table', id: comp.id || '',
+              element: event && event.currentTarget,
+              cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+              row: row,
+            };
+            runActions(rowClickTriggers, caller, ctx, event);
+          }
+        };
+      }
+
+      var headerCells = (headerStrip.components || []).map(function (c) {
+        return renderTableHeaderCell(c, qualified, ctx);
+      });
+
+      var bodyRows = visibleRows.map(function (row) {
+        var cells = (rowTemplate.components || []).map(function (c) {
+          return renderTableRowCell(c, qualified, comp.source, row, ctx);
+        });
+        return h('tr', {
+          key: row.id,
+          onClick: rowOnClick(row),
+          style: {
+            display: 'grid',
+            gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+            gridTemplateRows: 'repeat(' + rtRows + ', 1fr)',
+            height: (rowHeight * rtRows) + 'px',
+            borderBottom: '1px solid var(--brand-border)',
+            cursor: (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
+          },
+        }, cells);
+      });
+
+      var inner = h('div', {
+        style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 },
+      }, [
+        title
+          ? h('h3', {
+              key: 'title',
+              style: { margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' },
+            }, title)
+          : null,
+        h('div', {
+          key: 'scroll',
+          style: { flex: 1, minHeight: 0, overflow: 'auto' },
+        }, h('table', {
+          style: { width: '100%', borderCollapse: 'collapse' },
+        }, [
+          h('thead', { key: 'thead' },
+            h('tr', {
+              style: {
+                display: 'grid',
+                gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+                borderBottom: '1px solid var(--brand-border)',
+              },
+            }, headerCells)),
+          h('tbody', { key: 'tbody' }, bodyRows),
+        ])),
+      ]);
+
+      return wrapCell(comp, inner);
+    }
+
+    function TableMcp(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var src = comp.source || {};
+      var connId = src.connectionId;
+      var tool = src.tool;
+      var inputs = src.inputs || {};
+      var title = comp.title;
+
+      var st = React.useState({ rows: [], loading: true, error: null });
+      var s = st[0]; var setS = st[1];
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) {
+          setS({ rows: [], loading: false, error: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/mcp/' + connId + '/invoke', {
+          method: 'POST', credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'tool', name: tool, inputs: inputs }),
+        })
+          .then(function (r) {
+            if (r.status === 403) {
+              return r.json().then(function (j) {
+                throw new Error('Permission denied: ' + (j.detail || ''));
+              });
+            }
+            if (!r.ok) {
+              return r.text().then(function (t) {
+                throw new Error('HTTP ' + r.status + ': ' + t);
+              });
+            }
+            return r.json();
+          })
+          .then(function (data) {
+            if (cancelled) return;
+            var result = data && data.result;
+            var rows;
+            if (Array.isArray(result)) rows = result;
+            else if (result && typeof result === 'object') rows = [result];
+            else throw new Error(
+              'Tool returned non-tabular data (' + (typeof result) +
+              '); use a BlockText instead'
+            );
+            setS({ rows: rows, loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({
+              rows: [], loading: false, error: String(e.message || e),
+            });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      if (s.loading) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Loading…'));
+      }
+      if (s.error) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: '#b00' },
+        }, 'Failed to load: ' + (s.error || '')));
+      }
+
+      var rows = s.rows || [];
+      // Tools may return list[dict] or list[scalar]. For scalar lists,
+      // wrap each value as a one-column { Value: v } row so we don't
+      // explode strings into one character per column via Object.keys.
+      var isScalarRows = rows.length > 0
+        && (rows[0] === null || typeof rows[0] !== 'object');
+      var cols;
+      if (isScalarRows) {
+        cols = ['Value'];
+        rows = rows.map(function (r) { return { Value: r }; });
+      } else {
+        cols = rows.length > 0 ? Object.keys(rows[0]) : [];
+      }
+
+      var headerCells = cols.map(function (c) {
+        return h('th', {
+          key: c,
+          style: {
+            padding: '6px 10px', textAlign: 'left', fontSize: 11,
+            fontWeight: 600, color: 'var(--brand-text-secondary)',
+            borderBottom: '1px solid var(--brand-border)',
+          },
+        }, c);
+      });
+
+      var bodyRows = rows.map(function (row, i) {
+        return h('tr', { key: i }, cols.map(function (c) {
+          var v = row[c];
+          var disp = (v === null || v === undefined)
+            ? ''
+            : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+          return h('td', {
+            key: c,
+            style: {
+              padding: '6px 10px', fontSize: 12,
+              borderBottom: '1px solid var(--brand-border)',
+            },
+          }, disp);
+        }));
+      });
+
+      var inner = h('div', {
+        style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 },
+      }, [
+        title
+          ? h('h3', {
+              key: 'title',
+              style: { margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' },
+            }, title)
+          : null,
+        h('div', {
+          key: 'scroll',
+          style: { flex: 1, minHeight: 0, overflow: 'auto' },
+        }, h('table', {
+          style: { width: '100%', borderCollapse: 'collapse' },
+        }, [
+          h('thead', { key: 'thead' }, h('tr', null, headerCells)),
+          h('tbody', { key: 'tbody' }, bodyRows),
+        ])),
+      ]);
+      return wrapCell(comp, inner);
+    }
+
+    function renderTableHeaderCell(c, parentTable, ctx) {
+      var kind = c.kind;
+      var gl = c.gridLayout || {};
+      var cid = c.id || '';
+      var inner;
+      if (kind === 'text') {
+        var text = c.text || '';
+        var align = c.align || 'left';
+        inner = h('span', {
+          style: {
+            fontWeight: 'bold', textAlign: align,
+            fontFamily: 'var(--brand-font-heading)',
+            display: 'block', minWidth: 0, maxWidth: '100%',
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          },
+          title: text,
+        }, text);
+      } else if (kind === 'iconButton') {
+        inner = renderIconButton(c, ctx);
+      } else if (kind === 'checkbox') {
+        inner = renderCheckbox(c, ctx);
+      } else {
+        inner = h('span', null, '');
+      }
+      return h('th', {
+        id: 'cj-cmp-' + cid,
+        key: cid,
+        'data-cj-kind': kind,
+        'data-cj-id': cid,
+        style: {
+          gridColumn: (gl.col || 1) + ' / span ' + (gl.colSpan || 1),
+          gridRow: (gl.row || 1) + ' / span ' + (gl.rowSpan || 1),
+          padding: 8, textAlign: 'left', minWidth: 0, overflow: 'hidden',
+        },
+      }, inner);
+    }
+
+    function renderTableRowCell(c, parentTable, parentSrc, row, ctx) {
+      // Row-template cell with the current row in closure. Cells whose
+      // source matches the parent table render row[field] directly;
+      // others fall back to their standalone (unbound) rendering.
+      var kind = c.kind;
+      var gl = c.gridLayout || {};
+      var cid = c.id || '';
+      var field = c.field || '';
+      var src = c.source || {};
+      var matches = sourcesMatch(src, parentTable);
+      var inner;
+
+      if (kind === 'text') {
+        var text = c.text || '';
+        var align = c.align || 'left';
+        var rendered = text;
+        if (text.indexOf('{{') >= 0
+              && !ctx.canvasMode
+              && window.Conjure && window.Conjure.renderTokens) {
+          var rr = {}; rr[parentTable] = row;
+          rendered = window.Conjure.renderTokens(text, {
+            rowRecords: rr, parentTable: parentTable,
+          });
+        }
+        inner = h('span', {
+          style: {
+            textAlign: align, fontFamily: 'var(--brand-font-body)',
+            display: 'block', minWidth: 0, maxWidth: '100%',
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          },
+          title: typeof rendered === 'string' ? rendered : undefined,
+        }, rendered);
+      } else if (kind === 'input' && matches && field) {
+        var readOnly = !!c.readOnly;
+        if (readOnly) {
+          inner = h('span', null, String(row[field] == null ? '' : row[field]));
+        } else {
+          var conn = (parentSrc && parentSrc.connectionId) || '';
+          var parts = qualifiedSplit(parentSrc || {});
+          var sch = parts[1], tbl = parts[2];
+          inner = h('input', {
+            type: 'text',
+            defaultValue: row[field] || '',
+            onBlur: ctx.canvasMode ? undefined : function (e) {
+              if (row.id == null) return;
+              var body = {}; body[field] = e.target.value;
+              fetch('/data/' + conn + '/' + sch + '/' + tbl + '/' + row.id, {
+                method: 'PATCH',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+                },
+                body: JSON.stringify(body),
+              });
+            },
+            onClick: function (e) { e.stopPropagation(); },
+            disabled: ctx.canvasMode,
+            style: {
+              width: '100%', padding: '4px 6px',
+              border: '1px solid var(--brand-border)',
+              borderRadius: 'var(--brand-radius, 4px)',
+              background: 'var(--brand-surface)', color: 'var(--brand-text)',
+            },
+          });
+        }
+      } else if (kind === 'checkbox' && matches && field) {
+        inner = h('input', {
+          type: 'checkbox',
+          defaultChecked: !!row[field],
+          disabled: ctx.canvasMode,
+          onClick: function (e) { e.stopPropagation(); },
+        });
+      } else if (kind === 'button') {
+        var actionList = normalizeActions(c.action);
+        var label = c.label || '';
+        inner = h('button', {
+          onClick: function (e) {
+            e.stopPropagation();
+            if (ctx.canvasMode) return;
+            for (var i = 0; i < actionList.length; i++) {
+              invokeRowAction(actionList[i], parentTable, parentSrc, row, c.id || '', ctx, e);
+            }
+          },
+          style: {
+            padding: '4px 8px', borderRadius: 'var(--brand-radius, 4px)',
+            background: 'var(--brand-primary)', color: '#fff',
+            border: 'none', cursor: ctx.canvasMode ? 'default' : 'pointer',
+          },
+        }, label);
+      } else if (kind === 'iconButton') {
+        var actionListIb = normalizeActions(c.action);
+        var iconName = c.icon || 'star';
+        var iconSize = c.iconSize || 16;
+        inner = h('button', {
+          onClick: function (e) {
+            e.stopPropagation();
+            if (ctx.canvasMode) return;
+            for (var i = 0; i < actionListIb.length; i++) {
+              invokeRowAction(actionListIb[i], parentTable, parentSrc, row, c.id || '', ctx, e);
+            }
+          },
+          style: {
+            background: 'transparent', border: 'none',
+            cursor: ctx.canvasMode ? 'default' : 'pointer',
+            padding: 4,
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            color: c.iconColor || 'var(--brand-primary)',
+          },
+        }, emitIconSvg(iconName, iconSize));
+      } else if (kind === 'image' && matches && field) {
+        var u = row[field];
+        inner = u
+          ? h('img', {
+              src: u,
+              style: { width: '100%', height: '100%', objectFit: 'contain' },
+            })
+          : h('span', { style: { color: 'var(--brand-text-secondary)' } }, '—');
+      } else {
+        // Fall back to standalone rendering (unbound).
+        inner = renderComponent(c, ctx);
+      }
+
+      return h('td', {
+        id: 'cj-cmp-' + cid,
+        key: cid,
+        'data-cj-kind': kind,
+        'data-cj-id': cid,
+        style: {
+          gridColumn: (gl.col || 1) + ' / span ' + (gl.colSpan || 1),
+          gridRow: (gl.row || 1) + ' / span ' + (gl.rowSpan || 1),
+          padding: 4, display: 'flex', alignItems: 'center',
+          minWidth: 0, overflow: 'hidden',
+        },
+      }, inner);
+    }
+
+    function invokeRowAction(action, parentTable, parentSrc, row, compId, ctx, event) {
+      // Row-context action invocation. Mirrors _emit_row_button_handler in
+      // wireframe_render.py. Each handler takes (row, event) and performs
+      // the row action against the current row. canvasMode short-circuits.
+      if (ctx.canvasMode) return;
+      var atype = (action && action.type) || 'custom';
+      var conn = (parentSrc && parentSrc.connectionId) || '';
+      var parts = qualifiedSplit(parentSrc || {});
+      var schema = parts[1], table = parts[2];
+      var bareTable = parentTable.indexOf('.') >= 0
+        ? parentTable.slice(parentTable.lastIndexOf('.') + 1)
+        : parentTable;
+
+      if (atype === 'rowDetail' || atype === 'rowEdit') {
+        if (window.Conjure && window.Conjure.router) {
+          window.Conjure.router.go(bareTable + '/' + row.id);
+        }
+        return;
+      }
+      if (atype === 'rowDelete') {
+        if (action.confirm && !window.confirm('Delete?')) return;
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + row.id, {
+          method: 'DELETE',
+          headers: {
+            'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+          },
+        });
+        return;
+      }
+      if (atype === 'rowToggle') {
+        var field = action.field || '';
+        var body = {}; body[field] = !row[field];
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + row.id, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+          },
+          body: JSON.stringify(body),
+        });
+        return;
+      }
+      if (atype === 'rowOpenModal') {
+        if (window.Conjure && window.Conjure.selection) {
+          window.Conjure.selection.set(parentTable, null, { id: row.id, record: row });
+        }
+        window.dispatchEvent(new CustomEvent('cj-open-modal', {
+          detail: { id: action.targetId || '', context: row },
+        }));
+        return;
+      }
+      if (atype === 'closeModal') {
+        window.dispatchEvent(new CustomEvent('cj-close-modal', {
+          detail: { id: action.targetId || '' },
+        }));
+        return;
+      }
+      if (atype === 'runAction') {
+        var aid = action.actionId || '';
+        var fn = ctx.actions && ctx.actions[aid];
+        if (typeof fn !== 'function') {
+          console.warn('Conjure: unknown action ' + aid);
+          return;
+        }
+        var caller = {
+          kind: 'button', id: compId, row: row,
+          element: event && event.currentTarget,
+          cell: compId
+            ? document.getElementById('cj-cmp-' + compId)
+            : null,
+        };
+        try {
+          var p = fn(event, makeActionCtx(caller, ctx));
+          if (p && typeof p.catch === 'function') {
+            p.catch(function (err) {
+              console.error('Action ' + aid + ' failed:', err);
+            });
+          }
+        } catch (err) {
+          console.error('Action ' + aid + ' threw:', err);
+        }
+        return;
+      }
+      // unknowns / custom — no-op.
+    }
+
+    // ── detail ───────────────────────────────────────────────────────────
+    //
+    // Form-shaped widget bound to a single record. Reads the current
+    // selection via Conjure.useSelection; renders inner cells inside a
+    // grid where the first column is auto-sized for labels. View mode
+    // shows static values; edit/create modes show editable inputs.
+    // onSave / onCancel / onDelete triggers fire AFTER the respective
+    // detail-context action completes.
+
+    function renderDetail(comp, ctx) {
+      var src = comp.source || {};
+      if (!src.connectionId || !src.table) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Unbound detail'));
+      }
+      return h(DetailCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function DetailCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var parts = qualifiedSplit(comp.source);
+      var schema = parts[1], table = parts[2];
+      var qualified = schema + '.' + table;
+      var mode = comp.mode || 'view';
+      var layout = comp.layout || {};
+      var gl = comp.gridLayout || {};
+      var innerCols = parseInt(gl.colSpan, 10) || 12;
+      var innerRows = Math.max(1, parseInt(gl.rowSpan, 10) || 6);
+
+      var sel = window.Conjure && window.Conjure.useSelection
+        ? window.Conjure.useSelection(qualified)
+        : null;
+      var selected = sel && sel[0];
+      var recState = React.useState(null);
+      var setRec = recState[1];
+      var rec = recState[0] != null
+        ? recState[0]
+        : (selected && selected.record) || null;
+
+      function updateField(f, v) {
+        setRec(Object.assign({}, rec || {}, (function () {
+          var o = {}; o[f] = v; return o;
+        })()));
+      }
+
+      // Trigger dispatch helpers — closures so detail-context button
+      // handlers can call them without re-resolving the trigger list.
+      function fireTrigger(eventName) {
+        var actions = triggersForEvent(comp.triggers, eventName);
+        if (!actions.length) return;
+        var caller = {
+          kind: 'detail', id: comp.id || '',
+          element: document.getElementById('cj-cmp-' + (comp.id || '')),
+          cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+          record: rec, row: rec,
+        };
+        runActions(actions, caller, ctx, null);
+      }
+      var detailHooks = {
+        onSave: function () { fireTrigger('onSave'); },
+        onCancel: function () { fireTrigger('onCancel'); },
+        onDelete: function () { fireTrigger('onDelete'); },
+      };
+
+      // Inner-grid columns template — N equal 1fr columns. Matches the
+      // canvas's MockDetail so authored positions render at the same
+      // visual cell coords in both surfaces, and so cells scale
+      // proportionally on narrower viewports instead of collapsing the
+      // first column to its content size (which truncated labels at
+      // tablet/mobile width when nothing else lived in column 1).
+      var colsTemplate = 'repeat(' + innerCols + ', 1fr)';
+
+      var titleEl = comp.title
+        ? h('h3', {
+            key: 'title',
+            style: {
+              margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)',
+            },
+          }, comp.title)
+        : null;
+
+      var innerEl;
+      if (!rec) {
+        innerEl = h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Select an item.');
+      } else {
+        var children = (layout.components || []).map(function (c) {
+          return renderDetailInner(c, qualified, comp.source, rec, mode,
+                                    updateField, detailHooks, ctx);
+        });
+        innerEl = h('div', {
+          style: {
+            height: '100%', display: 'flex', flexDirection: 'column',
+          },
+        }, [
+          titleEl,
+          h('div', {
+            key: 'grid',
+            id: 'cj-cmp-' + (comp.id || '') + '-inner',
+            style: {
+              display: 'grid',
+              gridTemplateColumns: colsTemplate,
+              gridTemplateRows: 'repeat(' + innerRows + ', 1fr)',
+              gap: 0, height: '100%',
+              containerType: 'inline-size',
+            },
+          }, children),
+        ]);
+      }
+
+      return wrapCell(comp, innerEl);
+    }
+
+    function renderDetailInner(c, parentTable, parentSrc, rec, mode,
+                                 updateField, detailHooks, ctx) {
+      var kind = c.kind;
+      var gl = c.gridLayout || {};
+      var cid = c.id || '';
+      var field = c.field || '';
+      var src = c.source || {};
+      var matches = sourcesMatch(src, parentTable);
+
+      function truncatedSpan(value, weight) {
+        return h('span', {
+          style: {
+            display: 'block', minWidth: 0, maxWidth: '100%',
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            fontWeight: weight || 'normal',
+          },
+          title: typeof value === 'string' ? value : undefined,
+        }, value);
+      }
+
+      var inner;
+      if (kind === 'text') {
+        var text = c.text || '';
+        var align = c.align || 'left';
+        var weight = c.weight
+          || (c.level && c.level !== 'normal' ? 'bold' : 'normal');
+        var rendered = text;
+        if (text.indexOf('{{') >= 0
+              && !ctx.canvasMode
+              && window.Conjure && window.Conjure.renderTokens) {
+          var dr = {}; dr[parentTable] = rec;
+          rendered = window.Conjure.renderTokens(text, {
+            detailRecords: dr, parentTable: parentTable,
+          });
+        }
+        // Map align → justifyContent (parent is flex; textAlign on a flex
+        // container doesn't position block children, only inline content
+        // inside one). Mirrors renderText so author-set alignment works
+        // identically whether the text lives at the page top level or
+        // inside a Detail layout.
+        var justify = align === 'left' ? 'flex-start'
+                    : align === 'right' ? 'flex-end' : 'center';
+        inner = h('div', {
+          style: {
+            textAlign: align, height: '100%',
+            display: 'flex', alignItems: 'center', justifyContent: justify,
+            minWidth: 0, overflow: 'hidden',
+          },
+        }, truncatedSpan(rendered, weight));
+      } else if (kind === 'input' && matches && field) {
+        if (mode === 'view') {
+          inner = h('div', {
+            style: {
+              height: '100%', display: 'flex', alignItems: 'center',
+              minWidth: 0, overflow: 'hidden',
+            },
+          }, truncatedSpan(
+            String(rec[field] == null ? '' : rec[field])
+          ));
+        } else {
+          inner = h('input', {
+            type: 'text',
+            value: rec[field] == null ? '' : rec[field],
+            disabled: ctx.canvasMode,
+            onChange: ctx.canvasMode
+              ? undefined
+              : function (e) { updateField(field, e.target.value); },
+            style: {
+              width: '100%', minWidth: 0,
+              padding: '6px 8px',
+              border: '1px solid var(--brand-border)',
+              borderRadius: 'var(--brand-radius, 4px)',
+              boxSizing: 'border-box',
+            },
+          });
+        }
+      } else if (kind === 'checkbox' && matches && field) {
+        if (mode === 'view') {
+          inner = h('div', null, rec[field] ? '✓' : '—');
+        } else {
+          inner = h('input', {
+            type: 'checkbox',
+            checked: !!rec[field],
+            disabled: ctx.canvasMode,
+            onChange: ctx.canvasMode
+              ? undefined
+              : function (e) { updateField(field, e.target.checked); },
+          });
+        }
+      } else if (kind === 'button') {
+        var actionList = normalizeActions(c.action);
+        var label = c.label || '';
+        inner = h('button', {
+          onClick: function (event) {
+            if (ctx.canvasMode) return;
+            for (var i = 0; i < actionList.length; i++) {
+              invokeDetailAction(actionList[i], parentTable, parentSrc,
+                                  rec, c.id || '', ctx, event, detailHooks);
+            }
+          },
+          style: {
+            padding: '6px 12px',
+            borderRadius: 'var(--brand-radius, 6px)',
+            background: 'var(--brand-primary)', color: '#fff',
+            border: 'none',
+            cursor: ctx.canvasMode ? 'default' : 'pointer',
+          },
+        }, label);
+      } else {
+        inner = renderComponent(c, ctx);
+      }
+
+      return h('div', {
+        id: 'cj-cmp-' + cid,
+        key: cid,
+        'data-cj-kind': kind,
+        'data-cj-id': cid,
+        style: {
+          gridColumn: (gl.col || 1) + ' / span ' + (gl.colSpan || 1),
+          gridRow: (gl.row || 1) + ' / span ' + (gl.rowSpan || 1),
+          minWidth: 0, minHeight: 0, overflow: 'hidden',
+          padding: '4px 8px', boxSizing: 'border-box',
+        },
+      }, inner);
+    }
+
+    function invokeDetailAction(action, parentTable, parentSrc, rec,
+                                 compId, ctx, event, detailHooks) {
+      if (ctx.canvasMode) return;
+      var atype = (action && action.type) || 'custom';
+      var conn = (parentSrc && parentSrc.connectionId) || '';
+      var parts = qualifiedSplit(parentSrc || {});
+      var schema = parts[1], table = parts[2];
+
+      if (atype === 'detailSubmit') {
+        var url = '/data/' + conn + '/' + schema + '/' + table
+                  + (rec && rec.id ? '/' + rec.id : '');
+        fetch(url, {
+          method: rec && rec.id ? 'PATCH' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+          },
+          body: JSON.stringify(rec || {}),
+        }).then(function (r) {
+          if (r.ok && detailHooks && detailHooks.onSave) detailHooks.onSave();
+        });
+        return;
+      }
+      if (atype === 'detailDelete') {
+        if (action.confirm && !window.confirm('Delete?')) return;
+        if (!rec || !rec.id) return;
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + rec.id, {
+          method: 'DELETE',
+          headers: {
+            'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+          },
+        }).then(function (r) {
+          if (r.ok && detailHooks && detailHooks.onDelete) detailHooks.onDelete();
+        });
+        return;
+      }
+      if (atype === 'detailCancel') {
+        if (detailHooks && detailHooks.onCancel) detailHooks.onCancel();
+        if (window.history && window.history.length > 1) window.history.back();
+        return;
+      }
+      if (atype === 'openModal') {
+        window.dispatchEvent(new CustomEvent('cj-open-modal', {
+          detail: { id: action.targetId || '', context: rec },
+        }));
+        return;
+      }
+      if (atype === 'closeModal') {
+        window.dispatchEvent(new CustomEvent('cj-close-modal', {
+          detail: { id: action.targetId || '' },
+        }));
+        return;
+      }
+      if (atype === 'runAction') {
+        var aid = action.actionId || '';
+        var fn = ctx.actions && ctx.actions[aid];
+        if (typeof fn !== 'function') {
+          console.warn('Conjure: unknown action ' + aid);
+          return;
+        }
+        var caller = {
+          kind: 'button', id: compId, record: rec, row: rec,
+          element: event && event.currentTarget,
+          cell: compId
+            ? document.getElementById('cj-cmp-' + compId)
+            : null,
+        };
+        try {
+          var p = fn(event, makeActionCtx(caller, ctx));
+          if (p && typeof p.catch === 'function') {
+            p.catch(function (err) {
+              console.error('Action ' + aid + ' failed:', err);
+            });
+          }
+        } catch (err) {
+          console.error('Action ' + aid + ' threw:', err);
+        }
+        return;
+      }
+      // Built-in page actions (navigate / openModal / closeModal handled
+      // above) — anything else falls through to the page invoker.
+      var caller2 = { kind: 'button', id: compId, record: rec, row: rec };
+      invokeAction(action, caller2, ctx, event);
+    }
+
+    // ── aiPanel ──────────────────────────────────────────────────────────
+    //
+    // AI Panel is a user-authored function compiled at design time. Each
+    // panel's compiled JS lives at comp.code on the wireframe. In the
+    // legacy Python-emit path, those bodies were concatenated as a
+    // preamble in front of pages.code; the iframe's eval put each one on
+    // window.AiPanel_<id>. With the unified renderer driving the iframe
+    // directly (Phase 4), nothing evals that preamble, so PageRoot has
+    // to compile and register the bodies itself before any panel renders.
+    // See _build_ai_panel_preamble in src/conjure/router.py for the
+    // original.
+
+    var _AiPanelBoundary = (function () {
+      function _AiPanelBoundary(props) {
+        React.Component.call(this, props);
+        this.state = { error: null };
+      }
+      _AiPanelBoundary.prototype = Object.create(React.Component.prototype);
+      _AiPanelBoundary.prototype.constructor = _AiPanelBoundary;
+      _AiPanelBoundary.getDerivedStateFromError = function (error) {
+        return { error: error };
+      };
+      _AiPanelBoundary.prototype.render = function () {
+        if (this.state.error) {
+          var msg = (this.state.error && this.state.error.message)
+            ? this.state.error.message
+            : String(this.state.error);
+          return h('div', {
+            className: 'p-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded',
+          }, (this.props.panelName || 'Panel') + ' encountered an error: ' + msg);
+        }
+        return this.props.children;
+      };
+      return _AiPanelBoundary;
+    })();
+    // Expose for pages whose code might reference it (back-compat with
+    // the Python preamble, which defined it at top-level).
+    if (typeof window !== 'undefined' && !window._AiPanelBoundary) {
+      window._AiPanelBoundary = _AiPanelBoundary;
+    }
+
+    var _AI_PANEL_FN_DECL_RE = /function\s+(AiPanel_[A-Za-z0-9_]+)\s*\(/;
+
+    function _compileOneAiPanel(comp) {
+      // Compile comp.code into a React component and register it at
+      // window.AiPanel_<comp.id>. Canonicalizes the function name to the
+      // current comp.id so duplicated panels (which inherit their source
+      // panel's id-baked-into-fn-name) still resolve correctly. Mirrors
+      // _build_ai_panel_preamble's rewrite step.
+      var raw = comp && comp.code;
+      if (typeof raw !== 'string' || !raw.trim()) return false;
+      var code = raw.trim();
+      var compId = comp.id || '';
+      var expectedFn = 'AiPanel_' + compId.replace(/-/g, '_');
+      var m = code.match(_AI_PANEL_FN_DECL_RE);
+      if (m && m[1] !== expectedFn) {
+        code = code.split(m[1]).join(expectedFn);
+      }
+      try {
+        var factory = new Function(code + '\nreturn ' + expectedFn + ';');
+        window[expectedFn] = factory();
+        return true;
+      } catch (e) {
+        console.error('Conjure: failed to compile ' + expectedFn, e);
+        return false;
+      }
+    }
+
+    function _walkAiPanels(wf, visit) {
+      // Walk every aiPanel anywhere in the wireframe (sections, tabs,
+      // detail layouts, table strips, modals). Mirrors _walk_aipanels
+      // in router.py.
+      if (!wf || typeof wf !== 'object') return;
+      function walk(comps) {
+        if (!Array.isArray(comps)) return;
+        for (var i = 0; i < comps.length; i++) {
+          var c = comps[i];
+          if (!c || typeof c !== 'object') continue;
+          if (c.kind === 'aiPanel') visit(c);
+          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+            for (var j = 0; j < c.tabs.length; j++) {
+              walk((c.tabs[j] || {}).components);
+            }
+          }
+          if (c.kind === 'detail') {
+            walk(((c.layout) || {}).components);
+          }
+          if (c.kind === 'table') {
+            walk(((c.headerStrip) || {}).components);
+            walk(((c.rowTemplate) || {}).components);
+          }
+        }
+      }
+      (wf.layout || []).forEach(function (s) { walk(s && s.components); });
+      (wf.modals || []).forEach(function (m) { walk(m && m.components); });
+    }
+
+    function compileAndRegisterAiPanels(wf) {
+      // Returns the set of comp.ids that have a successfully-compiled
+      // function on window. The renderer uses this set (via ctx) to
+      // decide whether to invoke window.AiPanel_<id> or show the
+      // not-yet-compiled placeholder.
+      var registered = new Set();
+      _walkAiPanels(wf, function (comp) {
+        if (_compileOneAiPanel(comp)) {
+          registered.add(comp.id);
+        }
+      });
+      return registered;
+    }
+
+    function renderAiPanel(comp, ctx) {
+      var cid = comp.id || '';
+      // Three signals of "compiled": (1) the server-stripped flag the
+      // page-AI sees, (2) the live ctx set populated by PageRoot at
+      // mount, (3) the wireframe's own comp.code field (present on
+      // raw wireframe_doc reads from the DB). Any one is sufficient.
+      var hasCode = !!comp._hasCode
+                 || (ctx.aiPanelIds && ctx.aiPanelIds.has && ctx.aiPanelIds.has(cid))
+                 || (typeof comp.code === 'string' && comp.code.trim().length > 0);
+      var inner;
+      if (hasCode) {
+        var fnName = 'AiPanel_' + cid.replace(/-/g, '_');
+        var Fn = window[fnName];
+        if (typeof Fn === 'function') {
+          inner = h(_AiPanelBoundary,
+            { panelName: comp.title || 'Panel' },
+            h(Fn, {}));
+        } else {
+          inner = h('div', {
+            style: {
+              padding: 12, border: '1px dashed var(--brand-text-secondary)',
+              height: '100%',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              color: 'var(--brand-text-secondary)',
+            },
+          }, 'AI Panel function not loaded.');
+        }
+      } else {
+        inner = h('div', {
+          style: {
+            padding: 12, border: '1px dashed var(--brand-text-secondary)',
+            height: '100%',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            color: 'var(--brand-text-secondary)',
+          },
+        }, 'AI Panel — prompt not yet compiled. Open settings and click Regenerate to compile.');
+      }
+      return wrapCell(comp, inner);
+    }
+
+    // ── filterBar ────────────────────────────────────────────────────────
+    //
+    // Row of filter controls. Each field is either 'search' (freeform
+    // substring) or 'dropdown' (sorted distinct values fetched once).
+    // Publishes filter changes on Conjure.bus 'filter' for sibling data
+    // widgets sharing the same source.
+
+    function renderFilterBar(comp, ctx) {
+      return h(FilterBarCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function FilterBarCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var src = comp.source || {};
+      var rawFields = comp.fields || [];
+      var fields = rawFields.map(function (f) {
+        if (typeof f === 'string') return { field: f, type: 'search' };
+        return { field: (f && f.field) || '', type: (f && f.type) || 'search' };
+      });
+      var parts = qualifiedSplit(src);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var qualified = (conn && schema && table) ? (schema + '.' + table) : '';
+      var title = comp.title || '';
+
+      var st = React.useState({});
+      var state = st[0]; var setState = st[1];
+      var dvs = React.useState({});
+      var distinctValues = dvs[0]; var setDistinctValues = dvs[1];
+
+      var dropdownFields = fields.filter(function (f) { return f.type === 'dropdown'; })
+                                  .map(function (f) { return f.field; });
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!dropdownFields.length || !qualified) return undefined;
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (cancelled) return;
+            var dv = {};
+            dropdownFields.forEach(function (f) {
+              var seen = {};
+              (rows || []).forEach(function (row) {
+                var v = row[f];
+                if (v != null && v !== '') seen[String(v)] = true;
+              });
+              dv[f] = Object.keys(seen).sort();
+            });
+            setDistinctValues(dv);
+          })
+          .catch(function () {});
+        return function () { cancelled = true; };
+      }, []);
+
+      var fieldTypes = {};
+      fields.forEach(function (f) { fieldTypes[f.field] = f.type; });
+
+      function publishFilter(s) {
+        if (ctx.canvasMode) return;
+        if (!window.Conjure || !window.Conjure.bus) return;
+        var typed = {};
+        Object.keys(s || {}).forEach(function (k) {
+          typed[k] = { value: s[k], type: fieldTypes[k] || 'search' };
+        });
+        window.Conjure.bus.publish('filter', { source: qualified, filters: typed });
+      }
+
+      function onChange(fname) {
+        return function (e) {
+          var next = Object.assign({}, state);
+          next[fname] = e.target.value;
+          setState(next);
+          publishFilter(next);
+        };
+      }
+
+      var fieldBlocks = fields.map(function (f, i) {
+        var fname = f.field;
+        var control;
+        var controlStyle = {
+          width: '100%', padding: '6px 8px',
+          border: '1px solid var(--brand-border)',
+          borderRadius: 'var(--brand-radius, 4px)',
+          background: 'var(--brand-surface)',
+          color: 'var(--brand-text)',
+        };
+        if (f.type === 'dropdown') {
+          var opts = [h('option', { key: '__all', value: '' }, 'All ' + fname)];
+          (distinctValues[fname] || []).forEach(function (v) {
+            opts.push(h('option', { key: String(v), value: String(v) }, String(v)));
+          });
+          control = h('select', {
+            value: state[fname] || '',
+            onChange: onChange(fname),
+            disabled: ctx.canvasMode,
+            style: controlStyle,
+          }, opts);
+        } else {
+          control = h('input', {
+            type: 'text',
+            placeholder: 'Search ' + fname + '…',
+            value: state[fname] || '',
+            onChange: onChange(fname),
+            disabled: ctx.canvasMode,
+            style: controlStyle,
+          });
+        }
+        return h('div', {
+          key: fname || ('f' + i),
+          style: {
+            minWidth: 140, flex: '1 1 140px',
+            display: 'flex', flexDirection: 'column', gap: 4,
+          },
+        }, [
+          h('label', {
+            key: 'lbl',
+            style: { fontSize: 11, color: 'var(--brand-text-secondary)' },
+          }, fname),
+          control,
+        ]);
+      });
+
+      var inner = h('div', {
+        style: {
+          height: '100%', display: 'flex', flexDirection: 'column',
+          gap: 8, padding: 8,
+        },
+      }, [
+        title
+          ? h('h4', {
+              key: 'title',
+              style: { margin: 0, fontSize: 13, fontWeight: 600 },
+            }, title)
+          : null,
+        h('div', {
+          key: 'row',
+          style: {
+            display: 'flex', flexWrap: 'wrap', gap: '8px 12px',
+            alignItems: 'flex-end',
+          },
+        }, fieldBlocks.concat([
+          h('button', {
+            key: '__clear',
+            onClick: function () { setState({}); publishFilter({}); },
+            disabled: ctx.canvasMode,
+            style: {
+              padding: '6px 12px',
+              border: '1px solid var(--brand-border)',
+              borderRadius: 'var(--brand-radius, 4px)',
+              background: 'transparent',
+              cursor: ctx.canvasMode ? 'default' : 'pointer',
+              marginLeft: 'auto',
+            },
+          }, 'Clear'),
+        ])),
+      ]);
+      return wrapCell(comp, inner);
+    }
+
+    // ── cardGrid ─────────────────────────────────────────────────────────
+    //
+    // Grid of cards. Title from titleField, body from bodyFields, optional
+    // thumbnail from imageField. Auto-fit columns reflow with cell width.
+    // Card click publishes selection + runs rowAction + fires onCardClick.
+
+    function renderCardGrid(comp, ctx) {
+      var src = comp.source || {};
+      if (!src.connectionId || !src.table) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Unbound card grid'));
+      }
+      return h(CardGridCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function CardGridCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var parts = qualifiedSplit(comp.source);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var qualified = schema + '.' + table;
+      var titleField = comp.titleField || '';
+      var bodyFields = comp.bodyFields || [];
+      var imageField = comp.imageField || null;
+      var rowAction = comp.rowAction || 'detail';
+      var rowActionTarget = comp.rowActionTarget || '';
+      var title = comp.title || '';
+      var cardClickTriggers = triggersForEvent(comp.triggers, 'onCardClick');
+
+      var st = React.useState({ rows: [], loading: true, error: null });
+      var s = st[0]; var setS = st[1];
+      var filters = useFilters(qualified);
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) {
+          setS({ rows: [], loading: false, error: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!cancelled) setS({ rows: rows || [], loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      if (s.loading) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Loading…'));
+      }
+      if (s.error) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: '#b00' },
+        }, s.error));
+      }
+
+      var visibleRows = applyFilters(s.rows, filters);
+      function onCardClick(row) {
+        return function (event) {
+          if (ctx.canvasMode) return;
+          if (window.Conjure && window.Conjure.selection) {
+            window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
+          }
+          if (rowAction === 'openModal' && rowActionTarget) {
+            window.dispatchEvent(new CustomEvent('cj-open-modal', {
+              detail: { id: rowActionTarget, context: row },
+            }));
+          } else if (rowAction === 'edit' || rowAction === 'detail') {
+            if (window.Conjure && window.Conjure.router) {
+              window.Conjure.router.go(table + '/' + row.id);
+            }
+          }
+          if (cardClickTriggers.length) {
+            var caller = {
+              kind: 'cardGrid', id: comp.id || '',
+              element: event && event.currentTarget,
+              cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+              row: row,
+            };
+            runActions(cardClickTriggers, caller, ctx, event);
+          }
+        };
+      }
+
+      var inner = h('div', {
+        style: { height: '100%', display: 'flex', flexDirection: 'column' },
+      }, [
+        title ? h('h3', { key: 'title', style: { margin: '0 0 8px 0' } }, title) : null,
+        h('div', {
+          key: 'grid',
+          style: {
+            flex: 1, minHeight: 0, overflow: 'auto',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+            gap: 12, padding: 4,
+          },
+        }, visibleRows.map(function (row) {
+          return h('div', {
+            key: row.id,
+            onClick: onCardClick(row),
+            style: {
+              background: 'var(--brand-surface)',
+              border: '1px solid var(--brand-border)',
+              borderRadius: 'var(--brand-radius, 6px)',
+              padding: 12,
+              cursor: (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
+              display: 'flex', flexDirection: 'column', gap: 6,
+            },
+          }, [
+            imageField && row[imageField]
+              ? h('img', {
+                  key: 'img',
+                  src: row[imageField],
+                  style: {
+                    width: '100%', height: 100,
+                    objectFit: 'cover', borderRadius: 4,
+                  },
+                })
+              : null,
+            h('div', {
+              key: 'title',
+              style: { fontWeight: 600 },
+            }, String(row[titleField] || '')),
+          ].concat(bodyFields.map(function (f) {
+            return h('div', {
+              key: f,
+              style: { fontSize: 13, color: 'var(--brand-text-secondary)' },
+            }, String(row[f] || ''));
+          })));
+        })),
+      ]);
+      return wrapCell(comp, inner);
+    }
+
+    // ── kanban ───────────────────────────────────────────────────────────
+    //
+    // Column board grouped by groupBy field. Cards show titleField +
+    // bodyFields. Click follows rowAction. + Add item per column POSTs
+    // a new row seeded with the column's groupBy value.
+
+    function renderKanban(comp, ctx) {
+      var src = comp.source || {};
+      if (!src.connectionId || !src.table) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Unbound kanban'));
+      }
+      return h(KanbanCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function KanbanCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var parts = qualifiedSplit(comp.source);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var qualified = schema + '.' + table;
+      var groupBy = comp.groupBy || '';
+      var titleField = comp.titleField || '';
+      var bodyFields = comp.bodyFields || [];
+      var rowAction = comp.rowAction || 'detail';
+      var rowActionTarget = comp.rowActionTarget || '';
+      var title = comp.title || '';
+      var cardClickTriggers = triggersForEvent(comp.triggers, 'onCardClick');
+
+      var st = React.useState({ rows: [], loading: true, error: null });
+      var s = st[0]; var setS = st[1];
+      var filters = useFilters(qualified);
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) {
+          setS({ rows: [], loading: false, error: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!cancelled) setS({ rows: rows || [], loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      if (s.loading) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Loading…'));
+      }
+      if (s.error) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: '#b00' },
+        }, s.error));
+      }
+
+      var visibleRows = applyFilters(s.rows, filters);
+      var groups = {};
+      visibleRows.forEach(function (r) {
+        var k = r[groupBy] || '—';
+        (groups[k] = groups[k] || []).push(r);
+      });
+      var colKeys = Object.keys(groups);
+
+      function onCardClick(row) {
+        return function (event) {
+          if (ctx.canvasMode) return;
+          if (window.Conjure && window.Conjure.selection) {
+            window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
+          }
+          if (rowAction === 'openModal' && rowActionTarget) {
+            window.dispatchEvent(new CustomEvent('cj-open-modal', {
+              detail: { id: rowActionTarget, context: row },
+            }));
+          } else if (rowAction === 'edit' || rowAction === 'detail') {
+            if (window.Conjure && window.Conjure.router) {
+              window.Conjure.router.go(table + '/' + row.id);
+            }
+          }
+          if (cardClickTriggers.length) {
+            var caller = {
+              kind: 'kanban', id: comp.id || '',
+              element: event && event.currentTarget,
+              cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+              row: row,
+            };
+            runActions(cardClickTriggers, caller, ctx, event);
+          }
+        };
+      }
+
+      function addClick(colValue) {
+        return function () {
+          if (ctx.canvasMode) return;
+          var seed = {}; seed[groupBy] = colValue;
+          fetch('/data/' + conn + '/' + schema + '/' + table, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+            },
+            body: JSON.stringify(seed),
+          });
+        };
+      }
+
+      var inner = h('div', {
+        style: {
+          height: '100%', display: 'flex', flexDirection: 'column',
+          minHeight: 0, overflow: 'hidden',
+        },
+      }, [
+        title
+          ? h('h3', { key: 'title', style: { margin: '0 0 8px 0', flex: 'none' } }, title)
+          : null,
+        h('div', {
+          key: 'cols',
+          style: {
+            flex: 1, minHeight: 0,
+            display: 'flex', flexDirection: 'row', gap: 12,
+            overflowX: 'auto', padding: 4,
+          },
+        }, colKeys.map(function (col) {
+          return h('div', {
+            key: col,
+            style: {
+              minWidth: 240,
+              display: 'flex', flexDirection: 'column',
+              minHeight: 0,
+              background: 'var(--brand-bg)',
+              border: '1px solid var(--brand-border)',
+              borderRadius: 'var(--brand-radius, 6px)',
+            },
+          }, [
+            h('div', {
+              key: 'h',
+              style: {
+                flex: 'none', padding: 8, fontWeight: 600,
+                borderBottom: '1px solid var(--brand-border)',
+              },
+            }, col + ' (' + groups[col].length + ')'),
+            h('div', {
+              key: 'cards',
+              style: {
+                flex: 1, minHeight: 0, overflowY: 'auto', padding: 6,
+                display: 'flex', flexDirection: 'column', gap: 6,
+              },
+            }, groups[col].map(function (row) {
+              return h('div', {
+                key: row.id,
+                onClick: onCardClick(row),
+                style: {
+                  padding: 8, background: 'var(--brand-surface)',
+                  borderRadius: 4,
+                  cursor: (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
+                },
+              }, [
+                h('div', {
+                  key: 'title',
+                  style: { fontWeight: 600 },
+                }, String(row[titleField] || '')),
+              ].concat(bodyFields.map(function (f) {
+                return h('div', {
+                  key: f,
+                  style: {
+                    fontSize: 12, color: 'var(--brand-text-secondary)',
+                  },
+                }, String(row[f] || ''));
+              })));
+            })),
+            h('div', {
+              key: 'add',
+              style: {
+                flex: 'none', padding: 6,
+                borderTop: '1px solid var(--brand-border)',
+              },
+            }, h('button', {
+              onClick: addClick(col),
+              disabled: ctx.canvasMode,
+              style: {
+                width: '100%', padding: '6px 8px',
+                background: 'transparent',
+                border: '1px dashed var(--brand-text-secondary)',
+                borderRadius: 4,
+                cursor: ctx.canvasMode ? 'default' : 'pointer',
+                color: 'var(--brand-text-secondary)',
+              },
+            }, '+ Add item')),
+          ]);
+        })),
+      ]);
+      return wrapCell(comp, inner);
+    }
+
+    // ── chart (Recharts) ─────────────────────────────────────────────────
+    //
+    // Fetches source, aggregates per xAxis (and seriesField if set),
+    // renders the configured chartType inside ResponsiveContainer.
+
+    function renderChart(comp, ctx) {
+      var src = comp.source || {};
+      if (!src.connectionId || !src.table) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Unbound chart'));
+      }
+      return h(ChartCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function ChartCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var parts = qualifiedSplit(comp.source);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var qualified = schema + '.' + table;
+      var ct = comp.chartType || 'bar';
+      var x = comp.xAxis || '';
+      var y = comp.yAxis || '';
+      var aggOp = comp.aggregation || 'sum';
+      var seriesField = comp.seriesField || null;
+      var stackMode = comp.stackMode || 'none';
+      var showLegend = comp.showLegend !== false;
+      var showValues = !!comp.showValues;
+      var showGrid = comp.showGrid !== false;
+      var title = comp.title || '';
+
+      var st = React.useState({ rows: [], loading: true, error: null });
+      var s = st[0]; var setS = st[1];
+      var filters = useFilters(qualified);
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) {
+          setS({ rows: [], loading: false, error: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!cancelled) setS({ rows: rows || [], loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      if (s.loading) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Loading chart…'));
+      }
+      if (s.error) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: '#b00' },
+        }, s.error));
+      }
+      if (!window.Recharts) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Chart library not loaded.'));
+      }
+
+      var R = window.Recharts;
+      function aggFn(values, op) {
+        if (op === 'count') return values.length;
+        if (op === 'distinctCount') {
+          var seen = {};
+          values.forEach(function (v) { seen[v] = true; });
+          return Object.keys(seen).length;
+        }
+        var nums = values.map(Number).filter(function (v) { return !isNaN(v); });
+        if (!nums.length) return 0;
+        if (op === 'sum') return nums.reduce(function (a, b) { return a + b; }, 0);
+        if (op === 'avg') return nums.reduce(function (a, b) { return a + b; }, 0) / nums.length;
+        if (op === 'min') return Math.min.apply(null, nums);
+        if (op === 'max') return Math.max.apply(null, nums);
+        return 0;
+      }
+
+      var visibleRows = applyFilters(s.rows, filters);
+      var groups = {};
+      var seriesKeys = {};
+      visibleRows.forEach(function (r) {
+        var k = r[x];
+        var sk = seriesField ? r[seriesField] : '__main__';
+        seriesKeys[sk] = true;
+        groups[k] = groups[k] || { __x: k };
+        groups[k][sk] = (groups[k][sk] || []).concat([r[y]]);
+      });
+      var keys = Object.keys(seriesKeys);
+      var data = Object.keys(groups).map(function (k) {
+        var row = { __x: groups[k].__x };
+        keys.forEach(function (sk) {
+          row[sk] = aggFn(groups[k][sk] || [], aggOp);
+        });
+        return row;
+      });
+      var palette = ['var(--brand-primary)', '#6b7280', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
+
+      function chart() {
+        if (ct === 'pie' || ct === 'donut') {
+          return h(R.PieChart, null, [
+            h(R.Pie, {
+              key: 'pie',
+              data: data, dataKey: keys[0], nameKey: '__x',
+              innerRadius: ct === 'donut' ? 40 : 0,
+              label: showValues,
+            }, data.map(function (_, i) {
+              return h(R.Cell, { key: i, fill: palette[i % palette.length] });
+            })),
+            h(R.Tooltip, { key: 'tt' }),
+            showLegend ? h(R.Legend, { key: 'lg' }) : null,
+          ]);
+        }
+        if (ct === 'scatter') {
+          return h(R.ScatterChart, null, [
+            showGrid ? h(R.CartesianGrid, { key: 'g' }) : null,
+            h(R.XAxis, { key: 'x', dataKey: x, type: 'number' }),
+            h(R.YAxis, { key: 'y', dataKey: y, type: 'number' }),
+            h(R.Tooltip, { key: 'tt' }),
+            h(R.Scatter, { key: 'sc', data: visibleRows, fill: palette[0] }),
+          ]);
+        }
+        var Outer = (ct === 'bar' || ct === 'horizontalBar') ? R.BarChart
+                  : (ct === 'line') ? R.LineChart
+                  : R.AreaChart;
+        var Series = (ct === 'bar' || ct === 'horizontalBar') ? R.Bar
+                   : (ct === 'line') ? R.Line
+                   : R.Area;
+        return h(Outer, {
+          data: data,
+          layout: ct === 'horizontalBar' ? 'vertical' : 'horizontal',
+        }, [
+          showGrid ? h(R.CartesianGrid, { key: 'g' }) : null,
+          h(R.XAxis, ct === 'horizontalBar'
+            ? { key: 'x', type: 'number' }
+            : { key: 'x', dataKey: '__x' }),
+          h(R.YAxis, ct === 'horizontalBar'
+            ? { key: 'y', type: 'category', dataKey: '__x' }
+            : { key: 'y' }),
+          h(R.Tooltip, { key: 'tt' }),
+          (showLegend && keys.length > 1) ? h(R.Legend, { key: 'lg' }) : null,
+        ].concat(keys.map(function (sk, i) {
+          return h(Series, {
+            key: sk, dataKey: sk,
+            name: sk === '__main__' ? (y || 'value') : sk,
+            fill: palette[i % palette.length],
+            stroke: palette[i % palette.length],
+            stackId: stackMode === 'stacked' ? 'stack' : undefined,
+          });
+        })));
+      }
+
+      var inner = h('div', {
+        style: { height: '100%', display: 'flex', flexDirection: 'column' },
+      }, [
+        title
+          ? h('h3', {
+              key: 'title',
+              style: { margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' },
+            }, title)
+          : null,
+        h('div', {
+          key: 'wrap',
+          style: { flex: 1, minHeight: 0 },
+        }, h(R.ResponsiveContainer, { width: '100%', height: '100%' }, chart())),
+      ]);
+      return wrapCell(comp, inner);
+    }
+
+    // ── richTextEditor ───────────────────────────────────────────────────
+    //
+    // Editable rich-text bound to source/field. Renders via
+    // window.Conjure.RichTextEditor (the Quill-backed runtime primitive).
+    // onChange fires after every keystroke / formatting change.
+
+    function renderRichTextEditor(comp, ctx) {
+      var src = comp.source || {};
+      var field = comp.field || '';
+      if (!src.connectionId || !src.table || !field) {
+        return wrapCell(comp, h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Unbound rich text editor'));
+      }
+      return h(RichTextEditorCell, { key: comp.id, comp: comp, ctx: ctx });
+    }
+
+    function RichTextEditorCell(props) {
+      var comp = props.comp; var ctx = props.ctx;
+      var parts = qualifiedSplit(comp.source);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var field = comp.field;
+      var placeholder = comp.placeholder || '';
+      var toolbar = comp.toolbar
+        || ['bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link'];
+      var title = comp.title || '';
+      var cid = comp.id || '';
+      var changeActions = triggersForEvent(comp.triggers, 'onChange');
+
+      var st = React.useState({ html: '', loading: true, error: null, rowId: null });
+      var s = st[0]; var setS = st[1];
+
+      React.useEffect(function () {
+        if (ctx.canvasMode) {
+          setS({ html: '', loading: false, error: null, rowId: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table + '?limit=1')
+          .then(function (r) { return r.ok ? r.json() : []; })
+          .then(function (rows) {
+            if (cancelled) return;
+            var row = (rows && rows[0]) || {};
+            setS({
+              html: row[field] || '', loading: false, error: null,
+              rowId: row.id,
+            });
+          })
+          .catch(function (e) {
+            if (!cancelled) setS({
+              html: '', loading: false, error: String(e), rowId: null,
+            });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      function onEditorChange(html) {
+        if (ctx.canvasMode) return;
+        // Debounce-ish: fire PATCH on every change; the user's network
+        // tab gets noisy but it matches the Python emitter's behavior.
+        // A v2 should debounce inside Conjure.RichTextEditor.
+        if (s.rowId != null) {
+          var body = {}; body[field] = html;
+          fetch('/data/' + conn + '/' + schema + '/' + table + '/' + s.rowId, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+            },
+            body: JSON.stringify(body),
+          });
+        }
+        if (changeActions.length) {
+          var caller = {
+            kind: 'richTextEditor', id: cid,
+            element: document.getElementById('cj-cmp-' + cid),
+            cell: document.getElementById('cj-cmp-' + cid),
+            value: html,
+          };
+          runActions(changeActions, caller, ctx, null);
+        }
+      }
+
+      var inner;
+      if (s.loading) {
+        inner = h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Loading…');
+      } else if (s.error) {
+        inner = h('div', { style: { padding: 12, color: '#b00' } }, s.error);
+      } else if (!window.Conjure || !window.Conjure.RichTextEditor) {
+        inner = h('div', {
+          style: { padding: 12, color: 'var(--brand-text-secondary)' },
+        }, 'Rich text editor not loaded.');
+      } else {
+        inner = h('div', {
+          style: { height: '100%', display: 'flex', flexDirection: 'column' },
+        }, [
+          title
+            ? h('h4', {
+                key: 'title',
+                style: { margin: '0 0 8px 0', fontSize: 13, fontWeight: 600 },
+              }, title)
+            : null,
+          h('div', {
+            key: 'editor',
+            style: { flex: 1, minHeight: 0 },
+          }, h(window.Conjure.RichTextEditor, {
+            value: s.html,
+            placeholder: placeholder,
+            toolbar: toolbar,
+            readOnly: ctx.canvasMode,
+            onChange: onEditorChange,
+          })),
+        ]);
+      }
+      return wrapCell(comp, inner);
+    }
+
+    // ── modal ────────────────────────────────────────────────────────────
+    //
+    // Modals are top-level siblings to sections. State lives in a single
+    // App-level hook (set up by useModalState below). Open/close events
+    // are dispatched via custom DOM events, same contract as the Python
+    // renderer used. Each modal renders null when closed so child
+    // components unmount cleanly.
+
+    function useModalState(wf, ctx) {
+      var st = React.useState({});
+      var modalState = st[0]; var setModalState = st[1];
+      React.useEffect(function () {
+        function onOpen(e) {
+          var id = (e && e.detail && e.detail.id) || null;
+          var openCtx = (e && e.detail && e.detail.context) || null;
+          if (!id) return;
+          setModalState(function (s) {
+            var n = Object.assign({}, s);
+            n[id] = { open: true, context: openCtx };
+            return n;
+          });
+          // Fire onOpen triggers on next tick so the panel is in the DOM
+          // when the action body runs.
+          if (ctx.canvasMode) return;
+          setTimeout(function () {
+            var modal = (wf.modals || []).find(function (m) { return m.id === id; });
+            if (!modal) return;
+            var actions = triggersForEvent(modal.triggers, 'onOpen');
+            if (!actions.length) return;
+            var caller = {
+              kind: 'modal', id: id,
+              element: document.getElementById('cj-mdl-' + id + '-panel'),
+              panel: document.getElementById('cj-mdl-' + id + '-panel'),
+              backdrop: document.getElementById('cj-mdl-' + id),
+            };
+            runActions(actions, caller, ctx, e);
+          }, 0);
+        }
+        function onClose(e) {
+          var id = (e && e.detail && e.detail.id) || null;
+          if (!id) return;
+          var commit = function () {
+            setModalState(function (s) {
+              var n = Object.assign({}, s);
+              n[id] = { open: false, context: null };
+              return n;
+            });
+          };
+          if (ctx.canvasMode) { commit(); return; }
+          var panelEl = document.getElementById('cj-mdl-' + id + '-panel');
+          var backdropEl = document.getElementById('cj-mdl-' + id);
+          var modal = (wf.modals || []).find(function (m) { return m.id === id; });
+          var actions = modal ? triggersForEvent(modal.triggers, 'onClose') : [];
+          if (!actions.length) { commit(); return; }
+          // Run actions, await any promises, then commit close. Mirrors
+          // Python's two-phase close that enables exit animations.
+          var caller = {
+            kind: 'modal', id: id,
+            element: panelEl, panel: panelEl, backdrop: backdropEl,
+          };
+          var promises = actions.map(function (a) {
+            try {
+              if (a.type === 'runAction') {
+                var fn = ctx.actions && ctx.actions[a.actionId];
+                if (typeof fn === 'function') {
+                  var p = fn(e, makeActionCtx(caller, ctx));
+                  return p && typeof p.then === 'function'
+                    ? p.catch(function (err) { console.error(err); })
+                    : Promise.resolve();
+                }
+              }
+              invokeAction(a, caller, ctx, e);
+            } catch (err) { console.error(err); }
+            return Promise.resolve();
+          });
+          Promise.all(promises).then(commit, commit);
+        }
+        window.addEventListener('cj-open-modal', onOpen);
+        window.addEventListener('cj-close-modal', onClose);
+        return function () {
+          window.removeEventListener('cj-open-modal', onOpen);
+          window.removeEventListener('cj-close-modal', onClose);
+        };
+      }, []);
+      return modalState;
+    }
+
+    function renderModal(modal, modalState, ctx) {
+      var mid = modal.id || '';
+      var st = modalState[mid];
+      if (!st || !st.open) return null;
+      var cols = parseInt(modal.gridCols, 10) || 12;
+      var rows = parseInt(modal.gridRows, 10) || 12;
+      var title = modal.title || '';
+      var showX = modal.showCloseX !== false;
+      var blockBg = modal.blockBackground !== false;
+      var pw = modal.previewWidth || 1000;
+      var ph = modal.previewHeight || 640;
+      var backdropColor = blockBg ? 'rgba(0,0,0,0.4)' : 'transparent';
+
+      function close() {
+        window.dispatchEvent(new CustomEvent('cj-close-modal', {
+          detail: { id: mid },
+        }));
+      }
+
+      var children = (modal.components || []).map(function (c) {
+        return renderComponent(c, ctx);
+      });
+
+      return h('div', {
+        key: mid,
+        id: 'cj-mdl-' + mid,
+        'data-cj-id': mid,
+        'data-cj-kind': 'modal',
+        onClick: function (e) { if (e.target === e.currentTarget) close(); },
+        style: {
+          position: 'fixed', inset: 0, zIndex: 1000,
+          background: backdropColor,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          padding: 24,
+        },
+      }, h('div', {
+        id: 'cj-mdl-' + mid + '-panel',
+        style: {
+          width: pw, height: ph,
+          maxWidth: 'calc(100vw - 48px)',
+          maxHeight: 'calc(100vh - 48px)',
+          background: 'var(--brand-bg)',
+          borderRadius: 'var(--brand-radius, 8px)',
+          display: 'flex', flexDirection: 'column',
+          padding: 16, overflow: 'hidden',
+        },
+      }, [
+        h('div', {
+          key: 'header',
+          style: {
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            marginBottom: 12, flexShrink: 0,
+          },
+        }, [
+          h('h3', {
+            key: 't',
+            style: {
+              margin: 0, fontSize: 16, fontWeight: 600,
+              color: 'var(--brand-text)',
+            },
+          }, title),
+          showX
+            ? h('button', {
+                key: 'x',
+                onClick: close,
+                style: {
+                  background: 'transparent', border: 'none', cursor: 'pointer',
+                  fontSize: 20, color: 'var(--brand-text)',
+                  lineHeight: 1, padding: 0,
+                },
+              }, '×')
+            : null,
+        ]),
+        h('div', {
+          key: 'inner',
+          id: 'cj-modal-' + mid + '-inner',
+          style: {
+            flex: 1, display: 'grid',
+            gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+            gridTemplateRows: 'repeat(' + rows + ', 1fr)',
+            gap: 0, minHeight: 0, overflow: 'auto',
+          },
+        }, children),
+      ]));
+    }
+
+    // ── image ────────────────────────────────────────────────────────────
+    //
+    // Decorative mode (src set) renders <img>. Input mode (source + field)
+    // fetches the row's URL and opens openMediaPicker on click. Empty src
+    // renders a labeled placeholder.
+
+    function renderImage(comp, ctx) {
+      var src = comp.source;
+      var field = comp.field || '';
+      var alt = comp.alt || '';
+
+      if (src && field) {
+        return h(InputImage, {
+          key: comp.id, comp: comp, src: src, field: field, alt: alt,
+          canvasMode: ctx.canvasMode,
+        });
+      }
+
+      var srcUrl = comp.src || '';
+      if (srcUrl) {
+        return wrapCell(comp, h('img', {
+          src: srcUrl, alt: alt,
+          style: { width: '100%', height: '100%', objectFit: 'contain' },
+        }));
+      }
+
+      return wrapCell(comp, h('div', {
+        style: {
+          height: '100%',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          border: '1px dashed var(--brand-text-secondary)',
+          color: 'var(--brand-text-secondary)',
+        },
+      }, 'Image'));
+    }
+
+    function InputImage(props) {
+      var comp = props.comp;
+      var parts = qualifiedSplit(props.src);
+      var conn = parts[0], schema = parts[1], table = parts[2];
+      var stateHook = React.useState({ url: '', loading: true, rowId: null });
+      var s = stateHook[0]; var setS = stateHook[1];
+      React.useEffect(function () {
+        if (props.canvasMode) {
+          setS({ url: '', loading: false, rowId: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + conn + '/' + schema + '/' + table + '?limit=1')
+          .then(function (r) { return r.ok ? r.json() : []; })
+          .then(function (rows) {
+            if (cancelled) return;
+            var row = (rows && rows[0]) || {};
+            setS({ url: row[props.field] || '', loading: false, rowId: row.id });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      function onClick() {
+        if (props.canvasMode) return;
+        if (!window.Conjure || !window.Conjure.openMediaPicker) return;
+        window.Conjure.openMediaPicker({}).then(function (url) {
+          if (!url || !s.rowId) return;
+          fetch('/data/' + conn + '/' + schema + '/' + table + '/' + s.rowId, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+            },
+            body: JSON.stringify((function () {
+              var b = {}; b[props.field] = url; return b;
+            })()),
+          });
+          setS({ url: url, loading: false, rowId: s.rowId });
+        });
+      }
+
+      var inner = s.url
+        ? h('img', {
+            src: s.url, alt: props.alt, onClick: onClick,
+            style: {
+              width: '100%', height: '100%',
+              objectFit: 'contain',
+              cursor: props.canvasMode ? 'default' : 'pointer',
+            },
+          })
+        : h('div', {
+            onClick: onClick,
+            style: {
+              border: '1px dashed var(--brand-text-secondary)',
+              height: '100%',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              cursor: props.canvasMode ? 'default' : 'pointer',
+              color: 'var(--brand-text-secondary)',
+            },
+          }, props.canvasMode ? 'Image input' : 'Click to upload');
+
+      return wrapCell(comp, inner);
+    }
+
+    // ── Dispatch ─────────────────────────────────────────────────────────
+    //
+    // Maps wireframe component `kind` → renderer function. Every kind
+    // covered by Pydantic's COVERED_KINDS in wireframe.py belongs here;
+    // unsupported kinds fall through to a placeholder so an early port can
+    // still see the rest of the page.
+
+    var RENDERERS = {
+      text:         renderText,
+      divider:      renderDivider,
+      verticalLine: renderVerticalLine,
+      button:       renderButton,
+      iconButton:   renderIconButton,
+      input:        renderInput,
+      checkbox:     renderCheckbox,
+      blockText:    renderBlockText,
+      image:        renderImage,
+      kpi:            renderKpi,
+      tabs:           renderTabs,
+      bottomTabs:     renderBottomTabs,
+      table:          renderTable,
+      detail:         renderDetail,
+      aiPanel:        renderAiPanel,
+      filterBar:      renderFilterBar,
+      cardGrid:       renderCardGrid,
+      kanban:         renderKanban,
+      chart:          renderChart,
+      richTextEditor: renderRichTextEditor,
+      // Modal handled at page level (renderPage iterates wf.modals).
+      // All 20 component kinds covered.
+    };
+
+    function renderComponent(comp, ctx) {
+      var renderer = RENDERERS[comp.kind];
+      if (!renderer) {
+        return wrapCell(comp, h('div', {
+          style: {
+            padding: 8, fontSize: 11,
+            color: 'var(--brand-text-secondary)',
+            fontStyle: 'italic',
+          },
+        }, 'Renderer not yet ported: ' + comp.kind));
+      }
+      return renderer(comp, ctx);
+    }
+
+    // ── Page-level rendering ─────────────────────────────────────────────
+
+    function renderSection(section, sectionIdx, ctx) {
+      // Mirrors _emit_section in wireframe_render.py:
+      //   non-scrollable → flex:1, grid-template-rows: repeat(N, 1fr)
+      //   scrollable     → flex: 0 0 auto, grid-auto-rows: minmax(40px, auto)
+      // The flex value gives the grid its height inside the page's column
+      // flex layout. Without it, `1fr` rows collapse to content sizing and
+      // the layout reads completely wrong for sparse sections.
+      var cols = section.gridCols || 24;
+      var rows = section.gridRows || 24;
+      var scrollable = !!section.scrollable;
+      var components = section.components || [];
+      var children = components.map(function (c) { return renderComponent(c, ctx); });
+      var style;
+      if (scrollable) {
+        style = {
+          flex: '0 0 auto',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+          gridAutoRows: 'minmax(40px, auto)',
+          gap: 0,
+          padding: 12,
+          minHeight: 0,
+          containerType: 'inline-size',
+        };
+      } else {
+        style = {
+          flex: 1,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+          gridTemplateRows: 'repeat(' + rows + ', 1fr)',
+          gap: 0,
+          padding: 12,
+          minHeight: 0,
+          containerType: 'inline-size',
+        };
+      }
+      return h('div', {
+        key: section.id || ('section-' + sectionIdx),
+        id: 'cj-sec-' + (section.id || ''),
+        'data-cj-section-id': section.id,
+        style: style,
+      }, children);
+    }
+
+    // Public entry point. Renders a wireframe doc into a React element
+    // tree. `opts.canvasMode` switches to the canvas-friendly variant
+    // (selection-on-click instead of navigate/submit, no data fetches,
+    // inline-edit-aware text widgets).
+    // Page-trigger lifecycle: onLoad / onReady / onUnload / onEmbedNavigate
+    // / timer. Mirrors _emit_page_trigger_effect in wireframe_render.py.
+    function usePageTriggers(wf, ctx, pageId) {
+      var triggers = (wf && wf.pageTriggers) || {};
+
+      function caller() { return { kind: 'page', id: pageId, trigger: null }; }
+
+      // onLoad — fires once on mount.
+      var onLoadActs = normalizeActions(triggers.onLoad);
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!onLoadActs.length) return undefined;
+        var c = caller(); c.trigger = 'onLoad';
+        runActions(onLoadActs, c, ctx, null);
+        return undefined;
+      }, []);
+
+      // onReady — same as onLoad for v1; reserved for "all initial data
+      // loaded" signal once it exists.
+      var onReadyActs = normalizeActions(triggers.onReady);
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!onReadyActs.length) return undefined;
+        var c = caller(); c.trigger = 'onReady';
+        runActions(onReadyActs, c, ctx, null);
+        return undefined;
+      }, []);
+
+      // onUnload — cleanup hook.
+      var onUnloadActs = normalizeActions(triggers.onUnload);
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!onUnloadActs.length) return undefined;
+        return function () {
+          var c = caller(); c.trigger = 'onUnload';
+          runActions(onUnloadActs, c, ctx, null);
+        };
+      }, []);
+
+      // onEmbedNavigate — listens for a custom event.
+      var onEmbedActs = normalizeActions(triggers.onEmbedNavigate);
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!onEmbedActs.length) return undefined;
+        function handler(event) {
+          var c = caller(); c.trigger = 'onEmbedNavigate';
+          runActions(onEmbedActs, c, ctx, event);
+        }
+        window.addEventListener('cj-embed-navigate', handler);
+        return function () { window.removeEventListener('cj-embed-navigate', handler); };
+      }, []);
+
+      // timer — fires periodically until unmount.
+      var timer = triggers.timer;
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!timer) return undefined;
+        var acts = normalizeActions(timer.actions);
+        if (!acts.length) return undefined;
+        var iv = setInterval(function () {
+          var c = caller(); c.trigger = 'timer';
+          runActions(acts, c, ctx, null);
+        }, parseInt(timer.intervalMs, 10) || 5000);
+        return function () { clearInterval(iv); };
+      }, []);
+    }
+
+    // ── Responsive (@media) style emit ───────────────────────────────────
+    //
+    // The Python emitter generates a <style> element with @media-wrapped
+    // rules that (a) reposition components carrying tablet/mobile grid
+    // overrides and (b) regrid the immediate container (section, modal,
+    // detail) to the breakpoint's column count. Without this, mobile-
+    // authored layouts collapse to the desktop grid and look nothing like
+    // the canvas's mobile preview. Mirrors _emit_responsive_style in
+    // src/conjure/wireframe_render.py — keep them in sync.
+
+    var _MODAL_BREAKPOINT_FIELDS = [
+      'tabletPreviewWidth', 'tabletPreviewHeight', 'tabletGridCols', 'tabletGridRows',
+      'mobilePreviewWidth', 'mobilePreviewHeight', 'mobileGridCols', 'mobileGridRows',
+    ];
+
+    function _hasAnyResponsive(wf) {
+      var found = false;
+      function walk(comps) {
+        if (!Array.isArray(comps)) return;
+        for (var i = 0; i < comps.length; i++) {
+          var c = comps[i];
+          if (!c || typeof c !== 'object') continue;
+          if (c.tabletGridLayout || c.mobileGridLayout) found = true;
+          if (c.hiddenOnTablet || c.hiddenOnMobile) found = true;
+          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+            for (var j = 0; j < c.tabs.length; j++) walk((c.tabs[j] || {}).components);
+          } else if (c.kind === 'detail') {
+            walk(((c.layout) || {}).components);
+          } else if (c.kind === 'table') {
+            walk(((c.headerStrip) || {}).components);
+            walk(((c.rowTemplate) || {}).components);
+          }
+        }
+      }
+      (wf.layout || []).forEach(function (s) { walk(s && s.components); });
+      (wf.modals || []).forEach(function (m) {
+        walk(m && m.components);
+        for (var k = 0; k < _MODAL_BREAKPOINT_FIELDS.length; k++) {
+          if (m && m[_MODAL_BREAKPOINT_FIELDS[k]] != null) { found = true; break; }
+        }
+      });
+      return found;
+    }
+
+    function _regridRule(selector, cols, kind) {
+      // Sections keep a 40px row floor for legitimately empty/placeholder
+      // cells. Modals and details use plain auto — they hold real content
+      // and a 40px floor multiplies any oversized rowSpan into wasted height.
+      var autoRows = (kind === 'section') ? 'minmax(40px, auto)' : 'auto';
+      var chrome = (kind === 'section') ? 'flex: 0 0 auto !important; ' : '';
+      return selector + ' { '
+        + 'grid-template-columns: repeat(' + cols + ', 1fr) !important; '
+        + 'grid-template-rows: none !important; '
+        + 'grid-auto-rows: ' + autoRows + ' !important; '
+        + chrome
+        + '}';
+    }
+
+    function _modalPanelSizeRule(mid, width, height, desktopW, desktopH) {
+      var w = (width != null) ? width : desktopW;
+      var h = (height != null) ? height : desktopH;
+      if (w == null && h == null) return '';
+      var parts = [];
+      if (w != null) parts.push('width: ' + parseInt(w, 10) + 'px !important');
+      if (h != null) parts.push('height: ' + parseInt(h, 10) + 'px !important');
+      return '#cj-mdl-' + mid + '-panel { ' + parts.join('; ') + '; }';
+    }
+
+    function buildResponsiveCss(wf) {
+      if (!_hasAnyResponsive(wf)) return '';
+
+      var tabletRules = [];
+      var mobileRules = [];
+      var sectionsTablet = new Set();
+      var sectionsMobile = new Set();
+      var modalsTablet = new Set();
+      var modalsMobile = new Set();
+      var detailsTablet = new Set();
+      var detailsMobile = new Set();
+
+      function markTablet(sid, mid, did) {
+        if (did) detailsTablet.add(did);
+        else if (mid) modalsTablet.add(mid);
+        else if (sid) sectionsTablet.add(sid);
+      }
+      function markMobile(sid, mid, did) {
+        if (did) detailsMobile.add(did);
+        else if (mid) modalsMobile.add(mid);
+        else if (sid) sectionsMobile.add(sid);
+      }
+
+      function visit(c, sid, mid, did) {
+        var cid = c && c.id;
+        if (!cid) return;
+        if (c.tabletGridLayout) {
+          var gl = c.tabletGridLayout;
+          markTablet(sid, mid, did);
+          tabletRules.push(
+            '#cj-cmp-' + cid + ' { '
+            + 'grid-column: ' + (gl.col || 1) + ' / span ' + (gl.colSpan || 1) + ' !important; '
+            + 'grid-row: ' + (gl.row || 1) + ' / span ' + (gl.rowSpan || 1) + ' !important; '
+            + '}'
+          );
+        }
+        if (c.hiddenOnTablet) {
+          tabletRules.push('#cj-cmp-' + cid + ' { display: none !important; }');
+        }
+        if (c.mobileGridLayout) {
+          var glm = c.mobileGridLayout;
+          markMobile(sid, mid, did);
+          mobileRules.push(
+            '#cj-cmp-' + cid + ' { '
+            + 'grid-column: ' + (glm.col || 1) + ' / span ' + (glm.colSpan || 1) + ' !important; '
+            + 'grid-row: ' + (glm.row || 1) + ' / span ' + (glm.rowSpan || 1) + ' !important; '
+            + '}'
+          );
+        }
+        if (c.hiddenOnMobile) {
+          mobileRules.push('#cj-cmp-' + cid + ' { display: none !important; }');
+        }
+      }
+
+      function walk(comps, sid, mid, did) {
+        if (!Array.isArray(comps)) return;
+        for (var i = 0; i < comps.length; i++) {
+          var c = comps[i];
+          if (!c || typeof c !== 'object') continue;
+          visit(c, sid, mid, did);
+          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
+            for (var j = 0; j < c.tabs.length; j++) {
+              walk((c.tabs[j] || {}).components, sid, mid, did);
+            }
+          } else if (c.kind === 'detail') {
+            walk(((c.layout) || {}).components, sid, mid, c.id || '');
+          } else if (c.kind === 'table') {
+            walk(((c.headerStrip) || {}).components, sid, mid, did);
+            walk(((c.rowTemplate) || {}).components, sid, mid, did);
+          }
+        }
+      }
+
+      (wf.layout || []).forEach(function (s) {
+        var sid = (s && s.id) || '';
+        walk(s && s.components, sid, '', '');
+      });
+      (wf.modals || []).forEach(function (m) {
+        var mid = (m && m.id) || '';
+        walk(m && m.components, '', mid, '');
+      });
+
+      var tabletModalRules = '';
+      var mobileModalRules = '';
+      (wf.modals || []).forEach(function (m) {
+        if (!m || typeof m !== 'object') return;
+        var mid = m.id || '';
+        if (!mid) return;
+        var dw = m.previewWidth;
+        var dh = m.previewHeight;
+
+        var tabletDimsSet = (m.tabletPreviewWidth != null || m.tabletPreviewHeight != null);
+        var tabletGridOverride = m.tabletGridCols;
+        if (tabletDimsSet) {
+          tabletModalRules += _modalPanelSizeRule(mid, m.tabletPreviewWidth, m.tabletPreviewHeight, dw, dh);
+        }
+        if (tabletGridOverride != null || modalsTablet.has(mid)) {
+          var tCols = (tabletGridOverride != null) ? parseInt(tabletGridOverride, 10) : 12;
+          tabletModalRules += _regridRule('#cj-modal-' + mid + '-inner', tCols, 'modal');
+        }
+
+        var mobileDimsSet = (m.mobilePreviewWidth != null || m.mobilePreviewHeight != null);
+        var mobileGridOverride = m.mobileGridCols;
+        if (mobileDimsSet) {
+          mobileModalRules += _modalPanelSizeRule(mid, m.mobilePreviewWidth, m.mobilePreviewHeight, dw, dh);
+        }
+        if (mobileGridOverride != null || modalsMobile.has(mid)) {
+          var mCols = (mobileGridOverride != null) ? parseInt(mobileGridOverride, 10) : 4;
+          mobileModalRules += _regridRule('#cj-modal-' + mid + '-inner', mCols, 'modal');
+        }
+      });
+
+      var tabletContainer = '';
+      sectionsTablet.forEach(function (sid) {
+        tabletContainer += _regridRule('#cj-sec-' + sid, 12, 'section');
+      });
+      tabletContainer += tabletModalRules;
+      detailsTablet.forEach(function (did) {
+        tabletContainer += _regridRule('#cj-cmp-' + did + '-inner', 12, 'detail');
+      });
+
+      var mobileContainer = '';
+      sectionsMobile.forEach(function (sid) {
+        mobileContainer += _regridRule('#cj-sec-' + sid, 4, 'section');
+      });
+      mobileContainer += mobileModalRules;
+      detailsMobile.forEach(function (did) {
+        mobileContainer += _regridRule('#cj-cmp-' + did + '-inner', 4, 'detail');
+      });
+
+      var parts = [];
+      if (tabletRules.length || tabletContainer) {
+        parts.push(
+          '@media (max-width: 1023px) and (min-width: 768px) { '
+          + tabletContainer
+          + tabletRules.join('')
+          + ' }'
+        );
+      }
+      if (mobileRules.length || mobileContainer) {
+        parts.push(
+          '@media (max-width: 767px) { '
+          + mobileContainer
+          + mobileRules.join('')
+          + ' }'
+        );
+      }
+      return parts.join(' ');
+    }
+
+    function emitResponsiveStyleElement(wf) {
+      var css = buildResponsiveCss(wf);
+      if (!css) return null;
+      return h('style', { dangerouslySetInnerHTML: { __html: css } });
+    }
+
+    // Page root component — owns the modal state hook and the page
+    // lifecycle hooks. The renderPage entry point hands back this
+    // component so the consumer can mount it anywhere in their React
+    // tree (canvas tree for the design surface; iframe root for the
+    // live runtime).
+    function PageRoot(props) {
+      var wf = props.wf || {};
+      var opts = props.opts || {};
+      // Compile + register every aiPanel's function body before the first
+      // render so renderAiPanel can call window.AiPanel_<id> synchronously.
+      // useMemo with [wf] keeps it idempotent across re-renders and re-runs
+      // when the wireframe doc changes (canvas edits, regen). Mirrors the
+      // Python preamble splicing done in router.py / wireframe_render.py.
+      // Canvas reads use a stripped wireframe (comp.code removed, _hasCode
+      // boolean only), so compile is a no-op there and the explicit
+      // aiPanelIds opt feeds the renderer instead.
+      var registeredIds = React.useMemo(function () {
+        var fromCode = compileAndRegisterAiPanels(wf);
+        var explicit = opts.aiPanelIds;
+        if (explicit && explicit.forEach) {
+          explicit.forEach(function (id) { fromCode.add(id); });
+        }
+        return fromCode;
+      }, [wf]);
+      var ctx = {
+        canvasMode: !!opts.canvasMode,
+        schemaCatalog: opts.schemaCatalog || null,
+        aiPanelIds: registeredIds,
+        // Compiled custom-action registry (id → AsyncFunction). Empty in
+        // canvasMode — actions are never fired during authoring anyway,
+        // and skipping compilation avoids surfacing author syntax errors
+        // while they're still typing.
+        actions: opts.canvasMode ? {} : buildActionRegistry(wf),
+        // Cell-context map propagated into row-template + detail-inner
+        // renderers (ported later). Empty at page level.
+        parentSource: null,
+      };
+      var pageId = opts.pageId || (wf && wf.id) || '__page__';
+      usePageTriggers(wf, ctx, pageId);
+      var modalState = useModalState(wf, ctx);
+      var sections = (wf.layout || []).map(function (s, i) {
+        return renderSection(s, i, ctx);
+      });
+      var modals = (wf.modals || []).map(function (m) {
+        return renderModal(m, modalState, ctx);
+      });
+      // Per-breakpoint <style> block — repositions components and regrids
+      // their containers at tablet/mobile. Returns null when the page has
+      // no responsive overrides anywhere.
+      var responsiveStyle = React.useMemo(function () {
+        return emitResponsiveStyleElement(wf);
+      }, [wf]);
+      // Outer page container — flex column with explicit height so the
+      // flex:1 sections inside get a defined height to divide via
+      // grid-template-rows: repeat(N, 1fr). Mirrors _emit_App in
+      // wireframe_render.py: live (non-canvas) uses 100vh because the
+      // iframe body has no defined height; canvas mode uses 100% so the
+      // designer's content area governs sizing.
+      var anyScrollable = (wf.layout || []).some(function (s) {
+        return s && s.scrollable;
+      });
+      var heightVal = ctx.canvasMode ? '100%' : '100vh';
+      var children = sections.concat(modals);
+      if (responsiveStyle) children.unshift(responsiveStyle);
+      return h('div', {
+        style: {
+          height: anyScrollable ? undefined : heightVal,
+          minHeight: anyScrollable ? heightVal : undefined,
+          display: 'flex', flexDirection: 'column', margin: 0,
+          background: 'var(--brand-bg)',
+        },
+      }, children);
+    }
+
+    function renderPage(wf, opts) {
+      // Wrap so the consumer mounts a real React component (with hooks)
+      // instead of a static tree. Same API shape as before from the
+      // caller's perspective: pass the result to ReactDOM.createRoot().render().
+      return h(PageRoot, { wf: wf, opts: opts || {} });
+    }
+
+    // ── Public API ───────────────────────────────────────────────────────
+
+    window.Conjure = window.Conjure || {};
+    window.Conjure.render = {
+      // Entry point used by the canvas (canvasMode=true) and the iframe
+      // shell (canvasMode=false). Same code path.
+      renderPage: renderPage,
+      // Per-component rendering, useful when the canvas wants to wrap a
+      // single cell in editing chrome.
+      renderComponent: renderComponent,
+      // Internals exposed for the parity test harness and future
+      // canvas chrome positioning.
+      _helpers: {
+        gridStyle: gridStyle,
+        qualifiedSplit: qualifiedSplit,
+        brandDefaultBg: brandDefaultBg,
+        bgExpr: bgExpr,
+        wrapCell: wrapCell,
+        emitIconSvg: emitIconSvg,
+        normalizeActions: normalizeActions,
+        triggersForEvent: triggersForEvent,
+        buildActionRegistry: buildActionRegistry,
+        invokeAction: invokeAction,
+        runActions: runActions,
+        makeActionCtx: makeActionCtx,
+      },
+      _renderers: RENDERERS,
+      _iconPaths: ICON_PATHS,
+      // Bumped when the renderer's public API contract changes; the
+      // parity-test harness asserts this matches the Python emitter's
+      // expected version so we don't silently mismatch protocols.
+      _version: 1,
+    };
+  }
+
+  if (typeof React !== 'undefined' && React.createElement) {
+    init();
+  } else {
+    // Vendor React script may load after this file due to `defer` ordering
+    // quirks; wait for DOMContentLoaded then verify.
+    document.addEventListener('DOMContentLoaded', function () {
+      if (typeof React === 'undefined' || !React.createElement) {
+        console.error('Conjure.render: React not loaded; renderer disabled.');
+        return;
+      }
+      init();
+    });
+  }
+})();

@@ -217,6 +217,17 @@ GRAMMAR
   notes for the gray-area behavior/styling specifics that the build-time
   AI honors when rendering the component.
 
+- Every Component carries an optional `padding: int` (px, default 0).
+  Symmetric breathing inside the cell — the gap between the cell's
+  background and its inner content. Cells touch their grid neighbors at
+  padding 0; bump it (typically 8 / 12 / 16) when a component reads as a
+  card-style container (KPI tiles, chart panels, data cards) and benefits
+  from visible interior whitespace. Leave at 0 for buttons, labels,
+  dividers, and anything that should sit flush in its cell. Authors can
+  override at any time from the settings popover; only set this when the
+  user's prose specifically asks for more breathing room or when the
+  widget kind clearly calls for it.
+
 SECTIONS — when to use one, when to use many
 Default to a SINGLE section per page that holds the entire layout. Sections
 are NOT generic layout containers; they exist to support within-page
