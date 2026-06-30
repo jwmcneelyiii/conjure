@@ -2869,6 +2869,30 @@
         });
         return row;
       });
+
+      // Sort + Top N — mirrors the "Sort + Top N" control in chart settings.
+      // 'xAxis' sorts by category label; 'yAxis' by total aggregated value
+      // across all series. limit (only offered when sorting is on) then keeps
+      // the leading N rows, which is what tames a busy many-slice pie.
+      var sortBy = comp.sortBy || 'none';
+      var sortDir = comp.sortDir || 'desc';
+      if (sortBy !== 'none') {
+        var dir = sortDir === 'asc' ? 1 : -1;
+        data.sort(function (a, b) {
+          if (sortBy === 'xAxis') {
+            return String(a.__x == null ? '' : a.__x)
+              .localeCompare(String(b.__x == null ? '' : b.__x)) * dir;
+          }
+          var av = keys.reduce(function (sum, sk) { return sum + (Number(a[sk]) || 0); }, 0);
+          var bv = keys.reduce(function (sum, sk) { return sum + (Number(b[sk]) || 0); }, 0);
+          return (av - bv) * dir;
+        });
+      }
+      var limit = comp.limit;
+      if (limit && limit > 0 && data.length > limit) {
+        data = data.slice(0, limit);
+      }
+
       var palette = ['var(--brand-primary)', '#6b7280', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
 
       function chart() {
@@ -2877,13 +2901,22 @@
             h(R.Pie, {
               key: 'pie',
               data: data, dataKey: keys[0], nameKey: '__x',
-              innerRadius: ct === 'donut' ? 40 : 0,
+              cx: '50%', cy: '50%', outerRadius: '80%',
+              innerRadius: ct === 'donut' ? '45%' : 0,
               label: showValues,
             }, data.map(function (_, i) {
               return h(R.Cell, { key: i, fill: palette[i % palette.length] });
             })),
             h(R.Tooltip, { key: 'tt' }),
-            showLegend ? h(R.Legend, { key: 'lg' }) : null,
+            // A many-category pie otherwise lets the legend grow until it
+            // swallows the whole container and the pie collapses to nothing.
+            // Cap + scroll the legend so the pie always keeps the bulk of the
+            // height. (See also: the Sort + Top N control, which should trim
+            // the slice count at the data layer.)
+            showLegend ? h(R.Legend, {
+              key: 'lg',
+              wrapperStyle: { maxHeight: 96, overflowY: 'auto' },
+            }) : null,
           ]);
         }
         if (ct === 'scatter') {

@@ -48,6 +48,12 @@
   </script>
   <script defer src="/static/vendor/react-18.3.1.min.js"></script>
   <script defer src="/static/vendor/react-dom-18.3.1.min.js"></script>
+  <!-- prop-types + recharts so the unified renderer's ChartCell can render
+       on the canvas (not just inside the live iframe). defer preserves order,
+       so these resolve before wireframe_render.js runs. Without them the
+       canvas chart preview falls through to "Chart library not loaded." -->
+  <script defer src="/static/vendor/prop-types-15.8.1.min.js"></script>
+  <script defer src="/static/vendor/recharts-2.15.4.js"></script>
   <script defer src="/static/vendor/babel-standalone-7.25.6.min.js"></script>
   <link  rel="stylesheet" href="/static/vendor/quill-2.0.2.snow.css"/>
   <script defer src="/static/vendor/quill-2.0.2.js"></script>
@@ -3421,14 +3427,14 @@ function _filterFieldName(entry) {
   return entry.field || '';
 }
 
-function appendField(doc, componentId, slot, fieldName) {
+function appendField(doc, componentId, slot, fieldName, type) {
   const next = JSON.parse(JSON.stringify(doc));
   const ctx = findComponentContext(next, componentId);
   if (!ctx || !ctx.comp) return doc;
   if (!Array.isArray(ctx.comp[slot])) ctx.comp[slot] = [];
   if (_isFilterBarFieldsSlot(ctx.comp, slot)) {
     if (!ctx.comp[slot].some(e => _filterFieldName(e) === fieldName)) {
-      ctx.comp[slot].push({ field: fieldName, type: 'search' });
+      ctx.comp[slot].push({ field: fieldName, type: type || 'search' });
     }
   } else {
     if (!ctx.comp[slot].includes(fieldName)) {
@@ -7915,6 +7921,55 @@ function _DataSourceRow({ source, options, onSourceChange, emptyMessage }) {
   );
 }
 
+// Reusable section: single-field <select> bound to the widget's source.
+// Lists the bound table's direct columns (bare field names), mirroring how
+// the seriesField/metric2 inputs already store bare names. Used by widgets
+// whose core field bindings live in settings rather than inline chips
+// (kpi metric, chart xAxis/yAxis). If the saved value isn't in the resolved
+// list (a dotted join ref, or a column hidden by permissions), it's kept as
+// a selectable option so editing the widget never silently drops it.
+function _FieldSelectRow({ pageSchema, source, value, onChange, placeholder, emptyHint }) {
+  if (!source) {
+    return (
+      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)',
+                      fontStyle: 'italic', padding: '8px 10px',
+                      border: '1px dashed var(--brand-border)', borderRadius: 4 }}>
+        {emptyHint || 'Pick a data source first.'}
+      </div>
+    );
+  }
+  let fields = [];
+  if (pageSchema && pageSchema.connections) {
+    const conn = pageSchema.connections.find(c => c.id === source.connectionId);
+    if (conn) {
+      for (const sch of (conn.schemas || [])) {
+        const t = (sch.tables || []).find(t => t.qualified === source.table);
+        if (t) { fields = t.fields || []; break; }
+      }
+    }
+  }
+  const cur = value || '';
+  const known = fields.some(f => f.name === cur);
+  return (
+    <select
+      value={cur}
+      onChange={(e) => onChange(e.target.value || null)}
+      onMouseDown={(ev) => ev.stopPropagation()}
+      onClick={(ev) => ev.stopPropagation()}
+      style={{ padding: '6px 8px', fontSize: 12, width: '100%',
+                border: '1px solid var(--brand-border)', borderRadius: 4,
+                background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
+      <option value="">{placeholder || '— pick a field —'}</option>
+      {!known && cur && <option value={cur}>{cur}</option>}
+      {fields.map(f => (
+        <option key={f.name} value={f.name}>
+          {f.name}{f.data_type ? ` (${f.data_type})` : ''}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 // Table widget settings — data source (read-allowed), row action, background.
 // Column selection stays inline on the canvas (the field chips in MockTable's
 // header) where it's most visible and editable.
@@ -8721,6 +8776,16 @@ function _KpiSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight, 
               onSourceChange={setSource}
               emptyMessage="No readable tables for this page audience." />
 
+            <_SettingsSectionLabel>Metric field</_SettingsSectionLabel>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            display: 'block', marginBottom: 4 }}>
+              The column to aggregate. Optional for COUNT (which counts rows).
+            </span>
+            <_FieldSelectRow pageSchema={pageSchema} source={source}
+              value={comp.metric} placeholder="— pick a field —"
+              emptyHint="Pick a data source first."
+              onChange={(v) => onUpdateProp('metric', v || '')} />
+
             <_SettingsSectionLabel>Mode</_SettingsSectionLabel>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
               {MODES.map(([v, l, hint]) => (
@@ -9051,6 +9116,22 @@ function _ChartSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
             <_DataSourceRow source={source} options={sourceOptions}
               onSourceChange={setSource}
               emptyMessage="No readable tables for this page audience." />
+
+            <_SettingsSectionLabel>X-axis (category)</_SettingsSectionLabel>
+            <_FieldSelectRow pageSchema={pageSchema} source={source}
+              value={comp.xAxis} placeholder="— pick a field —"
+              emptyHint="Pick a data source first."
+              onChange={(v) => onUpdateProp('xAxis', v || '')} />
+
+            <_SettingsSectionLabel>Y-axis (value)</_SettingsSectionLabel>
+            <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                            display: 'block', marginBottom: 4 }}>
+              The column to measure, aggregated below. Optional for COUNT.
+            </span>
+            <_FieldSelectRow pageSchema={pageSchema} source={source}
+              value={comp.yAxis} placeholder="— pick a field —"
+              emptyHint="Pick a data source first."
+              onChange={(v) => onUpdateProp('yAxis', v || '')} />
 
             <_SettingsSectionLabel>
               {chartType === 'scatter' ? 'Aggregation (off for scatter)' : 'Aggregation'}
@@ -12583,8 +12664,13 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   // Phase 3.5). Until then, the kinds listed here are immune to drift.
   const _UNIFIED_LEAVES = new Set([
     'button', 'iconButton', 'image', 'divider', 'verticalLine',
-    'checkbox', 'kpi', 'chart', 'filterBar', 'aiPanel',
+    'checkbox', 'kpi', 'chart', 'aiPanel',
   ]);
+  // filterBar is intentionally NOT unified: its only field-authoring UI is the
+  // inline "+ filter" chips in MockFilterBar. The runtime FilterBarCell renders
+  // just the live inputs + Clear button (no pickers), so unifying it leaves a
+  // bound-but-empty bar with no way to add fields. kpi/chart stay unified
+  // because they author fields in their settings popover, not inline.
   const _EDITABLE_LEAVES = new Set([
     'text', 'blockText', 'input', 'richTextEditor',
   ]);
@@ -14815,7 +14901,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     const ref = encodeFieldRef(targetComp.source, fromTable, field);
     let next;
     if (openPicker.mode === 'append') {
-      next = appendField(doc, openPicker.componentId, openPicker.slot, ref);
+      next = appendField(doc, openPicker.componentId, openPicker.slot, ref, openPicker.appendType);
     } else if (openPicker.index !== undefined && openPicker.index !== null) {
       next = setFieldAt(doc, openPicker.componentId, openPicker.slot, openPicker.index, ref);
     } else {
@@ -14974,16 +15060,21 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
       )}
       {openPicker && openPicker.type === 'field' && (() => {
         // Per-context controls for the FieldPicker. Only filterBar's
-        // `fields` slot gets the Search/Dropdown row, and only when an
-        // existing entry is being edited (mode !== 'append' — a newly
-        // appended field defaults to 'search' and the user can re-open
-        // the picker to change it).
+        // `fields` slot gets the Search/Dropdown row. When editing an
+        // existing entry the toggle writes straight to the doc; when adding
+        // (mode === 'append') there's no entry yet, so the choice is staged
+        // on openPicker.appendType and applied when the field is picked.
         const isFilterBarFields = targetComp
           && targetComp.kind === 'filterBar'
           && openPicker.slot === 'fields';
         let filterFieldType = null;
         let onSetFilterFieldType = null;
-        if (isFilterBarFields && openPicker.mode !== 'append') {
+        if (isFilterBarFields && openPicker.mode === 'append') {
+          filterFieldType = openPicker.appendType || 'search';
+          onSetFilterFieldType = (t) => {
+            setOpenPicker(p => (p ? { ...p, appendType: t } : p));
+          };
+        } else if (isFilterBarFields) {
           const idx = openPicker.index;
           const entry = (targetComp.fields || [])[idx];
           filterFieldType = (entry && typeof entry === 'object' && entry.type) ? entry.type : 'search';

@@ -2813,6 +2813,9 @@ def _emit_chart(comp: dict, ctx: RenderContext) -> str:
     show_legend = bool(comp.get('showLegend', True))
     show_values = bool(comp.get('showValues', False))
     show_grid = bool(comp.get('showGrid', True))
+    sort_by = comp.get('sortBy', 'none')
+    sort_dir = comp.get('sortDir', 'desc')
+    limit_val = comp.get('limit')
     title = comp.get('title') or ''
 
     title_el = (
@@ -2872,16 +2875,31 @@ def _emit_chart(comp: dict, ctx: RenderContext) -> str:
     keys.forEach(function (sk) {{ row[sk] = agg_fn(groups[k][sk] || [], {_js(agg)}); }});
     return row;
   }});
+  var sortBy = {_js(sort_by)};
+  var sortDir = {_js(sort_dir)};
+  if (sortBy !== 'none') {{
+    var dir = sortDir === 'asc' ? 1 : -1;
+    data.sort(function (a, b) {{
+      if (sortBy === 'xAxis') {{
+        return String(a.__x == null ? '' : a.__x).localeCompare(String(b.__x == null ? '' : b.__x)) * dir;
+      }}
+      var av = keys.reduce(function (sum, sk) {{ return sum + (Number(a[sk]) || 0); }}, 0);
+      var bv = keys.reduce(function (sum, sk) {{ return sum + (Number(b[sk]) || 0); }}, 0);
+      return (av - bv) * dir;
+    }});
+  }}
+  var _limit = {_js(limit_val)};
+  if (_limit && _limit > 0 && data.length > _limit) {{ data = data.slice(0, _limit); }}
   var palette = ['var(--brand-primary)', '#6b7280', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
   var ct = {_js(ct)};
   var chart = function () {{
     if (ct === 'pie' || ct === 'donut') {{
       return React.createElement(R.PieChart, null,
-        React.createElement(R.Pie, {{ data: data, dataKey: keys[0], nameKey: '__x', innerRadius: ct === 'donut' ? 40 : 0, label: {_js(show_values)} }},
+        React.createElement(R.Pie, {{ data: data, dataKey: keys[0], nameKey: '__x', cx: '50%', cy: '50%', outerRadius: '80%', innerRadius: ct === 'donut' ? '45%' : 0, label: {_js(show_values)} }},
           data.map(function (_, i) {{ return React.createElement(R.Cell, {{ key: i, fill: palette[i % palette.length] }}); }})
         ),
         React.createElement(R.Tooltip, null),
-        {_js(show_legend)} ? React.createElement(R.Legend, null) : null
+        {_js(show_legend)} ? React.createElement(R.Legend, {{ wrapperStyle: {{ maxHeight: 96, overflowY: 'auto' }} }}) : null
       );
     }}
     if (ct === 'scatter') {{
