@@ -19778,11 +19778,12 @@ RULES FOR THIS REBUILD:
                   Settings. Sized to content; metadata centers between the
                   two slots above. */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 0, flex: '0 0 auto' }}>
-              {/* Viewport toggle — icon-only segmented control. Always present
-                  when there's a renderable page (preview + design modes).
-                  Narrows the iframe (preview mode) or design surface (design
-                  mode) to phone/tablet width via `previewViewport` state. */}
-              {activePage && activePage.code && (
+              {/* Viewport toggle — icon-only segmented control. HIDDEN
+                  (`false &&`) until responsive mode is rebuilt; the current
+                  per-breakpoint architecture is unreliable. `previewViewport`
+                  stays 'desktop', so the canvas/preview render full-width.
+                  Re-enable by removing the `false &&` guard. */}
+              {false && activePage && activePage.code && (
                 <div style={{ display: 'flex', alignItems: 'center', marginRight: 8 }}>
                   {[
                     { id: 'desktop', icon: 'monitor',    label: 'Desktop preview width' },
@@ -19805,9 +19806,11 @@ RULES FOR THIS REBUILD:
                   }, React.createElement(Icon, { name: vp.icon, size: 12 })))}
                 </div>
               )}
-              {/* AI auto-fill — design mode only. Disabled at desktop viewport
-                  (no per-breakpoint to fill) and when wireframe is empty. */}
-              {designMode && activePage && activePage.id && (() => {
+              {/* AI auto-fill — design mode only. HIDDEN (`false &&`) along
+                  with the viewport toggle: it only fills tablet/mobile
+                  breakpoints, which are disabled while responsive mode is
+                  being rebuilt. Re-enable by removing the `false &&` guard. */}
+              {false && designMode && activePage && activePage.id && (() => {
                 const isLoading = prefillingViewport === previewViewport;
                 const hasComponents = !!(wireframeDoc && (wireframeDoc.layout || []).some(s => (s.components || []).length > 0));
                 const disabled = isLoading || previewViewport === 'desktop' || !hasComponents;
