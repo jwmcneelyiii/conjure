@@ -2,6 +2,7 @@ import asyncpg
 import httpx
 import importlib
 import json
+import xml.etree.ElementTree as ET
 
 
 async def introspect_script(config: dict) -> dict:
@@ -387,11 +388,11 @@ def _make_join(left_schema: str, left_table: str, left_columns: list[str],
     return {
         "left_schema":   left_schema,
         "left_table":    left_table,
-        "left_column":   left_columns[0],
+        "left_column":   left_columns[0] if left_columns else None,
         "left_columns":  list(left_columns),
         "right_schema":  right_schema,
         "right_table":   right_table,
-        "right_column":  right_columns[0],
+        "right_column":  right_columns[0] if right_columns else None,
         "right_columns": list(right_columns),
         "label":         label,
         "discovery":     discovery,
@@ -794,11 +795,356 @@ async def introspect_mcp(config: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# OData (EDMX $metadata) introspection
+# ---------------------------------------------------------------------------
+
+# EDM primitive type -> Conjure friendly data_type. Anything unmapped falls
+# back to the lowercased last segment of the EDM name (so `Edm.Geography`
+# becomes "geography" rather than vanishing).
+_EDM_TYPE_MAP = {
+    "Edm.String": "text",
+    "Edm.Boolean": "boolean",
+    "Edm.Byte": "integer",
+    "Edm.SByte": "integer",
+    "Edm.Int16": "integer",
+    "Edm.Int32": "integer",
+    "Edm.Int64": "integer",
+    "Edm.Decimal": "number",
+    "Edm.Double": "number",
+    "Edm.Single": "number",
+    "Edm.Date": "date",
+    "Edm.DateTime": "timestamp",
+    "Edm.DateTimeOffset": "timestamp",
+    "Edm.TimeOfDay": "time",
+    "Edm.Duration": "text",
+    "Edm.Guid": "uuid",
+    "Edm.Binary": "binary",
+}
+
+
+def _odata_local(tag: str) -> str:
+    """Strip the XML namespace from an ElementTree tag. EDMX namespace URIs
+    differ across OData v2/v3/v4, but local element names (EntityType,
+    Property, NavigationProperty, EntitySet, ...) are stable, so we match on
+    those and stay version-tolerant."""
+    return tag.rsplit("}", 1)[-1]
+
+
+def _odata_findall(elem, local_name: str):
+    """Direct children of `elem` whose local tag == local_name."""
+    return [c for c in elem if _odata_local(c.tag) == local_name]
+
+
+def _odata_map_type(edm_type: str) -> str:
+    if edm_type in _EDM_TYPE_MAP:
+        return _EDM_TYPE_MAP[edm_type]
+    # e.g. "Edm.GeographyPoint" -> "geographypoint"; a collection-valued
+    # structural property "Collection(Edm.String)" -> "text".
+    inner = _odata_unwrap_collection(edm_type)[0]
+    return _EDM_TYPE_MAP.get(inner, inner.rsplit(".", 1)[-1].lower())
+
+
+def _odata_unwrap_collection(type_attr: str) -> tuple[str, bool]:
+    """`Collection(NS.Order)` -> ("NS.Order", True); `NS.Order` -> ("NS.Order", False)."""
+    t = (type_attr or "").strip()
+    if t.startswith("Collection(") and t.endswith(")"):
+        return t[len("Collection("):-1], True
+    return t, False
+
+
+async def introspect_odata(config: dict) -> dict:
+    """Introspect an OData service from its `$metadata` (EDMX) document.
+
+    Produces the same catalog shape as `introspect_postgres`: one schema
+    whose tables are the service's EntitySets, plus a bidirectional `joins`
+    list (the relational matrix) derived from EntityType NavigationProperties.
+
+    Relationship discovery is authoritative, not heuristic: cardinality comes
+    straight off the navigation `Type` (`Collection(...)` => to_many) and the
+    column mapping from its `<ReferentialConstraint>` children, so joins are
+    tagged `discovery="navigation"`. A navigation property with no referential
+    constraint (no surfaced scalar FK — traversable only via `$expand`) is
+    still recorded so it shows in the matrix, but `enabled=False` and
+    `expand_only=True`, with empty column lists, because it can't back a
+    scalar dotted-ref binding.
+    """
+    service_url = config["service_url"].rstrip("/")
+    metadata_url = service_url + "/$metadata"
+
+    headers = {"Accept": "application/xml"}
+    if config.get("bearer_token"):
+        headers["Authorization"] = f"Bearer {config['bearer_token']}"
+    elif config.get("username"):
+        # httpx handles the base64 encoding when we pass auth=, but building it
+        # explicitly keeps the single-request path simple and avoids a second
+        # client kwarg branch.
+        import base64
+        raw = f"{config['username']}:{config.get('password', '')}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+
+    verify_ssl = str(config.get("verify_ssl", "true")).lower() != "false"
+
+    async with httpx.AsyncClient(timeout=30.0, verify=verify_ssl,
+                                 follow_redirects=True) as client:
+        resp = await client.get(metadata_url, headers=headers)
+        if resp.status_code in (401, 403):
+            raise ValueError(
+                f"Authentication failed ({resp.status_code}) fetching {metadata_url}. "
+                "Check the username/password or bearer token. For FileMaker, the "
+                "account also needs the 'Access via OData' (fmodata) extended privilege."
+            )
+        if resp.status_code == 404:
+            raise ValueError(
+                f"No metadata found at {metadata_url}. Confirm the Service URL "
+                "points at the OData service root."
+            )
+        resp.raise_for_status()
+        body = resp.text
+
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise ValueError(f"OData $metadata was not valid XML: {e}")
+
+    # Walk into <edmx:DataServices> and collect every <Schema>. We match on
+    # local names so this works regardless of the EDMX namespace version.
+    schemas_xml = []
+    for ds in root.iter():
+        if _odata_local(ds.tag) == "Schema":
+            schemas_xml.append(ds)
+    if not schemas_xml:
+        raise ValueError("OData $metadata contained no <Schema> elements.")
+
+    # Pass 1: index every EntityType (by fully-qualified name) and every
+    # EntitySet (table) across all schemas.
+    entity_types: dict[str, dict] = {}
+    # set name -> {"type": qualified entity-type name, "bindings": {nav path: target set}}
+    entity_sets: dict[str, dict] = {}
+    for schema in schemas_xml:
+        ns = schema.get("Namespace", "")
+        for et in _odata_findall(schema, "EntityType"):
+            name = et.get("Name")
+            qualified = f"{ns}.{name}" if ns else name
+            key_cols = [
+                pr.get("Name")
+                for kf in _odata_findall(et, "Key")
+                for pr in _odata_findall(kf, "PropertyRef")
+            ]
+            props = []
+            for p in _odata_findall(et, "Property"):
+                props.append({
+                    "name": p.get("Name"),
+                    "data_type": _odata_map_type(p.get("Type", "")),
+                    "nullable": (p.get("Nullable", "true").lower() != "false"),
+                    "default": p.get("DefaultValue"),
+                    "description": "",
+                    "visibility": {},
+                })
+            navs = []
+            for n in _odata_findall(et, "NavigationProperty"):
+                target_q, is_collection = _odata_unwrap_collection(n.get("Type", ""))
+                constraints = [
+                    (rc.get("Property"), rc.get("ReferencedProperty"))
+                    for rc in _odata_findall(n, "ReferentialConstraint")
+                ]
+                navs.append({
+                    "name": n.get("Name"),
+                    "target": target_q,
+                    "is_collection": is_collection,
+                    "partner": n.get("Partner"),
+                    "constraints": constraints,
+                })
+            entity_types[qualified] = {
+                "key_cols": key_cols,
+                "props": props,
+                "navs": navs,
+            }
+        for container in _odata_findall(schema, "EntityContainer"):
+            for es in _odata_findall(container, "EntitySet"):
+                bindings = {
+                    npb.get("Path"): npb.get("Target")
+                    for npb in _odata_findall(es, "NavigationPropertyBinding")
+                }
+                entity_sets[es.get("Name")] = {
+                    "type": es.get("EntityType"),
+                    "bindings": bindings,
+                }
+
+    if not entity_sets:
+        raise ValueError(
+            "OData service exposes no EntitySets — nothing to surface as tables."
+        )
+
+    # Map an entity-type's qualified name to the EntitySet that exposes it, so
+    # navigation targets (typed by EntityType) resolve to table (EntitySet)
+    # names. First set wins if a type is exposed more than once. This is the
+    # fallback; a NavigationPropertyBinding on the set is preferred when present.
+    type_to_set: dict[str, str] = {}
+    for set_name, sinfo in entity_sets.items():
+        type_to_set.setdefault(sinfo["type"], set_name)
+
+    # Pass 2: build tables (one per EntitySet).
+    tables = []
+    for set_name, sinfo in entity_sets.items():
+        et = entity_types.get(sinfo["type"])
+        if not et:
+            continue
+        key_cols = et["key_cols"]
+        table = {
+            "name": set_name,
+            "description": "",
+            "permissions": {},
+            "row_key": key_cols[0] if key_cols else "id",
+            "fields": [dict(f) for f in et["props"]],
+        }
+        if len(key_cols) > 1:
+            # Composite key: keep the full list so the data handler can build
+            # `Set(key1=...,key2=...)` URLs. row_key stays single for legacy
+            # consumers that assume one.
+            table["key_columns"] = key_cols
+        tables.append(table)
+
+    # Pass 3: relational matrix. For each *to_one* navigation property (the
+    # dependent → principal side, which is where a scalar FK lives) resolve the
+    # column mapping in three tiers and emit the relationship in BOTH directions
+    # (to_one + to_many), reusing the bidirectional convention from
+    # _discover_joins. We track the reverse (target-type, partner-name) pairs we
+    # cover so the matching collection nav on the other entity isn't re-emitted.
+    #
+    #   Tier 1 (discovery="navigation"):          <ReferentialConstraint> present
+    #                                             → authoritative column mapping.
+    #   Tier 2 (discovery="navigation_inferred"): no constraint, but the
+    #                                             principal's key column name(s)
+    #                                             also exist as scalar properties
+    #                                             on the dependent entity → infer.
+    #   Tier 3 (expand_only, enabled=False):      no constraint and not inferable
+    #                                             → real relationship, no scalar
+    #                                             binding; shown but disabled.
+    joins: list[dict] = []
+    labels_per_table: dict[str, set[str]] = {}
+    covered_reverse: set[tuple[str, str]] = set()
+
+    def _uniq_label(set_name: str, preferred: str, fallback) -> str:
+        used = labels_per_table.setdefault(set_name, set())
+        label = preferred if preferred and preferred not in used else fallback()
+        n, base = 2, label
+        while label in used:
+            label = f"{base}{n}"
+            n += 1
+        used.add(label)
+        return label
+
+    def _resolve_to_set(set_name: str, nav: dict) -> str | None:
+        """Bind a navigation property to its target EntitySet — prefer the
+        set's NavigationPropertyBinding, fall back to type→set."""
+        binding = entity_sets[set_name]["bindings"].get(nav["name"])
+        return binding or type_to_set.get(nav["target"])
+
+    for set_name, sinfo in entity_sets.items():
+        et = entity_types.get(sinfo["type"])
+        if not et:
+            continue
+        dep_fields = {f["name"] for f in et["props"]}
+        for nav in et["navs"]:
+            if nav["is_collection"]:
+                continue  # handle the relationship from its to_one side
+            target_set = _resolve_to_set(set_name, nav)
+            if not target_set or target_set not in entity_sets:
+                continue
+
+            # Tier 1: authoritative referential constraint.
+            left_cols = [c[0] for c in nav["constraints"] if c[0]]
+            right_cols = [c[1] for c in nav["constraints"] if c[1]]
+            discovery = "navigation"
+            if not (left_cols and len(left_cols) == len(right_cols)):
+                # Tier 2: infer from the principal's key columns appearing as
+                # scalar properties on the dependent entity.
+                principal_keys = entity_types.get(
+                    entity_sets[target_set]["type"], {}).get("key_cols", [])
+                if principal_keys and all(k in dep_fields for k in principal_keys):
+                    is_self_identity = (
+                        target_set == set_name and principal_keys == et["key_cols"]
+                    )
+                    if not is_self_identity:
+                        left_cols = list(principal_keys)
+                        right_cols = list(principal_keys)
+                        discovery = "navigation_inferred"
+
+            if not left_cols:
+                # Tier 3: real relationship, no derivable scalar binding.
+                label = _uniq_label(set_name, nav["name"], lambda: nav["name"])
+                j = _make_join(
+                    "odata", set_name, [], "odata", target_set, [],
+                    label, "navigation",
+                    "to_one",
+                )
+                j["enabled"] = False
+                j["expand_only"] = True
+                joins.append(j)
+                continue
+
+            # Forward (to_one): dependent set → principal set.
+            fwd_label = _uniq_label(
+                set_name, nav["name"],
+                lambda: _build_label(target_set, left_cols[0], labels_per_table[set_name]),
+            )
+            joins.append(_make_join(
+                "odata", set_name, left_cols,
+                "odata", target_set, right_cols,
+                fwd_label, discovery, "to_one",
+            ))
+            # Reverse (to_many): principal set → dependent set. Label from the
+            # partner nav name when the metadata supplies one.
+            rev_label = _uniq_label(
+                target_set, nav["partner"],
+                lambda: _build_reverse_label(set_name, left_cols[0], labels_per_table[target_set]),
+            )
+            joins.append(_make_join(
+                "odata", target_set, right_cols,
+                "odata", set_name, left_cols,
+                rev_label, discovery, "to_many",
+            ))
+            if nav["partner"]:
+                covered_reverse.add((nav["target"], nav["partner"]))
+
+    # Pass 4: collection navigations whose to_one partner we did NOT emit above
+    # (true many-to-many links, or one-sided collections). Record them
+    # expand_only so the matrix is complete without claiming a scalar binding.
+    for set_name, sinfo in entity_sets.items():
+        et = entity_types.get(sinfo["type"])
+        if not et:
+            continue
+        type_q = sinfo["type"]
+        for nav in et["navs"]:
+            if not nav["is_collection"]:
+                continue
+            if (type_q, nav["name"]) in covered_reverse:
+                continue
+            target_set = _resolve_to_set(set_name, nav)
+            if not target_set or target_set not in entity_sets:
+                continue
+            label = _uniq_label(set_name, nav["name"], lambda: nav["name"])
+            j = _make_join(
+                "odata", set_name, [], "odata", target_set, [],
+                label, "navigation", "to_many",
+            )
+            j["enabled"] = False
+            j["expand_only"] = True
+            joins.append(j)
+
+    return {
+        "schemas": [{"name": "odata", "tables": tables}],
+        "joins": joins,
+    }
+
+
 INTROSPECTORS = {
     "postgres": introspect_postgres,
     "script": introspect_script,
     "api": introspect_api,
     "mcp": introspect_mcp,
+    "odata": introspect_odata,
 }
 
 

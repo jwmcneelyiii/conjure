@@ -444,6 +444,31 @@ async def test_connection(connection_id: str):
             return {"ok": True, "message": f"Connected successfully"}
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
+    elif conn_type == "odata":
+        import httpx, base64
+        service_url = config["service_url"].rstrip("/")
+        headers = {"Accept": "application/json"}
+        if config.get("bearer_token"):
+            headers["Authorization"] = f"Bearer {config['bearer_token']}"
+        elif config.get("username"):
+            raw = f"{config['username']}:{config.get('password', '')}".encode()
+            headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+        verify_ssl = str(config.get("verify_ssl", "true")).lower() != "false"
+        try:
+            async with httpx.AsyncClient(timeout=10.0, verify=verify_ssl,
+                                         follow_redirects=True) as client:
+                # The service document at the root is the cheapest authenticated GET.
+                resp = await client.get(service_url, headers=headers)
+            if resp.status_code in (401, 403):
+                raise HTTPException(status_code=400,
+                                    detail=f"Authentication failed ({resp.status_code}). "
+                                           "Check credentials and the OData extended privilege.")
+            resp.raise_for_status()
+            return {"ok": True, "message": "Connected successfully"}
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
     else:
         return {"ok": True, "message": "Connection saved (live test not available for this type)"}
 
@@ -490,13 +515,27 @@ async def introspect(connection_id: str):
         all_role_names = [r["name"] for r in all_roles]
         full_crud = {rn: {"read": True, "create": True, "update": True, "delete": True} for rn in all_role_names}
 
+    def _default_perms() -> dict:
+        # Fresh dict per table so later per-table permission edits don't alias.
+        # Built-in/system connections grant every role; regular connections
+        # grant just the Administrator role full CRUD, so a freshly introspected
+        # connection is immediately usable/testable. Other roles stay unset
+        # until explicitly granted in the catalog editor.
+        if full_crud:
+            return dict(full_crud)
+        return {"Administrator": {"read": True, "create": True, "update": True, "delete": True}}
+
     for s in new_catalog.get("schemas", []):
         for t in s.get("tables", []):
             old_t = old_tables.get((s["name"], t["name"]))
             if old_t:
-                # Preserve permissions, description, and row_key
+                # Preserve permissions, description, and row_key. If the table
+                # was never granted (empty permissions), heal it with the
+                # default grant so re-introspect makes it usable too.
                 if old_t.get("permissions"):
                     t["permissions"] = old_t["permissions"]
+                else:
+                    t["permissions"] = _default_perms()
                 if old_t.get("description"):
                     t["description"] = old_t["description"]
                 if old_t.get("row_key"):
@@ -511,6 +550,8 @@ async def introspect(connection_id: str):
                 # New table on system connection — auto-grant full CRUD to all roles
                 t["permissions"] = full_crud
                 t["row_key"] = "id"
+            else:
+                t["permissions"] = _default_perms()
 
     # Preserve user edits on joins (label rename, enabled toggle). Match by
     # the immutable shape of the relationship: side tables + ordered column

@@ -14,6 +14,7 @@ from src.data.handlers import api as api_handler
 from src.data.handlers import aws as aws_handler
 from src.data.handlers import script as script_handler
 from src.data.handlers import mcp as mcp_handler
+from src.data.handlers import odata as odata_handler
 
 router = APIRouter(prefix="/data", tags=["data"])
 
@@ -23,7 +24,12 @@ HANDLERS = {
     "api": api_handler,
     "aws": aws_handler,
     "script": script_handler,
+    "odata": odata_handler,
 }
+
+# Connection types whose handlers take a `table_meta` kwarg (for URL building,
+# key formatting, field types, etc.).
+_TABLE_META_TYPES = {"api", "odata"}
 
 
 # ── where= filter parsing ──────────────────────────────────────────────────
@@ -308,13 +314,13 @@ async def read_rows(
         kw = {}
         if conn_type == "postgres":
             kw["joins_by_label"] = joins_by_label
-        elif conn_type == "api":
+        elif conn_type in _TABLE_META_TYPES:
             kw["table_meta"] = table_meta
         rows = await handler.read_rows(connection_id, config, schema, table,
                                        sql_fields, limit, offset, order_by, order_dir,
                                        where_filters=where_filters, **kw)
     else:
-        kw = {"table_meta": table_meta} if conn_type == "api" else {}
+        kw = {"table_meta": table_meta} if conn_type in _TABLE_META_TYPES else {}
         rows = await handler.read_rows(connection_id, config, schema, table,
                                        visible_source, limit, offset, order_by, order_dir,
                                        where_filters=where_filters, **kw)
@@ -355,12 +361,12 @@ async def read_row(
         kw = {}
         if conn_type == "postgres":
             kw["joins_by_label"] = joins_by_label
-        elif conn_type == "api":
+        elif conn_type in _TABLE_META_TYPES:
             kw["table_meta"] = table_meta
         row = await handler.read_row(connection_id, config, schema, table,
                                      sql_fields, row_id, **kw)
     else:
-        kw = {"table_meta": table_meta} if conn_type == "api" else {}
+        kw = {"table_meta": table_meta} if conn_type in _TABLE_META_TYPES else {}
         row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id, **kw)
     if not row:
         raise HTTPException(status_code=404, detail="Row not found")
@@ -507,7 +513,7 @@ async def create_row(
                 source_data["website_id"] = str(website_row["id"])
 
     visible_source = [f for f in visible if f not in annotation_fields]
-    kw = {"table_meta": table_meta} if conn_type == "api" else {}
+    kw = {"table_meta": table_meta} if conn_type in _TABLE_META_TYPES else {}
     row = await handler.create_row(connection_id, config, schema, table, visible_source, source_data, **kw)
     if not row:
         raise HTTPException(status_code=400, detail="No valid fields provided")
@@ -585,7 +591,7 @@ async def update_row(
         try:
             handler2, config2, visible2, table_meta2, _, _, conn_type2 = await _resolve_request(connection_id, schema, table, user_id, "update")
             visible_source = [f for f in visible2 if f not in annotation_fields]
-            kw = {"table_meta": table_meta2} if conn_type2 == "api" else {}
+            kw = {"table_meta": table_meta2} if conn_type2 in _TABLE_META_TYPES else {}
             try:
                 row = await handler2.update_row(connection_id, config2, schema, table, visible_source, row_id, source_data, **kw)
             except (ValueError, NotImplementedError):
@@ -602,7 +608,7 @@ async def update_row(
                                          user_id=user_id, shared=shared)
         if row is None:
             visible_source = [f for f in visible if f not in annotation_fields]
-            kw = {"table_meta": table_meta} if conn_type == "api" else {}
+            kw = {"table_meta": table_meta} if conn_type in _TABLE_META_TYPES else {}
             row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id, **kw)
             if not row:
                 row = {}
@@ -614,7 +620,7 @@ async def update_row(
         raise HTTPException(status_code=404, detail="Row not found or no valid fields")
     if not row:
         visible_source = [f for f in visible if f not in annotation_fields]
-        kw = {"table_meta": table_meta} if conn_type == "api" else {}
+        kw = {"table_meta": table_meta} if conn_type in _TABLE_META_TYPES else {}
         row = await handler.read_row(connection_id, config, schema, table, visible_source, row_id, **kw)
         if not row:
             row = {}
@@ -635,7 +641,7 @@ async def delete_row(
     user_id: str = Depends(require_user_or_public),
 ):
     handler, config, visible, table_meta, _, _, conn_type = await _resolve_request(connection_id, schema, table, user_id, "delete")
-    kw = {"table_meta": table_meta} if conn_type == "api" else {}
+    kw = {"table_meta": table_meta} if conn_type in _TABLE_META_TYPES else {}
     result = await handler.delete_row(connection_id, config, schema, table, row_id, **kw)
     if not result:
         raise HTTPException(status_code=404, detail="Row not found")

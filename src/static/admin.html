@@ -1362,12 +1362,17 @@ function CatalogEditor({ connection, roles, onCatalogSaved, onRefresh, refreshin
                 const rcols = j => (j.right_columns && j.right_columns.length) ? j.right_columns : (j.right_column ? [j.right_column] : []);
                 const cardLabel = c => c === 'to_many' ? '→ *' : '→ 1';
                 const cardTitle = c => c === 'to_many' ? 'to_many (one-to-many)' : 'to_one (many-to-one)';
-                const sourceLabel = d => d === 'fk' ? 'foreign key' : d === 'manual' ? 'manual' : 'pattern match';
-                const sourceColor = d => d === 'fk'
-                  ? { bg: '#064e3b', fg: '#10b981' }
-                  : d === 'manual'
-                    ? { bg: '#1e3a8a', fg: '#93c5fd' }
-                    : { bg: '#3f1d1d', fg: '#f87171' };
+                const sourceLabel = d =>
+                    d === 'fk' ? 'foreign key'
+                  : d === 'manual' ? 'manual'
+                  : d === 'navigation' ? 'relationship'
+                  : d === 'navigation_inferred' ? 'inferred'
+                  : 'pattern match';
+                const sourceColor = d =>
+                    (d === 'fk' || d === 'navigation') ? { bg: '#064e3b', fg: '#10b981' }
+                  : d === 'manual' ? { bg: '#1e3a8a', fg: '#93c5fd' }
+                  : d === 'navigation_inferred' ? { bg: '#422006', fg: '#fbbf24' }
+                  : { bg: '#3f1d1d', fg: '#f87171' };
                 if (sortedJoins.length === 0) {
                   return (
                     <div style={{ padding: 16, fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic', textAlign: 'center' }}>

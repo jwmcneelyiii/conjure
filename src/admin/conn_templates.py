@@ -45,6 +45,26 @@ TEMPLATES = {
              "help": "Function that returns a list of dicts"},
         ],
     },
+    "odata": {
+        "label": "OData Service",
+        "fields": [
+            {"key": "service_url", "label": "Service URL", "type": "text", "required": True,
+             "placeholder": "https://services.odata.org/V4/Northwind/Northwind.svc",
+             "help": "Root URL of the OData service (no trailing /$metadata)"},
+            {"key": "username", "label": "Username", "type": "text",
+             "help": "For HTTP Basic auth (e.g. a FileMaker account name)"},
+            {"key": "password", "label": "Password", "type": "password", "secret": True,
+             "help": "Sent with the username as HTTP Basic auth"},
+            {"key": "bearer_token", "label": "Bearer Token", "type": "password", "secret": True,
+             "help": "Optional. Used instead of Basic auth; sent as Authorization: Bearer <token>"},
+            {"key": "verify_ssl", "label": "Verify TLS Certificate", "type": "select", "default": "true",
+             "options": [
+                 {"value": "true", "label": "Yes (required certificate)"},
+                 {"value": "false", "label": "No (allow self-signed — on-prem servers)"},
+             ],
+             "help": "Set to No only for on-prem servers with self-signed certificates"},
+        ],
+    },
     "mcp": {
         "label": "MCP Server",
         "fields": [
