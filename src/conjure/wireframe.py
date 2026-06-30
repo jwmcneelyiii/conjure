@@ -36,6 +36,12 @@ import re
 from typing import Annotated, Literal, Union, Callable, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+# Grid dimensions come from the single source of truth — the SAME definition the
+# layout-intent compiler, the live renderer, and the canvas read. Never hardcode
+# a grid number here; change grid_spec and every surface moves together
+# (feedback_ai_grid_is_human_grid).
+from . import grid_spec
+
 
 # ───── Grid placement ───────────────────────────────────────────────────────
 
@@ -51,10 +57,10 @@ class GridLayout(BaseModel):
     breakpoint contextual validation (when needed) lives in
     validate_wireframe_doc."""
     model_config = ConfigDict(extra='forbid')
-    col: int = Field(default=1, ge=1, le=24)
-    row: int = Field(default=1, ge=1, le=200)
-    colSpan: int = Field(default=2, ge=1, le=24)
-    rowSpan: int = Field(default=1, ge=1, le=200)
+    col: int = Field(default=1, ge=1, le=grid_spec.MAX_COLS)
+    row: int = Field(default=1, ge=1, le=grid_spec.MAX_ROWS)
+    colSpan: int = Field(default=2, ge=1, le=grid_spec.MAX_COLS)
+    rowSpan: int = Field(default=1, ge=1, le=grid_spec.MAX_ROWS)
 
     @model_validator(mode='after')
     def _within_grid(self):
@@ -62,7 +68,7 @@ class GridLayout(BaseModel):
         # layer because mobile/tablet stacking legitimately produces tall
         # grids; per-breakpoint validation (when present) takes the tighter
         # contextual bound.
-        if self.col + self.colSpan - 1 > 24:
+        if self.col + self.colSpan - 1 > grid_spec.MAX_COLS:
             raise ValueError(f'col+colSpan exceeds grid width (col={self.col}, colSpan={self.colSpan})')
         return self
 
@@ -334,7 +340,7 @@ class TableHeaderStrip(BaseModel):
     12). Typically text labels (column titles), maybe a sort indicator or a
     bulk-select master checkbox — but anything in the palette is allowed."""
     model_config = ConfigDict(extra='forbid')
-    cols: int = 12
+    cols: int = grid_spec.TABLE_COLS
     components: list['Component'] = []
 
 
@@ -345,9 +351,9 @@ class TableRowTemplate(BaseModel):
     whose data context is the current record; cells whose `source` matches
     the parent table's source resolve `field` against the row."""
     model_config = ConfigDict(extra='forbid')
-    cols: int = 12
-    rows: int = 1
-    rowHeightPx: int = 44
+    cols: int = grid_spec.TABLE_COLS
+    rows: int = grid_spec.TABLE_ROWS
+    rowHeightPx: int = grid_spec.TABLE_ROW_HEIGHT_PX
     components: list['Component'] = []
 
 
@@ -1178,8 +1184,8 @@ class ModalComponent(BaseModel):
     resizable: bool = True
     draggable: bool = False
     blockBackground: bool = True  # darken/disable page behind when open
-    gridCols: int = 12
-    gridRows: int = 12
+    gridCols: int = grid_spec.MODAL_COLS
+    gridRows: int = grid_spec.MODAL_ROWS
     # Pixel dimensions used as the modal's preferred initial size — both in
     # the design canvas (resize handle drags these) AND at runtime. Defaulted
     # at the schema boundary so the wireframe is always the single source of
@@ -1187,8 +1193,8 @@ class ModalComponent(BaseModel):
     # absent, then canvas and runtime read the exact same number. Without
     # this normalization both sides invented their own fallback and rendered
     # different sizes.
-    previewWidth: int = 1000
-    previewHeight: int = 640
+    previewWidth: int = grid_spec.MODAL_PREVIEW_W
+    previewHeight: int = grid_spec.MODAL_PREVIEW_H
     # Per-breakpoint overrides. None = inherit the desktop value above.
     # The canvas writes to these when the user edits a modal while the
     # viewport toggle is on tablet/mobile; the renderer emits @media rules

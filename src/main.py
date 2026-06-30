@@ -1,8 +1,10 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from contextlib import asynccontextmanager
 from pathlib import Path
+import json
+from src.conjure import grid_spec
 from src.db import close_pools, load_tenants, set_current_tenant, set_current_request_base_url
 from src.conjure.router import router as conjure_router
 from src.admin.router import router as admin_router
@@ -597,15 +599,26 @@ async def set_password_page():
     return FileResponse(STATIC_DIR / "set-password.html")
 
 
+def _serve_index() -> HTMLResponse:
+    """Serve the SPA shell with the canonical grid spec injected as
+    `window.CONJURE_GRID`, so the design canvas reads the SAME grid dimensions
+    as the schema, the layout-intent compiler, and the live renderer — one
+    source of truth (grid_spec), no drift (feedback_ai_grid_is_human_grid)."""
+    html = (STATIC_DIR / "index.html").read_text()
+    inject = "<script>window.CONJURE_GRID = " + json.dumps(grid_spec.as_dict()) + ";</script>"
+    html = html.replace("<head>", "<head>\n" + inject, 1)
+    return HTMLResponse(html)
+
+
 @app.get("/internal")
 async def internal_root():
-    return FileResponse(STATIC_DIR / "index.html")
+    return _serve_index()
 
 
 @app.get("/internal/{_path:path}")
 async def internal(_path: str = ""):
     """Serve index.html for any /internal path — enables client-side routing."""
-    return FileResponse(STATIC_DIR / "index.html")
+    return _serve_index()
 
 
 @app.get("/{_path:path}")

@@ -1856,8 +1856,13 @@ function isNumericType(dt) {
 // instead of wasting 1/6 of the screen. Default newly-dropped widget = 4×4
 // cells, which preserves the same visual size as the old 2×1 in 12×6 (both
 // occupy ~16.7% × 16.7% of the section).
-const GRID_COLS = 24;
-const GRID_ROWS = 24;
+// Grid dimensions come from the single source of truth (grid_spec.py),
+// injected as window.CONJURE_GRID when the shell is served (main.py
+// _serve_index). The canvas reads the SAME cells the schema, compiler, and
+// renderer use — change grid_spec and every surface moves together, no drift
+// (feedback_ai_grid_is_human_grid).
+const GRID_COLS = window.CONJURE_GRID.page_cols;
+const GRID_ROWS = window.CONJURE_GRID.page_rows;
 const GRID_ROW_HEIGHT_PX = 32;
 const DEFAULT_GRID_LAYOUT = { col: 1, row: 1, colSpan: 4, rowSpan: 4 };
 
@@ -1867,9 +1872,9 @@ const DEFAULT_GRID_LAYOUT = { col: 1, row: 1, colSpan: 4, rowSpan: 4 };
 // matches industry convention (Webflow/Figma) and gives the AI pre-fill /
 // canvas authoring a sensible granularity per device class.
 const VIEWPORT_GRID = {
-  desktop: { cols: 24, rows: 24 },
-  tablet:  { cols: 12, rows: 24 },
-  mobile:  { cols: 4,  rows: 24 },
+  desktop: { cols: window.CONJURE_GRID.page_cols, rows: window.CONJURE_GRID.page_rows },
+  tablet:  { cols: window.CONJURE_GRID.viewports.tablet.cols, rows: window.CONJURE_GRID.viewports.tablet.rows },
+  mobile:  { cols: window.CONJURE_GRID.viewports.mobile.cols, rows: window.CONJURE_GRID.viewports.mobile.rows },
 };
 
 // Which Component field holds the per-viewport gridLayout override.
@@ -2416,8 +2421,8 @@ function moveComponentToTab(doc, componentId, targetTabsComponentId, targetTabId
 
 // Default empty containers; created lazily when first interacted with so we
 // never have to migrate older table IRs at read time.
-function emptyTableHeaderStrip()  { return { cols: 12, components: [] }; }
-function emptyTableRowTemplate()  { return { cols: 12, rows: 1, rowHeightPx: 44, components: [] }; }
+function emptyTableHeaderStrip()  { return { cols: window.CONJURE_GRID.table_cols, components: [] }; }
+function emptyTableRowTemplate()  { return { cols: window.CONJURE_GRID.table_cols, rows: window.CONJURE_GRID.table_rows, rowHeightPx: window.CONJURE_GRID.table_row_height_px, components: [] }; }
 
 // container: 'header' | 'rowTemplate'. Returns:
 //   { tableComp, parentComponents, parentBounds }
@@ -2573,14 +2578,13 @@ function emptyModal() {
     resizable: true,
     draggable: false,
     blockBackground: true,
-    gridCols: 12,
-    gridRows: 12,
-    // Seed explicit dimensions so the wireframe is the single source of
-    // truth. Canvas reads modal.previewWidth/Height; so does the runtime
-    // renderer. Without seeding, both sides invent their own defaults and
-    // disagree — the canvas shows one size, the runtime renders another.
-    previewWidth: 1000,
-    previewHeight: 640,
+    gridCols: window.CONJURE_GRID.modal_cols,
+    gridRows: window.CONJURE_GRID.modal_rows,
+    // Seed explicit dimensions from the single source of truth (grid_spec, via
+    // window.CONJURE_GRID) so the canvas, the runtime renderer, and the schema
+    // all read the exact same modal size — no side invents its own default.
+    previewWidth: window.CONJURE_GRID.modal_preview_w,
+    previewHeight: window.CONJURE_GRID.modal_preview_h,
     components: [],
   };
 }
@@ -17775,6 +17779,10 @@ function App() {
           return window.Conjure.render.renderPage(_wf, {
             canvasMode: false,
             pageId: (props && props.pageId) || (window.__CONJURE_PAGE_ID || ''),
+            // Thread the URL sub-route through so PageRoot can render ONE
+            // section at a time (within-page list↔detail routing).
+            subRoute: (props && props.subRoute) || '',
+            setSubRoute: props && props.setSubRoute,
           });
         };
       } else {

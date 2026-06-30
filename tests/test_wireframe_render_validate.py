@@ -36,6 +36,34 @@ def _wireframe(*components, modals=None):
 # ── Coverage gate ───────────────────────────────────────────────────────────
 
 
+def test_render_page_routes_one_section_at_a_time():
+    # A list section + a detail section must emit within-page routing (render
+    # ONE section keyed off props.subRoute), NOT stack both. This is the fix for
+    # the list+detail page that rendered both sections crammed together.
+    wf = {
+        "schemaVersion": 1, "brand": None, "modals": [],
+        "layout": [
+            {"id": "list", "kind": "section", "name": "list", "default": True,
+             "components": [{"id": "t", "kind": "text", "text": "Hi",
+                             "gridLayout": {"col": 1, "row": 1, "colSpan": 4, "rowSpan": 1}}]},
+            {"id": "detail", "kind": "section", "name": "detail", "key_field": "id",
+             "components": [{"id": "d", "kind": "detail",
+                             "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 8},
+                             "layout": {"components": []}}]},
+        ],
+    }
+    code = render_page(wf, RenderContext())
+    # Routing scaffold present; subRoute consumed.
+    assert "props.subRoute" in code
+    assert "__meta" in code and "__secs[" in code
+    # The detail section is flagged detail-style (has key_field).
+    assert '"detail": true' in code
+    # The default section is flagged.
+    assert '"def": true' in code
+    # Sections are NOT unconditionally spread anymore.
+    assert "].flat(),\n    ...[" not in code
+
+
 def test_covered_kinds_pass():
     wf = _wireframe(
         {"id": "t-1", "kind": "text", "text": "hi", "gridLayout": {"col": 1, "row": 1, "colSpan": 4, "rowSpan": 1}}

@@ -2,19 +2,35 @@
 
 Single entry point: `generate_wireframe_from_prose`. Takes a page's schema
 slice + the user's prose (and optionally the existing wireframe to amend),
-hits Bedrock with the WireframeDoc Pydantic schema as a tool definition,
-validates the returned doc against the schema slice's catalog, and retries
-once if bindings don't resolve.
+hits Bedrock with the COORDINATE-FREE layout-intent schema as a tool
+definition (`emit_layout_intent`), compiles the returned intent into a placed
+WireframeDoc via src/conjure/layout_intent.py, validates its bindings against
+the schema slice's catalog, and retries once if placement or bindings fail.
+
+The AI never emits grid coordinates — placement is owned entirely by the
+deterministic compiler, so an overlapping / off-grid / uneditable layout is
+unrepresentable rather than merely rejected. See project_layout_intent_compiler.
 """
 
 import json
-from typing import Optional
+from typing import Annotated, Literal, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.conjure.wireframe import (
     WireframeDoc,
     validate_wireframe_doc,
     ValidationResult,
+    # Nested types reused by the gen-intent container models.
+    SourceRef, TabColors, TriggerEntry,
+    # Leaf component types — reused as-is (their coordinate fields are stripped
+    # from the tool schema below, so the AI never emits a position).
+    TextComponent, BlockTextComponent, ImageComponent, DividerComponent,
+    VerticalLineComponent, CardGridComponent, KanbanComponent, KpiComponent,
+    ChartComponent, FilterBarComponent, RichTextEditorComponent, AIPanelComponent,
+    InputComponent, IconButtonComponent, CheckboxComponent, ButtonComponent,
 )
+from src.conjure.layout_intent import compile_intent, LayoutError
 
 
 # ── Tool schema (Pydantic-derived, with OpenAPI extensions stripped) ────────
@@ -53,6 +69,13 @@ def _strip_discriminator(node):
 # Table inner-grid fields (headerStrip.cols, rowTemplate.cols/rows/rowHeightPx)
 # have no inspector affordance; defaults render correct tables.
 _FORBIDDEN_FIELDS_GLOBAL = {
+    # `gridLayout` is the desktop coordinate. Stripped so the AI emits NO
+    # position at all — placement is owned entirely by the layout-intent
+    # compiler (src/conjure/layout_intent.py). This is what makes an illegal
+    # (overlapping / off-grid) layout unrepresentable rather than merely
+    # validated-and-rejected. Responsive coords are author-managed via the
+    # viewport flow; hidden flags likewise.
+    "gridLayout",
     "tabletGridLayout", "mobileGridLayout",
     "hiddenOnTablet", "hiddenOnMobile",
 }
@@ -140,6 +163,155 @@ WIREFRAME_TOOL = {
 }
 
 
+# ── Layout-intent tool schema (coordinate-free) ─────────────────────────────
+#
+# The AI emits COORDINATE-FREE intent: ordered sections → rows → cells. There
+# is no `gridLayout` anywhere in this schema (stripped via _FORBIDDEN_FIELDS_
+# GLOBAL), so an overlapping / off-grid layout is unrepresentable, not merely
+# rejected. The layout_intent compiler turns this into a placed WireframeDoc.
+#
+# Leaf components are reused verbatim from wireframe.py (only their coordinate
+# fields are stripped). The four CONTAINER kinds get gen-variants here whose
+# inner structure is intent (columns / rows / tabs) instead of pre-placed
+# components: the compiler lays each inner grid out against its own dimensions.
+
+class _GenColumn(BaseModel):
+    """One table column: a header cell + a row-body cell, paired by position.
+    The compiler distributes the 12-col strips across columns by weight."""
+    model_config = ConfigDict(extra='forbid')
+    weight: int = Field(default=1, ge=1, description="Relative width of this column within the 12-col table strip.")
+    header: Optional['_GenComponent'] = Field(default=None, description="Header-cell component (usually a text label).")
+    cell: Optional['_GenComponent'] = Field(default=None, description="Row-body template component, bound to a row field.")
+
+
+class _GenTable(BaseModel):
+    """Table, intent form: `columns` instead of pre-placed header/row strips."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['table'] = 'table'
+    notes: str = ''
+    padding: int = 0
+    background: Optional[str] = None
+    title: Optional[str] = None
+    source: Optional[SourceRef] = None
+    rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
+    rowActionTarget: Optional[str] = None
+    triggers: list[TriggerEntry] = []
+    columns: list[_GenColumn] = Field(default_factory=list, description="Ordered columns; the compiler places each across the 12-col header/row strips by weight.")
+
+
+class _GenDetail(BaseModel):
+    """Detail, intent form: inner `rows` instead of a pre-placed layout."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['detail'] = 'detail'
+    notes: str = ''
+    padding: int = 0
+    background: Optional[str] = None
+    title: Optional[str] = None
+    source: Optional[SourceRef] = None
+    mode: Literal['view', 'edit', 'create'] = 'view'
+    triggers: list[TriggerEntry] = []
+    rows: list['_GenRow'] = Field(default_factory=list, description="Inner layout as rows/cells; placed on the detail's own grid (its outer width × height).")
+
+
+class _GenTab(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: Optional[str] = None
+    label: str
+    rows: list['_GenRow'] = Field(default_factory=list, description="This tab's content as rows/cells, placed on the tab's inner grid.")
+
+
+class _GenTabs(BaseModel):
+    """Tabs, intent form: each tab carries `rows` instead of pre-placed components."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['tabs'] = 'tabs'
+    padding: int = 0
+    background: Optional[str] = None
+    tabStyle: Literal['traditional', 'pills', 'underline'] = 'traditional'
+    tabColors: TabColors = Field(default_factory=TabColors)
+    triggers: list[TriggerEntry] = []
+    tabs: list[_GenTab] = []
+
+
+# The component a cell may hold: every leaf kind as-is, plus the three in-cell
+# container variants. (Modals are page-scoped, declared at the doc level.)
+_GenComponent = Annotated[
+    Union[
+        TextComponent, BlockTextComponent, ImageComponent, DividerComponent,
+        VerticalLineComponent, CardGridComponent, KanbanComponent, KpiComponent,
+        ChartComponent, FilterBarComponent, RichTextEditorComponent, AIPanelComponent,
+        InputComponent, IconButtonComponent, CheckboxComponent, ButtonComponent,
+        _GenTable, _GenDetail, _GenTabs,
+    ],
+    Field(discriminator='kind'),
+]
+
+
+class _GenCell(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    weight: int = Field(default=1, ge=1, description="Relative width of this cell within its row.")
+    component: Optional[_GenComponent] = Field(default=None, description="A single component in this cell. Set EXACTLY ONE of `component` or `rows`.")
+    rowSpan: Optional[int] = Field(default=None, ge=1, description="Explicit height in grid rows. REQUIRED when `component` is set; how tall the component is.")
+    rows: Optional[list['_GenRow']] = Field(default=None, description="A nested vertical stack of rows instead of a single component (compound cell). Set EXACTLY ONE of `component` or `rows`.")
+
+
+class _GenRow(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    cells: list[_GenCell] = Field(default_factory=list, description="Cells split this row left-to-right; widths come from each cell's weight.")
+
+
+class _GenSection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: Optional[str] = None
+    title: Optional[str] = None
+    name: Optional[str] = None
+    default: bool = False
+    scrollable: bool = False
+    key_field: Optional[str] = None
+    rows: list[_GenRow] = Field(default_factory=list, description="Vertical stack of rows that make up this section.")
+
+
+class _GenModal(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    title: Optional[str] = None
+    # No gridCols/gridRows: a modal is a FIXED grid (grid_spec.MODAL_COLS ×
+    # MODAL_ROWS). The AI fills the cells a human modal gets; it can't resize it.
+    rows: list[_GenRow] = Field(default_factory=list, description="Modal content as rows/cells, placed on the modal's fixed grid. Design to fit; you cannot make the modal bigger.")
+
+
+class _GenIntentDoc(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    brand: Optional[str] = None
+    sections: list[_GenSection] = Field(default_factory=list, description="The page's sections, top to bottom.")
+    modals: list[_GenModal] = Field(default_factory=list, description="Page-scoped modal surfaces, opened by button / row actions.")
+
+
+# Resolve the recursive forward refs (component ↔ cell ↔ row, column → component).
+for _m in (_GenColumn, _GenDetail, _GenTab, _GenCell, _GenRow):
+    _m.model_rebuild()
+
+
+_INTENT_TOOL_SCHEMA = _strip_forbidden_defs(
+    _strip_forbidden_fields(
+        _strip_discriminator(_GenIntentDoc.model_json_schema())
+    )
+)
+
+INTENT_TOOL = {
+    "name": "emit_layout_intent",
+    "description": (
+        "Emit the page as coordinate-free layout intent: ordered sections → rows "
+        "→ cells. You choose WHAT goes where and how wide/tall (cell weight + "
+        "rowSpan); the system computes exact, non-overlapping grid placement. "
+        "Do not return prose; only call this tool."
+    ),
+    "input_schema": _INTENT_TOOL_SCHEMA,
+}
+
+
 # ── Catalog lookup builder ──────────────────────────────────────────────────
 
 def build_catalog_lookup(schema_data: dict):
@@ -190,22 +362,31 @@ def build_catalog_lookup(schema_data: dict):
 # and modals.
 
 SYSTEM_INSTRUCTIONS = """\
-You design a Conjure page by emitting a structured WireframeDoc through the
-`emit_wireframe` tool. The wireframe is the page's *intent* — composition,
-data bindings, actions. It is NOT rendered React; visual polish (colors,
-spacing, hover states, etc.) is handled by a separate render step. Focus on
-WHAT the page contains and HOW the data is bound, not how it should look.
+You design a Conjure page by emitting coordinate-free LAYOUT INTENT through the
+`emit_layout_intent` tool. You describe WHAT the page contains, HOW it's
+arranged (as ordered rows and cells), and HOW the data is bound — you do NOT
+place anything at grid coordinates. The system computes exact, non-overlapping
+placement from your intent. Visual polish (colors, spacing, hover states) is a
+separate render step. Focus on composition and data binding.
 
-GRAMMAR
-- A WireframeDoc has `layout: Section[]` and `modals: ModalComponent[]`.
-- A Section holds Components placed on a 24-column × 24-row grid via each
-  component's `gridLayout` (col, row, colSpan, rowSpan). Both col and row
-  are 1-indexed; col+colSpan must be ≤ 25, row+rowSpan ≤ 25. Lay components
-  out cleanly without overlap. The 24×24 grid is the ONLY layout primitive
-  — do not try to compose layout by stacking sections or packing widgets
-  into oversized containers.
-- Every node (Section, Component, Modal, Tab) needs a unique `id` string —
-  short kebab-case is fine (e.g. "section-deals", "table-deals").
+LAYOUT GRAMMAR — rows and cells, never coordinates
+- The page is `sections: Section[]` plus page-scoped `modals: Modal[]`.
+- A Section is an ordered list of `rows`. Rows stack top-to-bottom.
+- A Row is an ordered list of `cells`. Cells split the row left-to-right.
+- A Cell sets EXACTLY ONE of:
+    • `component` — a single component, PLUS `rowSpan` (its height in grid
+      rows; REQUIRED) and optional `weight` (its relative width in the row).
+    • `rows` — a nested vertical stack of rows, for compound areas (e.g. a
+      narrow left column of stacked widgets beside a tall one). No rowSpan.
+- WIDTH is relative `weight`: a row of three weight-1 cells = equal thirds;
+  weights 2,1,1 = 50% / 25% / 25%. The system fills the row's full width
+  exactly — no gaps. HEIGHT is the explicit `rowSpan` you give each component
+  (how many grid rows tall: a heading ~2, a KPI ~4, a filter bar ~1-2, a table
+  or chart ~8-12). Bigger numbers = taller.
+- You CANNOT overlap, leave gaps, or place anything off-grid — those states are
+  unrepresentable here. Just describe the arrangement; placement is automatic.
+- Every node (Section, component, Modal) needs a unique `id` string — short
+  kebab-case is fine (e.g. "deals-table", "edit-modal").
 - Every Section, Component, and Modal carries an optional `notes` string —
   free-text behavior/styling instructions a human author would attach to
   that specific node ("turn green when checked", "filter to rows where
@@ -248,7 +429,7 @@ The runtime drives which section is visible from the URL (e.g.
 DO NOT create extra sections to visually group widgets, separate "header"
 from "body", divide a dashboard into regions, or split a form into steps.
 Stacked sections render as separate mini-grids that compress strangely
-and break alignment — use the 24×24 grid for grouping instead.
+and break alignment — use rows and cells WITHIN one section to group instead.
 
 A Section MAY set `scrollable: true` when the request describes content
 that should flow past the viewport — blog post bodies, long articles,
@@ -266,28 +447,27 @@ Escape:    aiPanel (use sparingly — only when no standard component fits)
 Do NOT emit any other `kind`. There is no separate "form" kind — Detail
 with mode='edit' or mode='create' is the form surface.
 
-INNER GRIDS — read this carefully, it's the #1 source of bad output
-Containers carry their own coordinate space for nested components. The
-24×24 grid is the OUTER page grid only. Components placed inside a
-container use the CONTAINER'S inner grid, NOT 24×24:
+CONTAINERS — they hold intent too, never coordinates
+Four kinds nest other components. You describe their inner content the SAME
+way (rows/cells, or columns for a table); the system places it on the
+container's own inner area. You never give inner coordinates.
 
-- Inside `Table.headerStrip.components`: inner grid is **12 columns × 1
-  row**. Every component MUST have row=1, rowSpan=1, col+colSpan ≤ 13.
-- Inside `Table.rowTemplate.components`: inner grid is **12 columns × 1
-  row**. Every component MUST have row=1, rowSpan=1, col+colSpan ≤ 13.
-- Inside `Detail.layout.components`: inner grid is `detail.colSpan` ×
-  `detail.rowSpan` (matches the Detail's outer placement on the page).
-  Components MUST satisfy col+colSpan ≤ detail.colSpan+1 and
-  row+rowSpan ≤ detail.rowSpan+1.
-- Inside `Modal.components`: inner grid is `modal.gridCols` ×
-  `modal.gridRows`. Default is 12×12. Components MUST satisfy
-  col+colSpan ≤ gridCols+1 and row+rowSpan ≤ gridRows+1.
-- Inside `Tab.components` (one of the tabs of a `tabs` component): inner
-  grid is `tabs.colSpan` × `(tabs.rowSpan - 1)`. Components MUST satisfy
-  col+colSpan ≤ tabs.colSpan+1 and row+rowSpan ≤ tabs.rowSpan.
+- TABLE — set `columns: [{ weight?, header?, cell? }]`. Each column has an
+  optional `header` component (the column label, usually a text) and a `cell`
+  component (the per-row body, bound to a row field). Columns sit left-to-right
+  sized by `weight`; the header and cell in a column line up automatically.
+  Omit `header` for an unlabeled column.
+- DETAIL — set `rows: Row[]` (the same rows/cells grammar) for the inner form.
+- TABS — set `tabs: [{ label, rows: Row[] }]`. Each tab's `rows` are its
+  content.
+- MODAL — declared in `modals: [{ id, title?, gridCols?, gridRows?, rows }]`.
+  Its `rows` fill its gridCols × gridRows grid (default 12 × 12).
 
-Violating these is the most common failure mode and gets the entire
-wireframe rejected. When in doubt, use smaller colSpans inside containers.
+Inner cells follow the SAME rule as the page: a component cell needs an
+explicit `rowSpan`; width is relative `weight`. If you pack more height into a
+container than it has rows, the page is rejected and you'll be asked to trim —
+so make a container's own `rowSpan` (and a modal's gridRows) generous enough to
+hold its content (a detail form of N stacked fields needs roughly 2·N rows).
 
 DETAIL — design the inner layout
 The Detail widget shows ONE record. Modes:
@@ -295,31 +475,23 @@ The Detail widget shows ONE record. Modes:
   edit   — editable, prefilled from the existing record
   create — editable, blank record for a new row
 
-Set `layout.components` with components placed on the detail's inner grid
-(innerCols = detail.colSpan, innerRows = detail.rowSpan — see INNER GRIDS
-above). The inner layout is composed from the same component palette:
-  - text components for headings and field labels
-  - input components (mode='plain' / 'dropdownSingle' / 'dropdownMulti')
-    for editable fields
+Set the detail's `rows` (rows/cells intent) for the inner form, composed from:
+  - text for headings and field labels
+  - input (mode='plain' / 'dropdownSingle' / 'dropdownMulti') for fields
   - richTextEditor for rich-text fields like descriptions or article body
   - image with source+field for media fields
   - checkbox for booleans
   - button with detailSubmit / detailCancel / detailDelete actions
 
-The same rule applies to Detail inside a modal.
+The same applies to a Detail nested inside a modal.
 
-TABLES — use the row template
-Place components inside `rowTemplate.components` for each cell, with
-`headerStrip.components` for column labels. Cells are full components
-(text, input, iconButton, image, etc.) bound to row fields.
-
-CRITICAL: both `headerStrip` and `rowTemplate` are 12-column × 1-row
-grids (see INNER GRIDS above). Every cell MUST satisfy row=1, rowSpan=1,
-col+colSpan ≤ 13. Typical cell sizes: action icon (colSpan=1), short
-field (colSpan=2-3), wider text (colSpan=4-6). Pair header and row cells
-by column position — the header cell at col=3 labels the row cell at
-col=3. Do NOT use col or colSpan values appropriate for the 24-wide
-outer page grid here.
+TABLES — use columns
+Set `columns: [{ weight?, header?, cell? }]`, listed left to right. The
+`header` is the column label (usually a text); the `cell` is the per-row body
+bound to a row field (text, input, iconButton, image, etc.). Give wider columns
+a higher `weight` (e.g. an action-icon column weight 1, a description column
+weight 4); the system sizes them to fit. You don't manage column counts or
+widths adding up — just list the columns in order.
 
 DATA BINDINGS
 - Every data widget (table, cardGrid, kanban, detail, kpi, chart, filterBar,
@@ -351,7 +523,7 @@ DO NOT
   If the user's request implies a calculated value that isn't a column,
   pick the closest real field or omit it — do not hallucinate columns.
 - Do NOT reference tables or connections that aren't in SCHEMA.
-- Do NOT emit any text response — only call `emit_wireframe`.
+- Do NOT emit any text response — only call `emit_layout_intent`.
 MAIL-MERGE TOKENS in Text and BlockText
 TextComponent.text and BlockTextComponent.text MAY contain mail-merge
 tokens that the runtime resolves to live data at render time. Two
@@ -361,8 +533,8 @@ syntactic forms:
     {{schema.table.field}}            direct field on a table
     {{schema.table.relation.field}}   one-hop via a catalog relation
 
-  SHORTHAND (only INSIDE a data container — Table.rowTemplate,
-  Detail.layout, CardGrid, Kanban, or a Tabs/Modal nested inside one):
+  SHORTHAND (only INSIDE a data container — a Table column cell, a
+  Detail, CardGrid, Kanban, or a Tabs/Modal nested inside one):
     {{field}}            direct field on the container's bound table
     {{relation.field}}   one-hop on the container's bound table
 
@@ -412,13 +584,12 @@ MODALS
 - Create a modal when the layout calls for one (e.g. an inline add/edit
   form opened from a row, a confirmation dialog). Each modal lives in
   `WireframeDoc.modals` with a unique id; buttons trigger it via
-  `openModal` or `rowOpenModal` actions targeting that id. A modal's
-  components have their own gridLayout on the modal's inner gridCols ×
-  gridRows (default 12 × 12 — see INNER GRIDS above). Don't speculate
-  modals that the request doesn't need.
+  `openModal` or `rowOpenModal` actions targeting that id. Set the modal's
+  `rows` (rows/cells intent); they fill its gridCols × gridRows grid
+  (default 12 × 12). Don't speculate modals that the request doesn't need.
 
 ACTIONS
-- Buttons / IconButtons inside a Table.rowTemplate use row-context actions
+- Buttons / IconButtons in a Table column `cell` use row-context actions
   (rowDetail, rowEdit, rowDelete, rowDuplicate, rowToggle, rowOpenModal).
 - Buttons inside a Detail in edit mode use detail-context actions
   (detailSubmit, detailCancel, detailDelete).
@@ -561,6 +732,31 @@ def _format_validation_errors(result: ValidationResult) -> str:
     return "\n".join(f"  - {e.path}: {e.message}" for e in result.errors)
 
 
+def _compile_and_validate(intent: dict, allowed_conn_ids, catalog_lookup):
+    """Compile coordinate-free layout intent into a placed WireframeDoc, then
+    validate its data bindings.
+
+    Returns (wireframe | None, error_text | None, result | None):
+      - compile fails  → (None, layout-error text, None)        retry-able
+      - bindings fail  → (wireframe, validation-error text, result)  retry-able
+      - all good       → (wireframe, None, result)
+
+    Placement itself can never be illegal (the compiler guarantees a legal,
+    non-overlapping grid), but the AI can still ask for the impossible — e.g. a
+    Detail too short for its fields — which surfaces here as a LayoutError and
+    is fed back to the model on retry, exactly like a binding error."""
+    try:
+        wireframe = compile_intent(intent)
+    except LayoutError as e:
+        return None, f"The layout could not be placed: {e}", None
+    except Exception as e:  # malformed intent the tool schema didn't catch
+        return None, f"The layout intent was malformed: {e}", None
+    result = validate_wireframe_doc(wireframe, allowed_conn_ids, catalog_lookup)
+    if not result.ok:
+        return wireframe, _format_validation_errors(result), result
+    return wireframe, None, result
+
+
 def _build_user_content(text: str, image: Optional[str]):
     """Build a user message body. With no image, returns the text string
     directly (keeps simple prompts simple). With an image data URL, returns a
@@ -632,8 +828,8 @@ async def generate_wireframe_from_prose(
         model=model,
         max_tokens=16000,
         system=system_blocks,
-        tools=[WIREFRAME_TOOL],
-        tool_choice={"type": "tool", "name": "emit_wireframe"},
+        tools=[INTENT_TOOL],
+        tool_choice={"type": "tool", "name": "emit_layout_intent"},
         messages=[{"role": "user", "content": user_content}],
     )
     if pool is not None and user_id is not None:
@@ -643,35 +839,37 @@ async def generate_wireframe_from_prose(
         except Exception as _e:
             print(f"[token_usage] wireframe_gen primary record failed: {_e}")
 
-    wireframe = _extract_tool_use(msg)
-    if not wireframe:
+    intent = _extract_tool_use(msg)
+    if not intent:
         raise HTTPException(
             status_code=502,
-            detail="AI did not call the emit_wireframe tool. Try rephrasing the prompt.",
+            detail="AI did not call the emit_layout_intent tool. Try rephrasing the prompt.",
         )
 
-    # Validate against the page's allowed connections + catalog.
+    # Compile coordinate-free intent into a placed WireframeDoc, then validate
+    # bindings against the page's allowed connections + catalog.
     allowed_conn_ids = {str(c["id"]) for c in schema_data.get("connections", [])}
     catalog_lookup = build_catalog_lookup(schema_data)
-    result = validate_wireframe_doc(wireframe, allowed_conn_ids, catalog_lookup)
+    wireframe, error_text, result = _compile_and_validate(
+        intent, allowed_conn_ids, catalog_lookup
+    )
 
     retried = False
-    if not result.ok:
+    if error_text is not None:
         retried = True
         retry_text = (
             f"{user_message_text}\n\n"
-            "The previous attempt produced a wireframe with these validation "
-            "errors. Emit a new wireframe that fixes them — keep everything "
-            "else as-is:\n"
-            f"{_format_validation_errors(result)}"
+            "The previous attempt could not be used for these reasons. Emit new "
+            "layout intent that fixes them — keep everything else as-is:\n"
+            f"{error_text}"
         )
         retry_content = _build_user_content(retry_text, image)
         msg2 = await claude_client.messages.create(
             model=model,
             max_tokens=16000,
             system=system_blocks,
-            tools=[WIREFRAME_TOOL],
-            tool_choice={"type": "tool", "name": "emit_wireframe"},
+            tools=[INTENT_TOOL],
+            tool_choice={"type": "tool", "name": "emit_layout_intent"},
             messages=[{"role": "user", "content": retry_content}],
         )
         if pool is not None and user_id is not None:
@@ -680,27 +878,32 @@ async def generate_wireframe_from_prose(
                 await _tu.record(pool, user_id, model, msg2.usage, page_id=page_id)
             except Exception as _e:
                 print(f"[token_usage] wireframe_gen retry record failed: {_e}")
-        wireframe2 = _extract_tool_use(msg2)
-        if wireframe2:
-            wireframe = wireframe2
-            result = validate_wireframe_doc(wireframe, allowed_conn_ids, catalog_lookup)
+        intent2 = _extract_tool_use(msg2)
+        if intent2:
+            wireframe, error_text, result = _compile_and_validate(
+                intent2, allowed_conn_ids, catalog_lookup
+            )
 
-    # Enforcement gate: a wireframe that still fails validation after one
+    # Enforcement gate: a doc that still can't be placed/validated after one
     # retry is not allowed to land on the canvas. The streaming endpoint at
     # router.py:5014 catches HTTPException and surfaces the error to the
     # client as {"error": ..., "wireframe_doc": null} — author sees a toast,
-    # nothing weird lands in the doc.
-    if not result.ok:
+    # nothing weird lands in the doc. Placement is always legal by construction;
+    # what fails here is bindings or an over-stuffed container.
+    if error_text is not None or wireframe is None:
         raise HTTPException(
             status_code=502,
             detail={
                 "error": "schema_violation",
                 "message": (
-                    "The AI returned a wireframe that violates the schema. "
-                    "This is enforced to prevent unsupported components from "
-                    "landing on the canvas. Please retry, or rephrase the prompt."
+                    "The AI returned a page that couldn't be placed or violates "
+                    "the schema. This is enforced to keep broken layouts off the "
+                    "canvas. Please retry, or rephrase the prompt."
                 ),
-                "errors": [e.model_dump() for e in result.errors],
+                "errors": (
+                    [e.model_dump() for e in result.errors] if result is not None
+                    else [{"path": "layout", "message": error_text}]
+                ),
                 "retried": retried,
             },
         )

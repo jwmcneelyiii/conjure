@@ -3759,6 +3759,26 @@
     // component so the consumer can mount it anywhere in their React
     // tree (canvas tree for the design surface; iframe root for the
     // live runtime).
+    function isDetailSection(s) {
+      if (!s) return false;
+      if (s.key_field) return true;
+      return (s.components || []).some(function (c) { return c && c.kind === 'detail'; });
+    }
+    // Pick the active section index from the URL sub-route — mirrors
+    // wireframe_render.py. Empty -> the default section; "<name>/..." -> the
+    // section named <name>; an unmatched non-empty segment (the row-click's
+    // <table>/<id>) -> the detail-style section.
+    function pickActiveSection(sections, subRoute) {
+      var seg = (subRoute || '').split('/')[0];
+      var i;
+      if (seg) {
+        for (i = 0; i < sections.length; i++) { if (sections[i] && sections[i].name === seg) return i; }
+        for (i = 0; i < sections.length; i++) { if (isDetailSection(sections[i])) return i; }
+      }
+      for (i = 0; i < sections.length; i++) { if (sections[i] && sections[i].default) return i; }
+      return sections.length ? 0 : -1;
+    }
+
     function PageRoot(props) {
       var wf = props.wf || {};
       var opts = props.opts || {};
@@ -3794,9 +3814,17 @@
       var pageId = opts.pageId || (wf && wf.id) || '__page__';
       usePageTriggers(wf, ctx, pageId);
       var modalState = useModalState(wf, ctx);
-      var sections = (wf.layout || []).map(function (s, i) {
-        return renderSection(s, i, ctx);
-      });
+      // Live/preview renders ONE section at a time (within-page routing, keyed
+      // off opts.subRoute); canvas authoring keeps all sections visible so the
+      // designer can see and edit them. Mirrors wireframe_render.py's App.
+      var allSecs = wf.layout || [];
+      var sections;
+      if (ctx.canvasMode) {
+        sections = allSecs.map(function (s, i) { return renderSection(s, i, ctx); });
+      } else {
+        var __activeIdx = pickActiveSection(allSecs, opts.subRoute);
+        sections = __activeIdx >= 0 ? [renderSection(allSecs[__activeIdx], __activeIdx, ctx)] : [];
+      }
       var modals = (wf.modals || []).map(function (m) {
         return renderModal(m, modalState, ctx);
       });

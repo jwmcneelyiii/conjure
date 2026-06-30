@@ -32,6 +32,12 @@ import json
 import re
 from typing import Optional, Tuple
 
+# Grid dimensions come from the single source of truth — the SAME definition the
+# schema, the layout-intent compiler, and the canvas read. The CSS grids this
+# renderer emits MUST match what the canvas renders; both derive from grid_spec
+# (feedback_ai_grid_is_human_grid, feedback_two_renderers_parity).
+from . import grid_spec
+
 
 COVERED_KINDS: set[str] = {
     'section',
@@ -122,6 +128,23 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
     sections_array = '[' + section_calls + ']' if section_calls else '[]'
     modals_array = '[' + modal_calls + ']' if modal_calls else '[]'
 
+    # Within-page section routing metadata. The App renders ONE section at a
+    # time, chosen from props.subRoute (the runtime owns URL<->state — see
+    # project_within_page_url_convention). A section is "detail-style" when it
+    # sets key_field or holds a Detail widget; any non-empty subRoute whose
+    # first segment doesn't name a section falls to it (matches the row-click
+    # router.go(<table>/<id>) navigation, which doesn't carry a section name).
+    def _is_detail_section(s):
+        s = s or {}
+        if s.get('key_field'):
+            return True
+        return any((c or {}).get('kind') == 'detail' for c in (s.get('components') or []))
+    section_meta_js = json.dumps([
+        {'name': (s or {}).get('name'), 'def': bool((s or {}).get('default')),
+         'detail': _is_detail_section(s)}
+        for s in sections
+    ])
+
     height_key = 'minHeight' if any_scrollable else 'height'
 
     # Helper components registered by stateful emitters. Each becomes a
@@ -148,11 +171,26 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
     app_fn = f"""function App(props) {{
 {modal_state}
 {page_trigger_effects}
+  var __secs = {sections_array};
+  var __meta = {section_meta_js};
+  // Pick the active section from the URL sub-route. Empty -> the default
+  // section; "<name>/..." -> the section named <name>; an unmatched non-empty
+  // segment (e.g. the row-click's <table>/<id>) -> the detail-style section.
+  // The detail reads the published selection to show the clicked record.
+  var __sub = (props && props.subRoute) || '';
+  var __seg = __sub.split('/')[0];
+  var __i = -1;
+  if (__seg) {{
+    for (var k = 0; k < __meta.length; k++) {{ if (__meta[k].name === __seg) {{ __i = k; break; }} }}
+    if (__i < 0) {{ for (var k = 0; k < __meta.length; k++) {{ if (__meta[k].detail) {{ __i = k; break; }} }} }}
+  }}
+  if (__i < 0) {{ for (var k = 0; k < __meta.length; k++) {{ if (__meta[k].def) {{ __i = k; break; }} }} }}
+  if (__i < 0) {{ __i = 0; }}
   return React.createElement(
     'div',
     {{ style: {{ {height_key}: '100vh', display: 'flex', flexDirection: 'column', margin: 0, background: 'var(--brand-bg)' }} }},
     {style_block},
-    ...{sections_array}.flat(),
+    (__secs[__i] || null),
     ...{modals_array}.flat()
   );
 }}
@@ -891,7 +929,7 @@ def _emit_responsive_style(wf: dict) -> str:
     #   regardless of how much content lives inside it).
     def _regrid_rule(selector: str, cols: int, *, kind: str) -> str:
         if kind == 'section':
-            auto_rows = "minmax(40px, auto)"
+            auto_rows = f"minmax({grid_spec.SCROLL_MIN_ROW_PX}px, auto)"
             chrome = "flex: 0 0 auto !important; "
         else:
             auto_rows = "auto"
@@ -1012,9 +1050,9 @@ def _emit_section(sec: dict, ctx: RenderContext) -> str:
         grid_style = (
             "flex: '0 0 auto', "
             "display: 'grid', "
-            "gridTemplateColumns: 'repeat(24, 1fr)', "
-            "gridAutoRows: 'minmax(40px, auto)', "
-            "gap: '8px', "
+            f"gridTemplateColumns: 'repeat({grid_spec.PAGE_COLS}, 1fr)', "
+            f"gridAutoRows: 'minmax({grid_spec.SCROLL_MIN_ROW_PX}px, auto)', "
+            f"gap: '{grid_spec.SECTION_GAP_PX}px', "
             "minHeight: 0, "
             "padding: '12px'"
         )
@@ -1022,9 +1060,9 @@ def _emit_section(sec: dict, ctx: RenderContext) -> str:
         grid_style = (
             "flex: 1, "
             "display: 'grid', "
-            "gridTemplateColumns: 'repeat(24, 1fr)', "
-            "gridTemplateRows: 'repeat(24, 1fr)', "
-            "gap: '8px', "
+            f"gridTemplateColumns: 'repeat({grid_spec.PAGE_COLS}, 1fr)', "
+            f"gridTemplateRows: 'repeat({grid_spec.PAGE_ROWS}, 1fr)', "
+            f"gap: '{grid_spec.SECTION_GAP_PX}px', "
             "minHeight: 0, "
             "padding: '12px'"
         )
@@ -1726,7 +1764,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
     header_strip = comp.get('headerStrip') or {}
     cols = int(row_template.get('cols') or 12)
     rt_rows = int(row_template.get('rows') or 1)
-    row_height = int(row_template.get('rowHeightPx') or 44)
+    row_height = int(row_template.get('rowHeightPx') or grid_spec.TABLE_ROW_HEIGHT_PX)
 
     header_cells_js = ', '.join(
         _emit_table_header_cell(c, qualified) for c in header_strip.get('components') or []
@@ -3473,8 +3511,8 @@ def _emit_modal_state(modals: list) -> str:
 
 def _emit_modal(m: dict, ctx: RenderContext) -> str:
     mid = m.get('id') or ''
-    cols = int(m.get('gridCols') or 12)
-    rows = int(m.get('gridRows') or 12)
+    cols = int(m.get('gridCols') or grid_spec.MODAL_COLS)
+    rows = int(m.get('gridRows') or grid_spec.MODAL_ROWS)
     title = m.get('title') or ''
     show_x = bool(m.get('showCloseX', True))
     block_bg = bool(m.get('blockBackground', True))
