@@ -20161,7 +20161,13 @@ RULES FOR THIS REBUILD:
                     horizontal reveal. */}
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, paddingLeft: 2 }}>
                   {/* Morphing toggle: "AI" ⇄ "×". */}
-                  <button
+                  {/* AI generation in design mode is SHELVED — human-only
+                      canvas for now (Jim's call). Hidden via `false &&` so the
+                      wireframe-from-prose flow is impossible to invoke; nothing
+                      else sets editWithAIOpen, so the whole panel stays closed.
+                      Re-enable by removing the `{false && (` here and the `)}`
+                      after this button's `</button>`. */}
+                  {false && (<button
                     onClick={() => {
                       const willOpen = !editWithAIOpen;
                       setEditWithAIOpen(willOpen);
@@ -20196,7 +20202,7 @@ RULES FOR THIS REBUILD:
                       transform: editWithAIOpen ? 'rotate(0) scale(1)' : 'rotate(90deg) scale(0.6)' }}>
                       &#x2715;
                     </span>
-                  </button>
+                  </button>)}
                   {/* Textarea wrapper — grows from 0→flex:1 when opening.
                       Renders even when closed so its ref is stable; the
                       collapsed state is achieved via flex:0 + max-width:0

@@ -447,7 +447,11 @@
     // height and reads completely different from the canvas preview —
     // see the bug we fixed yesterday.
 
-    function renderButton(comp, ctx) {
+    // Shared button visual — the styled <button> in a fill wrapper so it
+    // stretches to its grid cell. Single-sourced so page buttons (renderButton)
+    // and detail-inner buttons (DetailCell) render IDENTICALLY; only the click
+    // wiring differs. Kills the "detail button doesn't fill its cell" drift.
+    function buttonInnerEl(comp, onClick, onMouseEnter, ctx) {
       var label = comp.label || 'Button';
       var explicitBg = comp.background;
       var outlined = explicitBg === 'transparent';
@@ -455,7 +459,30 @@
       var color = comp.textColor
         || (outlined ? 'var(--brand-primary)' : '#fff');
       var borderColor = outlined ? 'var(--brand-primary)' : 'transparent';
+      var btn = h('button', {
+        onClick: onClick,
+        onMouseEnter: onMouseEnter,
+        style: {
+          flex: 1, minWidth: 0, minHeight: 0,
+          padding: '6px 16px',
+          border: '1.5px solid ' + borderColor,
+          background: bg, color: color,
+          borderRadius: 'var(--brand-radius, 6px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          cursor: ctx.canvasMode ? 'default' : 'pointer',
+          fontSize: 12, fontWeight: 600,
+          fontFamily: 'inherit', overflow: 'hidden',
+        },
+      }, label);
+      return h('div', {
+        style: {
+          height: '100%', width: '100%',
+          display: 'flex', alignItems: 'stretch',
+        },
+      }, btn);
+    }
 
+    function renderButton(comp, ctx) {
       var clickAndHover = buttonClickAndHoverActions(comp);
       var clickActions = clickAndHover[0];
       var hoverActions = clickAndHover[1];
@@ -473,30 +500,7 @@
             runActions(hoverActions, caller, ctx, event);
           };
 
-      var btn = h('button', {
-        onClick: onClick,
-        onMouseEnter: onMouseEnter,
-        style: {
-          flex: 1, minWidth: 0, minHeight: 0,
-          padding: '6px 16px',
-          border: '1.5px solid ' + borderColor,
-          background: bg, color: color,
-          borderRadius: 'var(--brand-radius, 6px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          cursor: ctx.canvasMode ? 'default' : 'pointer',
-          fontSize: 12, fontWeight: 600,
-          fontFamily: 'inherit', overflow: 'hidden',
-        },
-      }, label);
-
-      var inner = h('div', {
-        style: {
-          height: '100%', width: '100%',
-          display: 'flex', alignItems: 'stretch',
-        },
-      }, btn);
-
-      return wrapCell(comp, inner, { suppressBg: true });
+      return wrapCell(comp, buttonInnerEl(comp, onClick, onMouseEnter, ctx), { suppressBg: true });
     }
 
     function renderIconButton(comp, ctx) {
@@ -1985,23 +1989,17 @@
         }
       } else if (kind === 'button') {
         var actionList = normalizeActions(c.action);
-        var label = c.label || '';
-        inner = h('button', {
-          onClick: function (event) {
-            if (ctx.canvasMode) return;
-            for (var i = 0; i < actionList.length; i++) {
-              invokeDetailAction(actionList[i], parentTable, parentSrc,
-                                  rec, c.id || '', ctx, event, detailHooks);
-            }
-          },
-          style: {
-            padding: '6px 12px',
-            borderRadius: 'var(--brand-radius, 6px)',
-            background: 'var(--brand-primary)', color: '#fff',
-            border: 'none',
-            cursor: ctx.canvasMode ? 'default' : 'pointer',
-          },
-        }, label);
+        // Same shared visual as page buttons so it FILLS its cell (was a bare,
+        // content-width button — the canvas-vs-live divergence). Only the
+        // detail-context action wiring differs.
+        var onBtnClick = function (event) {
+          if (ctx.canvasMode) return;
+          for (var i = 0; i < actionList.length; i++) {
+            invokeDetailAction(actionList[i], parentTable, parentSrc,
+                                rec, c.id || '', ctx, event, detailHooks);
+          }
+        };
+        inner = buttonInnerEl(c, onBtnClick, null, ctx);
       } else {
         inner = renderComponent(c, ctx);
       }

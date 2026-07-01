@@ -31,6 +31,7 @@ from src.conjure.wireframe import (
     InputComponent, IconButtonComponent, CheckboxComponent, ButtonComponent,
 )
 from src.conjure.layout_intent import compile_intent, LayoutError
+from src.conjure import grid_spec
 
 
 # ── Tool schema (Pydantic-derived, with OpenAPI extensions stripped) ────────
@@ -253,7 +254,7 @@ class _GenCell(BaseModel):
     model_config = ConfigDict(extra='forbid')
     weight: int = Field(default=1, ge=1, description="Relative width of this cell within its row.")
     component: Optional[_GenComponent] = Field(default=None, description="A single component in this cell. Set EXACTLY ONE of `component` or `rows`.")
-    rowSpan: Optional[int] = Field(default=None, ge=1, description="Explicit height in grid rows. REQUIRED when `component` is set; how tall the component is.")
+    rowSpan: Optional[int] = Field(default=None, ge=1, le=grid_spec.PAGE_ROWS, description="Explicit height in grid rows, 1 to 24. REQUIRED when `component` is set. A component cannot be taller than the 24-row section grid.")
     rows: Optional[list['_GenRow']] = Field(default=None, description="A nested vertical stack of rows instead of a single component (compound cell). Set EXACTLY ONE of `component` or `rows`.")
 
 
@@ -268,7 +269,12 @@ class _GenSection(BaseModel):
     title: Optional[str] = None
     name: Optional[str] = None
     default: bool = False
-    scrollable: bool = False
+    # No `scrollable`: the canvas doesn't yet render scrollable sections the way
+    # the live runtime does (canvas crams into the fixed 24-row grid; live grows
+    # + scrolls), so an AI-set scrollable section renders inconsistently and
+    # can't be edited. Unsayable until the canvas honors scrollable. The compiler
+    # caps non-scrollable sections at 24 rows, so the AI can only produce
+    # fixed-grid sections that render identically in canvas and live.
     key_field: Optional[str] = None
     rows: list[_GenRow] = Field(default_factory=list, description="Vertical stack of rows that make up this section.")
 
@@ -299,6 +305,12 @@ _INTENT_TOOL_SCHEMA = _strip_forbidden_defs(
         _strip_discriminator(_GenIntentDoc.model_json_schema())
     )
 )
+# Prune orphaned coordinate defs. After gridLayout/tablet/mobile fields are
+# stripped from every component, Pydantic still leaves their type defs in
+# `$defs` unreferenced. Remove them so the AI's tool schema contains NO
+# coordinate-shaped definition at all — truly unsayable, not just unreferenced.
+for _orphan in ("GridLayout",):
+    (_INTENT_TOOL_SCHEMA.get("$defs") or {}).pop(_orphan, None)
 
 INTENT_TOOL = {
     "name": "emit_layout_intent",
@@ -431,11 +443,9 @@ from "body", divide a dashboard into regions, or split a form into steps.
 Stacked sections render as separate mini-grids that compress strangely
 and break alignment — use rows and cells WITHIN one section to group instead.
 
-A Section MAY set `scrollable: true` when the request describes content
-that should flow past the viewport — blog post bodies, long articles,
-product descriptions, FAQ pages with many entries. Default is fixed-grid
-(scrollable: false). DO NOT set scrollable on dashboard, list, or form
-sections — fixed-grid is the right model there.
+Every section is a FIXED 24-row grid — content fits within one screen. If a
+layout needs more than fits, use fewer/tighter components or a compact grid
+arrangement; do NOT try to make a tall, scrolling section (not supported).
 
 COMPONENT PALETTE — these are the only kinds you may emit
 Visual:    text, blockText, image, divider, verticalLine, tabs
