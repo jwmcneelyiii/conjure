@@ -5946,10 +5946,15 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
         )
 
     existing_wireframe = None
-    if body.amend:
-        wf_raw = page.get("wireframe_doc")
-        if wf_raw:
-            wf = _json.loads(wf_raw) if isinstance(wf_raw, str) else wf_raw
+    existing_style_preset = None
+    wf_raw = page.get("wireframe_doc")
+    if wf_raw:
+        wf = _json.loads(wf_raw) if isinstance(wf_raw, str) else wf_raw
+        # stylePreset is authored in the settings drawer, never by the AI.
+        # The intent compiler emits a fresh doc, so carry the theme across
+        # regeneration — re-prompting must not strip it.
+        existing_style_preset = (wf or {}).get("stylePreset")
+        if body.amend:
             # Only treat as amend-target if there's actual content. An empty
             # shell (no sections with components) is effectively no wireframe.
             has_content = wf and any(
@@ -5982,6 +5987,10 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
             while True:
                 try:
                     result = await asyncio.wait_for(asyncio.shield(task), timeout=15.0)
+                    if (existing_style_preset is not None
+                            and isinstance(result, dict)
+                            and result.get("wireframe_doc")):
+                        result["wireframe_doc"]["stylePreset"] = existing_style_preset
                     yield _json.dumps(result)
                     return
                 except asyncio.TimeoutError:
@@ -6387,7 +6396,12 @@ async def get_public_page(request: Request, path: str = "", host: str = ""):
         if website_row:
             website_id = website_row["id"]
 
-    cols = "id, title, nav_path, code, purpose, embeds, public_path, favicon_media_id, published_version_id"
+    # wireframe_doc->>'stylePreset' is the page's style preset name (see
+    # static/style_presets.js); the shell resolves it against the tenant
+    # default (branding.default_style_preset).
+    cols = ("id, title, nav_path, code, purpose, embeds, public_path, "
+            "favicon_media_id, published_version_id, "
+            "wireframe_doc->>'stylePreset' AS style_preset")
     if website_id:
         if not path:
             page = await pool.fetchrow(
@@ -6414,11 +6428,17 @@ async def get_public_page(request: Request, path: str = "", host: str = ""):
         raise HTTPException(status_code=404, detail="Page not found")
 
     result = dict(page)
-    # If a published version is pinned, serve that version's code instead of latest
+    # If a published version is pinned, serve that version's code (and its
+    # frozen style preset) instead of latest.
     if page["published_version_id"]:
-        pub_ver = await pool.fetchrow("SELECT code FROM page_versions WHERE id = $1", page["published_version_id"])
+        pub_ver = await pool.fetchrow(
+            "SELECT code, wireframe_doc->>'stylePreset' AS style_preset "
+            "FROM page_versions WHERE id = $1",
+            page["published_version_id"],
+        )
         if pub_ver:
             result["code"] = pub_ver["code"]
+            result["style_preset"] = pub_ver["style_preset"]
     result.pop("published_version_id", None)
 
     # Collect embeds: page-level embeds + website default embeds

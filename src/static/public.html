@@ -19,6 +19,9 @@
 <body>
   <div id="cj-splash"><div><div class="dot"></div><div style="font-size:13px;letter-spacing:0.02em;">Loading…</div></div></div>
   <iframe id="frame" sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals" onload="var s=document.getElementById('cj-splash');if(s){s.style.opacity='0';setTimeout(function(){s.remove();},200);}"></iframe>
+  <!-- Style preset catalog + compiler — the compiled preset stylesheet is
+       embedded into the iframe HTML alongside the brand CSS vars. -->
+  <script src="/static/style_presets.js"></script>
   <script>
     (async function() {
       // 1. Fetch branding
@@ -100,6 +103,16 @@
       const fonts = [b.font_heading, b.font_body].filter(Boolean);
       const fontImport = fonts.length
         ? "@import url('https://fonts.googleapis.com/css2?" + [...new Set(fonts)].map(f => 'family=' + f.replace(/ /g, '+')).join('&') + "&display=swap');"
+        : '';
+
+      // Page style preset — the page's own value (from its wireframe,
+      // surfaced by /conjure/public-page) wins; null inherits the tenant
+      // default; 'none'/unknown compiles to '' (plain rendering).
+      const presetName = (page.style_preset != null)
+        ? page.style_preset
+        : (b.default_style_preset || null);
+      const presetCSS = window.ConjureStylePresets
+        ? window.ConjureStylePresets.cssFor(presetName, b)
         : '';
 
       // 4. Extract initial hash from URL to pass into iframe
@@ -333,6 +346,7 @@ window.Conjure = window.Conjure || {};
           '}' +
         '}' +
         '</style>\n' +
+        '<style id="cj-style-preset">' + presetCSS + '</style>\n' +
         '</head>\n<body>\n<div id="app"></div>\n' +
         '<script>\n' +
         'const _parentOrigin="' + origin + '";\n' +

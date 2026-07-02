@@ -188,7 +188,7 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
   if (__i < 0) {{ __i = 0; }}
   return React.createElement(
     'div',
-    {{ style: {{ {height_key}: '100vh', display: 'flex', flexDirection: 'column', margin: 0, background: 'var(--brand-bg)' }} }},
+    {{ className: 'cj-page', style: {{ {height_key}: '100vh', display: 'flex', flexDirection: 'column', margin: 0, background: 'var(--cj-page-bg, var(--brand-bg))' }} }},
     {style_block},
     (__secs[__i] || null),
     ...{modals_array}.flat()
@@ -335,7 +335,12 @@ def _brand_default_bg(kind: str) -> str:
     }
     if kind in transparent_kinds:
         return "'transparent'"
-    return "'var(--brand-surface)'"
+    # Default fill routes through --cj-widget-bg so a page style preset can
+    # re-skin data widgets (see static/style_presets.js). No preset → the
+    # var falls back to the brand surface, pixel-identical to before.
+    # Explicit comp.background never goes through the var (_bg_expr returns
+    # it directly) so author styling always beats the preset.
+    return "'var(--cj-widget-bg, var(--brand-surface))'"
 
 
 def _bg_expr(comp: dict) -> str:
@@ -352,15 +357,27 @@ def _wrap_cell(comp: dict, inner_js: str, *, suppress_bg: bool = False) -> str:
     placement, background, brand radius. `suppress_bg` is used for buttons
     where the inner element carries the fill itself."""
     bg = "'transparent'" if suppress_bg else _bg_expr(comp)
+    kind = comp.get('kind', '')
+    # Buttons carry glow/offset shadows on the INNER element (style
+    # presets); the wrapper's overflow:hidden would clip them dead at the
+    # cell edge. Later duplicate key wins in a JS object literal, so this
+    # override is appended after the grid fragment. Mirrors wrapCell in
+    # wireframe_render.js.
+    overflow_override = (
+        "overflow: 'visible', " if kind in ('button', 'iconButton') else ""
+    )
     return (
         "React.createElement('div', {"
         f"id: 'cj-cmp-{comp['id']}', "
-        f"'data-cj-kind': {_js(comp.get('kind'))}, "
+        f"'data-cj-kind': {_js(kind)}, "
         f"'data-cj-id': {_js(comp['id'])}, "
+        # Stable style-preset hook (style_presets.js selectors).
+        f"className: 'cj-cmp cj-kind-{kind}', "
         "style: { "
         f"{_grid_style(comp.get('gridLayout') or {})}, "
+        f"{overflow_override}"
         f"background: {bg}, "
-        "borderRadius: 'var(--brand-radius, 6px)' "
+        "borderRadius: 'var(--cj-widget-radius, var(--brand-radius, 6px))' "
         "} }, "
         f"{inner_js})"
     )
@@ -1100,15 +1117,19 @@ def _emit_text(comp: dict, ctx: RenderContext) -> str:
     level = comp.get('level', 2)
     align = comp.get('align', 'center')
     font_family = comp.get('fontFamily', 'heading')
+    # Defaults route through --cj-* so a style preset can restyle text by
+    # scope (header strip, zebra rows, cards); author-explicit values stay
+    # plain and always win. Mirrors renderText in wireframe_render.js.
     font_var = (
-        "'var(--brand-font-heading)'" if font_family == 'heading'
-        else "'var(--brand-font-body)'"
+        "'var(--cj-font-heading, var(--brand-font-heading))'" if font_family == 'heading'
+        else "'var(--cj-font-body, var(--brand-font-body))'"
     )
 
     italic = 'italic' if comp.get('italic') else 'normal'
     decoration = 'underline' if comp.get('underline') else 'none'
     text_color = (
-        _js(comp['textColor']) if comp.get('textColor') else "'var(--brand-text)'"
+        _js(comp['textColor']) if comp.get('textColor')
+        else "'var(--cj-text-color, var(--brand-text))'"
     )
 
     if level == 'normal':
@@ -1414,12 +1435,20 @@ def _emit_button(comp: dict, ctx: RenderContext) -> str:
     emitted inside the table/detail emitters where the row/record
     variable is in scope."""
     label = comp.get('label') or 'Button'
+    # Defaults route through --cj-btn-* (style-preset hooks); explicit
+    # background/textColor stay plain and win. Mirrors buttonInnerEl in
+    # wireframe_render.js.
     bg = (
-        _js(comp['background']) if comp.get('background') else "'var(--brand-primary)'"
+        _js(comp['background']) if comp.get('background')
+        else "'var(--cj-btn-bg, var(--brand-primary))'"
     )
-    color = (
-        _js(comp['textColor']) if comp.get('textColor') else "'#fff'"
-    )
+    _outlined = (comp.get('background') == 'transparent')
+    if comp.get('textColor'):
+        color = _js(comp['textColor'])
+    elif _outlined:
+        color = "'var(--brand-primary)'"
+    else:
+        color = "'var(--cj-btn-text, #fff)'"
     cid = comp.get('id') or ''
     click_actions, hover_actions = _button_click_and_hover_actions(comp)
     click_handler = _emit_page_button_handler_list(click_actions, cid, 'button')
@@ -1443,17 +1472,19 @@ def _emit_button(comp: dict, ctx: RenderContext) -> str:
     # vertically, and the button itself is a flex:1 centered control.
     # Without this the live <button> shrank to its label's intrinsic
     # height and read totally different from the canvas preview.
-    outlined = (comp.get('background') == 'transparent')
-    border_color = 'var(--brand-primary)' if outlined else 'transparent'
-    props = f"onClick: {click_handler}"
+    border = (
+        "'1.5px solid var(--brand-primary)'" if _outlined
+        else "'var(--cj-btn-border, 1.5px solid transparent)'"
+    )
+    props = f"className: 'cj-btn', onClick: {click_handler}"
     if hover_handler:
         props += f", onMouseEnter: {hover_handler}"
     props += (
         ", style: { flex: 1, minWidth: 0, minHeight: 0, "
         "padding: '6px 16px', "
-        f"border: '1.5px solid {border_color}', "
+        f"border: {border}, "
         f"background: {bg}, color: {color}, "
-        "borderRadius: 'var(--brand-radius, 6px)', "
+        "borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))', "
         "display: 'flex', alignItems: 'center', justifyContent: 'center', "
         "cursor: 'pointer', fontSize: 12, fontWeight: 600, "
         "fontFamily: 'inherit', overflow: 'hidden' }"
@@ -1674,11 +1705,20 @@ def _emit_input(comp: dict, ctx: RenderContext) -> str:
     if enter_handler:  extras.append(f"onKeyDown: {enter_handler}")
     extras_js = ((", " + ", ".join(extras)) if extras else "")
 
+    # cj-input + --cj-input-* are the style-preset hooks for form controls.
+    _input_style = (
+        "width: '100%', height: '100%', padding: '6px 8px', "
+        "border: 'var(--cj-input-border, 1px solid var(--brand-border))', "
+        "borderRadius: 'var(--cj-input-radius, var(--brand-radius, 6px))', "
+        "background: 'var(--cj-input-bg, var(--brand-surface))', "
+        "color: 'var(--cj-input-text, var(--brand-text))'"
+    )
     if mode == 'plain':
         inner = (
             "React.createElement('input', { "
+            "className: 'cj-input', "
             f"type: 'text', placeholder: {_js(placeholder)}, "
-            "style: { width: '100%', height: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' }, "
+            f"style: {{ {_input_style} }}, "
             f"readOnly: {_js(read_only)}"
             + extras_js +
             " })"
@@ -1692,7 +1732,8 @@ def _emit_input(comp: dict, ctx: RenderContext) -> str:
         )
         inner = (
             "React.createElement('select', { "
-            "style: { width: '100%', height: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' }"
+            "className: 'cj-input', "
+            f"style: {{ {_input_style} }}"
             + extras_js +
             " }, "
             f"React.createElement('option', {{ value: '' }}, {_js(placeholder or 'Select…')})"
@@ -1785,7 +1826,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
     )
 
     title_js = (
-        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(title)})"
+        f"React.createElement('h3', {{ className: 'cj-widget-title', style: {{ margin: '0 0 8px 0', fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))' }} }}, {_js(title)})"
         if title else "null"
     )
 
@@ -1794,19 +1835,23 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
     # its stack before descending into the <table> primitives. Using
     # `var inner = createElement('table', ...); return wrapper(inner);`
     # would visit <table> first with an empty stack and flag it.
+    #
+    # cj-thead / cj-row / cj-selected class names + the --cj-* border vars
+    # are the style-preset hooks (style_presets.js). Mirrors TableSql in
+    # wireframe_render.js.
     inner_branch = (
         f"React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }} }},\n"
         f"          {title_js},\n"
         "          React.createElement('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } },\n"
         "            React.createElement('table', { style: { width: '100%', borderCollapse: 'collapse' } },\n"
         "              React.createElement('thead', null,\n"
-        f"                React.createElement('tr', {{ style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', borderBottom: '1px solid var(--brand-border)' }} }},\n"
+        f"                React.createElement('tr', {{ className: 'cj-thead', style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))' }} }},\n"
         f"                  {header_cells_js}\n"
         "                )\n"
         "              ),\n"
         "              React.createElement('tbody', null,\n"
         "                visibleRows.map(function (row) {\n"
-        f"                  return React.createElement('tr', {{ key: row.id, onClick: {on_row_click}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: '1px solid var(--brand-border)', cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }},\n"
+        f"                  return React.createElement('tr', {{ key: row.id, className: 'cj-row' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_row_click}; if (__h) __h(event); }}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))', cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }},\n"
         f"                    {row_cells_js}\n"
         "                  );\n"
         "                })\n"
@@ -1826,6 +1871,10 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
 
     body = f"""  var state = React.useState({{ rows: [], loading: true, error: null }});
   var s = state[0]; var setS = state[1];
+  // Clicked-row highlight — drives the .cj-selected class that style
+  // presets skin (rowSelected slot). Local per-table state.
+  var selState = React.useState(null);
+  var selectedRowId = selState[0]; var setSelectedRowId = selState[1];
   React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
@@ -1858,7 +1907,7 @@ def _emit_table_mcp_auto(comp: dict, ctx: RenderContext) -> str:
     title = comp.get('title')
 
     title_js = (
-        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(title)})"
+        f"React.createElement('h3', {{ className: 'cj-widget-title', style: {{ margin: '0 0 8px 0', fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))' }} }}, {_js(title)})"
         if title else "null"
     )
 
@@ -1914,19 +1963,19 @@ def _emit_table_mcp_auto(comp: dict, ctx: RenderContext) -> str:
     return React.createElement('th', {{
       key: c,
       style: {{ padding: '6px 10px', textAlign: 'left', fontSize: 11,
-                fontWeight: 600, color: 'var(--brand-text-secondary)',
-                borderBottom: '1px solid var(--brand-border)' }}
+                fontWeight: 600, color: 'var(--cj-text-color, var(--brand-text-secondary))',
+                borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))' }}
     }}, c);
   }});
   var bodyRows = rows.map(function (row, i) {{
-    return React.createElement('tr', {{ key: i }},
+    return React.createElement('tr', {{ key: i, className: 'cj-row' }},
       cols.map(function (c) {{
         var v = row[c];
         var disp = (v === null || v === undefined) ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
         return React.createElement('td', {{
           key: c,
           style: {{ padding: '6px 10px', fontSize: 12,
-                    borderBottom: '1px solid var(--brand-border)' }}
+                    borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))' }}
         }}, disp);
       }})
     );
@@ -1937,7 +1986,7 @@ def _emit_table_mcp_auto(comp: dict, ctx: RenderContext) -> str:
     React.createElement('div', {{ style: {{ flex: 1, minHeight: 0, overflow: 'auto' }} }},
       React.createElement('table', {{ style: {{ width: '100%', borderCollapse: 'collapse' }} }},
         React.createElement('thead', null,
-          React.createElement('tr', null, headerCells)
+          React.createElement('tr', {{ className: 'cj-thead' }}, headerCells)
         ),
         React.createElement('tbody', null, bodyRows)
       )
@@ -2027,7 +2076,7 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
             text_expr = _js(text)
         inner = (
             "React.createElement('span', { style: { "
-            f"textAlign: {_js(align)}, fontFamily: 'var(--brand-font-body)', "
+            f"textAlign: {_js(align)}, fontFamily: 'var(--cj-font-body, var(--brand-font-body))', "
             "display: 'block', minWidth: 0, maxWidth: '100%', "
             "whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' "
             f"}}, title: typeof ({text_expr}) === 'string' ? ({text_expr}) : undefined }}, {text_expr})"
@@ -2052,7 +2101,8 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
                 "  }); "
                 "}, "
                 "onClick: function (e) { e.stopPropagation(); }, "
-                "style: { width: '100%', padding: '4px 6px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
+                "className: 'cj-input', "
+                "style: { width: '100%', padding: '4px 6px', border: 'var(--cj-input-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))', background: 'var(--cj-input-bg, var(--brand-surface))', color: 'var(--cj-input-text, var(--brand-text))' } "
                 "})"
             )
 
@@ -2077,10 +2127,26 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
             for a in action_list
         )
         label = c.get('label') or ''
+        # Same cj-btn / --cj-btn-* preset hooks as _emit_button — the canvas
+        # renders template buttons through the standalone path, so without
+        # these the live table's buttons silently un-theme. Mirrors
+        # renderTableRowCell in wireframe_render.js.
+        row_btn_bg = (
+            _js(c['background']) if c.get('background')
+            else "'var(--cj-btn-bg, var(--brand-primary))'"
+        )
+        row_btn_color = (
+            _js(c['textColor']) if c.get('textColor')
+            else "'var(--cj-btn-text, #fff)'"
+        )
         inner = (
             "React.createElement('button', { "
+            "className: 'cj-btn', "
             f"onClick: function (e) {{ e.stopPropagation(); {handler_calls}; }}, "
-            "style: { padding: '4px 8px', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-primary)', color: '#fff', border: 'none', cursor: 'pointer' } "
+            "style: { padding: '4px 8px', "
+            "borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 4px))', "
+            f"background: {row_btn_bg}, color: {row_btn_color}, "
+            "border: 'var(--cj-btn-border, none)', cursor: 'pointer' } "
             f"}}, {_js(label)})"
         )
 
@@ -2125,11 +2191,14 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
         inner = sub
         # Don't double-wrap below; emit the <td> with the wrapper inside.
 
+    # Button cells stay overflow-visible so preset glow shadows aren't
+    # clipped at the cell edge (same rule as _wrap_cell).
+    cell_overflow = 'visible' if kind in ('button', 'iconButton') else 'hidden'
     style = (
         f"gridColumn: '{gl.get('col', 1)} / span {gl.get('colSpan', 1)}', "
         f"gridRow: '{gl.get('row', 1)} / span {gl.get('rowSpan', 1)}', "
         "padding: 4, display: 'flex', alignItems: 'center', "
-        "minWidth: 0, overflow: 'hidden'"
+        f"minWidth: 0, overflow: '{cell_overflow}'"
     )
     return (
         "React.createElement('td', { "
@@ -2454,7 +2523,8 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
                 "React.createElement('input', { "
                 f"type: 'text', value: rec[{_js(field)}] || '', "
                 f"onChange: function (e) {{ updateField({_js(field)}, e.target.value); }}, "
-                "style: { width: '100%', minWidth: 0, padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', boxSizing: 'border-box' } "
+                "className: 'cj-input', "
+                "style: { width: '100%', minWidth: 0, padding: '6px 8px', border: 'var(--cj-input-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))', boxSizing: 'border-box' } "
                 "})"
             )
     elif kind == 'checkbox' and sources_match and field:
@@ -2480,19 +2550,48 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
             for a in action_list
         )
         label = c.get('label') or ''
+        # Mirror buttonInnerEl in wireframe_render.js: same fill-the-cell
+        # flex structure and the same cj-btn / --cj-btn-* preset hooks.
+        # (The old bare content-width button here was a canvas-vs-live
+        # divergence the JS side had already fixed.)
+        det_outlined = (c.get('background') == 'transparent')
+        det_bg = (
+            _js(c['background']) if c.get('background')
+            else "'var(--cj-btn-bg, var(--brand-primary))'"
+        )
+        if c.get('textColor'):
+            det_color = _js(c['textColor'])
+        elif det_outlined:
+            det_color = "'var(--brand-primary)'"
+        else:
+            det_color = "'var(--cj-btn-text, #fff)'"
+        det_border = (
+            "'1.5px solid var(--brand-primary)'" if det_outlined
+            else "'var(--cj-btn-border, 1.5px solid transparent)'"
+        )
         inner = (
+            "React.createElement('div', { style: { height: '100%', width: '100%', display: 'flex', alignItems: 'stretch' } }, "
             "React.createElement('button', { "
+            "className: 'cj-btn', "
             f"onClick: function (event) {{ {handler_calls}; }}, "
-            "style: { padding: '6px 12px', borderRadius: 'var(--brand-radius, 6px)', background: 'var(--brand-primary)', color: '#fff', border: 'none', cursor: 'pointer' } "
-            f"}}, {_js(label)})"
+            "style: { flex: 1, minWidth: 0, minHeight: 0, padding: '6px 16px', "
+            f"border: {det_border}, background: {det_bg}, color: {det_color}, "
+            "borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))', "
+            "display: 'flex', alignItems: 'center', justifyContent: 'center', "
+            "cursor: 'pointer', fontSize: 12, fontWeight: 600, fontFamily: 'inherit', overflow: 'hidden' } "
+            f"}}, {_js(label)}))"
         )
     else:
         inner = _emit_component(c, RenderContext())
 
+    # Button cells stay overflow-visible so preset glow shadows aren't
+    # clipped at the cell edge (same rule as _wrap_cell and the table
+    # row-cell path).
+    detail_overflow = 'visible' if kind in ('button', 'iconButton') else 'hidden'
     style = (
         f"gridColumn: '{gl.get('col', 1)} / span {gl.get('colSpan', 1)}', "
         f"gridRow: '{gl.get('row', 1)} / span {gl.get('rowSpan', 1)}', "
-        "minWidth: 0, minHeight: 0, overflow: 'hidden', "
+        f"minWidth: 0, minHeight: 0, overflow: '{detail_overflow}', "
         "padding: '4px 8px', boxSizing: 'border-box'"
     )
     return (
@@ -2608,15 +2707,27 @@ def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
     style = comp.get('tabStyle', 'traditional')
     colors = comp.get('tabColors') or {}
 
-    content_bg = _js(colors.get('contentBg')) if colors.get('contentBg') else "'var(--brand-bg)'"
+    # Defaults route through --cj-tab-* so a style preset can re-skin tabs
+    # (style_presets.js tab/tabSelected/tabContent/tabStrip slots);
+    # author-set tabColors stay plain and always win. Mirrors TabsCell in
+    # wireframe_render.js.
+    content_bg = _js(colors.get('contentBg')) if colors.get('contentBg') else "'var(--cj-tab-content-bg, var(--brand-bg))'"
     tab_unsel_bg = _js(colors.get('tabUnselectedBg')) if colors.get('tabUnselectedBg') else (
-        "'transparent'" if style == 'pills'
-        else "'color-mix(in srgb, var(--brand-text-secondary) 8%, transparent 92%)'"
+        "'var(--cj-tab-bg, transparent)'" if style == 'pills'
+        else "'var(--cj-tab-bg, color-mix(in srgb, var(--brand-text-secondary) 8%, transparent 92%))'"
     )
-    tab_sel_bg = _js(colors.get('tabSelectedBg')) if colors.get('tabSelectedBg') else "'var(--brand-primary)'"
-    text_sel = _js(colors.get('textSelected')) if colors.get('textSelected') else "'var(--brand-text)'"
-    text_unsel = _js(colors.get('textUnselected')) if colors.get('textUnselected') else "'var(--brand-text-secondary)'"
-    underline_color = _js(colors.get('underlineColor')) if colors.get('underlineColor') else "'var(--brand-primary)'"
+    tab_sel_bg = _js(colors.get('tabSelectedBg')) if colors.get('tabSelectedBg') else "'var(--cj-tab-sel-bg, var(--brand-primary))'"
+    # Traditional active tabs match the content pane (that's the point of
+    # the traditional shape) unless a preset/author says otherwise.
+    if colors.get('tabSelectedBg'):
+        tab_sel_bg_traditional = _js(colors['tabSelectedBg'])
+    elif colors.get('contentBg'):
+        tab_sel_bg_traditional = _js(colors['contentBg'])
+    else:
+        tab_sel_bg_traditional = "'var(--cj-tab-sel-bg, var(--cj-tab-content-bg, var(--brand-bg)))'"
+    text_sel = _js(colors.get('textSelected')) if colors.get('textSelected') else "'var(--cj-tab-sel-text, var(--brand-text))'"
+    text_unsel = _js(colors.get('textUnselected')) if colors.get('textUnselected') else "'var(--cj-tab-text, var(--brand-text-secondary))'"
+    underline_color = _js(colors.get('underlineColor')) if colors.get('underlineColor') else "'var(--cj-tab-underline, var(--brand-primary))'"
 
     # Only the active tab's children render. This is safe because each
     # child that needs state is a module-scope React component helper
@@ -2636,7 +2747,7 @@ def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
         )
         tab_panels.append(
             "(activeIdx === " + str(i) + " ? "
-            "React.createElement('div', { style: { flex: '1 1 auto', display: 'grid', "
+            "React.createElement('div', { className: 'cj-tab-content', style: { flex: '1 1 auto', display: 'grid', "
             f"gridTemplateColumns: 'repeat({inner_cols}, 1fr)', "
             f"gridTemplateRows: 'repeat({inner_rows}, 1fr)', minHeight: 0, "
             f"background: {content_bg} "
@@ -2673,18 +2784,20 @@ def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
         # tab id so the validator traces it. Tab ids are wireframe-declared.
         tid = t.get('id') or f"tab-{i}"
         if style == 'traditional':
+            # Only the ACTIVE tab overlaps downward (folder-tab notch);
+            # overlap depth is preset-tunable via --cj-tab-overlap.
             btn_style = (
-                "padding: '6px 12px', cursor: 'pointer', border: '1px solid var(--brand-border)', "
+                "padding: '6px 12px', cursor: 'pointer', border: 'var(--cj-tab-border, 1px solid var(--brand-border))', "
                 "borderBottom: 'none', borderTopLeftRadius: 6, borderTopRightRadius: 6, "
-                "marginBottom: -1, "
-                "background: activeIdx === " + str(i) + f" ? {content_bg} : {tab_unsel_bg}, "
+                "marginBottom: activeIdx === " + str(i) + " ? 'var(--cj-tab-overlap, -1px)' : 0, "
+                "background: activeIdx === " + str(i) + f" ? {tab_sel_bg_traditional} : {tab_unsel_bg}, "
                 "color: activeIdx === " + str(i) + f" ? {text_sel} : {text_unsel}, "
                 "fontWeight: activeIdx === " + str(i) + " ? 600 : 400"
             )
-            strip_bottom = "borderBottom: '1px solid var(--brand-border)'"
+            strip_bottom = "borderBottom: 'var(--cj-tabstrip-border, 1px solid var(--brand-border))'"
         elif style == 'pills':
             btn_style = (
-                "padding: '6px 12px', cursor: 'pointer', border: 'none', "
+                "padding: '6px 12px', cursor: 'pointer', border: 'var(--cj-tab-border, none)', "
                 "borderRadius: 6, "
                 f"background: activeIdx === " + str(i) + f" ? {tab_sel_bg} : {tab_unsel_bg}, "
                 f"color: activeIdx === " + str(i) + f" ? {text_sel} : {text_unsel}, "
@@ -2699,12 +2812,13 @@ def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
                 "color: activeIdx === " + str(i) + f" ? {text_sel} : {text_unsel}, "
                 "fontWeight: activeIdx === " + str(i) + " ? 600 : 400"
             )
-            strip_bottom = "borderBottom: '1px solid var(--brand-border)'"
+            strip_bottom = "borderBottom: 'var(--cj-tabstrip-border, 1px solid var(--brand-border))'"
         change_stmts = _tab_change_dispatch_js(i, tid)
         button_renders.append(
             "React.createElement('button', { "
             f"key: {_js(tid)}, "
             f"'data-cj-id': {_js(tid)}, "
+            "className: 'cj-tab' + (activeIdx === " + str(i) + " ? ' cj-selected' : ''), "
             "onClick: function (event) { setActiveIdx(" + str(i) + ")" + change_stmts + "; }, "
             f"style: {{ {btn_style} }} "
             f"}}, {_js(label)})"
@@ -2715,7 +2829,7 @@ def _emit_tabs(comp: dict, ctx: RenderContext) -> str:
 
     inner_expr = (
         "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } }, "
-        f"React.createElement('div', {{ style: {{ display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto'{strip_extra} }} }}, "
+        f"React.createElement('div', {{ className: 'cj-tabstrip', style: {{ display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto'{strip_extra} }} }}, "
         f"{buttons_js}"
         "), "
         f"{panels_js}"
@@ -2762,8 +2876,10 @@ def _emit_kpi(comp: dict, ctx: RenderContext) -> str:
 
     decimals_js = _js(decimals) if decimals is not None else "null"
 
+    # cj-kpi-value / cj-kpi-label classes + --cj-* fallbacks are the
+    # style-preset hooks. Mirrors KpiCell in wireframe_render.js.
     label_el = (
-        f"React.createElement('div', {{ style: {{ marginTop: 4, fontSize: 12, color: 'var(--brand-text-secondary)' }} }}, {_js(label)})"
+        f"React.createElement('div', {{ className: 'cj-kpi-label', style: {{ marginTop: 4, fontSize: 12, color: 'var(--cj-kpi-label-color, var(--brand-text-secondary))' }} }}, {_js(label)})"
         if label else "null"
     )
 
@@ -2771,7 +2887,7 @@ def _emit_kpi(comp: dict, ctx: RenderContext) -> str:
     error_el = "React.createElement('div', { style: { padding: 12, color: '#b00' } }, s.error)"
     content_el = (
         "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 12 } }, "
-        "React.createElement('div', { style: { fontSize: 36, fontWeight: 700, fontFamily: 'var(--brand-font-heading)', color: 'var(--brand-text)' } }, format(v)), "
+        "React.createElement('div', { className: 'cj-kpi-value', style: { fontSize: 36, fontWeight: 700, fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))', color: 'var(--cj-kpi-value-color, var(--brand-text))' } }, format(v)), "
         f"{label_el})"
     )
     inner_expr = f"(s.loading ? {loading_el} : s.error ? {error_el} : {content_el})"
@@ -2999,22 +3115,25 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
     )
 
     title_el = (
-        f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0' }} }}, {_js(title)})"
+        f"React.createElement('h3', {{ className: 'cj-widget-title', style: {{ margin: '0 0 8px 0' }} }}, {_js(title)})"
         if title else "null"
     )
     img_field_js = _js(image_field) if image_field else 'null'
     img_field_str = _js(image_field) if image_field else "''"
     loading_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Loading…')"
     error_el = "React.createElement('div', { style: { padding: 12, color: '#b00' } }, s.error)"
+    # cj-card / cj-selected / cj-card-name / cj-card-sub classes + the
+    # --cj-card-* fallbacks are the style-preset hooks. Mirrors
+    # CardGridCell in wireframe_render.js.
     content_el = (
         "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column' } }, "
         f"{title_el}, "
         "React.createElement('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, padding: 4 } }, "
         "visibleRows.map(function (row) { "
-        f"return React.createElement('div', {{ key: row.id, onClick: {on_click}, style: {{ background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', padding: 12, cursor: {_js('pointer' if row_action != 'none' else 'default')}, display: 'flex', flexDirection: 'column', gap: 6 }} }}, "
+        f"return React.createElement('div', {{ key: row.id, className: 'cj-card' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_click}; if (__h) __h(event); }}, style: {{ background: 'var(--cj-card-bg, var(--brand-surface))', border: 'var(--cj-card-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-card-radius, var(--brand-radius, 6px))', padding: 12, cursor: {_js('pointer' if row_action != 'none' else 'default')}, display: 'flex', flexDirection: 'column', gap: 6 }} }}, "
         f"{img_field_js} && row[{img_field_str}] ? React.createElement('img', {{ src: row[{img_field_str}], style: {{ width: '100%', height: 100, objectFit: 'cover', borderRadius: 4 }} }}) : null, "
-        f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
-        "bodyFields.map(function (f) { return React.createElement('div', { key: f, style: { fontSize: 13, color: 'var(--brand-text-secondary)' } }, String(row[f] || '')); })"
+        f"React.createElement('div', {{ className: 'cj-card-name', style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
+        "bodyFields.map(function (f) { return React.createElement('div', { key: f, className: 'cj-card-sub', style: { fontSize: 13, color: 'var(--cj-card-sub-color, var(--brand-text-secondary))' } }, String(row[f] || '')); })"
         "); })"
         "))"
     )
@@ -3022,6 +3141,10 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
 
     body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
   var s = st[0]; var setS = st[1];
+  // Clicked-card highlight — drives the .cj-selected class that style
+  // presets skin (cardSelected slot). Local per-grid state.
+  var selState = React.useState(null);
+  var selectedRowId = selState[0]; var setSelectedRowId = selState[1];
   React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
@@ -3174,12 +3297,23 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
     for f in fields:
         fname = f['field']
         ftype = f['type']
+        # cj-input + --cj-input-* are the style-preset hooks for form
+        # controls (fallbacks = pre-preset look). Mirrors FilterBarCell in
+        # wireframe_render.js.
+        control_style = (
+            "width: '100%', padding: '6px 8px', "
+            "border: 'var(--cj-input-border, 1px solid var(--brand-border))', "
+            "borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))', "
+            "background: 'var(--cj-input-bg, var(--brand-surface))', "
+            "color: 'var(--cj-input-text, var(--brand-text))'"
+        )
         if ftype == 'dropdown':
             control = (
                 "React.createElement('select', { "
+                "className: 'cj-input', "
                 f"value: state[{_js(fname)}] || '', "
                 f"onChange: function (e) {{ var n = Object.assign({{}}, state, {{ [{_js(fname)}]: e.target.value }}); setState(n); publishFilter(n); }}, "
-                "style: { width: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
+                f"style: {{ {control_style} }} "
                 "}, "
                 f"React.createElement('option', {{ value: '' }}, 'All ' + {_js(fname)}), "
                 f"(distinctValues[{_js(fname)}] || []).map(function (v) {{ return React.createElement('option', {{ key: String(v), value: String(v) }}, String(v)); }})"
@@ -3188,10 +3322,11 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
         else:
             control = (
                 "React.createElement('input', { type: 'text', "
+                "className: 'cj-input', "
                 f"placeholder: 'Search ' + {_js(fname)} + '…', "
                 f"value: state[{_js(fname)}] || '', "
                 f"onChange: function (e) {{ var n = Object.assign({{}}, state, {{ [{_js(fname)}]: e.target.value }}); setState(n); publishFilter(n); }}, "
-                "style: { width: '100%', padding: '6px 8px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'var(--brand-surface)', color: 'var(--brand-text)' } "
+                f"style: {{ {control_style} }} "
                 "})"
             )
         field_blocks.append(
@@ -3210,7 +3345,9 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
         f"{title_el}, "
         "React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px 12px', alignItems: 'flex-end' } }, "
         f"{fields_js}, "
-        "React.createElement('button', { onClick: function () { setState({}); publishFilter({}); }, style: { padding: '6px 12px', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 4px)', background: 'transparent', cursor: 'pointer', marginLeft: 'auto' } }, 'Clear')"
+        # Clear is a neutral control, not a primary action — it takes the
+        # input treatment (cj-input), not the button one.
+        "React.createElement('button', { className: 'cj-input', onClick: function () { setState({}); publishFilter({}); }, style: { padding: '6px 12px', border: 'var(--cj-input-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))', background: 'var(--cj-input-bg, transparent)', color: 'var(--cj-input-text, var(--brand-text))', cursor: 'pointer', marginLeft: 'auto' } }, 'Clear')"
         "))"
     )
 
@@ -3538,7 +3675,7 @@ def _emit_modal(m: dict, ctx: RenderContext) -> str:
       if (!st || !st.open) return null;
       function close () {{ window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(mid)} }} }})); }}
       return React.createElement('div', {{ id: 'cj-mdl-{mid}', 'data-cj-id': {_js(mid)}, 'data-cj-kind': 'modal', onClick: function (e) {{ if (e.target === e.currentTarget) close(); }}, style: {{ position: 'fixed', inset: 0, zIndex: 1000, background: {backdrop}, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }} }},
-        React.createElement('div', {{ id: 'cj-mdl-{mid}-panel', style: {{ width: {pw}, height: {ph}, maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 48px)', background: 'var(--brand-bg)', borderRadius: 'var(--brand-radius, 8px)', display: 'flex', flexDirection: 'column', padding: 16, overflow: 'hidden' }} }},
+        React.createElement('div', {{ id: 'cj-mdl-{mid}-panel', className: 'cj-modal', style: {{ width: {pw}, height: {ph}, maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 48px)', background: 'var(--cj-modal-bg, var(--brand-bg))', borderRadius: 'var(--cj-modal-radius, var(--brand-radius, 8px))', display: 'flex', flexDirection: 'column', padding: 16, overflow: 'hidden' }} }},
           React.createElement('div', {{ style: {{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexShrink: 0 }} }},
             React.createElement('h3', {{ style: {{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--brand-text)' }} }}, {_js(title)}),
             {('React.createElement("button", { onClick: close, style: { background: "transparent", border: "none", cursor: "pointer", fontSize: 20, color: "var(--brand-text)", lineHeight: 1, padding: 0 } }, "×")') if show_x else 'null'}

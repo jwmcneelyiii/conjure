@@ -1326,6 +1326,11 @@ class WireframeDoc(BaseModel):
     model_config = ConfigDict(extra='forbid')
     schemaVersion: Literal[1] = 1
     brand: Optional[str] = None  # branding.id, or None = tenant default
+    # Page style preset (platform catalog name, see static/style_presets.js).
+    # None = inherit the tenant default (branding.default_style_preset);
+    # 'none' = explicitly plain (opt out of the tenant default). Unknown
+    # names degrade to plain rendering — the shell resolves, never errors.
+    stylePreset: Optional[str] = None
     layout: list[Section] = []
     # Page-scoped modal surfaces. Addressed by id from button/row openModal
     # actions. A page can declare zero or many modals; they don't appear on

@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Conjure</title>
   <link rel="stylesheet" href="/static/vendor/tailwind-3.4.19.css" />
+  <!-- Style preset catalog + compiler. Used to (a) embed the compiled
+       preset stylesheet into built-page iframes, (b) live-preview presets
+       on the design canvas, (c) populate the settings-drawer picker. -->
+  <script src="/static/style_presets.js"></script>
   <script>
     // Detect session-revocation 401s. The JWT now lives in the HttpOnly
     // `conjure_token` cookie (set by the server on login/SSO-exchange/
@@ -16650,6 +16654,15 @@ function App() {
     const fontImport = [b.font_heading, b.font_body].filter(Boolean).length
       ? `@import url('https://fonts.googleapis.com/css2?${[...new Set([b.font_heading, b.font_body].filter(Boolean))].map(f => 'family=' + f.replace(/ /g, '+') + ':wght@400;700').join('&')}&display=swap');`
       : '';
+    // Page style preset — the page's own wireframe value wins; null means
+    // inherit the tenant default; 'none' (or an unknown name) compiles to
+    // an empty stylesheet, i.e. plain pre-preset rendering.
+    const presetName = (wireframeDoc && wireframeDoc.stylePreset != null)
+      ? wireframeDoc.stylePreset
+      : (b.default_style_preset || null);
+    const presetCSS = window.ConjureStylePresets
+      ? window.ConjureStylePresets.cssFor(presetName, b)
+      : '';
     // CSP on the iframe document. 'unsafe-eval' is required because the
     // runtime instantiates AI-generated code via `new Function` (see below
     // around `var App = new Function(_code)()`). Dropping it means
@@ -16755,6 +16768,7 @@ function App() {
     }
   }
   </style>
+  <style id="cj-style-preset">${presetCSS}</style>
 </head>
 <body>
   <div id="app"></div>
@@ -18757,6 +18771,22 @@ RULES FOR THIS REBUILD:
     }, 500);
   }, [activePage && activePage.id]);
 
+  // Live style-preset preview on the design canvas. Canvas components are
+  // rendered by wireframe_render.js with the same cj-* class hooks the
+  // built page has, so injecting the compiled preset stylesheet into the
+  // designer document re-skins them in place. Removed when the page has
+  // no preset (or design mode exits) — applyTo('none') deletes the tag.
+  useEffect(() => {
+    if (!window.ConjureStylePresets) return;
+    const b = _brandingCache || {};
+    const name = designMode
+      ? ((wireframeDoc && wireframeDoc.stylePreset != null)
+          ? wireframeDoc.stylePreset
+          : (b.default_style_preset || null))
+      : null;
+    window.ConjureStylePresets.applyTo(document, name, b);
+  }, [designMode, wireframeDoc && wireframeDoc.stylePreset]);
+
   // User-gesture canvas save — fires from Save / Save & Exit buttons in
   // design mode. Creates a versioned snapshot row (kind = "Design") so the
   // user can come back to this canvas later via the version history. The
@@ -20638,6 +20668,37 @@ RULES FOR THIS REBUILD:
                     {currentPurpose === 'widget' ? 'This description is included in the AI prompt when this widget is embedded in another page.' : 'Optional description for this page.'}
                   </div>
                 </div>
+
+                {/* Style preset — stored in the wireframe (portable with the
+                    page). Empty value = inherit the tenant default set under
+                    Admin → Style → Presets; 'none' = explicitly plain. */}
+                {activePage?.mode === 'design' && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Style Preset</div>
+                    <select
+                      value={(wireframeDoc && wireframeDoc.stylePreset != null) ? wireframeDoc.stylePreset : ''}
+                      onChange={e => {
+                        const val = e.target.value === '' ? null : e.target.value;
+                        const base = currentDocRef.current || wireframeDoc || {};
+                        saveWireframeOnly({ ...base, stylePreset: val });
+                      }}
+                      style={{ width: '100%', fontSize: 12, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                               padding: '6px 10px', color: 'var(--brand-text)', outline: 'none' }}>
+                      <option value="">{(() => {
+                        const d = (_brandingCache || {}).default_style_preset;
+                        const p = d && window.ConjureStylePresets ? window.ConjureStylePresets.get(d) : null;
+                        return 'Default' + (p ? ` (${p.title})` : ' (none)');
+                      })()}</option>
+                      <option value="none">None (plain)</option>
+                      {(window.ConjureStylePresets ? window.ConjureStylePresets.list() : []).map(p => (
+                        <option key={p.name} value={p.name}>{p.title}{p.cls === 'immersive' ? ' — custom palette' : ''}</option>
+                      ))}
+                    </select>
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginTop: 4 }}>
+                      Theme for this page's widgets, tables, and background. Travels with the page.
+                    </div>
+                  </div>
+                )}
               </div>
               );
             })()}

@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Conjure Admin</title>
+  <!-- Style preset catalog + compiler — powers Style > Presets (tenant
+       default picker + live preview thumbnails). -->
+  <script src="/static/style_presets.js"></script>
   <script>
     // Detect session-revocation 401s. The JWT now lives in the HttpOnly
     // `conjure_token` cookie (set by the server on login/SSO-exchange/
@@ -489,7 +492,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount, usageStatus, isSupe
     { key: 'media', label: 'Media Library' },
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
     { key: 'usage', label: 'Usage', status: usageStatus },
-    { key: 'branding', label: 'Branding' },
+    { key: 'branding', label: 'Style' },
     { key: 'settings', label: 'Settings' },
     ...(isSuperAdmin ? [{ key: 'superadmin', label: 'SuperAdmin', separator: true }] : []),
   ];
@@ -4097,10 +4100,205 @@ function FontPicker({ label, value, onChange, options }) {
   );
 }
 
+// ── Style > Presets tab ──────────────────────────────────────────────────────
+// Tenant default style preset picker. Presets are a PLATFORM catalog
+// (static/style_presets.js) — the tenant only stores a name
+// (branding.default_style_preset). Thumbnails and the big preview are the
+// real compiler output scoped under a wrapper class, compiled against the
+// tenant's actual branding record, so what you see is what pages get.
+function StylePresetsTab({ branding, onSetDefault, savingDefault }) {
+  const catalog = window.ConjureStylePresets ? window.ConjureStylePresets.list() : [];
+  const currentDefault = (branding && branding.default_style_preset) || '';
+  const [previewName, setPreviewName] = useState(currentDefault || (catalog[0] && catalog[0].name) || '');
+  useEffect(() => {
+    if (currentDefault) setPreviewName(currentDefault);
+  }, [currentDefault]);
+
+  // Compile: one scoped stylesheet per thumbnail + one for the big preview.
+  useEffect(() => {
+    if (!window.ConjureStylePresets) return;
+    const P = window.ConjureStylePresets;
+    let css = catalog.map(p => P.cssFor(p.name, branding, '.cj-thb-' + p.name)).join('\n\n');
+    if (previewName) css += '\n\n' + P.cssFor(previewName, branding, '.cj-preview');
+    let el = document.getElementById('admin-preset-css');
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'admin-preset-css';
+      document.head.appendChild(el);
+    }
+    el.textContent = css;
+    return () => { const e = document.getElementById('admin-preset-css'); if (e) e.remove(); };
+  }, [branding, previewName]);
+
+  // Mock building blocks. The inline var() indirections mirror the real
+  // renderers (wireframe_render.js/.py) so preset custom properties land
+  // exactly the way they do on real pages.
+  const widgetStyle = {
+    background: 'var(--cj-widget-bg, var(--brand-surface))',
+    borderRadius: 'var(--cj-widget-radius, var(--brand-radius, 6px))',
+    overflow: 'hidden',
+  };
+  const MOCK_ROWS = [
+    ['#10482', 'Meridian Outfitters', '$2,140.00', 'Fulfilled'],
+    ['#10481', 'Blue Harbor Supply', '$864.50', 'Pending'],
+    ['#10480', 'Kestrel & Sons', '$5,320.00', 'Fulfilled'],
+    ['#10479', 'Northwind Traders', '$412.75', 'Late'],
+    ['#10478', 'Aster Botanical Co.', '$1,088.20', 'Fulfilled'],
+  ];
+  const previewMeta = catalog.find(p => p.name === previewName);
+
+  function miniThumb(p) {
+    // Tiny live-rendered mock: gradient header + 4 zebra rows, one selected.
+    return (
+      <div className={'cj-thb-' + p.name}>
+        <div className="cj-page" style={{ background: 'var(--cj-page-bg, var(--brand-bg))', padding: 8, borderRadius: 6 }}>
+          <div className="cj-kind-table" style={{ ...widgetStyle, fontSize: 0 }}>
+            <div className="cj-thead" style={{ height: 14, borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))' }} />
+            {[38, 62, 47, 70].map((w, i) => (
+              <div key={i} className={'cj-row' + (i === 2 ? ' cj-selected' : '')}
+                style={{ height: 12, display: 'flex', alignItems: 'center', padding: '0 6px',
+                         borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))',
+                         color: 'var(--cj-text-color, var(--brand-text))' }}>
+                <div style={{ height: 3, width: w + '%', borderRadius: 2, background: 'currentColor', opacity: 0.4 }} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {/* Preset gallery */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, marginBottom: 20 }}>
+        {/* None card */}
+        <div onClick={() => onSetDefault(null)}
+          style={{ cursor: 'pointer', border: '2px solid ' + (!currentDefault ? 'var(--brand-primary)' : 'var(--brand-border)'),
+                   borderRadius: 8, overflow: 'hidden', background: 'var(--brand-bg)' }}>
+          <div style={{ height: 96, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        color: 'var(--brand-text-secondary)', fontSize: 12 }}>
+            No default
+          </div>
+          <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>None</span>
+            {!currentDefault && <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--brand-primary)', textTransform: 'uppercase' }}>Default</span>}
+          </div>
+        </div>
+        {catalog.map(p => (
+          <div key={p.name} onClick={() => setPreviewName(p.name)}
+            style={{ cursor: 'pointer', border: '2px solid ' + (currentDefault === p.name ? 'var(--brand-primary)' : previewName === p.name ? 'color-mix(in srgb, var(--brand-primary) 45%, var(--brand-border))' : 'var(--brand-border)'),
+                     borderRadius: 8, overflow: 'hidden', background: 'var(--brand-bg)' }}>
+            <div style={{ height: 96, overflow: 'hidden' }}>{miniThumb(p)}</div>
+            <div style={{ padding: '8px 10px', background: 'var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text)' }}>{p.title}</span>
+              {currentDefault === p.name
+                ? <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--brand-primary)', textTransform: 'uppercase' }}>Default</span>
+                : <span style={{ fontSize: 9, fontWeight: 700, textTransform: 'uppercase', padding: '2px 6px', borderRadius: 999,
+                                 background: p.cls === 'immersive' ? 'rgba(251,191,36,.14)' : 'rgba(74,222,128,.12)',
+                                 color: p.cls === 'immersive' ? '#fbbf24' : '#4ade80' }}>{p.cls === 'immersive' ? 'Own palette' : 'Adaptive'}</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Big live preview of the clicked preset, in this tenant's branding */}
+      {previewMeta && (
+        <div style={{ border: '1px solid var(--brand-border)', borderRadius: 8, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                        padding: '10px 14px', background: 'var(--brand-surface)', borderBottom: '1px solid var(--brand-border)' }}>
+            <div>
+              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--brand-text)' }}>{previewMeta.title}</span>
+              <span style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginLeft: 10 }}>{previewMeta.description}</span>
+            </div>
+            <button onClick={() => onSetDefault(previewName)} disabled={savingDefault || currentDefault === previewName}
+              style={{ padding: '6px 14px', fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap',
+                       background: currentDefault === previewName ? 'var(--brand-border)' : 'var(--brand-primary)',
+                       color: currentDefault === previewName ? 'var(--brand-text-secondary)' : 'var(--brand-text-on-primary)',
+                       border: 'none', borderRadius: 'var(--brand-radius)',
+                       cursor: currentDefault === previewName ? 'default' : 'pointer' }}>
+              {savingDefault ? 'Saving…' : currentDefault === previewName ? 'Default ✓' : 'Set as default'}
+            </button>
+          </div>
+          <div className="cj-preview">
+            <div className="cj-page" style={{ background: 'var(--cj-page-bg, var(--brand-bg))', padding: 20,
+                                              display: 'flex', flexDirection: 'column', gap: 14,
+                                              color: 'var(--cj-text-color, var(--brand-text))',
+                                              fontFamily: 'var(--cj-font-body, var(--brand-font-body, system-ui, sans-serif))' }}>
+              {/* KPIs */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+                {[['Revenue (MTD)', '$128,400'], ['Open Orders', '312'], ['Return Rate', '1.8%']].map(([lbl, val]) => (
+                  <div key={lbl} className="cj-kind-kpi" style={{ ...widgetStyle, padding: '14px 16px', textAlign: 'center' }}>
+                    <div className="cj-kpi-value" style={{ fontSize: 24, fontWeight: 700,
+                          fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))',
+                          color: 'var(--cj-kpi-value-color, var(--brand-text))' }}>{val}</div>
+                    <div className="cj-kpi-label" style={{ marginTop: 4, fontSize: 11,
+                          color: 'var(--cj-kpi-label-color, var(--brand-text-secondary))' }}>{lbl}</div>
+                  </div>
+                ))}
+              </div>
+              {/* Table — hover the rows; one row pre-selected */}
+              <div className="cj-kind-table" style={{ ...widgetStyle, padding: 12 }}>
+                <h3 className="cj-widget-title" style={{ margin: '0 0 8px 0', fontSize: 14,
+                      fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))' }}>Recent Orders</h3>
+                <div className="cj-thead" style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 1fr 1fr',
+                      borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))',
+                      color: 'var(--cj-text-color, var(--brand-text-secondary))', fontSize: 11, fontWeight: 600 }}>
+                  {['Order #', 'Customer', 'Total', 'Status'].map(hdr => <div key={hdr} style={{ padding: '7px 10px' }}>{hdr}</div>)}
+                </div>
+                {MOCK_ROWS.map(([id, cust, total, st], i) => (
+                  <div key={id} className={'cj-row' + (i === 2 ? ' cj-selected' : '')}
+                    style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 1fr 1fr', fontSize: 12, cursor: 'pointer',
+                             borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))',
+                             color: 'var(--cj-text-color, var(--brand-text))',
+                             transition: 'background .15s ease, box-shadow .15s ease' }}>
+                    {[id, cust, total, st].map((cell, j) => <div key={j} style={{ padding: '8px 10px' }}>{cell}</div>)}
+                  </div>
+                ))}
+              </div>
+              {/* Cards + buttons */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 12, alignItems: 'stretch' }}>
+                {[['Kestrel & Sons', '42 orders · $88k'], ['Ironclad Fabrication', '31 orders · $64k'], ['Meridian Outfitters', '28 orders · $51k']].map(([name, sub], i) => (
+                  <div key={name} className={'cj-card' + (i === 0 ? ' cj-selected' : '')}
+                    style={{ background: 'var(--cj-card-bg, var(--brand-surface))',
+                             border: 'var(--cj-card-border, 1px solid var(--brand-border))',
+                             borderRadius: 'var(--cj-card-radius, var(--brand-radius, 6px))',
+                             padding: 12, cursor: 'pointer', transition: 'all .15s ease',
+                             color: 'var(--cj-text-color, var(--brand-text))' }}>
+                    <div className="cj-card-name" style={{ fontWeight: 600, fontSize: 13 }}>{name}</div>
+                    <div className="cj-card-sub" style={{ fontSize: 11, marginTop: 3, color: 'var(--cj-card-sub-color, var(--brand-text-secondary))' }}>{sub}</div>
+                  </div>
+                ))}
+                <button className="cj-btn"
+                  style={{ padding: '6px 16px', fontSize: 12, fontWeight: 600, alignSelf: 'center', cursor: 'pointer',
+                           border: 'var(--cj-btn-border, 1.5px solid transparent)',
+                           background: 'var(--cj-btn-bg, var(--brand-primary))',
+                           color: 'var(--cj-btn-text, #fff)',
+                           borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
+                           transition: 'all .15s ease' }}>
+                  New Order
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 10 }}>
+        The default applies to every page that hasn't chosen its own preset (page Settings → Style Preset).
+        "None" leaves pages completely plain unless individually themed. Adaptive presets follow your branding colors;
+        own-palette presets bring their own.
+      </div>
+    </div>
+  );
+}
+
 function BrandingPanel() {
   const [branding, setBranding] = useState(null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [tab, setTab] = useState('branding');
+  const [savingDefault, setSavingDefault] = useState(false);
+  const [presetSaveError, setPresetSaveError] = useState(null);
   const [scrapeUrl, setScrapeUrl] = useState('');
   const [scraping, setScraping] = useState(false);
   const [scrapeError, setScrapeError] = useState(null);
@@ -4202,6 +4400,41 @@ function BrandingPanel() {
     setDirty(false);
   }
 
+  // Persist the tenant default style preset immediately (Presets tab has
+  // no dirty/Save cycle — picking is saving). Sends the full branding
+  // object because PUT /admin/branding replaces every column. Failure is
+  // surfaced AND the optimistic state is rolled back — a silently-failed
+  // save here reads as "cascade broken" everywhere else.
+  async function setDefaultPreset(name) {
+    setSavingDefault(true);
+    setPresetSaveError(null);
+    const prev = branding;
+    const next = { ...(branding || defaults), default_style_preset: name };
+    setBranding(next);
+    try {
+      const res = await adminFetch(`${API}/admin/branding`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        console.error('Failed to save default preset:', txt);
+        setBranding(prev);
+        setPresetSaveError(
+          'Save failed (' + res.status + '). If this mentions default_style_preset, ' +
+          'platform migration 037 has not been applied yet (SuperAdmin → Upgrade Platform).'
+        );
+      } else {
+        await load();
+      }
+    } catch (e) {
+      setBranding(prev);
+      setPresetSaveError('Save failed: ' + e);
+    }
+    setSavingDefault(false);
+  }
+
   async function handleScrape() {
     setScraping(true);
     setScrapeError(null);
@@ -4287,7 +4520,8 @@ function BrandingPanel() {
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Branding</div>
+        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--brand-text)' }}>Style</div>
+        {tab === 'branding' && (
         <div style={{ display: 'flex', gap: 8 }}>
           <button onClick={handleReset}
             style={{ padding: '6px 14px', fontSize: 12, background: 'var(--brand-border)', color: 'var(--brand-text)',
@@ -4302,11 +4536,38 @@ function BrandingPanel() {
             {saving ? 'Saving...' : 'Save'}
           </button>
         </div>
+        )}
       </div>
-      <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 16 }}>
+      <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', marginBottom: 12 }}>
         Customize the look and feel of your Conjure instance.
       </div>
 
+      {/* Branding | Presets tabs */}
+      <div style={{ display: 'flex', gap: 4, marginBottom: 20, borderBottom: '1px solid var(--brand-border)' }}>
+        {[['branding', 'Branding'], ['presets', 'Presets']].map(([key, label]) => (
+          <button key={key} onClick={() => setTab(key)}
+            style={{ padding: '8px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer',
+                     background: 'transparent', border: 'none',
+                     color: tab === key ? 'var(--brand-primary)' : 'var(--brand-text-secondary)',
+                     borderBottom: tab === key ? '2px solid var(--brand-primary)' : '2px solid transparent',
+                     marginBottom: -1 }}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'presets' && presetSaveError && (
+        <div role="alert" style={{ fontSize: 12, color: '#ef4444', padding: '8px 10px',
+                                   background: 'rgba(239,68,68,0.10)', border: '1px solid #ef4444',
+                                   borderRadius: 'var(--brand-radius)', marginBottom: 12 }}>
+          {presetSaveError}
+        </div>
+      )}
+      {tab === 'presets' && branding && (
+        <StylePresetsTab branding={branding} onSetDefault={setDefaultPreset} savingDefault={savingDefault} />
+      )}
+
+      {tab === 'branding' && <React.Fragment>
       {/* Narrow sections: Import, Identity, Typography */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
                     gap: 16, marginBottom: 24 }}>
@@ -4589,6 +4850,7 @@ function BrandingPanel() {
           ))}
         </div>
       </div>
+      </React.Fragment>}
       <div style={{ height: 40 }} />
     </div>
   );

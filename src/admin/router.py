@@ -150,6 +150,9 @@ class UpsertBrandingRequest(BaseModel):
     shadow_style: Optional[str] = "subtle"
     scraped_from: Optional[str] = None
     derived_palette: Optional[str] = None
+    # Tenant-wide default style preset (catalog name in
+    # static/style_presets.js). None = plain pages unless a page opts in.
+    default_style_preset: Optional[str] = None
 
 
 # ── Roles ────────────────────────────────────────────────────────────────────

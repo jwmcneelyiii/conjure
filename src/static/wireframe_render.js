@@ -65,8 +65,16 @@
       'aiPanel', 'tabs', 'bottomTabs',
     ]);
 
+    // Data-bearing widgets route their DEFAULT fill through --cj-widget-bg
+    // so a page style preset can re-skin them (see style_presets.js).
+    // With no preset stylesheet the var falls back to the brand surface —
+    // pixel-identical to the pre-preset look. Author-explicit backgrounds
+    // never go through the var (bgExpr returns them directly) so they
+    // always beat the preset.
     function brandDefaultBg(kind) {
-      return TRANSPARENT_BG_KINDS.has(kind) ? 'transparent' : 'var(--brand-surface)';
+      return TRANSPARENT_BG_KINDS.has(kind)
+        ? 'transparent'
+        : 'var(--cj-widget-bg, var(--brand-surface))';
     }
 
     function bgExpr(comp) {
@@ -110,16 +118,25 @@
       var pad = (comp && typeof comp.padding === 'number') ? comp.padding : 0;
       var style = Object.assign({}, gridStyle(comp.gridLayout), {
         background: suppressBg ? 'transparent' : bgExpr(comp),
-        borderRadius: 'var(--brand-radius, 6px)',
+        borderRadius: 'var(--cj-widget-radius, var(--brand-radius, 6px))',
         width: '100%',
         height: '100%',
         padding: pad || undefined,
         boxSizing: pad ? 'border-box' : undefined,
       });
+      // Buttons carry glow/offset shadows on the INNER element (style
+      // presets); the wrapper's overflow:hidden would clip them dead at
+      // the cell edge. Shadows are paint-only (no hit-testing) and paint
+      // order keeps later siblings above, so letting them bleed is safe.
+      if (comp.kind === 'button' || comp.kind === 'iconButton') {
+        style.overflow = 'visible';
+      }
       return h('div', {
         id: 'cj-cmp-' + comp.id,
         'data-cj-kind': comp.kind,
         'data-cj-id': comp.id,
+        // Stable style-preset hook (style_presets.js selectors).
+        className: 'cj-cmp cj-kind-' + comp.kind,
         key: comp.id,
         style: style,
       }, inner);
@@ -364,10 +381,13 @@
       var align = comp.align || 'center';
       var italic = comp.italic ? 'italic' : 'normal';
       var decoration = comp.underline ? 'underline' : 'none';
-      var color = comp.textColor || 'var(--brand-text)';
+      // Defaults route through --cj-* so a style preset can recolor text
+      // by scope (header strip, zebra rows, cards); author-explicit
+      // values stay plain and always win.
+      var color = comp.textColor || 'var(--cj-text-color, var(--brand-text))';
       var fontFamily = comp.fontFamily === 'body'
-        ? 'var(--brand-font-body)'
-        : 'var(--brand-font-heading)';
+        ? 'var(--cj-font-body, var(--brand-font-body))'
+        : 'var(--cj-font-heading, var(--brand-font-heading))';
 
       var tag, defaultWeight;
       var fontSizeOverride = null;
@@ -455,19 +475,25 @@
       var label = comp.label || 'Button';
       var explicitBg = comp.background;
       var outlined = explicitBg === 'transparent';
-      var bg = explicitBg || 'var(--brand-primary)';
+      // Default (non-explicit) values route through --cj-btn-* so a page
+      // style preset can re-skin buttons; author-explicit background /
+      // textColor (incl. the outlined variant) stay plain and win.
+      var bg = explicitBg || 'var(--cj-btn-bg, var(--brand-primary))';
       var color = comp.textColor
-        || (outlined ? 'var(--brand-primary)' : '#fff');
-      var borderColor = outlined ? 'var(--brand-primary)' : 'transparent';
+        || (outlined ? 'var(--brand-primary)' : 'var(--cj-btn-text, #fff)');
+      var border = outlined
+        ? '1.5px solid var(--brand-primary)'
+        : 'var(--cj-btn-border, 1.5px solid transparent)';
       var btn = h('button', {
         onClick: onClick,
         onMouseEnter: onMouseEnter,
+        className: 'cj-btn',
         style: {
           flex: 1, minWidth: 0, minHeight: 0,
           padding: '6px 16px',
-          border: '1.5px solid ' + borderColor,
+          border: border,
           background: bg, color: color,
-          borderRadius: 'var(--brand-radius, 6px)',
+          borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           cursor: ctx.canvasMode ? 'default' : 'pointer',
           fontSize: 12, fontWeight: 600,
@@ -570,13 +596,15 @@
         };
       }
 
+      // cj-input + --cj-input-* are the style-preset hooks for form
+      // controls; the fallbacks are the pre-preset look.
       var inputStyle = {
         width: '100%', height: '100%',
         padding: '6px 10px',
-        background: 'var(--brand-bg)',
-        color: 'var(--brand-text)',
-        border: '1px solid var(--brand-border)',
-        borderRadius: 'var(--brand-radius, 4px)',
+        background: 'var(--cj-input-bg, var(--brand-bg))',
+        color: 'var(--cj-input-text, var(--brand-text))',
+        border: 'var(--cj-input-border, 1px solid var(--brand-border))',
+        borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))',
         outline: 'none', fontSize: 13,
         boxSizing: 'border-box',
       };
@@ -618,6 +646,7 @@
         opts.unshift(h('option', { key: '__placeholder', value: '' },
           placeholder || 'Select…'));
         var select = h('select', Object.assign({
+          className: 'cj-input',
           disabled: readOnly || ctx.canvasMode,
           defaultValue: '',
           style: inputStyle,
@@ -627,6 +656,7 @@
 
       // plain
       var input = h('input', Object.assign({
+        className: 'cj-input',
         type: 'text',
         placeholder: placeholder,
         readOnly: readOnly || ctx.canvasMode,
@@ -1020,18 +1050,20 @@
         }, [
           h('div', {
             key: 'val',
+            className: 'cj-kpi-value',
             style: {
               fontSize: 36, fontWeight: 700,
-              fontFamily: 'var(--brand-font-heading)',
-              color: 'var(--brand-text)',
+              fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))',
+              color: 'var(--cj-kpi-value-color, var(--brand-text))',
             },
           }, format(v)),
           label
             ? h('div', {
                 key: 'lbl',
+                className: 'cj-kpi-label',
                 style: {
                   marginTop: 4, fontSize: 12,
-                  color: 'var(--brand-text-secondary)',
+                  color: 'var(--cj-kpi-label-color, var(--brand-text-secondary))',
                 },
               }, label)
             : null,
@@ -1061,14 +1093,25 @@
       var tabs = comp.tabs || [];
       var style = comp.tabStyle || 'traditional';
       var colors = comp.tabColors || {};
-      var contentBg = colors.contentBg || 'var(--brand-bg)';
+      // Defaults route through --cj-tab-* so a style preset can re-skin
+      // tabs (style_presets.js tab/tabSelected/tabContent/tabStrip slots);
+      // author-set tabColors stay plain and always win.
+      var contentBg = colors.contentBg
+        || 'var(--cj-tab-content-bg, var(--brand-bg))';
       var tabUnselBg = colors.tabUnselectedBg
-        || (style === 'pills' ? 'transparent'
-                              : 'color-mix(in srgb, var(--brand-text-secondary) 8%, transparent 92%)');
-      var tabSelBg = colors.tabSelectedBg || 'var(--brand-primary)';
-      var textSel = colors.textSelected || 'var(--brand-text)';
-      var textUnsel = colors.textUnselected || 'var(--brand-text-secondary)';
-      var underlineColor = colors.underlineColor || 'var(--brand-primary)';
+        || (style === 'pills'
+              ? 'var(--cj-tab-bg, transparent)'
+              : 'var(--cj-tab-bg, color-mix(in srgb, var(--brand-text-secondary) 8%, transparent 92%))');
+      var tabSelBg = colors.tabSelectedBg || 'var(--cj-tab-sel-bg, var(--brand-primary))';
+      // Traditional active tabs match the content pane (that's the point
+      // of the traditional shape) unless a preset/author says otherwise.
+      var tabSelBgTraditional = colors.tabSelectedBg
+        || (colors.contentBg
+              ? colors.contentBg
+              : 'var(--cj-tab-sel-bg, var(--cj-tab-content-bg, var(--brand-bg)))');
+      var textSel = colors.textSelected || 'var(--cj-tab-sel-text, var(--brand-text))';
+      var textUnsel = colors.textUnselected || 'var(--cj-tab-text, var(--brand-text-secondary))';
+      var underlineColor = colors.underlineColor || 'var(--cj-tab-underline, var(--brand-primary))';
 
       var tabChangeActions = triggersForEvent(comp.triggers, 'onTabChange');
 
@@ -1076,17 +1119,24 @@
         if (style === 'traditional') {
           return {
             padding: '6px 12px', cursor: 'pointer',
-            border: '1px solid var(--brand-border)', borderBottom: 'none',
+            border: 'var(--cj-tab-border, 1px solid var(--brand-border))',
+            borderBottom: 'none',
             borderTopLeftRadius: 6, borderTopRightRadius: 6,
-            marginBottom: -1,
-            background: activeIdx === i ? contentBg : tabUnselBg,
+            // Only the ACTIVE tab overlaps downward — it must cover the
+            // content pane's top border to read as an open folder tab.
+            // Overlap size comes from the preset (--cj-tab-overlap) so
+            // thick-bordered presets can cut a deeper notch. Inactive
+            // tabs sit ON the line.
+            marginBottom: activeIdx === i ? 'var(--cj-tab-overlap, -1px)' : 0,
+            background: activeIdx === i ? tabSelBgTraditional : tabUnselBg,
             color: activeIdx === i ? textSel : textUnsel,
             fontWeight: activeIdx === i ? 600 : 400,
           };
         }
         if (style === 'pills') {
           return {
-            padding: '6px 12px', cursor: 'pointer', border: 'none',
+            padding: '6px 12px', cursor: 'pointer',
+            border: 'var(--cj-tab-border, none)',
             borderRadius: 6,
             background: activeIdx === i ? tabSelBg : tabUnselBg,
             color: activeIdx === i ? textSel : textUnsel,
@@ -1107,7 +1157,7 @@
         display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto',
       };
       if (style !== 'pills') {
-        stripStyle.borderBottom = '1px solid var(--brand-border)';
+        stripStyle.borderBottom = 'var(--cj-tabstrip-border, 1px solid var(--brand-border))';
       }
 
       var stripChildren = tabs.map(function (t, i) {
@@ -1115,6 +1165,7 @@
         return h('button', {
           key: tid,
           'data-cj-id': tid,
+          className: 'cj-tab' + (activeIdx === i ? ' cj-selected' : ''),
           onClick: function (event) {
             setActiveIdx(i);
             if (tabChangeActions.length) {
@@ -1139,6 +1190,7 @@
           return renderComponent(c, ctx);
         });
         panel = h('div', {
+          className: 'cj-tab-content',
           style: {
             flex: '1 1 auto', display: 'grid',
             gridTemplateColumns: 'repeat(' + innerCols + ', 1fr)',
@@ -1154,7 +1206,7 @@
           minHeight: 0,
         },
       }, [
-        h('div', { key: 'strip', style: stripStyle }, stripChildren),
+        h('div', { key: 'strip', className: 'cj-tabstrip', style: stripStyle }, stripChildren),
         h(React.Fragment, { key: 'panel' }, panel),
       ]);
       return wrapCell(comp, inner);
@@ -1281,6 +1333,10 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
+      // Clicked-row highlight — drives the .cj-selected class that style
+      // presets skin (rowSelected slot). Local per-table state.
+      var selSt = React.useState(null);
+      var selectedRowId = selSt[0]; var setSelectedRowId = selSt[1];
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -1318,6 +1374,7 @@
       function rowOnClick(row) {
         return function (event) {
           if (ctx.canvasMode) return;
+          setSelectedRowId(row.id);
           // Publish selection then run rowAction then fire onRowClick triggers.
           if (window.Conjure && window.Conjure.selection) {
             window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
@@ -1354,12 +1411,13 @@
         return h('tr', {
           key: row.id,
           onClick: rowOnClick(row),
+          className: 'cj-row' + (selectedRowId === row.id ? ' cj-selected' : ''),
           style: {
             display: 'grid',
             gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
             gridTemplateRows: 'repeat(' + rtRows + ', 1fr)',
             height: (rowHeight * rtRows) + 'px',
-            borderBottom: '1px solid var(--brand-border)',
+            borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))',
             cursor: (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
           },
         }, cells);
@@ -1371,7 +1429,8 @@
         title
           ? h('h3', {
               key: 'title',
-              style: { margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' },
+              className: 'cj-widget-title',
+              style: { margin: '0 0 8px 0', fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))' },
             }, title)
           : null,
         h('div', {
@@ -1382,10 +1441,11 @@
         }, [
           h('thead', { key: 'thead' },
             h('tr', {
+              className: 'cj-thead',
               style: {
                 display: 'grid',
                 gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
-                borderBottom: '1px solid var(--brand-border)',
+                borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))',
               },
             }, headerCells)),
           h('tbody', { key: 'tbody' }, bodyRows),
@@ -1480,14 +1540,15 @@
           key: c,
           style: {
             padding: '6px 10px', textAlign: 'left', fontSize: 11,
-            fontWeight: 600, color: 'var(--brand-text-secondary)',
-            borderBottom: '1px solid var(--brand-border)',
+            fontWeight: 600,
+            color: 'var(--cj-text-color, var(--brand-text-secondary))',
+            borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))',
           },
         }, c);
       });
 
       var bodyRows = rows.map(function (row, i) {
-        return h('tr', { key: i }, cols.map(function (c) {
+        return h('tr', { key: i, className: 'cj-row' }, cols.map(function (c) {
           var v = row[c];
           var disp = (v === null || v === undefined)
             ? ''
@@ -1496,7 +1557,7 @@
             key: c,
             style: {
               padding: '6px 10px', fontSize: 12,
-              borderBottom: '1px solid var(--brand-border)',
+              borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))',
             },
           }, disp);
         }));
@@ -1508,7 +1569,8 @@
         title
           ? h('h3', {
               key: 'title',
-              style: { margin: '0 0 8px 0', fontFamily: 'var(--brand-font-heading)' },
+              className: 'cj-widget-title',
+              style: { margin: '0 0 8px 0', fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))' },
             }, title)
           : null,
         h('div', {
@@ -1517,7 +1579,7 @@
         }, h('table', {
           style: { width: '100%', borderCollapse: 'collapse' },
         }, [
-          h('thead', { key: 'thead' }, h('tr', null, headerCells)),
+          h('thead', { key: 'thead' }, h('tr', { className: 'cj-thead' }, headerCells)),
           h('tbody', { key: 'tbody' }, bodyRows),
         ])),
       ]);
@@ -1587,7 +1649,8 @@
         }
         inner = h('span', {
           style: {
-            textAlign: align, fontFamily: 'var(--brand-font-body)',
+            textAlign: align,
+            fontFamily: 'var(--cj-font-body, var(--brand-font-body))',
             display: 'block', minWidth: 0, maxWidth: '100%',
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           },
@@ -1602,6 +1665,7 @@
           var parts = qualifiedSplit(parentSrc || {});
           var sch = parts[1], tbl = parts[2];
           inner = h('input', {
+            className: 'cj-input',
             type: 'text',
             defaultValue: row[field] || '',
             onBlur: ctx.canvasMode ? undefined : function (e) {
@@ -1620,9 +1684,10 @@
             disabled: ctx.canvasMode,
             style: {
               width: '100%', padding: '4px 6px',
-              border: '1px solid var(--brand-border)',
-              borderRadius: 'var(--brand-radius, 4px)',
-              background: 'var(--brand-surface)', color: 'var(--brand-text)',
+              border: 'var(--cj-input-border, 1px solid var(--brand-border))',
+              borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))',
+              background: 'var(--cj-input-bg, var(--brand-surface))',
+              color: 'var(--cj-input-text, var(--brand-text))',
             },
           });
         }
@@ -1636,7 +1701,11 @@
       } else if (kind === 'button') {
         var actionList = normalizeActions(c.action);
         var label = c.label || '';
+        // Same cj-btn / --cj-btn-* preset hooks as buttonInnerEl — the
+        // canvas renders template buttons through the standalone path, so
+        // without these the live table's buttons silently un-theme.
         inner = h('button', {
+          className: 'cj-btn',
           onClick: function (e) {
             e.stopPropagation();
             if (ctx.canvasMode) return;
@@ -1645,9 +1714,12 @@
             }
           },
           style: {
-            padding: '4px 8px', borderRadius: 'var(--brand-radius, 4px)',
-            background: 'var(--brand-primary)', color: '#fff',
-            border: 'none', cursor: ctx.canvasMode ? 'default' : 'pointer',
+            padding: '4px 8px',
+            borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 4px))',
+            background: c.background || 'var(--cj-btn-bg, var(--brand-primary))',
+            color: c.textColor || 'var(--cj-btn-text, #fff)',
+            border: 'var(--cj-btn-border, none)',
+            cursor: ctx.canvasMode ? 'default' : 'pointer',
           },
         }, label);
       } else if (kind === 'iconButton') {
@@ -1692,7 +1764,10 @@
           gridColumn: (gl.col || 1) + ' / span ' + (gl.colSpan || 1),
           gridRow: (gl.row || 1) + ' / span ' + (gl.rowSpan || 1),
           padding: 4, display: 'flex', alignItems: 'center',
-          minWidth: 0, overflow: 'hidden',
+          minWidth: 0,
+          // Button cells stay overflow-visible so preset glow shadows
+          // aren't clipped at the cell edge (same rule as wrapCell).
+          overflow: (kind === 'button' || kind === 'iconButton') ? 'visible' : 'hidden',
         },
       }, inner);
     }
@@ -1959,6 +2034,7 @@
           ));
         } else {
           inner = h('input', {
+            className: 'cj-input',
             type: 'text',
             value: rec[field] == null ? '' : rec[field],
             disabled: ctx.canvasMode,
@@ -1968,8 +2044,8 @@
             style: {
               width: '100%', minWidth: 0,
               padding: '6px 8px',
-              border: '1px solid var(--brand-border)',
-              borderRadius: 'var(--brand-radius, 4px)',
+              border: 'var(--cj-input-border, 1px solid var(--brand-border))',
+              borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))',
               boxSizing: 'border-box',
             },
           });
@@ -2012,7 +2088,12 @@
         style: {
           gridColumn: (gl.col || 1) + ' / span ' + (gl.colSpan || 1),
           gridRow: (gl.row || 1) + ' / span ' + (gl.rowSpan || 1),
-          minWidth: 0, minHeight: 0, overflow: 'hidden',
+          minWidth: 0, minHeight: 0,
+          // Button cells stay overflow-visible so preset glow shadows
+          // aren't clipped at the cell edge (same rule as wrapCell and
+          // the table row-cell path). Shadows are paint-only; DOM paint
+          // order keeps later sibling cells' content above the bleed.
+          overflow: (kind === 'button' || kind === 'iconButton') ? 'visible' : 'hidden',
           padding: '4px 8px', boxSizing: 'border-box',
         },
       }, inner);
@@ -2337,12 +2418,14 @@
       var fieldBlocks = fields.map(function (f, i) {
         var fname = f.field;
         var control;
+        // cj-input + --cj-input-* are the style-preset hooks for form
+        // controls; the fallbacks are the pre-preset look.
         var controlStyle = {
           width: '100%', padding: '6px 8px',
-          border: '1px solid var(--brand-border)',
-          borderRadius: 'var(--brand-radius, 4px)',
-          background: 'var(--brand-surface)',
-          color: 'var(--brand-text)',
+          border: 'var(--cj-input-border, 1px solid var(--brand-border))',
+          borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))',
+          background: 'var(--cj-input-bg, var(--brand-surface))',
+          color: 'var(--cj-input-text, var(--brand-text))',
         };
         if (f.type === 'dropdown') {
           var opts = [h('option', { key: '__all', value: '' }, 'All ' + fname)];
@@ -2350,6 +2433,7 @@
             opts.push(h('option', { key: String(v), value: String(v) }, String(v)));
           });
           control = h('select', {
+            className: 'cj-input',
             value: state[fname] || '',
             onChange: onChange(fname),
             disabled: ctx.canvasMode,
@@ -2357,6 +2441,7 @@
           }, opts);
         } else {
           control = h('input', {
+            className: 'cj-input',
             type: 'text',
             placeholder: 'Search ' + fname + '…',
             value: state[fname] || '',
@@ -2401,13 +2486,17 @@
         }, fieldBlocks.concat([
           h('button', {
             key: '__clear',
+            // Clear is a neutral control, not a primary action — it takes
+            // the input treatment (cj-input), not the button one.
+            className: 'cj-input',
             onClick: function () { setState({}); publishFilter({}); },
             disabled: ctx.canvasMode,
             style: {
               padding: '6px 12px',
-              border: '1px solid var(--brand-border)',
-              borderRadius: 'var(--brand-radius, 4px)',
-              background: 'transparent',
+              border: 'var(--cj-input-border, 1px solid var(--brand-border))',
+              borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))',
+              background: 'var(--cj-input-bg, transparent)',
+              color: 'var(--cj-input-text, var(--brand-text))',
               cursor: ctx.canvasMode ? 'default' : 'pointer',
               marginLeft: 'auto',
             },
@@ -2449,6 +2538,10 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
+      // Clicked-card highlight — drives the .cj-selected class that style
+      // presets skin (cardSelected slot). Local per-grid state.
+      var selSt = React.useState(null);
+      var selectedRowId = selSt[0]; var setSelectedRowId = selSt[1];
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -2485,6 +2578,7 @@
       function onCardClick(row) {
         return function (event) {
           if (ctx.canvasMode) return;
+          setSelectedRowId(row.id);
           if (window.Conjure && window.Conjure.selection) {
             window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
           }
@@ -2512,7 +2606,7 @@
       var inner = h('div', {
         style: { height: '100%', display: 'flex', flexDirection: 'column' },
       }, [
-        title ? h('h3', { key: 'title', style: { margin: '0 0 8px 0' } }, title) : null,
+        title ? h('h3', { key: 'title', className: 'cj-widget-title', style: { margin: '0 0 8px 0' } }, title) : null,
         h('div', {
           key: 'grid',
           style: {
@@ -2525,10 +2619,11 @@
           return h('div', {
             key: row.id,
             onClick: onCardClick(row),
+            className: 'cj-card' + (selectedRowId === row.id ? ' cj-selected' : ''),
             style: {
-              background: 'var(--brand-surface)',
-              border: '1px solid var(--brand-border)',
-              borderRadius: 'var(--brand-radius, 6px)',
+              background: 'var(--cj-card-bg, var(--brand-surface))',
+              border: 'var(--cj-card-border, 1px solid var(--brand-border))',
+              borderRadius: 'var(--cj-card-radius, var(--brand-radius, 6px))',
               padding: 12,
               cursor: (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
               display: 'flex', flexDirection: 'column', gap: 6,
@@ -2546,12 +2641,14 @@
               : null,
             h('div', {
               key: 'title',
+              className: 'cj-card-name',
               style: { fontWeight: 600 },
             }, String(row[titleField] || '')),
           ].concat(bodyFields.map(function (f) {
             return h('div', {
               key: f,
-              style: { fontSize: 13, color: 'var(--brand-text-secondary)' },
+              className: 'cj-card-sub',
+              style: { fontSize: 13, color: 'var(--cj-card-sub-color, var(--brand-text-secondary))' },
             }, String(row[f] || ''));
           })));
         })),
@@ -3216,12 +3313,13 @@
         },
       }, h('div', {
         id: 'cj-mdl-' + mid + '-panel',
+        className: 'cj-modal',
         style: {
           width: pw, height: ph,
           maxWidth: 'calc(100vw - 48px)',
           maxHeight: 'calc(100vh - 48px)',
-          background: 'var(--brand-bg)',
-          borderRadius: 'var(--brand-radius, 8px)',
+          background: 'var(--cj-modal-bg, var(--brand-bg))',
+          borderRadius: 'var(--cj-modal-radius, var(--brand-radius, 8px))',
           display: 'flex', flexDirection: 'column',
           padding: 16, overflow: 'hidden',
         },
@@ -3845,11 +3943,12 @@
       var children = sections.concat(modals);
       if (responsiveStyle) children.unshift(responsiveStyle);
       return h('div', {
+        className: 'cj-page',
         style: {
           height: anyScrollable ? undefined : heightVal,
           minHeight: anyScrollable ? heightVal : undefined,
           display: 'flex', flexDirection: 'column', margin: 0,
-          background: 'var(--brand-bg)',
+          background: 'var(--cj-page-bg, var(--brand-bg))',
         },
       }, children);
     }

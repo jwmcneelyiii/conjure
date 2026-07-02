@@ -191,6 +191,7 @@ async def upsert_branding(pool: Pool, data: dict):
               font_heading = $12, font_body = $13,
               border_radius = $14, density = $15, shadow_style = $16,
               scraped_from = $17, derived_palette = CASE WHEN $18::text IS NULL THEN NULL ELSE $18::jsonb END,
+              default_style_preset = $20,
               updated_at = now()
             WHERE id = $19
             RETURNING *
@@ -204,7 +205,8 @@ async def upsert_branding(pool: Pool, data: dict):
             data.get("border_radius", "medium"), data.get("density", "normal"),
             data.get("shadow_style", "subtle"),
             data.get("scraped_from"), palette,
-            str(existing["id"])
+            str(existing["id"]),
+            data.get("default_style_preset")
         )
     return await pool.fetchrow(
         """
@@ -215,9 +217,9 @@ async def upsert_branding(pool: Pool, data: dict):
           color_text, color_text_secondary,
           font_heading, font_body,
           border_radius, density, shadow_style,
-          scraped_from, derived_palette
+          scraped_from, derived_palette, default_style_preset
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-                  CASE WHEN $18::text IS NULL THEN NULL ELSE $18::jsonb END)
+                  CASE WHEN $18::text IS NULL THEN NULL ELSE $18::jsonb END, $19)
         RETURNING *
         """,
         data.get("app_name"), data.get("logo_url"), data.get("icon_url"),
@@ -228,7 +230,8 @@ async def upsert_branding(pool: Pool, data: dict):
         data.get("font_heading"), data.get("font_body"),
         data.get("border_radius", "medium"), data.get("density", "normal"),
         data.get("shadow_style", "subtle"),
-        data.get("scraped_from"), palette
+        data.get("scraped_from"), palette,
+        data.get("default_style_preset")
     )
 
 
