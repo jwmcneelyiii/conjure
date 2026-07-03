@@ -443,6 +443,18 @@ class KanbanComponent(BaseModel):
     groupBy: str = ''
     titleField: str = ''
     bodyFields: list[str] = []
+    # Column set from a related table instead of distinct groupBy values.
+    # When columnsSource is set, columns = the ROWS of that table (label =
+    # columnsLabelField, ordered by columnsOrderField when set, else by
+    # label). Cards land in the column whose columnsKeyField value matches
+    # the card row's groupBy value. Empty columns still render — you can
+    # drag/add a task into "Done" when nothing is Done yet. Rows matching
+    # no column collect in a trailing "—" column so data is never hidden.
+    # Absent columnsSource → legacy distinct-values behavior.
+    columnsSource: Optional[SourceRef] = None
+    columnsLabelField: str = ''
+    columnsKeyField: str = ''
+    columnsOrderField: str = ''
     # Whole-card click action — same vocabulary as TableComponent.rowAction.
     rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
     rowActionTarget: Optional[str] = None
@@ -626,14 +638,33 @@ class FilterField(BaseModel):
     type='search'   → freeform <input type="text">; on change, publishes
                       the typed substring as the filter value. Right for
                       high-cardinality columns like names, descriptions.
-    type='dropdown' → <select> populated with the sorted distinct values
-                      of this column from the bound source. Right for
+    type='dropdown' → <select> populated from the bound source. Right for
                       categorical / low-cardinality columns like state,
-                      status, owner.
+                      status, owner — or, with emit='record', for picking
+                      a parent entity.
+
+    emit='value'  → the choice is a column-value match. Dropdown options
+                    are the sorted DISTINCT VALUES of the column; the
+                    chosen value narrows same-table widgets via the
+                    filter bus (today's semantics).
+    emit='record' → the choice is an entity selection. Dropdown options
+                    are the ROWS of the bound table (label = this field,
+                    value = row id — duplicate labels appear twice
+                    because they are different records). Picking writes
+                    the row into the page-wide selection store
+                    (Conjure.selection), which auto-scopes every data
+                    widget whose table has a catalog FK to this table.
+                    Requires type='dropdown'.
+
+    emptyBehavior — what dependent widgets do when a record-emit field
+    has no selection: 'all' shows all rows unscoped; 'none' shows a
+    "pick one" blank state. Only meaningful when emit='record'.
     """
     model_config = ConfigDict(extra='forbid')
     field: str
     type: Literal['search', 'dropdown'] = 'search'
+    emit: Literal['value', 'record'] = 'value'
+    emptyBehavior: Literal['all', 'none'] = 'all'
 
 
 class FilterBarComponent(BaseModel):
@@ -1736,6 +1767,31 @@ def validate_wireframe_doc(
                 validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
             for i, fld in enumerate(comp.bodyFields):
                 validate_field(fld, cat, f'{path}.bodyFields[{i}]', dotted_ok)
+            if comp.columnsSource is not None:
+                # Column set bound to a related table's rows. Label/key
+                # must be direct columns on THAT table.
+                cols_cat = validate_source(comp.columnsSource, f'{path}.columnsSource')
+                if not comp.columnsLabelField or not comp.columnsKeyField:
+                    result.add(
+                        f'{path}.columnsSource',
+                        'columnsSource requires both columnsLabelField and '
+                        'columnsKeyField',
+                    )
+                if comp.columnsLabelField:
+                    validate_field(comp.columnsLabelField, cols_cat,
+                                   f'{path}.columnsLabelField', dotted_ok=False)
+                if comp.columnsKeyField:
+                    validate_field(comp.columnsKeyField, cols_cat,
+                                   f'{path}.columnsKeyField', dotted_ok=False)
+                if comp.columnsOrderField:
+                    validate_field(comp.columnsOrderField, cols_cat,
+                                   f'{path}.columnsOrderField', dotted_ok=False)
+                if not comp.groupBy:
+                    result.add(
+                        f'{path}.groupBy',
+                        'columnsSource requires groupBy (the card field '
+                        'matched against columnsKeyField)',
+                    )
         elif kind == 'detail':
             # Layout grid: recurse into placed components. Inner grid bounds
             # mirror the detail's outer placement (Tabs-style auto-derive).
@@ -1774,6 +1830,22 @@ def validate_wireframe_doc(
                 # .type. Only the column name is validated against the
                 # catalog — the type is structural.
                 validate_field(fld.field, cat, f'{path}.fields[{i}].field', dotted_ok)
+                if fld.emit == 'record':
+                    # Record emit is an entity pick — only a dropdown can
+                    # present rows, and the label must be a direct column
+                    # (the option's value is the row id).
+                    if fld.type != 'dropdown':
+                        result.add(
+                            f'{path}.fields[{i}].emit',
+                            "emit='record' requires type='dropdown' "
+                            "(a search box can't select a row)",
+                        )
+                    if '.' in fld.field:
+                        result.add(
+                            f'{path}.fields[{i}].field',
+                            "emit='record' requires a direct column as the "
+                            "option label (dotted refs not supported here)",
+                        )
         elif kind == 'richTextEditor':
             # Single field, write target — dotted refs forbidden (writes can't
             # traverse joins).

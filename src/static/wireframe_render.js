@@ -932,6 +932,126 @@
       return filters;
     }
 
+    // ── Hub-selection scoping (child auto-scope) ─────────────────────────
+    //
+    // A record-emit FilterBar field turns its bound table into a page
+    // "hub": picking a row writes the page-wide Conjure.selection. Every
+    // data widget whose table has exactly ONE to_one catalog join to a
+    // hub auto-narrows its rows to the selected record (widget.fk ===
+    // selection.id). Zero joins → nothing wires. Two or more joins to
+    // the same hub (assigned_to AND created_by → users) → ambiguous, so
+    // nothing wires either: fail visibly, never guess. Mirrors
+    // _scope_defs_for / _cj_scope_block / _cjApplyScope in
+    // wireframe_render.py.
+
+    function applyScope(rows, scopes) {
+      if (!rows || !scopes || !scopes.length) return rows || [];
+      return rows.filter(function (row) {
+        return scopes.every(function (sc) {
+          if (!sc.sel) return true;
+          return String(row[sc.fk]) === String(sc.sel.id);
+        });
+      });
+    }
+
+    function scopeDefsFor(conn, qualified, ctx) {
+      // Canvas authoring shows mock content — never the runtime blank
+      // state or selection-narrowed rows.
+      if (ctx && ctx.canvasMode) return [];
+      var hubs = (ctx && ctx.recordHubs) || {};
+      var hubNames = Object.keys(hubs);
+      if (!hubNames.length || !qualified) return [];
+      var cat = (ctx && ctx.schemaCatalog && ctx.schemaCatalog[conn]) || {};
+      var joins = cat.joins || [];
+      var defs = [];
+      hubNames.forEach(function (hub) {
+        // A widget bound to the hub itself isn't scoped by it — the
+        // selection is *of* its rows (highlight, not filter).
+        if (hub === qualified) return;
+        // Joins arrive in one of two shapes: the raw DB catalog
+        // ({left_schema, left_table: 'bare'}) or the page-schema payload
+        // ({left_table: 'schema.table'}, already permission-filtered).
+        var jq = function (j, schemaKey, tableKey) {
+          var t = j[tableKey] || '';
+          if (t.indexOf('.') >= 0) return t;
+          return (j[schemaKey] || '') + '.' + t;
+        };
+        var matches = joins.filter(function (j) {
+          return jq(j, 'left_schema', 'left_table') === qualified
+            && jq(j, 'right_schema', 'right_table') === hub
+            && (j.cardinality || 'to_one') === 'to_one'
+            && (j.enabled !== false);
+        });
+        if (matches.length !== 1 || !matches[0].left_column) return;
+        defs.push({
+          hub: hub,
+          fk: matches[0].left_column,
+          empty: (hubs[hub] && hubs[hub].empty) || 'all',
+          label: hub.split('.').pop(),
+        });
+      });
+      return defs;
+    }
+
+    // Selection-state map for a set of scope defs: { hubQualified:
+    // {id, record} | null }. Reads current values at mount (a selector
+    // may fire before this widget mounts), then tracks changes.
+    function useScopeSel(defs) {
+      var st = React.useState({});
+      var sel = st[0]; var setSel = st[1];
+      React.useEffect(function () {
+        if (!defs.length || !window.Conjure || !window.Conjure.selection) return undefined;
+        var init = {};
+        defs.forEach(function (d) {
+          var cur = window.Conjure.selection.get(d.hub, null);
+          if (cur) init[d.hub] = cur;
+        });
+        if (Object.keys(init).length) {
+          setSel(function (p) { return Object.assign({}, p, init); });
+        }
+        return window.Conjure.selection.subscribe(function (t, slot, next) {
+          if (slot !== 'primary') return;
+          if (!defs.some(function (d) { return d.hub === t; })) return;
+          setSel(function (p) { var n = Object.assign({}, p); n[t] = next; return n; });
+        });
+      }, []);
+      return sel;
+    }
+
+    function makeScopes(defs, sel) {
+      return defs.map(function (d) {
+        return { fk: d.fk, sel: sel[d.hub] || null, empty: d.empty, hub: d.hub, label: d.label };
+      });
+    }
+
+    function scopeBlankInfo(defs, sel) {
+      var label = '';
+      var blank = defs.some(function (d) {
+        if (d.empty === 'none' && !sel[d.hub]) { label = label || d.label; return true; }
+        return false;
+      });
+      return { blank: blank, label: label };
+    }
+
+    // One-stop hook for single-table widgets. Returns
+    // { scopes, blank, blankLabel }.
+    function useScopes(conn, qualified, ctx) {
+      var defs = scopeDefsFor(conn, qualified, ctx);
+      var sel = useScopeSel(defs);
+      var info = scopeBlankInfo(defs, sel);
+      return { scopes: makeScopes(defs, sel), blank: info.blank, blankLabel: info.label };
+    }
+
+    function scopeBlankEl(label) {
+      return h('div', {
+        style: {
+          height: '100%', display: 'flex', alignItems: 'center',
+          justifyContent: 'center', padding: 12,
+          color: 'var(--brand-text-secondary)',
+        },
+      }, 'Filter by ' + label + ' to see rows');
+    }
+
     // ── kpi ──────────────────────────────────────────────────────────────
     //
     // Large-number tile. Fetches the source, computes the aggregation
@@ -966,6 +1086,7 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
+      var scope = useScopes(conn, qualified, ctx);
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -1021,7 +1142,7 @@
         return prefix + fixed + (autoSuffix || suffix);
       }
 
-      var visibleRows = applyFilters(s.rows, filters);
+      var visibleRows = applyScope(applyFilters(s.rows, filters), scope.scopes);
       var v = 0;
       if (!s.loading && !s.error) {
         if (mode === 'simple') v = aggregate(visibleRows, metric, agg);
@@ -1033,7 +1154,9 @@
       }
 
       var inner;
-      if (s.loading) {
+      if (scope.blank) {
+        inner = scopeBlankEl(scope.blankLabel);
+      } else if (s.loading) {
         inner = h('div', {
           style: { padding: 12, color: 'var(--brand-text-secondary)' },
         }, '…');
@@ -1333,6 +1456,7 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
+      var scope = useScopes(conn, qualified, ctx);
       // Row highlight — drives the .cj-selected class that style presets
       // skin (rowSelected slot). Derived from the page-wide selection
       // store (not just local clicks) so row buttons and sibling widgets
@@ -1373,6 +1497,9 @@
         return function () { cancelled = true; };
       }, []);
 
+      if (scope.blank) {
+        return wrapCell(comp, scopeBlankEl(scope.blankLabel));
+      }
       if (s.loading) {
         return wrapCell(comp, h('div', {
           style: { padding: 12, color: 'var(--brand-text-secondary)' },
@@ -1384,7 +1511,7 @@
         }, 'Failed to load: ' + s.error));
       }
 
-      var visibleRows = applyFilters(s.rows, filters);
+      var visibleRows = applyScope(applyFilters(s.rows, filters), scope.scopes);
 
       function rowOnClick(row) {
         return function (event) {
@@ -2445,8 +2572,12 @@
       var src = comp.source || {};
       var rawFields = comp.fields || [];
       var fields = rawFields.map(function (f) {
-        if (typeof f === 'string') return { field: f, type: 'search' };
-        return { field: (f && f.field) || '', type: (f && f.type) || 'search' };
+        if (typeof f === 'string') return { field: f, type: 'search', emit: 'value' };
+        return {
+          field: (f && f.field) || '',
+          type: (f && f.type) || 'search',
+          emit: (f && f.emit) || 'value',
+        };
       });
       var parts = qualifiedSplit(src);
       var conn = parts[0], schema = parts[1], table = parts[2];
@@ -2457,13 +2588,20 @@
       var state = st[0]; var setState = st[1];
       var dvs = React.useState({});
       var distinctValues = dvs[0]; var setDistinctValues = dvs[1];
+      var rrs = React.useState([]);
+      var recordRows = rrs[0]; var setRecordRows = rrs[1];
 
-      var dropdownFields = fields.filter(function (f) { return f.type === 'dropdown'; })
+      // Value-emit dropdowns list distinct values; record-emit dropdowns
+      // list the rows themselves (entity selector — picking writes the
+      // page-wide Conjure.selection, never the filter bus).
+      var dropdownFields = fields.filter(function (f) { return f.type === 'dropdown' && f.emit !== 'record'; })
                                   .map(function (f) { return f.field; });
+      var recordFields = fields.filter(function (f) { return f.type === 'dropdown' && f.emit === 'record'; })
+                                .map(function (f) { return f.field; });
 
       React.useEffect(function () {
         if (ctx.canvasMode) return undefined;
-        if (!dropdownFields.length || !qualified) return undefined;
+        if ((!dropdownFields.length && !recordFields.length) || !qualified) return undefined;
         var cancelled = false;
         fetch('/data/' + conn + '/' + schema + '/' + table)
           .then(function (r) {
@@ -2482,19 +2620,57 @@
               dv[f] = Object.keys(seen).sort();
             });
             setDistinctValues(dv);
+            if (recordFields.length) {
+              // Rows sorted once by the first record field's label —
+              // the typical case is a single entity selector per bar.
+              var lf = recordFields[0];
+              var sorted = (rows || []).slice().sort(function (a, b) {
+                var af = a[lf]; var bf = b[lf];
+                return String(af == null ? '' : af).localeCompare(String(bf == null ? '' : bf));
+              });
+              setRecordRows(sorted);
+            }
           })
           .catch(function () {});
         return function () { cancelled = true; };
       }, []);
 
+      // Mount-sync: the select reflects a selection made elsewhere (row
+      // click, restored deep link) — and Clear from another surface.
+      React.useEffect(function () {
+        if (ctx.canvasMode || !recordFields.length) return undefined;
+        if (!window.Conjure || !window.Conjure.selection) return undefined;
+        var cur = window.Conjure.selection.get(qualified, null);
+        if (cur) {
+          setState(function (p) {
+            var n = Object.assign({}, p);
+            recordFields.forEach(function (f) { n[f] = String(cur.id); });
+            return n;
+          });
+        }
+        return window.Conjure.selection.subscribe(function (t, slot, next) {
+          if (t !== qualified || slot !== 'primary') return;
+          setState(function (p) {
+            var n = Object.assign({}, p);
+            recordFields.forEach(function (f) { n[f] = next ? String(next.id) : ''; });
+            return n;
+          });
+        });
+      }, []);
+
       var fieldTypes = {};
-      fields.forEach(function (f) { fieldTypes[f.field] = f.type; });
+      var recordSkip = {};
+      fields.forEach(function (f) {
+        fieldTypes[f.field] = f.type;
+        if (f.emit === 'record' && f.type === 'dropdown') recordSkip[f.field] = true;
+      });
 
       function publishFilter(s) {
         if (ctx.canvasMode) return;
         if (!window.Conjure || !window.Conjure.bus) return;
         var typed = {};
         Object.keys(s || {}).forEach(function (k) {
+          if (recordSkip[k]) return;
           typed[k] = { value: s[k], type: fieldTypes[k] || 'search' };
         });
         window.Conjure.bus.publish('filter', { source: qualified, filters: typed });
@@ -2509,6 +2685,32 @@
         };
       }
 
+      function recordChange(fname) {
+        return function (e) {
+          if (ctx.canvasMode) return;
+          var val = e.target.value;
+          var next = Object.assign({}, state);
+          next[fname] = val;
+          setState(next);
+          if (!window.Conjure || !window.Conjure.selection) return;
+          if (val === '') { window.Conjure.selection.clear(qualified); return; }
+          var row = null;
+          for (var i = 0; i < recordRows.length; i++) {
+            if (String(recordRows[i].id) === val) { row = recordRows[i]; break; }
+          }
+          window.Conjure.selection.set(qualified, null, { id: row ? row.id : val, record: row });
+        };
+      }
+
+      function clearAll() {
+        setState({});
+        publishFilter({});
+        if (recordFields.length && !ctx.canvasMode
+            && window.Conjure && window.Conjure.selection) {
+          window.Conjure.selection.clear(qualified);
+        }
+      }
+
       var fieldBlocks = fields.map(function (f, i) {
         var fname = f.field;
         var control;
@@ -2521,7 +2723,23 @@
           background: 'var(--cj-input-bg, var(--brand-surface))',
           color: 'var(--cj-input-text, var(--brand-text))',
         };
-        if (f.type === 'dropdown') {
+        if (f.type === 'dropdown' && f.emit === 'record') {
+          // Entity selector — options are ROWS (value = row id, label =
+          // this field). Duplicate labels appear twice: different records.
+          var ropts = [h('option', { key: '__all', value: '' }, 'All ' + (table || fname))];
+          recordRows.forEach(function (r) {
+            ropts.push(h('option', {
+              key: String(r.id), value: String(r.id),
+            }, String(r[fname] == null ? r.id : r[fname])));
+          });
+          control = h('select', {
+            className: 'cj-input',
+            value: state[fname] || '',
+            onChange: recordChange(fname),
+            disabled: ctx.canvasMode,
+            style: controlStyle,
+          }, ropts);
+        } else if (f.type === 'dropdown') {
           var opts = [h('option', { key: '__all', value: '' }, 'All ' + fname)];
           (distinctValues[fname] || []).forEach(function (v) {
             opts.push(h('option', { key: String(v), value: String(v) }, String(v)));
@@ -2583,7 +2801,7 @@
             // Clear is a neutral control, not a primary action — it takes
             // the input treatment (cj-input), not the button one.
             className: 'cj-input',
-            onClick: function () { setState({}); publishFilter({}); },
+            onClick: clearAll,
             disabled: ctx.canvasMode,
             style: {
               padding: '6px 12px',
@@ -2632,6 +2850,7 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
+      var scope = useScopes(conn, qualified, ctx);
       // Card highlight — derived from the page-wide selection store (not
       // just local clicks), same as TableSql's row highlight.
       var selSt = React.useState(null);
@@ -2670,6 +2889,9 @@
         return function () { cancelled = true; };
       }, []);
 
+      if (scope.blank) {
+        return wrapCell(comp, scopeBlankEl(scope.blankLabel));
+      }
       if (s.loading) {
         return wrapCell(comp, h('div', {
           style: { padding: 12, color: 'var(--brand-text-secondary)' },
@@ -2681,7 +2903,7 @@
         }, s.error));
       }
 
-      var visibleRows = applyFilters(s.rows, filters);
+      var visibleRows = applyScope(applyFilters(s.rows, filters), scope.scopes);
       function onCardClick(row) {
         return function (event) {
           if (ctx.canvasMode) return;
@@ -2793,9 +3015,35 @@
       var title = comp.title || '';
       var cardClickTriggers = triggersForEvent(comp.triggers, 'onCardClick');
 
+      // Column set from a related table (stable columns, empties render)
+      // — mirrors _emit_kanban's columnsSource path in wireframe_render.py.
+      var colsSrc = comp.columnsSource || {};
+      var hasColsSource = !!(colsSrc.connectionId && colsSrc.table
+        && comp.columnsLabelField && comp.columnsKeyField);
+      var colParts = hasColsSource ? qualifiedSplit(colsSrc) : ['', '', ''];
+      var colConn = colParts[0], colSchema = colParts[1], colTable = colParts[2];
+      var colQualified = hasColsSource ? (colSchema + '.' + colTable) : '';
+
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
+      var cst = React.useState({ rows: [], loading: hasColsSource, error: null });
+      var colSt = cst[0]; var setColSt = cst[1];
       var filters = useFilters(qualified);
+
+      // The kanban is the one widget with TWO scoped tables (rows +
+      // columns): one union selection subscription, per-table scope
+      // arrays derived from it.
+      var rowScopeDefs = scopeDefsFor(conn, qualified, ctx);
+      var colScopeDefs = hasColsSource ? scopeDefsFor(colConn, colQualified, ctx) : [];
+      var hubDefs = [];
+      var seenHubs = {};
+      rowScopeDefs.concat(colScopeDefs).forEach(function (d) {
+        if (!seenHubs[d.hub]) { seenHubs[d.hub] = true; hubDefs.push(d); }
+      });
+      var scopeSel = useScopeSel(hubDefs);
+      var rowScopes = makeScopes(rowScopeDefs, scopeSel);
+      var colScopes = makeScopes(colScopeDefs, scopeSel);
+      var blankInfo = scopeBlankInfo(hubDefs, scopeSel);
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -2817,7 +3065,30 @@
         return function () { cancelled = true; };
       }, []);
 
-      if (s.loading) {
+      React.useEffect(function () {
+        if (!hasColsSource || ctx.canvasMode) {
+          if (hasColsSource) setColSt({ rows: [], loading: false, error: null });
+          return undefined;
+        }
+        var cancelled = false;
+        fetch('/data/' + colConn + '/' + colSchema + '/' + colTable)
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!cancelled) setColSt({ rows: rows || [], loading: false, error: null });
+          })
+          .catch(function (e) {
+            if (!cancelled) setColSt({ rows: [], loading: false, error: String(e) });
+          });
+        return function () { cancelled = true; };
+      }, []);
+
+      if (blankInfo.blank) {
+        return wrapCell(comp, scopeBlankEl(blankInfo.label));
+      }
+      if (s.loading || colSt.loading) {
         return wrapCell(comp, h('div', {
           style: { padding: 12, color: 'var(--brand-text-secondary)' },
         }, 'Loading…'));
@@ -2828,13 +3099,48 @@
         }, s.error));
       }
 
-      var visibleRows = applyFilters(s.rows, filters);
+      var visibleRows = applyScope(applyFilters(s.rows, filters), rowScopes);
       var groups = {};
-      visibleRows.forEach(function (r) {
-        var k = r[groupBy] || '—';
-        (groups[k] = groups[k] || []).push(r);
-      });
-      var colKeys = Object.keys(groups);
+      var cols;
+      if (hasColsSource) {
+        var colKey = comp.columnsKeyField;
+        var colLabel = comp.columnsLabelField;
+        var colOrder = comp.columnsOrderField || '';
+        var visCols = applyScope(colSt.rows, colScopes).slice();
+        visCols.sort(function (a, b) {
+          if (colOrder) {
+            var av = a[colOrder], bv = b[colOrder];
+            var an = Number(av), bn = Number(bv);
+            if (!isNaN(an) && !isNaN(bn)) return an - bn;
+            return String(av == null ? '' : av).localeCompare(String(bv == null ? '' : bv));
+          }
+          return String(a[colLabel] == null ? '' : a[colLabel])
+            .localeCompare(String(b[colLabel] == null ? '' : b[colLabel]));
+        });
+        cols = visCols.map(function (r) {
+          return { k: String(r[colKey]), raw: r[colKey], label: String(r[colLabel] == null ? '' : r[colLabel]) };
+        });
+        var known = {};
+        cols.forEach(function (c) { known[c.k] = true; });
+        visibleRows.forEach(function (r) {
+          var k = String(r[groupBy] == null ? '' : r[groupBy]);
+          if (!known[k]) k = '—';
+          (groups[k] = groups[k] || []).push(r);
+        });
+        // Cards matching no column collect in a trailing '—' column so
+        // data is never hidden.
+        if (groups['—'] && groups['—'].length) {
+          cols = cols.concat([{ k: '—', raw: null, label: '—' }]);
+        }
+      } else {
+        visibleRows.forEach(function (r) {
+          var k = String(r[groupBy] == null || r[groupBy] === '' ? '—' : r[groupBy]);
+          (groups[k] = groups[k] || []).push(r);
+        });
+        cols = Object.keys(groups).map(function (k) {
+          return { k: k, raw: k, label: k };
+        });
+      }
 
       function onCardClick(row) {
         return function (event) {
@@ -2867,6 +3173,9 @@
         return function () {
           if (ctx.canvasMode) return;
           var seed = {}; seed[groupBy] = colValue;
+          // Adding while hub-scoped seeds the FK too — a task added to a
+          // project-filtered board belongs to that project.
+          rowScopes.forEach(function (sc) { if (sc.sel) seed[sc.fk] = sc.sel.id; });
           fetch('/data/' + conn + '/' + schema + '/' + table, {
             method: 'POST',
             headers: {
@@ -2895,9 +3204,10 @@
             display: 'flex', flexDirection: 'row', gap: 12,
             overflowX: 'auto', padding: 4,
           },
-        }, colKeys.map(function (col) {
+        }, cols.map(function (col) {
+          var cards = groups[col.k] || [];
           return h('div', {
-            key: col,
+            key: col.k,
             style: {
               minWidth: 240,
               display: 'flex', flexDirection: 'column',
@@ -2913,7 +3223,7 @@
                 flex: 'none', padding: 8, fontWeight: 600,
                 borderBottom: '1px solid var(--brand-border)',
               },
-            }, col + ' (' + groups[col].length + ')'),
+            }, col.label + ' (' + cards.length + ')'),
             h('div', {
               key: 'cards',
               className: 'cj-scroll',
@@ -2921,7 +3231,7 @@
                 flex: 1, minHeight: 0, overflowY: 'auto', padding: 6,
                 display: 'flex', flexDirection: 'column', gap: 6,
               },
-            }, groups[col].map(function (row) {
+            }, cards.map(function (row) {
               return h('div', {
                 key: row.id,
                 onClick: onCardClick(row),
@@ -2950,8 +3260,8 @@
                 flex: 'none', padding: 6,
                 borderTop: '1px solid var(--brand-border)',
               },
-            }, h('button', {
-              onClick: addClick(col),
+            }, col.k === '—' && hasColsSource ? null : h('button', {
+              onClick: addClick(col.raw),
               disabled: ctx.canvasMode,
               style: {
                 width: '100%', padding: '6px 8px',
@@ -3002,6 +3312,7 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
+      var scope = useScopes(conn, qualified, ctx);
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -3056,7 +3367,7 @@
         return 0;
       }
 
-      var visibleRows = applyFilters(s.rows, filters);
+      var visibleRows = applyScope(applyFilters(s.rows, filters), scope.scopes);
       var groups = {};
       var seriesKeys = {};
       visibleRows.forEach(function (r) {
@@ -3177,7 +3488,7 @@
           style: { flex: 1, minHeight: 0 },
         }, h(R.ResponsiveContainer, { width: '100%', height: '100%' }, chart())),
       ]);
-      return wrapCell(comp, inner);
+      return wrapCell(comp, scope.blank ? scopeBlankEl(scope.blankLabel) : inner);
     }
 
     // ── richTextEditor ───────────────────────────────────────────────────
@@ -4025,6 +4336,34 @@
       return sections.length ? 0 : -1;
     }
 
+    // Every record-emit FilterBar field on the page maps its bound table
+    // ('schema.table') to { empty: emptyBehavior }. These are the page's
+    // hub entities. Mirrors _collect_record_hubs in wireframe_render.py.
+    function collectRecordHubs(wf) {
+      var hubs = {};
+      function walk(comps) {
+        (comps || []).forEach(function (c) {
+          if (!c) return;
+          if (c.kind === 'filterBar' && c.source && c.source.connectionId && c.source.table) {
+            var parts = qualifiedSplit(c.source);
+            var qualified = parts[1] + '.' + parts[2];
+            (c.fields || []).forEach(function (f) {
+              if (f && typeof f === 'object' && f.emit === 'record' && f.type === 'dropdown') {
+                if (!hubs[qualified]) hubs[qualified] = { empty: f.emptyBehavior || 'all' };
+              }
+            });
+          }
+          (c.tabs || []).forEach(function (tab) { walk((tab || {}).components); });
+          if (c.headerStrip) walk(c.headerStrip.components);
+          if (c.rowTemplate) walk(c.rowTemplate.components);
+          if (c.layout && c.layout.components) walk(c.layout.components);
+        });
+      }
+      (wf.layout || []).forEach(function (sec) { walk((sec || {}).components); });
+      (wf.modals || []).forEach(function (m) { walk((m || {}).components); });
+      return hubs;
+    }
+
     function PageRoot(props) {
       var wf = props.wf || {};
       var opts = props.opts || {};
@@ -4047,6 +4386,9 @@
       var ctx = {
         canvasMode: !!opts.canvasMode,
         schemaCatalog: opts.schemaCatalog || null,
+        // Hub entities selected by record-emit filter fields — the
+        // scope resolver (scopeDefsFor) joins widget tables to these.
+        recordHubs: collectRecordHubs(wf),
         aiPanelIds: registeredIds,
         // Compiled custom-action registry (id → AsyncFunction). Empty in
         // canvasMode — actions are never fired during authoring anyway,

@@ -456,8 +456,8 @@ def test_data_widget_subscribes_to_filter_bus_and_applies():
     assert "function _cjApplyFilters(rows, filters) {" in code
     # The table subscribes to the bus 'filter' event for its source.
     assert "window.Conjure.bus.subscribe('filter'" in code
-    # It applies filters before rendering rows.
-    assert "visibleRows = _cjApplyFilters(s.rows, filters)" in code
+    # It applies filters (and hub scopes) before rendering rows.
+    assert "visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes)" in code
     # And iterates visibleRows, not s.rows, in the tbody.
     assert "visibleRows.map(function (row)" in code
 
@@ -811,3 +811,137 @@ def test_id_manifest_includes_all_layers():
     }
     ids = collect_wireframe_ids(wf)
     assert ids == {"sec-A", "tbl-1", "h-1", "c-1", "mdl-1", "btn-mdl"}
+
+
+# ── Hub-selection scoping (record-emit filters + child auto-scope) ──────────
+
+
+_PROJ_JOINS = [
+    {"left_schema": "public", "left_table": "tasks", "left_column": "project_id",
+     "right_schema": "public", "right_table": "projects", "right_column": "id",
+     "label": "project", "cardinality": "to_one", "enabled": True},
+    {"left_schema": "public", "left_table": "project_statuses", "left_column": "project_id",
+     "right_schema": "public", "right_table": "projects", "right_column": "id",
+     "label": "project", "cardinality": "to_one", "enabled": True},
+]
+
+
+def _record_filter_bar(empty="none"):
+    return {"id": "fb-1", "kind": "filterBar",
+            "source": {"connectionId": "c", "table": "public.projects"},
+            "fields": [{"field": "name", "type": "dropdown",
+                        "emit": "record", "emptyBehavior": empty}],
+            "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 2}}
+
+
+def test_record_emit_filter_wires_child_scope():
+    """A record-emit projects selector + a tasks table one FK hop away:
+    the emitted table subscribes to the projects selection with the FK
+    column baked in at render time, and rows pass through _cjApplyScope."""
+    wf = _wireframe(
+        _record_filter_bar(),
+        {"id": "tbl-1", "kind": "table",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "headerStrip": {"cols": 12, "components": []},
+         "rowTemplate": {"cols": 12, "rows": 1, "rowHeightPx": 44, "components": []},
+         "gridLayout": {"col": 1, "row": 3, "colSpan": 24, "rowSpan": 20}},
+    )
+    ctx = RenderContext(schema_catalog={"c": {"joins": _PROJ_JOINS}})
+    code = render_page(wf, ctx)
+    # The hub was collected from the record-emit field.
+    assert ctx.record_hubs == {"public.projects": {"empty": "none"}}
+    # FilterBar: entity selector writes/clears the page-wide selection.
+    assert "window.Conjure.selection.set(\"public.projects\"" in code.replace("'", '"')
+    assert "recordRows" in code
+    # Record fields never ride the value-filter bus.
+    assert "_recordSkip" in code
+    # Table: scope defs baked with the FK column, applied around filters.
+    assert "_cjScopeDefs" in code
+    assert '"fk": "project_id"' in code.replace("'", '"')
+    assert "_cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes)" in code
+    # emptyBehavior 'none' → blank state present.
+    assert "Filter by " in code
+
+
+def test_record_emit_scope_all_behavior_no_blank_requirement():
+    """emptyBehavior 'all' still wires the scope but the widget renders
+    normally with no selection (blank state stays inert)."""
+    wf = _wireframe(
+        _record_filter_bar(empty="all"),
+        {"id": "kpi-1", "kind": "kpi", "mode": "simple",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "metric": "id", "aggregation": "count",
+         "gridLayout": {"col": 1, "row": 3, "colSpan": 6, "rowSpan": 4}},
+    )
+    ctx = RenderContext(schema_catalog={"c": {"joins": _PROJ_JOINS}})
+    code = render_page(wf, ctx)
+    assert '"empty": "all"' in code.replace("'", '"')
+    assert "_cjApplyScope" in code
+
+
+def test_ambiguous_fk_paths_do_not_wire():
+    """Two joins from the widget table to the hub (assigned_to AND
+    created_by → users) is a guess the renderer must not make: the widget
+    stays unwired (inert scope constants, no _cjScopeDefs)."""
+    joins = [
+        {"left_schema": "public", "left_table": "tasks", "left_column": "assigned_to",
+         "right_schema": "public", "right_table": "users", "right_column": "id",
+         "label": "assignee", "cardinality": "to_one", "enabled": True},
+        {"left_schema": "public", "left_table": "tasks", "left_column": "created_by",
+         "right_schema": "public", "right_table": "users", "right_column": "id",
+         "label": "creator", "cardinality": "to_one", "enabled": True},
+    ]
+    wf = _wireframe(
+        {"id": "fb-1", "kind": "filterBar",
+         "source": {"connectionId": "c", "table": "public.users"},
+         "fields": [{"field": "name", "type": "dropdown", "emit": "record"}],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 2}},
+        {"id": "cg-1", "kind": "cardGrid",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "titleField": "title", "bodyFields": [],
+         "gridLayout": {"col": 1, "row": 3, "colSpan": 24, "rowSpan": 20}},
+    )
+    ctx = RenderContext(schema_catalog={"c": {"joins": joins}})
+    code = render_page(wf, ctx)
+    assert "_cjScopeDefs" not in code
+    assert "var _cjScopes = []; var _cjScopeBlank = false" in code
+
+
+def test_kanban_columns_source_emits_stable_columns():
+    """columnsSource kanban: fetches the columns table, orders columns,
+    matches cards by key, renders empty columns, seeds the hub FK on add."""
+    wf = _wireframe(
+        _record_filter_bar(),
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status_id", "titleField": "title", "bodyFields": [],
+         "columnsSource": {"connectionId": "c", "table": "public.project_statuses"},
+         "columnsLabelField": "name", "columnsKeyField": "id",
+         "columnsOrderField": "sort_order",
+         "gridLayout": {"col": 1, "row": 3, "colSpan": 24, "rowSpan": 20}},
+    )
+    ctx = RenderContext(schema_catalog={"c": {"joins": _PROJ_JOINS}})
+    code = render_page(wf, ctx)
+    # Second fetch for the columns table.
+    assert "project_statuses" in code
+    # Union scope block: rows AND columns tables both hub-scoped.
+    assert "_cjRowScopeDefs" in code
+    assert "_cjColScopeDefs" in code
+    # Column build from rows of the columns table + overflow column.
+    assert "_colKey" in code and "_colOrder" in code
+    assert "'—'" in code
+    # Add-item seeds the selected hub FK.
+    assert "seed[sc.fk] = sc.sel.id" in code
+
+
+def test_legacy_kanban_unchanged_without_columns_source():
+    """No columnsSource → distinct-groupBy columns, no columns fetch."""
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status", "titleField": "title", "bodyFields": [],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "_cjRowScopeDefs" not in code
+    assert "cols = Object.keys(groups)" in code

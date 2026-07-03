@@ -528,6 +528,35 @@ DATA BINDINGS
 - Type-match bindings sensibly: numeric columns for KPIs / chart Y-axes,
   date/time columns for chart X-axes, boolean columns for toggles, etc.
 
+FILTER FIELDS — value vs record
+- FilterBar fields are { field, type, emit?, emptyBehavior? }.
+  type='search' (free text) or 'dropdown'.
+- emit='value' (default): the dropdown lists the column's DISTINCT VALUES
+  and narrows widgets bound to the SAME table. Use for categorical columns
+  on the widget's own table (status, region, owner).
+- emit='record': the dropdown lists the table's ROWS (label = field) and
+  picking one selects that record page-wide — every widget whose table has
+  a foreign key to this table (per the schema's joins) auto-narrows to the
+  selected record. Use when the user filters child data by a PARENT entity
+  ("filter tasks by project" → FilterBar on the projects table with
+  { field: 'name', type: 'dropdown', emit: 'record' }). Requires
+  type='dropdown'. The FK wiring is automatic — do NOT add matching
+  value-filters on the child widgets.
+- emptyBehavior (record only): 'all' (default) shows everything until a
+  pick; 'none' keeps dependent widgets blank until a pick ("choose a
+  project first" boards).
+
+KANBAN COLUMNS from a related table
+- Default: columns are the distinct values of `groupBy` present in the
+  data (empty columns don't render).
+- When the column set lives in its own table (e.g. per-project statuses),
+  set `columnsSource` ({ connectionId, table }), `columnsLabelField`
+  (column heading), `columnsKeyField` (matched against the card's
+  `groupBy` value), and optionally `columnsOrderField`. Empty columns then
+  render, and the board stays stable. `groupBy` must be the FK column on
+  the card table that stores the key (e.g. groupBy: 'status_id',
+  columnsKeyField: 'id').
+
 DO NOT
 - Do NOT invent annotation fields. Use only fields that appear in SCHEMA.
   If the user's request implies a calculated value that isn't a column,

@@ -101,6 +101,11 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
     actions = wf.get('actions') or []
     page_triggers = wf.get('pageTriggers') or {}
 
+    # Record-emit selectors define the page's hub entities BEFORE any
+    # component is emitted — every data widget's scope block reads
+    # ctx.record_hubs. First selector per hub wins on emptyBehavior.
+    ctx.record_hubs = _collect_record_hubs(wf)
+
     any_scrollable = any((s or {}).get('scrollable') for s in sections)
     outer_height = "'minHeight'" if any_scrollable else "'height'"
 
@@ -215,8 +220,16 @@ class CoverageError(Exception):
 
 class RenderContext:
     """Carries cross-cutting render-time inputs:
-    - schema_catalog: dict mapping (connection_id, 'schema.table') -> dict
-      with 'joins' for FK lookups (used by child-table auto-filter).
+    - schema_catalog: dict mapping connection_id -> {'joins': [join dicts]}
+      where each join carries left_schema/left_table/left_column/
+      right_schema/right_table/right_column/cardinality/enabled (the
+      connection catalog's relationship matrix). Used by child-table
+      auto-scope: a widget whose table has exactly one to_one join to a
+      record-emit hub gets its rows narrowed by that hub's page-wide
+      selection.
+    - record_hubs: dict mapping 'schema.table' -> {'empty': 'all'|'none'}
+      for every table selected by a record-emit FilterBar field on this
+      page. Computed by render_page before sections are emitted.
     - ai_panel_ids: set of wireframe ids for aiPanel components whose
       compiled code lives in the server-spliced preamble.
     - helpers: ordered dict mapping helper-component-name -> function body.
@@ -241,6 +254,9 @@ class RenderContext:
     ):
         self.schema_catalog = schema_catalog or {}
         self.ai_panel_ids = ai_panel_ids or set()
+        # 'schema.table' -> {'empty': 'all'|'none'} for record-emit
+        # selectors on the page. Populated by render_page.
+        self.record_hubs: dict[str, dict] = {}
         # Insertion-ordered (Python 3.7+ dicts are ordered).
         self.helpers: dict[str, str] = {}
 
@@ -428,6 +444,21 @@ function _cjApplyFilters(rows, filters) {
     });
   });
 }
+
+// Apply hub-selection scopes to a row list. Each scope is
+// { fk, sel } where fk is this table's FK column to the hub and sel is
+// the hub's current page-wide selection ({id, record} | null). A null
+// selection is a no-op here — 'none' emptyBehavior is handled by the
+// widget's blank state, not by filtering.
+function _cjApplyScope(rows, scopes) {
+  if (!rows || !scopes || !scopes.length) return rows || [];
+  return rows.filter(function (row) {
+    return scopes.every(function (sc) {
+      if (!sc.sel) return true;
+      return String(row[sc.fk]) === String(sc.sel.id);
+    });
+  });
+}
 """.strip()
 
 
@@ -450,6 +481,164 @@ def _cj_filter_subscribe_block(qualified: str) -> str:
         "    return unsubscribe;\n"
         "  }, []);"
     )
+
+
+def _scope_defs_for(conn: str, qualified: str, ctx: 'RenderContext') -> list[dict]:
+    """Resolve the hub-selection scopes for a data widget bound to
+    `qualified` (schema.table) on connection `conn`.
+
+    A scope exists when a record-emit FilterBar field on this page selects
+    rows of a hub table H, and the catalog has exactly ONE to_one join from
+    this widget's table to H (widget.fk → H.pk). The FK column is baked in
+    at render time — deterministic, no runtime guessing.
+
+    Ambiguity rule: two or more joins to the same hub (e.g. assigned_to
+    AND created_by both → users) means auto-wiring would be a guess, so
+    the widget stays unwired for that hub. Fail visibly, don't pick
+    silently.
+    """
+    hubs = getattr(ctx, 'record_hubs', None) or {}
+    if not hubs:
+        return []
+    joins = ((ctx.schema_catalog or {}).get(conn) or {}).get('joins') or []
+    defs: list[dict] = []
+    for hub_qualified, hub_meta in hubs.items():
+        if hub_qualified == qualified:
+            # A widget bound to the hub itself isn't scoped by it — the
+            # selection is *of* its rows (highlight, not filter).
+            continue
+        matches = [
+            j for j in joins
+            if f"{j.get('left_schema')}.{j.get('left_table')}" == qualified
+            and f"{j.get('right_schema')}.{j.get('right_table')}" == hub_qualified
+            and j.get('cardinality', 'to_one') == 'to_one'
+            and j.get('enabled', True)
+        ]
+        if len(matches) != 1:
+            # 0 → no relationship, nothing to wire. >1 → ambiguous FK
+            # path; leave unwired (the canvas surfaces this, the built
+            # page just shows all rows).
+            continue
+        defs.append({
+            'hub': hub_qualified,
+            'fk': matches[0].get('left_column') or '',
+            'empty': hub_meta.get('empty', 'all'),
+            'label': hub_qualified.split('.', 1)[-1],
+        })
+    return [d for d in defs if d['fk']]
+
+
+def _cj_scope_block(conn: str, qualified: str, ctx: 'RenderContext') -> str:
+    """Emit the hub-selection subscribe block for a data widget. After this
+    block runs, `_cjScopes` holds [{fk, sel, empty, hub}] for _cjApplyScope,
+    and `_cjScopeBlank` / `_cjScopeBlankLabel` drive the 'none'
+    emptyBehavior blank state. Zero-scope widgets get inert constants so
+    downstream code is uniform."""
+    defs = _scope_defs_for(conn, qualified, ctx) if qualified else []
+    if not defs:
+        return "var _cjScopes = []; var _cjScopeBlank = false; var _cjScopeBlankLabel = '';"
+    return f"""var _cjScopeDefs = {_js(defs)};
+  var scst = React.useState({{}}); var _cjScopeSel = scst[0]; var _setCjScopeSel = scst[1];
+  React.useEffect(function () {{
+    if (!window.Conjure || !window.Conjure.selection) return undefined;
+    // Read current selections at mount — a selector may have been set
+    // before this widget mounted (section switch, restored deep link).
+    var init = {{}};
+    _cjScopeDefs.forEach(function (d) {{
+      var cur = window.Conjure.selection.get(d.hub, null);
+      if (cur) init[d.hub] = cur;
+    }});
+    if (Object.keys(init).length) {{
+      _setCjScopeSel(function (p) {{ return Object.assign({{}}, p, init); }});
+    }}
+    return window.Conjure.selection.subscribe(function (t, slot, next) {{
+      if (slot !== 'primary') return;
+      var hit = _cjScopeDefs.some(function (d) {{ return d.hub === t; }});
+      if (!hit) return;
+      _setCjScopeSel(function (p) {{ var n = Object.assign({{}}, p); n[t] = next; return n; }});
+    }});
+  }}, []);
+  var _cjScopes = _cjScopeDefs.map(function (d) {{
+    return {{ fk: d.fk, sel: _cjScopeSel[d.hub] || null, empty: d.empty, hub: d.hub, label: d.label }};
+  }});
+  var _cjScopeBlankLabel = '';
+  var _cjScopeBlank = _cjScopes.some(function (sc) {{
+    if (sc.empty === 'none' && !sc.sel) {{ _cjScopeBlankLabel = _cjScopeBlankLabel || sc.label; return true; }}
+    return false;
+  }});"""
+
+
+def _walk_components(wf: dict):
+    """Yield every component dict in the wireframe — sections, modals,
+    tabs, table header/row templates, detail layouts."""
+    def walk(comps):
+        for c in comps or []:
+            if not isinstance(c, dict):
+                continue
+            yield c
+            for tab in c.get('tabs') or []:
+                yield from walk((tab or {}).get('components'))
+            hs = c.get('headerStrip')
+            if isinstance(hs, dict):
+                yield from walk(hs.get('components'))
+            rt = c.get('rowTemplate')
+            if isinstance(rt, dict):
+                yield from walk(rt.get('components'))
+            lay = c.get('layout')
+            if isinstance(lay, dict):
+                yield from walk(lay.get('components'))
+    for sec in wf.get('layout') or []:
+        yield from walk((sec or {}).get('components'))
+    for modal in wf.get('modals') or []:
+        yield from walk((modal or {}).get('components'))
+
+
+def collect_connection_ids(wf: dict) -> set[str]:
+    """Every connectionId referenced by any source (or columnsSource) in
+    the wireframe. The router uses this to load the join catalogs the
+    scope blocks resolve against."""
+    ids: set[str] = set()
+    for comp in _walk_components(wf):
+        for key in ('source', 'columnsSource', 'optionsSource'):
+            src = comp.get(key)
+            if isinstance(src, dict) and src.get('connectionId'):
+                ids.add(src['connectionId'])
+    return ids
+
+
+def _collect_record_hubs(wf: dict) -> dict[str, dict]:
+    """Find every record-emit FilterBar field on the page and map its
+    bound table ('schema.table') to {'empty': emptyBehavior}. These are
+    the page's hub entities: picking one writes the page-wide selection
+    that scoped widgets subscribe to."""
+    hubs: dict[str, dict] = {}
+    for comp in _walk_components(wf):
+        if comp.get('kind') != 'filterBar':
+            continue
+        src = comp.get('source') or {}
+        if not src.get('connectionId') or not src.get('table'):
+            continue
+        _, schema, table = _qualified_split(src)
+        qualified = f"{schema}.{table}"
+        for f in comp.get('fields') or []:
+            if isinstance(f, dict) and f.get('emit') == 'record' \
+                    and f.get('type') == 'dropdown':
+                if qualified not in hubs:
+                    hubs[qualified] = {'empty': f.get('emptyBehavior', 'all')}
+    return hubs
+
+
+def _cj_scope_blank_wrap(inner_expr: str) -> str:
+    """Wrap a widget's inner expression with the 'pick one first' blank
+    state, shown when a scoping hub has emptyBehavior='none' and no
+    current selection."""
+    blank_el = (
+        "React.createElement('div', { style: { height: '100%', display: 'flex', "
+        "alignItems: 'center', justifyContent: 'center', padding: 12, "
+        "color: 'var(--brand-text-secondary)' } }, "
+        "'Filter by ' + _cjScopeBlankLabel + ' to see rows')"
+    )
+    return f"(_cjScopeBlank ? {blank_el} : {inner_expr})"
 
 
 # ── Custom Actions ──────────────────────────────────────────────────────────
@@ -1911,8 +2100,9 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
     return function () {{ cancelled = true; }};
   }}, []);
   {_cj_filter_subscribe_block(qualified)}
-  var visibleRows = _cjApplyFilters(s.rows, filters);
-  return {_wrap_cell(comp, '(' + inner_expr + ')')};"""
+  {_cj_scope_block(conn, qualified, ctx)}
+  var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
+  return {_wrap_cell(comp, '(' + _cj_scope_blank_wrap(inner_expr) + ')')};"""
 
     name = ctx.register_helper(comp['id'], 'table', body)
     return f"React.createElement({name}, null)"
@@ -3013,7 +3203,8 @@ def _emit_kpi(comp: dict, ctx: RenderContext) -> str:
     return {_js(prefix)} + fixed + (auto_suffix || {_js(suffix)});
   }};
   {_cj_filter_subscribe_block(f"{schema}.{table}")}
-  var visibleRows = _cjApplyFilters(s.rows, filters);
+  {_cj_scope_block(conn, f"{schema}.{table}", ctx)}
+  var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
   var v = 0;
   var m = {_js(mode)};
   if (!s.loading && !s.error) {{
@@ -3024,7 +3215,7 @@ def _emit_kpi(comp: dict, ctx: RenderContext) -> str:
       v = denom !== 0 ? num / denom : 0;
     }}
   }}
-  return {_wrap_cell(comp, inner_expr)};"""
+  return {_wrap_cell(comp, _cj_scope_blank_wrap(inner_expr))};"""
 
     name = ctx.register_helper(comp['id'], 'kpi', body)
     return f"React.createElement({name}, null)"
@@ -3099,7 +3290,8 @@ def _emit_chart(comp: dict, ctx: RenderContext) -> str:
     return 0;
   }};
   {_cj_filter_subscribe_block(f"{schema}.{table}")}
-  var visibleRows = _cjApplyFilters(s.rows, filters);
+  {_cj_scope_block(conn, f"{schema}.{table}", ctx)}
+  var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
   var groups = {{}};
   var seriesKeys = {{}};
   visibleRows.forEach(function (r) {{
@@ -3164,7 +3356,7 @@ def _emit_chart(comp: dict, ctx: RenderContext) -> str:
       }})
     );
   }};
-  return {_wrap_cell(comp, inner_expr)};"""
+  return {_wrap_cell(comp, _cj_scope_blank_wrap(inner_expr))};"""
 
     name = ctx.register_helper(comp['id'], 'chart', body)
     return f"React.createElement({name}, null)"
@@ -3252,9 +3444,10 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
     return function () {{ cancelled = true; }};
   }}, []);
   {_cj_filter_subscribe_block(qualified)}
-  var visibleRows = _cjApplyFilters(s.rows, filters);
+  {_cj_scope_block(conn, qualified, ctx)}
+  var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
   var bodyFields = {_js(body_fields)};
-  return {_wrap_cell(comp, inner_expr)};"""
+  return {_wrap_cell(comp, _cj_scope_blank_wrap(inner_expr))};"""
 
     name = ctx.register_helper(comp['id'], 'cardGrid', body)
     return f"React.createElement({name}, null)"
@@ -3266,7 +3459,18 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
 def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
     """Column board grouped by groupBy field. Cards show titleField +
     bodyFields. Click follows rowAction. Includes a + Add item button per
-    column."""
+    column.
+
+    Columns come from one of two places:
+    - Legacy (no columnsSource): the distinct groupBy values present in
+      the visible rows. Empty columns can't exist by construction.
+    - columnsSource: the ROWS of a related table define the column set
+      (label = columnsLabelField, key matched against card groupBy via
+      columnsKeyField, ordered by columnsOrderField or label). Empty
+      columns render; cards matching no column collect in a trailing '—'
+      column so data is never hidden. The columns table is hub-scoped
+      like any data widget (per-project status sets work).
+    """
     src = comp.get('source') or {}
     if not src.get('connectionId') or not src.get('table'):
         inner = (
@@ -3282,6 +3486,15 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
     row_action = comp.get('rowAction') or 'detail'
     row_action_target = comp.get('rowActionTarget') or ''
     title = comp.get('title') or ''
+
+    cols_src = comp.get('columnsSource') or {}
+    has_cols_source = bool(cols_src.get('connectionId') and cols_src.get('table')
+                           and comp.get('columnsLabelField') and comp.get('columnsKeyField'))
+    cols_conn = cols_schema = cols_table = ''
+    cols_qualified = ''
+    if has_cols_source:
+        cols_conn, cols_schema, cols_table = _qualified_split(cols_src)
+        cols_qualified = f"{cols_schema}.{cols_table}"
 
     card_click_triggers = _triggers_for_event(comp.get('triggers'), 'onCardClick')
     on_click = _emit_row_click_handler(
@@ -3301,23 +3514,119 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } }, "
         f"{title_el}, "
         "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'row', gap: 12, overflowX: 'auto', padding: 4 } }, "
-        "colKeys.map(function (col) { "
-        "return React.createElement('div', { key: col, style: { minWidth: 240, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)' } }, "
-        "React.createElement('div', { style: { flex: 'none', padding: 8, fontWeight: 600, borderBottom: '1px solid var(--brand-border)' } }, col + ' (' + groups[col].length + ')'), "
+        "cols.map(function (col) { "
+        "var cards = groups[col.k] || []; "
+        "return React.createElement('div', { key: col.k, style: { minWidth: 240, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)' } }, "
+        "React.createElement('div', { style: { flex: 'none', padding: 8, fontWeight: 600, borderBottom: '1px solid var(--brand-border)' } }, col.label + ' (' + cards.length + ')'), "
         "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 } }, "
-        "groups[col].map(function (row) { "
+        "cards.map(function (row) { "
         f"return React.createElement('div', {{ key: row.id, onClick: {on_click}, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }}, "
         f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
         "bodyFields.map(function (f) { return React.createElement('div', { key: f, style: { fontSize: 12, color: 'var(--brand-text-secondary)' } }, String(row[f] || '')); })"
         "); })"
         "), "
         "React.createElement('div', { style: { flex: 'none', padding: 6, borderTop: '1px solid var(--brand-border)' } }, "
-        "React.createElement('button', { onClick: addClick(col), style: { width: '100%', padding: '6px 8px', background: 'transparent', border: '1px dashed var(--brand-text-secondary)', borderRadius: 4, cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, '+ Add item')"
+        "col.k === '—' ? null : React.createElement('button', { onClick: addClick(col.raw), style: { width: '100%', padding: '6px 8px', background: 'transparent', border: '1px dashed var(--brand-text-secondary)', borderRadius: 4, cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, '+ Add item')"
         ")"
         "); })"
         "))"
     )
-    inner_expr = f"(s.loading ? {loading_el} : s.error ? {error_el} : {content_el})"
+    inner_expr = f"(loading ? {loading_el} : s.error ? {error_el} : {content_el})"
+
+    # Hub-selection scopes. The kanban is the one widget with TWO scoped
+    # tables (rows + columns), so it emits a union subscription instead of
+    # the shared _cj_scope_block: one selection-state map covering every
+    # hub either table joins to, then per-table scope arrays derived from
+    # it. Ambiguity and zero-join rules match _scope_defs_for.
+    row_scope_defs = _scope_defs_for(conn, qualified, ctx)
+    col_scope_defs = (
+        _scope_defs_for(cols_conn, cols_qualified, ctx) if has_cols_source else []
+    )
+    hub_defs: list[dict] = []
+    _seen_hubs: set[str] = set()
+    for d in row_scope_defs + col_scope_defs:
+        if d['hub'] not in _seen_hubs:
+            _seen_hubs.add(d['hub'])
+            hub_defs.append({'hub': d['hub'], 'empty': d['empty'], 'label': d['label']})
+    if hub_defs:
+        scope_block = f"""var _cjHubDefs = {_js(hub_defs)};
+  var _cjRowScopeDefs = {_js(row_scope_defs)};
+  var _cjColScopeDefs = {_js(col_scope_defs)};
+  var scst = React.useState({{}}); var _cjScopeSel = scst[0]; var _setCjScopeSel = scst[1];
+  React.useEffect(function () {{
+    if (!window.Conjure || !window.Conjure.selection) return undefined;
+    var init = {{}};
+    _cjHubDefs.forEach(function (d) {{
+      var cur = window.Conjure.selection.get(d.hub, null);
+      if (cur) init[d.hub] = cur;
+    }});
+    if (Object.keys(init).length) {{
+      _setCjScopeSel(function (p) {{ return Object.assign({{}}, p, init); }});
+    }}
+    return window.Conjure.selection.subscribe(function (t, slot, next) {{
+      if (slot !== 'primary') return;
+      var hit = _cjHubDefs.some(function (d) {{ return d.hub === t; }});
+      if (!hit) return;
+      _setCjScopeSel(function (p) {{ var n = Object.assign({{}}, p); n[t] = next; return n; }});
+    }});
+  }}, []);
+  var _cjMapScope = function (d) {{ return {{ fk: d.fk, sel: _cjScopeSel[d.hub] || null, empty: d.empty, hub: d.hub, label: d.label }}; }};
+  var _cjScopes = _cjRowScopeDefs.map(_cjMapScope);
+  var _cjColScopes = _cjColScopeDefs.map(_cjMapScope);
+  var _cjScopeBlankLabel = '';
+  var _cjScopeBlank = _cjHubDefs.some(function (d) {{
+    if (d.empty === 'none' && !_cjScopeSel[d.hub]) {{ _cjScopeBlankLabel = _cjScopeBlankLabel || d.label; return true; }}
+    return false;
+  }});"""
+    else:
+        scope_block = (
+            "var _cjScopes = []; var _cjColScopes = []; "
+            "var _cjScopeBlank = false; var _cjScopeBlankLabel = '';"
+        )
+
+    if has_cols_source:
+        cols_fetch_block = f"""var cst = React.useState({{ rows: [], loading: true, error: null }});
+  var colSt = cst[0]; var setColSt = cst[1];
+  React.useEffect(function () {{
+    var cancelled = false;
+    fetch('/data/' + {_js(cols_conn)} + '/' + {_js(cols_schema)} + '/' + {_js(cols_table)})
+      .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
+      .then(function (rows) {{ if (!cancelled) setColSt({{ rows: rows || [], loading: false, error: null }}); }})
+      .catch(function (e) {{ if (!cancelled) setColSt({{ rows: [], loading: false, error: String(e) }}); }});
+    return function () {{ cancelled = true; }};
+  }}, []);"""
+        cols_build_block = f"""var _colKey = {_js(comp.get('columnsKeyField') or '')};
+  var _colLabel = {_js(comp.get('columnsLabelField') or '')};
+  var _colOrder = {_js(comp.get('columnsOrderField') or '')};
+  var _visCols = _cjApplyScope(colSt.rows, _cjColScopes).slice();
+  _visCols.sort(function (a, b) {{
+    if (_colOrder) {{
+      var av = a[_colOrder], bv = b[_colOrder];
+      var an = Number(av), bn = Number(bv);
+      if (!isNaN(an) && !isNaN(bn)) return an - bn;
+      return String(av == null ? '' : av).localeCompare(String(bv == null ? '' : bv));
+    }}
+    return String(a[_colLabel] == null ? '' : a[_colLabel]).localeCompare(String(b[_colLabel] == null ? '' : b[_colLabel]));
+  }});
+  var cols = _visCols.map(function (r) {{
+    return {{ k: String(r[_colKey]), raw: r[_colKey], label: String(r[_colLabel] == null ? '' : r[_colLabel]) }};
+  }});
+  var _known = {{}};
+  cols.forEach(function (c) {{ _known[c.k] = true; }});
+  var groups = {{}};
+  visibleRows.forEach(function (r) {{
+    var k = String(r[groupBy] == null ? '' : r[groupBy]);
+    if (!_known[k]) k = '—';
+    (groups[k] = groups[k] || []).push(r);
+  }});
+  if (groups['—'] && groups['—'].length) {{ cols = cols.concat([{{ k: '—', raw: null, label: '—' }}]); }}
+  var loading = s.loading || colSt.loading;"""
+    else:
+        cols_fetch_block = ""
+        cols_build_block = """var groups = {};
+  visibleRows.forEach(function (r) { var k = String(r[groupBy] == null || r[groupBy] === '' ? '—' : r[groupBy]); (groups[k] = groups[k] || []).push(r); });
+  var cols = Object.keys(groups).map(function (k) { return { k: k, raw: k, label: k }; });
+  var loading = s.loading;"""
 
     body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
   var s = st[0]; var setS = st[1];
@@ -3329,23 +3638,26 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
     return function () {{ cancelled = true; }};
   }}, []);
+  {cols_fetch_block}
   {_cj_filter_subscribe_block(qualified)}
-  var visibleRows = _cjApplyFilters(s.rows, filters);
+  {scope_block}
+  var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
   var bodyFields = {_js(body_fields)};
   var groupBy = {_js(group_by)};
-  var groups = {{}};
-  visibleRows.forEach(function (r) {{ var k = r[groupBy] || '—'; (groups[k] = groups[k] || []).push(r); }});
-  var colKeys = Object.keys(groups);
+  {cols_build_block}
   var addClick = function (colValue) {{
     return function () {{
       var seed = {{}}; seed[groupBy] = colValue;
+      // Adding while hub-scoped seeds the FK too — a task added to a
+      // project-filtered board belongs to that project.
+      _cjScopes.forEach(function (sc) {{ if (sc.sel) seed[sc.fk] = sc.sel.id; }});
       fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)}, {{
         method: 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
         body: JSON.stringify(seed)
       }});
     }};
   }};
-  return {_wrap_cell(comp, inner_expr)};"""
+  return {_wrap_cell(comp, _cj_scope_blank_wrap(inner_expr))};"""
 
     name = ctx.register_helper(comp['id'], 'kanban', body)
     return f"React.createElement({name}, null)"
@@ -3359,14 +3671,21 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
     - 'search'   → freeform <input type="text">; publishes the typed
                    substring on every change. Right for high-cardinality
                    columns like names or descriptions.
-    - 'dropdown' → <select> populated with the sorted distinct values of
-                   that column from the bound source data; publishes the
-                   chosen value (empty string = "All"). Right for
-                   categorical columns like state, status, owner.
+    - 'dropdown' → <select>. With emit='value' (default) it's populated
+                   with the sorted distinct values of the column and
+                   publishes the chosen value (empty string = "All") on
+                   the filter bus. With emit='record' it's populated with
+                   the ROWS of the bound table (label = field, value =
+                   row id) and picking writes the row into the page-wide
+                   selection store (Conjure.selection) — the hub that
+                   auto-scopes every widget with a catalog FK to this
+                   table.
 
     Sibling data widgets sharing this source listen on the
     Conjure.bus 'filter' event with payload { source, filters }, where
-    `filters` is a { fieldName: chosenValue } map across all fields.
+    `filters` is a { fieldName: chosenValue } map across all VALUE-emit
+    fields. Record-emit fields never ride the filter bus — they are
+    entity selections, not column matches.
 
     Backward compat: a legacy fields entry that's a bare string is
     coerced to { field: name, type: 'search' } below — preserving how
@@ -3377,12 +3696,15 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
     fields: list[dict] = []
     for f in raw_fields:
         if isinstance(f, str):
-            fields.append({'field': f, 'type': 'search'})
+            fields.append({'field': f, 'type': 'search', 'emit': 'value'})
         elif isinstance(f, dict):
             fields.append({
                 'field': f.get('field', ''),
                 'type': f.get('type', 'search'),
+                'emit': f.get('emit', 'value'),
             })
+    record_fields = [f['field'] for f in fields
+                     if f['emit'] == 'record' and f['type'] == 'dropdown']
 
     qualified = ''
     conn = schema = table = ''
@@ -3405,7 +3727,22 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
             "background: 'var(--cj-input-bg, var(--brand-surface))', "
             "color: 'var(--cj-input-text, var(--brand-text))'"
         )
-        if ftype == 'dropdown':
+        if ftype == 'dropdown' and f.get('emit') == 'record':
+            # Entity selector — options are ROWS (value = row id, label =
+            # this field). Picking writes the page-wide selection; the
+            # filter bus is not involved.
+            control = (
+                "React.createElement('select', { "
+                "className: 'cj-input', "
+                f"value: state[{_js(fname)}] || '', "
+                f"onChange: recordChange({_js(fname)}), "
+                f"style: {{ {control_style} }} "
+                "}, "
+                f"React.createElement('option', {{ value: '' }}, 'All ' + {_js(table or fname)}), "
+                f"recordRows.map(function (r) {{ return React.createElement('option', {{ key: String(r.id), value: String(r.id) }}, String(r[{_js(fname)}] == null ? r.id : r[{_js(fname)}])); }})"
+                ")"
+            )
+        elif ftype == 'dropdown':
             control = (
                 "React.createElement('select', { "
                 "className: 'cj-input', "
@@ -3445,16 +3782,27 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
         f"{fields_js}, "
         # Clear is a neutral control, not a primary action — it takes the
         # input treatment (cj-input), not the button one.
-        "React.createElement('button', { className: 'cj-input', onClick: function () { setState({}); publishFilter({}); }, style: { padding: '6px 12px', border: 'var(--cj-input-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))', background: 'var(--cj-input-bg, transparent)', color: 'var(--cj-input-text, var(--brand-text))', cursor: 'pointer', marginLeft: 'auto' } }, 'Clear')"
+        "React.createElement('button', { className: 'cj-input', onClick: clearAll, style: { padding: '6px 12px', border: 'var(--cj-input-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))', background: 'var(--cj-input-bg, transparent)', color: 'var(--cj-input-text, var(--brand-text))', cursor: 'pointer', marginLeft: 'auto' } }, 'Clear')"
         "))"
     )
 
-    # Only fetch distinct values when at least one field is a dropdown —
-    # search-only filterBars need no source round trip. Distinct values
-    # are derived client-side from a single fetch.
-    dropdown_field_names = [f['field'] for f in fields if f['type'] == 'dropdown']
+    # Only fetch when a field actually needs source rows: value-emit
+    # dropdowns derive distinct values; record-emit dropdowns list the
+    # rows themselves. Search-only filterBars need no round trip.
+    dropdown_field_names = [f['field'] for f in fields
+                            if f['type'] == 'dropdown' and f['emit'] != 'record']
     fetch_block = ""
-    if dropdown_field_names and conn and schema and table:
+    if (dropdown_field_names or record_fields) and conn and schema and table:
+        record_sort = ""
+        if record_fields:
+            # Rows sorted once by the first record field's label — the
+            # typical case is a single entity selector per bar.
+            record_sort = f"""
+        var sorted = (rows || []).slice().sort(function (a, b) {{
+          var af = a[{_js(record_fields[0])}]; var bf = b[{_js(record_fields[0])}];
+          return String(af == null ? '' : af).localeCompare(String(bf == null ? '' : bf));
+        }});
+        setRecordRows(sorted);"""
         fetch_block = f"""  React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
@@ -3470,7 +3818,7 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
           }});
           dv[f] = Object.keys(seen).sort();
         }});
-        setDistinctValues(dv);
+        setDistinctValues(dv);{record_sort}
       }})
       .catch(function () {{ /* leave distinctValues empty on error */ }});
     return function () {{ cancelled = true; }};
@@ -3479,21 +3827,63 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
     # Per-field type map used at publish time so consumers can pick the
     # right match semantics: 'dropdown' → exact match, 'search' → case-
     # insensitive substring. Internal state stores plain values; the type
-    # is applied as the value leaves on the bus.
+    # is applied as the value leaves on the bus. Record-emit fields never
+    # ride the bus — their state key is skipped at publish time.
     field_type_map = {f['field']: f['type'] for f in fields}
+
+    # Record-emit plumbing: selection writes on change, mount-sync so the
+    # select reflects a selection made elsewhere (row click, restored
+    # deep link), and Clear clears the hub selection too.
+    record_block = ""
+    if record_fields:
+        record_block = f"""  var _recordFields = {_js(record_fields)};
+  var recordChange = function (fname) {{
+    return function (e) {{
+      var val = e.target.value;
+      var n = Object.assign({{}}, state); n[fname] = val; setState(n);
+      if (!window.Conjure || !window.Conjure.selection) return;
+      if (val === '') {{ window.Conjure.selection.clear({_js(qualified)}); return; }}
+      var row = null;
+      for (var i = 0; i < recordRows.length; i++) {{
+        if (String(recordRows[i].id) === val) {{ row = recordRows[i]; break; }}
+      }}
+      window.Conjure.selection.set({_js(qualified)}, null, {{ id: row ? row.id : val, record: row }});
+    }};
+  }};
+  React.useEffect(function () {{
+    if (!window.Conjure || !window.Conjure.selection) return undefined;
+    var cur = window.Conjure.selection.get({_js(qualified)}, null);
+    if (cur) {{
+      setState(function (p) {{ var n = Object.assign({{}}, p); _recordFields.forEach(function (f) {{ n[f] = String(cur.id); }}); return n; }});
+    }}
+    return window.Conjure.selection.subscribe(function (t, slot, next) {{
+      if (t !== {_js(qualified)} || slot !== 'primary') return;
+      setState(function (p) {{ var n = Object.assign({{}}, p); _recordFields.forEach(function (f) {{ n[f] = next ? String(next.id) : ''; }}); return n; }});
+    }});
+  }}, []);"""
+
+    clear_selection_js = (
+        f" if (window.Conjure && window.Conjure.selection) window.Conjure.selection.clear({_js(qualified)});"
+        if record_fields else ""
+    )
 
     body = f"""  var st = React.useState({{}}); var state = st[0]; var setState = st[1];
   var dvs = React.useState({{}}); var distinctValues = dvs[0]; var setDistinctValues = dvs[1];
+  var rst = React.useState([]); var recordRows = rst[0]; var setRecordRows = rst[1];
 {fetch_block}
   var _filterTypes = {_js(field_type_map)};
+  var _recordSkip = {_js({f: True for f in record_fields})};
   var publishFilter = function (s) {{
     if (!window.Conjure || !window.Conjure.bus) return;
     var typed = {{}};
     Object.keys(s || {{}}).forEach(function (k) {{
+      if (_recordSkip[k]) return;
       typed[k] = {{ value: s[k], type: _filterTypes[k] || 'search' }};
     }});
     window.Conjure.bus.publish('filter', {{ source: {_js(qualified)}, filters: typed }});
   }};
+  var clearAll = function () {{ setState({{}}); publishFilter({{}});{clear_selection_js} }};
+{record_block}
   return {_wrap_cell(comp, inner_expr)};"""
 
     name = ctx.register_helper(comp['id'], 'filterBar', body)

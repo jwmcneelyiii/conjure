@@ -3435,14 +3435,14 @@ function _filterFieldName(entry) {
   return entry.field || '';
 }
 
-function appendField(doc, componentId, slot, fieldName, type) {
+function appendField(doc, componentId, slot, fieldName, type, extra) {
   const next = JSON.parse(JSON.stringify(doc));
   const ctx = findComponentContext(next, componentId);
   if (!ctx || !ctx.comp) return doc;
   if (!Array.isArray(ctx.comp[slot])) ctx.comp[slot] = [];
   if (_isFilterBarFieldsSlot(ctx.comp, slot)) {
     if (!ctx.comp[slot].some(e => _filterFieldName(e) === fieldName)) {
-      ctx.comp[slot].push({ field: fieldName, type: type || 'search' });
+      ctx.comp[slot].push({ field: fieldName, type: type || 'search', ...(extra || {}) });
     }
   } else {
     if (!ctx.comp[slot].includes(fieldName)) {
@@ -3460,8 +3460,10 @@ function setFieldAt(doc, componentId, slot, idx, fieldName) {
   if (idx < 0 || idx >= ctx.comp[slot].length) return doc;
   if (_isFilterBarFieldsSlot(ctx.comp, slot)) {
     const cur = ctx.comp[slot][idx];
-    const prevType = (cur && typeof cur === 'object' && cur.type) ? cur.type : 'search';
-    ctx.comp[slot][idx] = { field: fieldName, type: prevType };
+    const prev = (cur && typeof cur === 'object') ? cur : {};
+    // Preserve the control config (type/emit/emptyBehavior) — only the
+    // bound column changes.
+    ctx.comp[slot][idx] = { ...prev, field: fieldName, type: prev.type || 'search' };
   } else {
     ctx.comp[slot][idx] = fieldName;
   }
@@ -3478,18 +3480,32 @@ function removeFieldAt(doc, componentId, slot, idx) {
   return next;
 }
 
-// Set the per-field type on a FilterBar field entry. Coerces a legacy
-// bare-string entry to the {field, type} shape in place.
-function setFilterFieldType(doc, componentId, idx, type) {
+// Patch props on a FilterBar field entry (type / emit / emptyBehavior).
+// Coerces a legacy bare-string entry to the object shape in place and
+// preserves whatever isn't in the patch.
+function setFilterFieldProps(doc, componentId, idx, patch) {
   const next = JSON.parse(JSON.stringify(doc));
   const ctx = findComponentContext(next, componentId);
   if (!ctx || !ctx.comp || ctx.comp.kind !== 'filterBar') return doc;
   if (!Array.isArray(ctx.comp.fields)) return doc;
   if (idx < 0 || idx >= ctx.comp.fields.length) return doc;
   const cur = ctx.comp.fields[idx];
+  const prev = (cur && typeof cur === 'object') ? cur : {};
   const name = _filterFieldName(cur);
-  ctx.comp.fields[idx] = { field: name, type };
+  const merged = { ...prev, field: name, type: prev.type || 'search', ...patch };
+  // 'record' only makes sense on a dropdown; switching back to search
+  // sheds the entity-selector config.
+  if (merged.type !== 'dropdown' && merged.emit === 'record') {
+    delete merged.emit;
+    delete merged.emptyBehavior;
+  }
+  ctx.comp.fields[idx] = merged;
   return next;
+}
+
+// Back-compat shim for the original single-prop setter.
+function setFilterFieldType(doc, componentId, idx, type) {
+  return setFilterFieldProps(doc, componentId, idx, { type });
 }
 
 // Encode a field reference as a dotted ref if it comes from a different table
@@ -3838,7 +3854,9 @@ function TablePicker({ anchor, pageSchema, currentSource, onPick, onUnbind, onCl
 function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear, onClose, hint,
                        /* Optional per-context controls. The caller sets these only when the
                           picker was opened from a slot that supports the extra config. */
-                       filterFieldType, onSetFilterFieldType }) {
+                       filterFieldType, onSetFilterFieldType,
+                       filterFieldEmit, onSetFilterFieldEmit,
+                       filterFieldEmpty, onSetFilterFieldEmpty }) {
   const [q, setQ] = useState('');
   const lc = q.trim().toLowerCase();
   const matches = (s) => !lc || (s || '').toLowerCase().includes(lc);
@@ -3986,23 +4004,15 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
       {/* Per-context: FilterBar field's render type (search vs dropdown).
           Rendered only when the caller passes the setter — keeps the picker
           a single component without polluting unrelated contexts. */}
-      {onSetFilterFieldType && (
-        <div style={{ borderTop: '1px solid var(--brand-border)', padding: '8px 12px' }}>
-          <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
-                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
-                         marginBottom: 6 }}>
-            Control type
-          </div>
+      {onSetFilterFieldType && (() => {
+        const seg = (items, current, onSet) => (
           <div style={{ display: 'inline-flex', borderRadius: 4, overflow: 'hidden',
                         border: '1px solid var(--brand-border)' }}>
-            {[
-              { key: 'search', label: 'Search', hint: 'Free-text input; matches any substring.' },
-              { key: 'dropdown', label: 'Dropdown', hint: 'Select one of the distinct values from the data.' },
-            ].map(({ key, label, hint: tip }) => {
-              const active = (filterFieldType || 'search') === key;
+            {items.map(({ key, label, hint: tip }) => {
+              const active = current === key;
               return (
                 <div key={key}
-                  onClick={() => onSetFilterFieldType(key)}
+                  onClick={() => onSet(key)}
                   title={tip}
                   style={{ padding: '4px 10px', fontSize: 11, cursor: 'pointer',
                            background: active
@@ -4016,8 +4026,52 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
               );
             })}
           </div>
-        </div>
-      )}
+        );
+        const secLabel = (text) => (
+          <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
+                         letterSpacing: 0.5, color: 'var(--brand-text-secondary)',
+                         margin: '6px 0' }}>
+            {text}
+          </div>
+        );
+        const isDropdown = (filterFieldType || 'search') === 'dropdown';
+        const isRecord = isDropdown && filterFieldEmit === 'record';
+        return (
+          <div style={{ borderTop: '1px solid var(--brand-border)', padding: '8px 12px' }}>
+            {secLabel('Control type')}
+            {seg([
+              { key: 'search', label: 'Search', hint: 'Free-text input; matches any substring.' },
+              { key: 'dropdown', label: 'Dropdown', hint: 'Select from the data.' },
+            ], filterFieldType || 'search', onSetFilterFieldType)}
+            {/* Value vs record: a value dropdown lists the column's distinct
+                values and narrows same-table widgets. A record dropdown lists
+                the table's ROWS — picking one selects that record page-wide,
+                which scopes every widget related to this table. */}
+            {isDropdown && onSetFilterFieldEmit && (
+              <>
+                {secLabel('Choice selects')}
+                {seg([
+                  { key: 'value', label: 'A value',
+                    hint: 'Match rows where this column equals the chosen value (same-table widgets).' },
+                  { key: 'record', label: 'A record',
+                    hint: 'Pick one row of this table; related widgets on the page follow the pick.' },
+                ], filterFieldEmit || 'value', onSetFilterFieldEmit)}
+              </>
+            )}
+            {isRecord && onSetFilterFieldEmpty && (
+              <>
+                {secLabel('When nothing is picked')}
+                {seg([
+                  { key: 'all', label: 'Show all rows',
+                    hint: 'Related widgets show everything until a record is picked.' },
+                  { key: 'none', label: 'Require a pick',
+                    hint: 'Related widgets stay blank until a record is picked.' },
+                ], filterFieldEmpty || 'all', onSetFilterFieldEmpty)}
+              </>
+            )}
+          </div>
+        );
+      })()}
       {currentField && onClear && (
         <div onClick={onClear}
           style={{ padding: '8px 12px', fontSize: 11, color: '#ef4444',
@@ -6938,12 +6992,15 @@ function MockFilterBar({ comp, onOpenFieldPicker, onRemoveField }) {
   const display = fields.length > 0 ? fields : ['Status', 'Date', 'Owner'];
   const fieldName = (f) => (f == null ? '' : (typeof f === 'string' ? f : (f.field || '')));
   const isDropdown = (f) => (f && typeof f === 'object' && f.type === 'dropdown');
+  const isRecord = (f) => (isDropdown(f) && f.emit === 'record');
   // A bound field chip's label includes a small "▾" glyph when the field
   // is configured as a dropdown, so the canvas advertises the runtime
   // behavior without needing the user to inspect each chip. Search fields
-  // render naked — absence is its own indicator.
+  // render naked — absence is its own indicator. Record-emit dropdowns
+  // (entity selectors) get "⦿" — picking one selects a record page-wide.
   const labelFor = (f) => {
     const name = fieldName(f);
+    if (isRecord(f)) return `${name} ⦿`;
     return isDropdown(f) ? `${name} ▾` : name;
   };
   return (
@@ -9507,6 +9564,69 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
               onSourceChange={setSource}
               emptyMessage="No readable tables for this page audience." />
 
+            <_SettingsSectionLabel>Columns</_SettingsSectionLabel>
+            {/* Column set: distinct card values (legacy, empty columns
+                vanish) or the rows of a related table (stable columns,
+                empties render — per-project status lists work). */}
+            <div style={{ display: 'inline-flex', borderRadius: 4, overflow: 'hidden',
+                          border: '1px solid var(--brand-border)', marginBottom: 6 }}>
+              {[
+                { key: 'values', label: 'From card values',
+                  hint: 'One column per distinct value of the group-by field. Empty columns disappear.' },
+                { key: 'table', label: 'From a table',
+                  hint: 'One column per row of a related table. Empty columns stay visible.' },
+              ].map(({ key, label, hint: tip }) => {
+                const active = (comp.columnsSource ? 'table' : 'values') === key;
+                return (
+                  <div key={key}
+                    title={tip}
+                    onClick={() => {
+                      if (key === 'values') {
+                        onUpdateProps({ columnsSource: null, columnsLabelField: '',
+                                        columnsKeyField: '', columnsOrderField: '' });
+                      } else if (!comp.columnsSource) {
+                        // Placeholder until a table is picked below.
+                        onUpdateProps({ columnsSource: source ? { ...source } : null });
+                      }
+                    }}
+                    style={{ padding: '4px 10px', fontSize: 11, cursor: 'pointer',
+                             background: active
+                               ? 'color-mix(in srgb, var(--brand-primary) 14%, transparent 86%)'
+                               : 'transparent',
+                             color: active ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+                             fontWeight: active ? 600 : 400, userSelect: 'none' }}>
+                    {label}
+                  </div>
+                );
+              })}
+            </div>
+            {comp.columnsSource && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <_DataSourceRow source={comp.columnsSource} options={sourceOptions}
+                  onSourceChange={(next) => onUpdateProps({
+                    columnsSource: next, columnsLabelField: '',
+                    columnsKeyField: '', columnsOrderField: '',
+                  })}
+                  emptyMessage="No readable tables for this page audience." />
+                <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
+                  value={comp.columnsLabelField || ''}
+                  onChange={(v) => onUpdateProp('columnsLabelField', v || '')}
+                  placeholder="— column label field —" />
+                <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
+                  value={comp.columnsKeyField || ''}
+                  onChange={(v) => onUpdateProp('columnsKeyField', v || '')}
+                  placeholder="— column key field (matches the card group-by value) —" />
+                <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
+                  value={comp.columnsOrderField || ''}
+                  onChange={(v) => onUpdateProp('columnsOrderField', v || '')}
+                  placeholder="— order by (optional, defaults to label) —" />
+                <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  Cards land in the column whose key equals their group-by value.
+                  Cards matching no column collect under "—".
+                </span>
+              </div>
+            )}
+
             <_RowActionPicker comp={comp}
               onUpdateProp={onUpdateProp}
               onUpdateProps={onUpdateProps}
@@ -9575,6 +9695,46 @@ function _FilterBarSettingsButton({ comp, onUpdateProp, onUpdateProps, positionR
               share the same source. Add filter fields by clicking the chips
               inline on the canvas.
             </span>
+            {/* Derived wiring for record-emit fields (entity selectors): show
+                which tables the pick will scope, straight from the catalog's
+                relationship matrix — no mystery wiring. Ambiguous FK paths
+                (two joins to this table) are called out as NOT auto-wired. */}
+            {(() => {
+              const hasRecord = (comp.fields || []).some(
+                f => f && typeof f === 'object' && f.emit === 'record' && f.type === 'dropdown');
+              if (!hasRecord || !source) return null;
+              const connObj = ((pageSchema && pageSchema.connections) || [])
+                .find(c => c.id === source.connectionId);
+              const joins = (connObj && connObj.joins) || [];
+              const byLeft = {};
+              joins.forEach(j => {
+                if (j.right_table === source.table && (j.cardinality || 'to_one') === 'to_one') {
+                  (byLeft[j.left_table] = byLeft[j.left_table] || []).push(j);
+                }
+              });
+              const wired = Object.entries(byLeft).filter(([, js]) => js.length === 1);
+              const ambiguous = Object.entries(byLeft).filter(([, js]) => js.length > 1);
+              return (
+                <div style={{ marginTop: 8, padding: '6px 8px', borderRadius: 4,
+                              background: 'color-mix(in srgb, var(--brand-primary) 8%, transparent 92%)',
+                              fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+                  <div style={{ fontWeight: 700, marginBottom: 2 }}>⦿ Record picker wiring</div>
+                  {wired.length === 0 && ambiguous.length === 0 && (
+                    <div>No tables on this connection relate to {source.table} —
+                      picking a record won't scope anything yet.</div>
+                  )}
+                  {wired.map(([lt, js]) => (
+                    <div key={lt}>Scopes <b>{lt}</b> via {js[0].left_column}</div>
+                  ))}
+                  {ambiguous.map(([lt, js]) => (
+                    <div key={lt} style={{ color: '#b45309' }}>
+                      <b>{lt}</b> has {js.length} relationships to {source.table}
+                      ({js.map(j => j.left_column).join(', ')}) — ambiguous, not auto-wired.
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
             <_SettingsSectionLabel>Background fill</_SettingsSectionLabel>
             <_ColorRow label="Card background" value={bg}
@@ -14915,7 +15075,14 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     const ref = encodeFieldRef(targetComp.source, fromTable, field);
     let next;
     if (openPicker.mode === 'append') {
-      next = appendField(doc, openPicker.componentId, openPicker.slot, ref, openPicker.appendType);
+      // Staged filter-field config (emit/emptyBehavior) rides along when
+      // the append picker configured an entity selector.
+      const extra = {};
+      if (openPicker.appendEmit === 'record') {
+        extra.emit = 'record';
+        extra.emptyBehavior = openPicker.appendEmpty || 'all';
+      }
+      next = appendField(doc, openPicker.componentId, openPicker.slot, ref, openPicker.appendType, extra);
     } else if (openPicker.index !== undefined && openPicker.index !== null) {
       next = setFieldAt(doc, openPicker.componentId, openPicker.slot, openPicker.index, ref);
     } else {
@@ -15083,17 +15250,39 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
           && openPicker.slot === 'fields';
         let filterFieldType = null;
         let onSetFilterFieldType = null;
+        let filterFieldEmit = null;
+        let onSetFilterFieldEmit = null;
+        let filterFieldEmpty = null;
+        let onSetFilterFieldEmpty = null;
         if (isFilterBarFields && openPicker.mode === 'append') {
           filterFieldType = openPicker.appendType || 'search';
           onSetFilterFieldType = (t) => {
             setOpenPicker(p => (p ? { ...p, appendType: t } : p));
           };
+          filterFieldEmit = openPicker.appendEmit || 'value';
+          onSetFilterFieldEmit = (v) => {
+            setOpenPicker(p => (p ? { ...p, appendEmit: v } : p));
+          };
+          filterFieldEmpty = openPicker.appendEmpty || 'all';
+          onSetFilterFieldEmpty = (v) => {
+            setOpenPicker(p => (p ? { ...p, appendEmpty: v } : p));
+          };
         } else if (isFilterBarFields) {
           const idx = openPicker.index;
           const entry = (targetComp.fields || [])[idx];
-          filterFieldType = (entry && typeof entry === 'object' && entry.type) ? entry.type : 'search';
+          const entryObj = (entry && typeof entry === 'object') ? entry : {};
+          filterFieldType = entryObj.type || 'search';
           onSetFilterFieldType = (t) => {
-            onWireframeChange(setFilterFieldType(doc, openPicker.componentId, idx, t));
+            onWireframeChange(setFilterFieldProps(doc, openPicker.componentId, idx, { type: t }));
+          };
+          filterFieldEmit = entryObj.emit || 'value';
+          onSetFilterFieldEmit = (v) => {
+            onWireframeChange(setFilterFieldProps(doc, openPicker.componentId, idx,
+              v === 'record' ? { emit: 'record' } : { emit: 'value' }));
+          };
+          filterFieldEmpty = entryObj.emptyBehavior || 'all';
+          onSetFilterFieldEmpty = (v) => {
+            onWireframeChange(setFilterFieldProps(doc, openPicker.componentId, idx, { emptyBehavior: v }));
           };
         }
         return (
@@ -15106,7 +15295,11 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
             onClear={openPicker.mode !== 'append' && currentFieldForOpenPicker() ? handleClearField : null}
             onClose={closePicker}
             filterFieldType={filterFieldType}
-            onSetFilterFieldType={onSetFilterFieldType} />
+            onSetFilterFieldType={onSetFilterFieldType}
+            filterFieldEmit={filterFieldEmit}
+            onSetFilterFieldEmit={onSetFilterFieldEmit}
+            filterFieldEmpty={filterFieldEmpty}
+            onSetFilterFieldEmpty={onSetFilterFieldEmpty} />
         );
       })()}
     </div>
@@ -16640,6 +16833,14 @@ function App() {
     const wireframeDocJson = wireframeDoc
       ? JSON.stringify(wireframeDoc).replace(/<\//g, '<\\/')
       : 'null';
+    // Join catalog for the unified renderer's child auto-scope
+    // (record-emit filter → hub selection → scoped widgets). Keyed by
+    // connection id; the page-schema joins are already permission-
+    // filtered and qualified ('schema.table' strings).
+    const schemaCatalogJson = JSON.stringify(
+      Object.fromEntries(((pageSchema && pageSchema.connections) || [])
+        .map(c => [c.id, { joins: c.joins || [] }]))
+    ).replace(/<\//g, '<\\/');
     const b = _brandingCache || BRANDING_DEFAULTS;
     const textOnPrimary = textOnColor(b.color_primary || '#2563eb');
     const brandCSS = `:root {
@@ -17782,6 +17983,7 @@ function App() {
   <\/script>
   <script id="__conjure_page_code" type="text/plain">${(code || '').replace(/<\//g, '<\\/')}<\/script>
   <script id="__conjure_wireframe_doc" type="application/json">${wireframeDocJson}<\/script>
+  <script id="__conjure_schema_catalog" type="application/json">${schemaCatalogJson}<\/script>
   <script>
     try {
       // Phase 4: when a wireframe doc is present and the unified JS
@@ -17793,6 +17995,11 @@ function App() {
       var _wfText = document.getElementById('__conjure_wireframe_doc').textContent;
       var _wf = null;
       try { _wf = _wfText && _wfText !== 'null' ? JSON.parse(_wfText) : null; } catch (e) { _wf = null; }
+      var _schemaCatalog = null;
+      try {
+        var _scText = document.getElementById('__conjure_schema_catalog').textContent;
+        _schemaCatalog = _scText ? JSON.parse(_scText) : null;
+      } catch (e) { _schemaCatalog = null; }
       var _useUnified = _wf && window.Conjure && window.Conjure.render
                         && typeof window.Conjure.render.renderPage === 'function';
       // Diagnostic log so we can confirm which render path the iframe
@@ -17813,6 +18020,7 @@ function App() {
         App = function (props) {
           return window.Conjure.render.renderPage(_wf, {
             canvasMode: false,
+            schemaCatalog: _schemaCatalog,
             pageId: (props && props.pageId) || (window.__CONJURE_PAGE_ID || ''),
             // Thread the URL sub-route through so PageRoot can render ONE
             // section at a time (within-page list↔detail routing).

@@ -1406,6 +1406,18 @@ richTextEditor / aiPanel / chart)
                   as table — detail / edit / openModal / rowActionTarget /
                   none); default 'detail'.
 
+                  COLUMNS FROM A RELATED TABLE — when comp.columnsSource is
+                  set, the column set is the ROWS of that table instead of
+                  distinct groupBy values: fetch columnsSource, one column
+                  per row, heading = row[columnsLabelField], ordered by
+                  columnsOrderField (fallback: label). A card belongs to
+                  the column where String(card[groupBy]) ===
+                  String(colRow[columnsKeyField]). Render EMPTY columns
+                  too; collect cards matching no column under a trailing
+                  '—' column. If the columns table has an FK to a
+                  page-selected table (rule 3), narrow the columns by that
+                  selection as well.
+
                   ── LAYOUT (PATTERN B — per-column horizontal scroll) ─────
                   The kanban container fills its grid cell exactly and never
                   pushes past it. Columns stay on a single row and scroll
@@ -1761,6 +1773,20 @@ __KANBAN_DND_BLOCK__
                   rendering when layout is vertical).
 - filterBar     — row of filter inputs for comp.fields. Each filter narrows
                   sibling data widgets that share its source (use the bus 'filter' event).
+
+                  RECORD-EMIT FIELDS — a field with emit='record' (always
+                  type='dropdown') is an ENTITY SELECTOR, not a value
+                  match. Its options are the ROWS of the bar's source
+                  (option label = the field, option value = row.id).
+                  On pick: window.Conjure.selection.set('<schema.table>',
+                  null, { id: row.id, record: row }); on clear:
+                  window.Conjure.selection.clear('<schema.table>').
+                  Do NOT publish record fields on the 'filter' bus event.
+                  Widgets whose table has a catalog FK to this table
+                  narrow themselves from that selection (rule 3 above).
+                  The field's emptyBehavior ('all' | 'none') says what
+                  dependent widgets do with no selection: show all rows,
+                  or a "pick one first" blank state.
 
                   LAYOUT — PATTERN A (wrapping flex). Outer container has
                   flexWrap:'wrap'. Each field is a label-above-input column
@@ -4365,7 +4391,29 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
             # preamble; the renderer just emits the call site keyed off
             # the stripped wireframe's `_hasCode` flag.
             wf_for_render = wireframe_for_prompt or existing_wireframe
-            ctx = wireframe_render.RenderContext()
+            # Join catalogs for every connection the wireframe touches —
+            # the renderer's child auto-scope resolves FK paths from
+            # these at emit time (record-emit filter → hub selection →
+            # scoped widgets). A missing/unreadable catalog just means
+            # no scopes wire up for that connection; never fatal.
+            _scope_catalog: dict = {}
+            try:
+                _conn_ids = wireframe_render.collect_connection_ids(wf_for_render)
+                if _conn_ids:
+                    _pool = await get_conjure_pool()
+                    for _cid in _conn_ids:
+                        _crow = await _pool.fetchrow(
+                            "SELECT catalog FROM connections WHERE id = $1", _cid
+                        )
+                        if not _crow:
+                            continue
+                        _cat = _crow["catalog"]
+                        if isinstance(_cat, str):
+                            _cat = _json.loads(_cat)
+                        _scope_catalog[_cid] = {"joins": (_cat or {}).get("joins") or []}
+            except Exception as _sc_err:
+                print(f"[wireframe_render] scope-catalog load failed page={body.page_id}: {_sc_err}")
+            ctx = wireframe_render.RenderContext(schema_catalog=_scope_catalog)
             print(f"[wireframe_render] entering deterministic path page={body.page_id}")
             deterministic_code = wireframe_render.render_page(wf_for_render, ctx)
             v = wireframe_validator.validate_emitted_code(deterministic_code, wf_for_render)
