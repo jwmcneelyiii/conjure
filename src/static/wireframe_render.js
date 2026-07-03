@@ -1333,10 +1333,25 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
-      // Clicked-row highlight — drives the .cj-selected class that style
-      // presets skin (rowSelected slot). Local per-table state.
+      // Row highlight — drives the .cj-selected class that style presets
+      // skin (rowSelected slot). Derived from the page-wide selection
+      // store (not just local clicks) so row buttons and sibling widgets
+      // selecting the same record light the row too.
       var selSt = React.useState(null);
       var selectedRowId = selSt[0]; var setSelectedRowId = selSt[1];
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!window.Conjure || !window.Conjure.selection) return undefined;
+        // Read current selection at mount — row-click navigation can
+        // remount this component, and subscribe() only reports FUTURE
+        // changes; without the initial read the highlight is lost.
+        var cur = window.Conjure.selection.get(qualified, null);
+        if (cur) setSelectedRowId(cur.id);
+        return window.Conjure.selection.subscribe(function (t, slot, next) {
+          if (t !== qualified || slot !== 'primary') return;
+          setSelectedRowId(next ? next.id : null);
+        });
+      }, []);
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -1419,6 +1434,9 @@
             height: (rowHeight * rtRows) + 'px',
             borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))',
             cursor: (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
+            // Overlay-scrollbar gutter — see the thead comment.
+            paddingRight: 12,
+            boxSizing: 'border-box',
           },
         }, cells);
       });
@@ -1435,17 +1453,40 @@
           : null,
         h('div', {
           key: 'scroll',
-          style: { flex: 1, minHeight: 0, overflow: 'auto' },
+          // cj-scroll = slim styled scrollbar (shell CSS). Styling a
+          // webkit scrollbar makes it CLASSIC (takes layout space), so
+          // it can no longer float over the rightmost cells. overflowX
+          // hidden: a 1fr grid never legitimately scrolls sideways.
+          className: 'cj-scroll',
+          style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' },
         }, h('table', {
-          style: { width: '100%', borderCollapse: 'collapse' },
+          // borderCollapse 'separate': collapsed borders break position:
+          // sticky on thead in several engines. Visually identical here —
+          // all our borders are inline on the grid rows, not the table.
+          style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 },
         }, [
-          h('thead', { key: 'thead' },
+          // Sticky goes on THEAD (its containing block is the whole
+          // table); on the tr it would have no room to stick inside
+          // thead. The tr carries the fill (--cj-thead-bg → preset, else
+          // the widget's own background) so scrolled rows can't ghost
+          // through the frozen header.
+          h('thead', {
+            key: 'thead',
+            style: { position: 'sticky', top: 0, zIndex: 2 },
+          },
             h('tr', {
               className: 'cj-thead',
               style: {
                 display: 'grid',
                 gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+                background: 'var(--cj-thead-bg, ' + bgExpr(comp) + ')',
                 borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))',
+                // Right padding reserves the overlay-scrollbar zone (macOS
+                // overlay bars float over content and CANNOT be forced to
+                // take layout space). Padding sits INSIDE the row, so the
+                // background still paints edge-to-edge while cells clear
+                // the bar. Matches the body rows.
+                paddingRight: 12,
               },
             }, headerCells)),
           h('tbody', { key: 'tbody' }, bodyRows),
@@ -1575,11 +1616,22 @@
           : null,
         h('div', {
           key: 'scroll',
-          style: { flex: 1, minHeight: 0, overflow: 'auto' },
+          // cj-scroll = slim styled scrollbar (shell CSS). Styling a
+          // webkit scrollbar makes it CLASSIC (takes layout space), so
+          // it can no longer float over the rightmost cells. overflowX
+          // hidden: a 1fr grid never legitimately scrolls sideways.
+          className: 'cj-scroll',
+          style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' },
         }, h('table', {
-          style: { width: '100%', borderCollapse: 'collapse' },
+          style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 },
         }, [
-          h('thead', { key: 'thead' }, h('tr', { className: 'cj-thead' }, headerCells)),
+          h('thead', {
+            key: 'thead',
+            style: { position: 'sticky', top: 0, zIndex: 2 },
+          }, h('tr', {
+            className: 'cj-thead',
+            style: { background: 'var(--cj-thead-bg, ' + bgExpr(comp) + ')' },
+          }, headerCells)),
           h('tbody', { key: 'tbody' }, bodyRows),
         ])),
       ]);
@@ -1786,6 +1838,12 @@
         : parentTable;
 
       if (atype === 'rowDetail' || atype === 'rowEdit') {
+        // Publish selection BEFORE navigating — mirror the whole-row
+        // click handler, so a Detail pane on the same page updates.
+        // Same fix rowOpenModal already had.
+        if (window.Conjure && window.Conjure.selection) {
+          window.Conjure.selection.set(parentTable, null, { id: row.id, record: row });
+        }
         if (window.Conjure && window.Conjure.router) {
           window.Conjure.router.go(bareTable + '/' + row.id);
         }
@@ -2062,6 +2120,42 @@
               ? undefined
               : function (e) { updateField(field, e.target.checked); },
           });
+        }
+      } else if (kind === 'richTextEditor' && matches && field) {
+        // Detail-context rich text — binds to the CURRENT RECORD (rec),
+        // writing through updateField like input cells. The standalone
+        // renderer requires comp.source and fetches the FIRST row, so
+        // falling through to it inside a Detail shows "Unbound" (or the
+        // wrong record) — this branch is the fix.
+        if (mode === 'view') {
+          // Stored value is editor-produced HTML — render it.
+          inner = h('div', {
+            className: 'cj-scroll',
+            style: { height: '100%', overflow: 'auto' },
+            dangerouslySetInnerHTML: {
+              __html: String(rec[field] == null ? '' : rec[field]),
+            },
+          });
+        } else if (!window.Conjure || !window.Conjure.RichTextEditor) {
+          inner = h('div', {
+            style: { padding: 12, color: 'var(--brand-text-secondary)' },
+          }, 'Rich text editor not loaded.');
+        } else {
+          inner = h('div', {
+            style: { height: '100%', minHeight: 0 },
+          }, h(window.Conjure.RichTextEditor, {
+            // Keyed by record id — Quill is uncontrolled after mount, so
+            // switching the Detail to another record must remount it.
+            key: 'rte-' + (rec.id == null ? '' : rec.id),
+            value: String(rec[field] == null ? '' : rec[field]),
+            placeholder: c.placeholder || '',
+            toolbar: c.toolbar
+              || ['bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link'],
+            readOnly: !!ctx.canvasMode,
+            onChange: ctx.canvasMode
+              ? undefined
+              : function (html) { updateField(field, html); },
+          }));
         }
       } else if (kind === 'button') {
         var actionList = normalizeActions(c.action);
@@ -2538,10 +2632,23 @@
       var st = React.useState({ rows: [], loading: true, error: null });
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
-      // Clicked-card highlight — drives the .cj-selected class that style
-      // presets skin (cardSelected slot). Local per-grid state.
+      // Card highlight — derived from the page-wide selection store (not
+      // just local clicks), same as TableSql's row highlight.
       var selSt = React.useState(null);
       var selectedRowId = selSt[0]; var setSelectedRowId = selSt[1];
+      React.useEffect(function () {
+        if (ctx.canvasMode) return undefined;
+        if (!window.Conjure || !window.Conjure.selection) return undefined;
+        // Read current selection at mount — row-click navigation can
+        // remount this component, and subscribe() only reports FUTURE
+        // changes; without the initial read the highlight is lost.
+        var cur = window.Conjure.selection.get(qualified, null);
+        if (cur) setSelectedRowId(cur.id);
+        return window.Conjure.selection.subscribe(function (t, slot, next) {
+          if (t !== qualified || slot !== 'primary') return;
+          setSelectedRowId(next ? next.id : null);
+        });
+      }, []);
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -2609,8 +2716,9 @@
         title ? h('h3', { key: 'title', className: 'cj-widget-title', style: { margin: '0 0 8px 0' } }, title) : null,
         h('div', {
           key: 'grid',
+          className: 'cj-scroll',
           style: {
-            flex: 1, minHeight: 0, overflow: 'auto',
+            flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden',
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
             gap: 12, padding: 4,
@@ -2781,6 +2889,7 @@
           : null,
         h('div', {
           key: 'cols',
+          className: 'cj-scroll',
           style: {
             flex: 1, minHeight: 0,
             display: 'flex', flexDirection: 'row', gap: 12,
@@ -2807,6 +2916,7 @@
             }, col + ' (' + groups[col].length + ')'),
             h('div', {
               key: 'cards',
+              className: 'cj-scroll',
               style: {
                 flex: 1, minHeight: 0, overflowY: 'auto', padding: 6,
                 display: 'flex', flexDirection: 'column', gap: 6,
@@ -3079,6 +3189,46 @@
     function renderRichTextEditor(comp, ctx) {
       var src = comp.source || {};
       var field = comp.field || '';
+      if (ctx.canvasMode) {
+        // Canvas mock — never fetches, never needs the Quill primitive
+        // (which only exists in the live iframe shell). Inside a Detail
+        // the source is INHERITED, so a field alone means bound; only a
+        // truly field-less editor shows the unbound hint. Bindings stay
+        // visible per the canvas-is-editable contract.
+        var boundChip = field
+          ? h('span', {
+              style: {
+                fontSize: 11, padding: '1px 8px', borderRadius: 999,
+                background: 'color-mix(in srgb, var(--brand-primary) 18%, transparent)',
+                color: 'var(--brand-primary)',
+              },
+            }, '{{' + field + '}}')
+          : h('span', {
+              style: { fontSize: 11, color: 'var(--brand-text-secondary)' },
+            }, 'Unbound rich text editor');
+        return wrapCell(comp, h('div', {
+          style: {
+            height: '100%', display: 'flex', flexDirection: 'column',
+            border: '1px solid var(--brand-border)',
+            borderRadius: 'var(--brand-radius, 6px)', overflow: 'hidden',
+          },
+        }, [
+          h('div', {
+            key: 'toolbar',
+            style: {
+              display: 'flex', gap: 10, padding: '4px 10px', flex: 'none',
+              borderBottom: '1px solid var(--brand-border)',
+              color: 'var(--brand-text-secondary)', fontSize: 12,
+            },
+          }, ['B', 'I', 'H', '•', '1.', '🔗'].map(function (t, i) {
+            return h('span', { key: i, style: { fontWeight: t === 'B' ? 700 : 400, fontStyle: t === 'I' ? 'italic' : 'normal' } }, t);
+          })),
+          h('div', {
+            key: 'body',
+            style: { flex: 1, minHeight: 0, padding: 10, display: 'flex', alignItems: 'flex-start' },
+          }, boundChip),
+        ]));
+      }
       if (!src.connectionId || !src.table || !field) {
         return wrapCell(comp, h('div', {
           style: { padding: 12, color: 'var(--brand-text-secondary)' },

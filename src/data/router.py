@@ -532,7 +532,14 @@ async def create_row(
 
 
 # ── UPDATE ───────────────────────────────────────────────────────────────────
+# PATCH is aliased to the same handler: the body-handling below is already
+# partial-update (only provided fields are written), which is PATCH
+# semantics — and the deterministic renderers (plus a lot of already-built
+# page code in the wild) emit PATCH for inline row edits, rowToggle, RTE
+# saves, image-field writes, and detail submits. Without the alias every
+# one of those silently 405'd. Found by the 2026-07-02 component sweep.
 @router.put("/{connection_id}/{schema}/{table}/{row_id}")
+@router.patch("/{connection_id}/{schema}/{table}/{row_id}")
 async def update_row(
     connection_id: str, schema: str, table: str, row_id: str,
     request: Request,

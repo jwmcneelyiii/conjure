@@ -86,7 +86,8 @@
     kpiValue:     { sel: '.cj-kpi-value', vars: { color: '--cj-kpi-value-color' } },
     kpiLabel:     { sel: '.cj-kpi-label', vars: { color: '--cj-kpi-label-color' } },
     tableHeader:  { sel: '.cj-thead',
-                    vars: { borderBottom: '--cj-thead-border', color: '--cj-text-color' } },
+                    vars: { background: '--cj-thead-bg', borderBottom: '--cj-thead-border',
+                            color: '--cj-text-color' } },
     row:          { sel: '.cj-row',
                     vars: { borderBottom: '--cj-row-border', color: '--cj-text-color' } },
     rowOdd:       { sel: '.cj-row:nth-child(odd)', vars: { color: '--cj-text-color' } },
@@ -174,7 +175,9 @@
         },
         kpiLabel:    { color: '$text-secondary', textTransform: 'uppercase', letterSpacing: '.06em', fontWeight: '600' },
         tableHeader: {
-          background: 'color-mix(in srgb, $contrast 5%, transparent)',
+          // Mixed over $surface (not transparent): the header is sticky,
+          // so its fill must occlude the rows scrolling beneath it.
+          background: 'color-mix(in srgb, $contrast 5%, $surface)',
           borderBottom: '2px solid $primary',
           textTransform: 'uppercase', letterSpacing: '.07em',
         },
@@ -230,7 +233,7 @@
         },
         kpiLabel:    { color: '$mid-text-dim', textTransform: 'uppercase', letterSpacing: '.06em', fontWeight: '500' },
         kpiValue:    { color: '#f4f4f6', fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.01em' },
-        tableHeader: { borderBottom: '1px solid $mid-border', color: '$mid-text-dim' },
+        tableHeader: { background: '$mid-surface', borderBottom: '1px solid $mid-border', color: '$mid-text-dim' },
         row:         { borderBottom: '1px solid rgba(255,255,255,.05)', color: '$mid-text' },
         rowHover:    { background: 'rgba(255,255,255,.035)' },
         rowSelected: {
@@ -294,7 +297,14 @@
           background: 'linear-gradient(120deg, $text, color-mix(in srgb, $primary 55%, $text))',
           backgroundClip: 'text', webkitBackgroundClip: 'text', color: 'transparent',
         },
-        tableHeader: { background: 'color-mix(in srgb, $contrast 7%, transparent)', letterSpacing: '.04em' },
+        // Sticky-header glass: tinted (not fully transparent) + its own
+        // backdrop blur, so rows scrolling beneath frost out instead of
+        // ghosting through.
+        tableHeader: {
+          background: 'color-mix(in srgb, $contrast 7%, $glass-tint)',
+          backdropFilter: 'blur(16px) saturate(1.5)',
+          letterSpacing: '.04em',
+        },
         row:         { borderBottom: '1px solid color-mix(in srgb, $contrast 8%, transparent)' },
         rowHover:    { background: 'color-mix(in srgb, $contrast 9%, transparent)' },
         rowSelected: {
@@ -334,21 +344,26 @@
           border: '1px solid color-mix(in srgb, white 20%, transparent)',
           boxShadow: '0 1px 0 color-mix(in srgb, white 22%, transparent)',
         },
-        // Same tint + same backdrop-filter as the pane, nothing between
-        // them — the open tab and the body are literally the same glass.
+        // The open tab and the body must be pixel-identical glass, so
+        // both use the EXACT same background formula: frost + tint (the
+        // pane's usual diagonal sheen is omitted here — a gradient
+        // restarts in each element's own box, so it can never cross the
+        // seam without a visible jump; frost is phaseless noise, so its
+        // seam discontinuity is imperceptible).
         tabSelected: {
-          background: '$glass-tint',
+          background: FROST + ', $glass-tint',
           color: '$text',
           border: '1px solid color-mix(in srgb, white 42%, transparent)',
           backdropFilter: 'blur(30px) saturate(1.7) brightness(1.05)',
           boxShadow: 'none',
           position: 'relative', zIndex: '1',
         },
-        // The tab pane is GLASS_PANEL with its top edge OPEN: no top
-        // border and no inset top light-catch — an inset shadow can't be
-        // interrupted under the open tab, so it can't exist on this pane.
-        // Side/bottom catches and the ambient glow stay.
+        // The tab pane is GLASS_PANEL with its top edge OPEN (no top
+        // border, no inset top light-catch — inset shadows can't be
+        // interrupted under the open tab) and the sheen dropped to match
+        // the tab exactly. Side/bottom catches + ambient glow stay.
         tabContent: Object.assign({}, GLASS_PANEL, {
+          background: FROST + ', $glass-tint',
           borderRadius: '0 12px 12px 12px',
           borderTop: 'none',
           boxShadow:

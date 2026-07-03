@@ -1811,7 +1811,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
         _emit_table_header_cell(c, qualified) for c in header_strip.get('components') or []
     )
     row_cells_js = ', '.join(
-        _emit_table_row_cell(c, qualified) for c in row_template.get('components') or []
+        _emit_table_row_cell(c, qualified, conn) for c in row_template.get('components') or []
     )
 
     row_action = comp.get('rowAction') or 'detail'
@@ -1839,19 +1839,33 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
     # cj-thead / cj-row / cj-selected class names + the --cj-* border vars
     # are the style-preset hooks (style_presets.js). Mirrors TableSql in
     # wireframe_render.js.
+    # Sticky header: sticky lives on THEAD (containing block = whole
+    # table; on the tr it has no room to stick inside thead), the table
+    # uses borderCollapse 'separate' (collapsed borders break sticky in
+    # several engines), and the tr carries a fill (--cj-thead-bg → preset,
+    # else the widget's own background) so scrolled rows can't ghost
+    # through. Mirrors TableSql in wireframe_render.js.
     inner_branch = (
         f"React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }} }},\n"
         f"          {title_js},\n"
-        "          React.createElement('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } },\n"
-        "            React.createElement('table', { style: { width: '100%', borderCollapse: 'collapse' } },\n"
-        "              React.createElement('thead', null,\n"
-        f"                React.createElement('tr', {{ className: 'cj-thead', style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))' }} }},\n"
+        # cj-scroll = slim styled scrollbar (shell CSS) that takes layout
+        # space instead of floating over the rightmost cells; a 1fr grid
+        # never legitimately scrolls sideways, so X is hidden.
+        "          React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' } },\n"
+        "            React.createElement('table', { style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 } },\n"
+        "              React.createElement('thead', { style: { position: 'sticky', top: 0, zIndex: 2 } },\n"
+        # paddingRight 12 reserves the macOS overlay-scrollbar zone (those
+        # bars float over content and can't be forced to take layout
+        # space); it sits INSIDE the row so the background still paints
+        # edge-to-edge while cells clear the bar. Mirrors TableSql in
+        # wireframe_render.js.
+        f"                React.createElement('tr', {{ className: 'cj-thead', style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', background: 'var(--cj-thead-bg, ' + {_bg_expr(comp)} + ')', borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))', paddingRight: 12 }} }},\n"
         f"                  {header_cells_js}\n"
         "                )\n"
         "              ),\n"
         "              React.createElement('tbody', null,\n"
         "                visibleRows.map(function (row) {\n"
-        f"                  return React.createElement('tr', {{ key: row.id, className: 'cj-row' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_row_click}; if (__h) __h(event); }}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))', cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }},\n"
+        f"                  return React.createElement('tr', {{ key: row.id, className: 'cj-row' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_row_click}; if (__h) __h(event); }}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))', cursor: {_js('pointer' if row_action != 'none' else 'default')}, paddingRight: 12, boxSizing: 'border-box' }} }},\n"
         f"                    {row_cells_js}\n"
         "                  );\n"
         "                })\n"
@@ -1871,10 +1885,23 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
 
     body = f"""  var state = React.useState({{ rows: [], loading: true, error: null }});
   var s = state[0]; var setS = state[1];
-  // Clicked-row highlight — drives the .cj-selected class that style
-  // presets skin (rowSelected slot). Local per-table state.
+  // Row highlight — drives the .cj-selected class that style presets skin
+  // (rowSelected slot). Derived from the page-wide selection store (not
+  // just local clicks) so row buttons and sibling widgets selecting the
+  // same record light the row too. Mirrors TableSql in wireframe_render.js.
   var selState = React.useState(null);
   var selectedRowId = selState[0]; var setSelectedRowId = selState[1];
+  React.useEffect(function () {{
+    if (!window.Conjure || !window.Conjure.selection) return undefined;
+    // Read current selection at mount — row-click navigation can remount
+    // this component, and subscribe() only reports FUTURE changes.
+    var cur = window.Conjure.selection.get({_js(qualified)}, null);
+    if (cur) setSelectedRowId(cur.id);
+    return window.Conjure.selection.subscribe(function (t, slot, next) {{
+      if (t !== {_js(qualified)} || slot !== 'primary') return;
+      setSelectedRowId(next ? next.id : null);
+    }});
+  }}, []);
   React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
@@ -1983,10 +2010,10 @@ def _emit_table_mcp_auto(comp: dict, ctx: RenderContext) -> str:
 
   var tableEl = React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }} }},
     {title_js},
-    React.createElement('div', {{ style: {{ flex: 1, minHeight: 0, overflow: 'auto' }} }},
-      React.createElement('table', {{ style: {{ width: '100%', borderCollapse: 'collapse' }} }},
-        React.createElement('thead', null,
-          React.createElement('tr', {{ className: 'cj-thead' }}, headerCells)
+    React.createElement('div', {{ className: 'cj-scroll', style: {{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }} }},
+      React.createElement('table', {{ style: {{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }} }},
+        React.createElement('thead', {{ style: {{ position: 'sticky', top: 0, zIndex: 2 }} }},
+          React.createElement('tr', {{ className: 'cj-thead', style: {{ background: 'var(--cj-thead-bg, ' + {_bg_expr(comp)} + ')' }} }}, headerCells)
         ),
         React.createElement('tbody', null, bodyRows)
       )
@@ -2042,7 +2069,7 @@ def _emit_table_header_cell(c: dict, parent_table: str) -> str:
     )
 
 
-def _emit_table_row_cell(c: dict, parent_table: str) -> str:
+def _emit_table_row_cell(c: dict, parent_table: str, parent_conn: str = '') -> str:
     """A row-template cell. The CURRENT ROW variable `row` is in scope (we
     emit cells inside `s.rows.map(function (row) { ... })`). Cells whose
     source matches the parent table render row[field] directly; others fall
@@ -2061,6 +2088,15 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
         src_table == parent_table
         or src_table == parent_table.split('.')[-1]
     )
+    # Effective binding for WRITE URLs (input PATCH, rowDelete/rowToggle):
+    # inherited cells have no source of their own — the parent table's
+    # connection + qualified table are the real target. Using the CELL's
+    # (empty) source here emitted '/data////<id>' URLs on built pages.
+    # Mirrors renderTableRowCell in wireframe_render.js, which has always
+    # used parentSrc. Found by the 2026-07-02 component sweep.
+    eff_conn = src.get('connectionId') or parent_conn
+    eff_table = src_table if (src_table and not sources_match) else parent_table
+    eff_src = {'connectionId': eff_conn, 'table': eff_table}
 
     if kind == 'text':
         # Resolve mail-merge tokens against the row when shorthand is used
@@ -2089,12 +2125,13 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
                 f"React.createElement('span', null, String(row[{_js(field)}] == null ? '' : row[{_js(field)}]))"
             )
         else:
+            _sch, _tbl = (eff_table.split('.', 1) + [''])[:2] if '.' in eff_table else ('', eff_table)
             inner = (
                 "React.createElement('input', { "
                 f"type: 'text', defaultValue: row[{_js(field)}] || '', "
                 "onBlur: function (e) { "
                 f"  if (row.id == null) return;"
-                f"  fetch('/data/{src.get('connectionId','')}/{src_table.split('.', 1)[0] if '.' in src_table else ''}/{src_table.split('.', 1)[1] if '.' in src_table else src_table}/' + row.id, {{ "
+                f"  fetch('/data/{eff_conn}/{_sch}/{_tbl}/' + row.id, {{ "
                 "    method: 'PATCH', "
                 "    headers: { 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }, "
                 f"    body: JSON.stringify({{ [{_js(field)}]: e.target.value }}) "
@@ -2123,7 +2160,7 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
         action_list = _normalize_actions(c.get('action'))
         cid = c.get('id') or ''
         handler_calls = "; ".join(
-            f"({_emit_row_button_handler(a, parent_table, src, cid)})(row, e)"
+            f"({_emit_row_button_handler(a, parent_table, eff_src, cid)})(row, e)"
             for a in action_list
         )
         label = c.get('label') or ''
@@ -2154,7 +2191,7 @@ def _emit_table_row_cell(c: dict, parent_table: str) -> str:
         action_list = _normalize_actions(c.get('action'))
         cid = c.get('id') or ''
         handler_calls = "; ".join(
-            f"({_emit_row_button_handler(a, parent_table, src, cid)})(row, e)"
+            f"({_emit_row_button_handler(a, parent_table, eff_src, cid)})(row, e)"
             for a in action_list
         )
         icon = c.get('icon') or 'star'
@@ -2223,8 +2260,15 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
     atype = (action or {}).get('type', 'custom')
     conn = src.get('connectionId') or ''
     if atype == 'rowDetail':
+        # Publish selection BEFORE navigating — mirror the whole-row click
+        # handler. A Detail pane on the same page consumes selection via
+        # Conjure.useSelection(parent_table); without this publish the
+        # button navigates but the pane keeps the previous record.
         return (
-            "function (row, event) { if (window.Conjure && window.Conjure.router) "
+            "function (row, event) { "
+            "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
+            f"{_js(parent_table)}, null, {{ id: row.id, record: row }}); "
+            "if (window.Conjure && window.Conjure.router) "
             f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
         )
     if atype == 'rowDelete':
@@ -2263,8 +2307,12 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
         )
     if atype == 'rowEdit':
         # No standalone edit page — best effort: navigate to detail.
+        # Selection published first, same as rowDetail.
         return (
-            "function (row, event) { if (window.Conjure && window.Conjure.router) "
+            "function (row, event) { "
+            "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
+            f"{_js(parent_table)}, null, {{ id: row.id, record: row }}); "
+            "if (window.Conjure && window.Conjure.router) "
             f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
         )
     if atype == 'closeModal':
@@ -2380,7 +2428,7 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
     conn, schema, table = _qualified_split(src)
     qualified = f"{schema}.{table}"
 
-    children = ', '.join(_emit_detail_inner(c, qualified, mode) for c in layout.get('components') or [])
+    children = ', '.join(_emit_detail_inner(c, qualified, mode, conn) for c in layout.get('components') or [])
 
     # Post-event trigger dispatch — _detailOnSave / _detailOnCancel /
     # _detailOnDelete are defined in the helper body below and called by
@@ -2450,7 +2498,7 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
     return f"React.createElement({name}, null)"
 
 
-def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
+def _emit_detail_inner(c: dict, parent_table: str, mode: str, parent_conn: str = '') -> str:
     """Render one inner detail-layout component. The record is in scope as
     `rec`; updates go through `updateField(field, value)`.
 
@@ -2539,14 +2587,52 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str) -> str:
                 f"onChange: function (e) {{ updateField({_js(field)}, e.target.checked); }} "
                 "})"
             )
+    elif kind == 'richTextEditor' and sources_match and field:
+        # Detail-context rich text — binds to the CURRENT RECORD (rec),
+        # writing through updateField like input cells. The standalone
+        # emitter requires comp.source and fetches the FIRST row, so
+        # falling through to it inside a Detail shows "Unbound" (or the
+        # wrong record). Mirrors renderDetailInner in wireframe_render.js.
+        rte_placeholder = c.get('placeholder') or ''
+        rte_toolbar = c.get('toolbar') or [
+            'bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link',
+        ]
+        if mode == 'view':
+            # Stored value is editor-produced HTML — render it.
+            inner = (
+                "React.createElement('div', { className: 'cj-scroll', style: { height: '100%', overflow: 'auto' }, "
+                f"dangerouslySetInnerHTML: {{ __html: String(rec[{_js(field)}] == null ? '' : rec[{_js(field)}]) }} }})"
+            )
+        else:
+            inner = (
+                "((!window.Conjure || !window.Conjure.RichTextEditor) ? "
+                "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Rich text editor not loaded.') : "
+                "React.createElement('div', { style: { height: '100%', minHeight: 0 } }, "
+                # Keyed by record id — Quill is uncontrolled after mount, so
+                # switching the Detail to another record must remount it.
+                "React.createElement(window.Conjure.RichTextEditor, { "
+                "key: 'rte-' + (rec.id == null ? '' : rec.id), "
+                f"value: String(rec[{_js(field)}] == null ? '' : rec[{_js(field)}]), "
+                f"placeholder: {_js(rte_placeholder)}, toolbar: {_js(rte_toolbar)}, "
+                f"onChange: function (html) {{ updateField({_js(field)}, html); }} "
+                "})))"
+            )
     elif kind == 'button':
         # Detail-context button. Multi-action: every entry in `action`
         # fires in declared order. Each handler is a `function (event)`
         # that reads `rec` from the enclosing helper scope.
         action_list = _normalize_actions(c.get('action'))
         cid = c.get('id') or ''
+        # Buttons inside a Detail inherit the DETAIL's binding — their own
+        # `source` is empty in the common authored shape, and building the
+        # write URL from it emitted '/data//<schema.table>/…' (empty conn).
+        # Same inherited-write-URL bug family as the table row cells.
+        # Found by the 2026-07-02 component sweep.
+        _btn_src = src if src.get('connectionId') else {
+            'connectionId': parent_conn, 'table': parent_table,
+        }
         handler_calls = "; ".join(
-            f"({_emit_detail_button_handler(a, parent_table, src, cid)})(event)"
+            f"({_emit_detail_button_handler(a, parent_table, _btn_src, cid)})(event)"
             for a in action_list
         )
         label = c.get('label') or ''
@@ -3128,7 +3214,7 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
     content_el = (
         "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column' } }, "
         f"{title_el}, "
-        "React.createElement('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, padding: 4 } }, "
+        "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, padding: 4 } }, "
         "visibleRows.map(function (row) { "
         f"return React.createElement('div', {{ key: row.id, className: 'cj-card' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_click}; if (__h) __h(event); }}, style: {{ background: 'var(--cj-card-bg, var(--brand-surface))', border: 'var(--cj-card-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-card-radius, var(--brand-radius, 6px))', padding: 12, cursor: {_js('pointer' if row_action != 'none' else 'default')}, display: 'flex', flexDirection: 'column', gap: 6 }} }}, "
         f"{img_field_js} && row[{img_field_str}] ? React.createElement('img', {{ src: row[{img_field_str}], style: {{ width: '100%', height: 100, objectFit: 'cover', borderRadius: 4 }} }}) : null, "
@@ -3141,10 +3227,22 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
 
     body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
   var s = st[0]; var setS = st[1];
-  // Clicked-card highlight — drives the .cj-selected class that style
-  // presets skin (cardSelected slot). Local per-grid state.
+  // Card highlight — derived from the page-wide selection store (not just
+  // local clicks), same as the table's row highlight. Mirrors
+  // CardGridCell in wireframe_render.js.
   var selState = React.useState(null);
   var selectedRowId = selState[0]; var setSelectedRowId = selState[1];
+  React.useEffect(function () {{
+    if (!window.Conjure || !window.Conjure.selection) return undefined;
+    // Read current selection at mount — row-click navigation can remount
+    // this component, and subscribe() only reports FUTURE changes.
+    var cur = window.Conjure.selection.get({_js(qualified)}, null);
+    if (cur) setSelectedRowId(cur.id);
+    return window.Conjure.selection.subscribe(function (t, slot, next) {{
+      if (t !== {_js(qualified)} || slot !== 'primary') return;
+      setSelectedRowId(next ? next.id : null);
+    }});
+  }}, []);
   React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
@@ -3202,11 +3300,11 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
     content_el = (
         "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } }, "
         f"{title_el}, "
-        "React.createElement('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'row', gap: 12, overflowX: 'auto', padding: 4 } }, "
+        "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'row', gap: 12, overflowX: 'auto', padding: 4 } }, "
         "colKeys.map(function (col) { "
         "return React.createElement('div', { key: col, style: { minWidth: 240, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)' } }, "
         "React.createElement('div', { style: { flex: 'none', padding: 8, fontWeight: 600, borderBottom: '1px solid var(--brand-border)' } }, col + ' (' + groups[col].length + ')'), "
-        "React.createElement('div', { style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 } }, "
+        "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 } }, "
         "groups[col].map(function (row) { "
         f"return React.createElement('div', {{ key: row.id, onClick: {on_click}, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }}, "
         f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
