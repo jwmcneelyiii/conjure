@@ -36,6 +36,13 @@
 
   // ── shared texture data-URIs (self-contained, no asset pipeline) ────
   var WOOD = "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='400' height='400'><filter id='w'><feTurbulence type='fractalNoise' baseFrequency='0.011 0.09' numOctaves='4' seed='7'/><feColorMatrix values='0 0 0 0 0.16  0 0 0 0 0.09  0 0 0 0 0.04  0 0 0 0.55 0'/></filter><rect width='400' height='400' filter='url(%23w)'/></svg>\")";
+  // Paper grain for Ink & Wash — warm fibrous noise at low alpha.
+  var PAPER = "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'><filter id='p'><feTurbulence type='fractalNoise' baseFrequency='0.55' numOctaves='3' seed='4'/><feColorMatrix values='0 0 0 0 0.45  0 0 0 0 0.40  0 0 0 0 0.30  0 0 0 0.06 0'/></filter><rect width='300' height='300' filter='url(%23p)'/></svg>\")";
+  // The classic hand-drawn CSS trick: wildly uneven corner radii read as
+  // sketched-with-a-pen. Two variants so adjacent elements don't look
+  // stamped from one die.
+  var SKETCH_A = '255px 15px 225px 15px / 15px 225px 15px 255px';
+  var SKETCH_B = '15px 225px 15px 255px / 255px 15px 225px 15px';
   // Frost grain: neutral cool-gray noise (not white — white vanishes on
   // light tenants) at an alpha that reads as texture, not dirt.
   var FROST = "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='f'><feTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' seed='11'/><feColorMatrix values='0 0 0 0 0.55  0 0 0 0 0.58  0 0 0 0 0.63  0 0 0 0.09 0'/></filter><rect width='220' height='220' filter='url(%23f)'/></svg>\")";
@@ -205,6 +212,61 @@
       },
     },
 
+    // Swiss / International Typographic Style: rules, not boxes. Ornament
+    // ~zero, uppercase micro-type, hard top rules dividing fields, square
+    // everything. Color appears only where it MEANS something (selection,
+    // primary action) — which is why any tenant palette survives it. Type
+    // is mood-locked to the grotesque stack (Swiss without Helvetica isn't
+    // Swiss); brand colors still flow.
+    {
+      name: 'swiss', title: 'Swiss', cls: 'adaptive',
+      description: 'International Typographic Style: hard rules, uppercase micro-type, zero ornament. Color only where it means something.',
+      rootVars: {
+        '--cj-font-heading': "'Helvetica Neue', Helvetica, Arial, system-ui, sans-serif",
+        '--cj-font-body': "'Helvetica Neue', Helvetica, Arial, system-ui, sans-serif",
+      },
+      slots: {
+        page:        { background: '$bg' },
+        widget: {
+          background: '$surface', borderRadius: '0',
+          borderTop: '2px solid $contrast', boxShadow: 'none',
+        },
+        widgetTitle: { textTransform: 'uppercase', letterSpacing: '.1em', fontSize: '12px', color: '$text' },
+        kpi: {
+          background: '$surface', borderRadius: '0',
+          borderTop: '2px solid $contrast', boxShadow: 'none',
+        },
+        kpiLabel:    { textTransform: 'uppercase', letterSpacing: '.12em', color: '$text-secondary' },
+        kpiValue:    { letterSpacing: '-0.02em' },
+        tableHeader: {
+          background: '$surface', borderBottom: '2px solid $contrast',
+          textTransform: 'uppercase', letterSpacing: '.08em', color: '$text',
+        },
+        row:         { borderBottom: '1px solid color-mix(in srgb, $contrast 18%, transparent)' },
+        rowHover:    { background: 'color-mix(in srgb, $contrast 4%, transparent)' },
+        rowSelected: {
+          background: 'color-mix(in srgb, $primary 10%, transparent)',
+          boxShadow: 'inset 2px 0 0 $primary',
+        },
+        card:        { background: '$surface', borderTop: '2px solid $contrast', borderRadius: '0' },
+        cardSub:     { color: '$text-secondary' },
+        cardHover:   { background: 'color-mix(in srgb, $contrast 4%, $surface)' },
+        cardSelected:{ borderTop: '2px solid $primary', background: 'color-mix(in srgb, $primary 8%, $surface)' },
+        input:       { background: '$surface', border: '1px solid $contrast', borderRadius: '0', color: '$text' },
+        inputFocus:  { border: '1px solid $primary', outline: 'none' },
+        tabStrip:    { borderBottom: 'none' },
+        tab:         { background: 'transparent', color: '$text-secondary', border: 'none', textTransform: 'uppercase', letterSpacing: '.08em' },
+        tabSelected: { background: '$surface', color: '$text', position: 'relative', zIndex: '1' },
+        tabContent:  { background: '$surface', borderTop: '2px solid $contrast', borderRadius: '0' },
+        button: {
+          background: '$primary', color: '$text-on-primary', borderRadius: '0',
+          textTransform: 'uppercase', letterSpacing: '.1em', boxShadow: 'none',
+        },
+        buttonHover: { filter: 'brightness(1.08)' },
+        modal:       { background: '$surface', borderRadius: '0', borderTop: '3px solid $contrast' },
+      },
+    },
+
     {
       name: 'midnight', title: 'Midnight', cls: 'adaptive',
       description: 'Dark dashboard aesthetic: hairline borders, glow accents, tabular numerals. Accents follow your brand; the mood stays dark.',
@@ -275,6 +337,88 @@
         modal: {
           background: 'linear-gradient(180deg, $mid-surface, $mid-surface-2)',
           border: '1px solid $mid-border', borderRadius: '12px',
+        },
+      },
+    },
+
+    // Dark Luxe: Midnight's richer sibling. Where Midnight is restrained
+    // (hairlines, tabular numerals), Luxe is glow-forward: deep elevation
+    // scale on near-black, ONE luminous accent — the tenant primary —
+    // used as light, not paint. Mood-locked dark; accents adapt.
+    {
+      name: 'luxe', title: 'Dark Luxe', cls: 'adaptive',
+      description: 'Deep near-black elevation with one glowing accent — your brand color as light. Dashboard-grade drama.',
+      palette: {
+        'lux-bg': '#08080a', 'lux-s1': '#101013', 'lux-s2': '#17171c',
+        'lux-border': 'rgba(255,255,255,.06)',
+        'lux-text': '#f2f2f4', 'lux-dim': '#9a9aa3',
+      },
+      slots: {
+        page: {
+          background: 'radial-gradient(1200px 800px at 50% -20%, color-mix(in srgb, $primary 14%, transparent), transparent 60%), $lux-bg',
+          color: '$lux-text',
+        },
+        widget: {
+          background: 'linear-gradient(180deg, $lux-s2, $lux-s1)',
+          border: '1px solid $lux-border', borderRadius: '14px',
+          boxShadow: '0 20px 50px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.05)',
+        },
+        widgetTitle: { color: '$lux-text', letterSpacing: '.02em' },
+        kpi: {
+          background: 'linear-gradient(180deg, $lux-s2, $lux-s1)',
+          border: '1px solid $lux-border', borderRadius: '14px',
+          boxShadow: '0 20px 50px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.05)',
+        },
+        kpiLabel: { color: '$lux-dim', textTransform: 'uppercase', letterSpacing: '.14em' },
+        kpiValue: {
+          color: 'color-mix(in srgb, $primary 65%, white)',
+          textShadow: '0 0 24px color-mix(in srgb, $primary 55%, transparent)',
+          letterSpacing: '-0.01em',
+        },
+        tableHeader: {
+          background: '$lux-s2', color: '$lux-dim',
+          textTransform: 'uppercase', letterSpacing: '.08em',
+          borderBottom: '1px solid color-mix(in srgb, $primary 35%, transparent)',
+        },
+        row:         { borderBottom: '1px solid $lux-border', color: '$lux-text' },
+        rowHover:    { background: 'color-mix(in srgb, $primary 8%, transparent)' },
+        rowSelected: {
+          background: 'color-mix(in srgb, $primary 18%, transparent)',
+          boxShadow: 'inset 2px 0 0 $primary, 0 0 18px color-mix(in srgb, $primary 25%, transparent)',
+        },
+        card:        { background: '$lux-s2', border: '1px solid $lux-border', borderRadius: '14px', color: '$lux-text' },
+        cardSub:     { color: '$lux-dim' },
+        cardHover: {
+          boxShadow: '0 0 0 1px color-mix(in srgb, $primary 55%, transparent), 0 8px 30px color-mix(in srgb, $primary 18%, transparent)',
+          transform: 'translateY(-2px)',
+        },
+        cardSelected: {
+          background: 'color-mix(in srgb, $primary 14%, $lux-s2)',
+          boxShadow: '0 0 0 1px $primary, 0 0 24px color-mix(in srgb, $primary 30%, transparent)',
+        },
+        input:       { background: '$lux-bg', border: '1px solid $lux-border', borderRadius: '10px', color: '$lux-text' },
+        inputFocus: {
+          border: '1px solid color-mix(in srgb, $primary 75%, transparent)',
+          boxShadow: '0 0 0 3px color-mix(in srgb, $primary 22%, transparent), 0 0 16px color-mix(in srgb, $primary 25%, transparent)',
+          outline: 'none',
+        },
+        tabStrip:    { borderBottom: 'none' },
+        tab:         { background: 'transparent', color: '$lux-dim', border: '1px solid $lux-border' },
+        tabSelected: { background: '$lux-s2', color: '$lux-text', position: 'relative', zIndex: '1' },
+        tabContent: {
+          background: 'linear-gradient(180deg, $lux-s2, $lux-s1)',
+          border: '1px solid $lux-border', borderRadius: '0 14px 14px 14px',
+        },
+        button: {
+          background: 'linear-gradient(135deg, color-mix(in srgb, $primary 90%, white), $primary)',
+          color: '$text-on-primary', borderRadius: '10px',
+          boxShadow: '0 6px 24px color-mix(in srgb, $primary 40%, transparent), inset 0 1px 0 rgba(255,255,255,.25)',
+        },
+        buttonHover: { filter: 'brightness(1.12)', boxShadow: '0 8px 32px color-mix(in srgb, $primary 55%, transparent), inset 0 1px 0 rgba(255,255,255,.3)' },
+        modal: {
+          background: 'linear-gradient(180deg, $lux-s2, $lux-s1)',
+          border: '1px solid $lux-border', borderRadius: '16px',
+          boxShadow: '0 30px 80px rgba(0,0,0,.8), 0 0 40px color-mix(in srgb, $primary 18%, transparent)',
         },
       },
     },
@@ -382,6 +526,82 @@
       },
     },
 
+    // Claymorphism: puffy, friendly, consumer-facing. The pastel trick:
+    // every surface is the tenant primary mixed heavily toward white, so
+    // the whole page is a tonal family of the brand color. Dual shadows
+    // (soft outer drop + inner top-left highlight + inner bottom-right
+    // shade) make everything read as squishy clay. Mood-locked light.
+    {
+      name: 'clay', title: 'Claymorphism', cls: 'adaptive',
+      description: 'Puffy pastel clay derived from your brand color — big radii, soft dual shadows. The friendly one.',
+      palette: { 'clay-text': '#3f3d56', 'clay-dim': '#7b7994' },
+      slots: {
+        page: { background: 'color-mix(in srgb, $primary 10%, white)', color: '$clay-text' },
+        widget: {
+          background: 'color-mix(in srgb, $primary 16%, white)',
+          border: 'none', borderRadius: '26px',
+          boxShadow: '10px 10px 24px color-mix(in srgb, $primary 30%, rgba(0,0,0,.10)), inset -8px -8px 16px color-mix(in srgb, $primary 22%, transparent), inset 8px 8px 16px rgba(255,255,255,.75)',
+        },
+        widgetTitle: { color: '$clay-text', fontWeight: '700' },
+        kpi: {
+          background: 'color-mix(in srgb, $primary 16%, white)',
+          border: 'none', borderRadius: '26px',
+          boxShadow: '10px 10px 24px color-mix(in srgb, $primary 30%, rgba(0,0,0,.10)), inset -8px -8px 16px color-mix(in srgb, $primary 22%, transparent), inset 8px 8px 16px rgba(255,255,255,.75)',
+        },
+        kpiLabel: { color: '$clay-dim', fontWeight: '600' },
+        kpiValue: { color: 'color-mix(in srgb, $primary 70%, $clay-text)', fontWeight: '800' },
+        tableHeader: {
+          background: 'color-mix(in srgb, $primary 26%, white)',
+          color: '$clay-text', fontWeight: '700',
+          borderBottom: 'none', borderRadius: '16px',
+        },
+        row:         { borderBottom: 'none', borderRadius: '14px', color: '$clay-text' },
+        rowEven:     { background: 'color-mix(in srgb, $primary 7%, transparent)' },
+        rowHover:    { background: 'color-mix(in srgb, $primary 20%, white)' },
+        rowSelected: {
+          background: 'color-mix(in srgb, $primary 32%, white)',
+          boxShadow: 'inset 4px 4px 8px color-mix(in srgb, $primary 26%, transparent), inset -4px -4px 8px rgba(255,255,255,.6)',
+        },
+        card: {
+          background: 'color-mix(in srgb, $primary 13%, white)',
+          border: 'none', borderRadius: '22px', color: '$clay-text',
+          boxShadow: '8px 8px 18px color-mix(in srgb, $primary 28%, rgba(0,0,0,.08)), inset -6px -6px 12px color-mix(in srgb, $primary 18%, transparent), inset 6px 6px 12px rgba(255,255,255,.7)',
+        },
+        cardSub:     { color: '$clay-dim' },
+        cardHover:   { transform: 'translateY(-3px)', boxShadow: '12px 14px 26px color-mix(in srgb, $primary 32%, rgba(0,0,0,.10)), inset -6px -6px 12px color-mix(in srgb, $primary 18%, transparent), inset 6px 6px 12px rgba(255,255,255,.7)' },
+        cardSelected:{ background: 'color-mix(in srgb, $primary 28%, white)' },
+        input: {
+          background: 'color-mix(in srgb, $primary 8%, white)',
+          border: 'none', borderRadius: '16px', color: '$clay-text',
+          boxShadow: 'inset 4px 4px 8px color-mix(in srgb, $primary 20%, rgba(0,0,0,.06)), inset -4px -4px 8px rgba(255,255,255,.8)',
+        },
+        inputFocus: {
+          boxShadow: 'inset 4px 4px 8px color-mix(in srgb, $primary 20%, rgba(0,0,0,.06)), inset -4px -4px 8px rgba(255,255,255,.8), 0 0 0 3px color-mix(in srgb, $primary 40%, white)',
+          outline: 'none',
+        },
+        tabStrip:    { borderBottom: 'none' },
+        tab:         { background: 'color-mix(in srgb, $primary 10%, white)', color: '$clay-dim', border: 'none' },
+        tabSelected: { background: 'color-mix(in srgb, $primary 18%, white)', color: '$clay-text', position: 'relative', zIndex: '1' },
+        tabContent: {
+          background: 'color-mix(in srgb, $primary 16%, white)',
+          border: 'none', borderRadius: '0 26px 26px 26px',
+          boxShadow: '10px 10px 24px color-mix(in srgb, $primary 30%, rgba(0,0,0,.10)), inset -8px -8px 16px color-mix(in srgb, $primary 22%, transparent), inset 8px 8px 16px rgba(255,255,255,.75)',
+        },
+        button: {
+          background: 'color-mix(in srgb, $primary 55%, white)',
+          color: 'color-mix(in srgb, $primary 75%, black)',
+          borderRadius: '18px', fontWeight: '700',
+          boxShadow: '6px 6px 14px color-mix(in srgb, $primary 35%, rgba(0,0,0,.12)), inset -4px -4px 8px color-mix(in srgb, $primary 30%, transparent), inset 4px 4px 8px rgba(255,255,255,.7)',
+        },
+        buttonHover: { transform: 'translateY(-2px)', filter: 'saturate(1.15)' },
+        modal: {
+          background: 'color-mix(in srgb, $primary 14%, white)',
+          borderRadius: '28px',
+          boxShadow: '14px 16px 40px color-mix(in srgb, $primary 35%, rgba(0,0,0,.18)), inset -8px -8px 16px color-mix(in srgb, $primary 20%, transparent), inset 8px 8px 16px rgba(255,255,255,.75)',
+        },
+      },
+    },
+
     {
       name: 'brutalist', title: 'Neo-Brutalist', cls: 'adaptive',
       description: 'Chunky borders, hard offset shadows, flat brand-color accents. Goes white-on-dark tenants, black-on-light.',
@@ -428,6 +648,97 @@
         },
         buttonHover: { transform: 'translate(-2px, -2px)', boxShadow: '6px 6px 0 $contrast' },
         modal:       { background: '$surface', border: '3px solid $contrast', borderRadius: '2px', boxShadow: '10px 10px 0 $contrast' },
+      },
+    },
+
+    // Ink & Wash: the differentiator. Hand-drawn borders via the uneven-
+    // radius trick (two variants so elements don't look die-stamped),
+    // paper-grain background, dashed hand-ruled rows, handwriting fonts
+    // via @import, and ONE saturated wash — the tenant primary — bleeding
+    // through headers and selections like watercolor. Own paper/ink
+    // palette (immersive) with a brand-adaptive wash.
+    {
+      name: 'ink', title: 'Ink & Wash', cls: 'immersive',
+      description: 'Hand-drawn sketch aesthetic: paper grain, pen-ruled rows, handwriting type, your brand color as a watercolor wash.',
+      imports: [
+        'https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Kalam:wght@300;400;700&display=swap',
+      ],
+      palette: {
+        paper: '#f7f2e7', 'paper-dark': '#efe6d3',
+        ink: '#2b2b2b', 'ink-soft': '#55524a',
+      },
+      rootVars: {
+        '--cj-font-heading': "'Caveat', cursive",
+        '--cj-font-body': "'Kalam', cursive",
+      },
+      slots: {
+        page: {
+          background: PAPER + ', linear-gradient(180deg, $paper, $paper-dark)',
+          color: '$ink',
+        },
+        widget: {
+          background: '$paper', border: '2px solid $ink',
+          borderRadius: SKETCH_A,
+          boxShadow: '3px 4px 0 rgba(43,43,43,.18)',
+        },
+        widgetTitle: { color: '$ink', fontSize: '18px' },
+        kpi: {
+          background: '$paper', border: '2px solid $ink',
+          borderRadius: SKETCH_B,
+          boxShadow: '3px 4px 0 rgba(43,43,43,.18)',
+        },
+        kpiLabel: { color: '$ink-soft' },
+        kpiValue: { color: '$ink' },
+        tableHeader: {
+          background: 'color-mix(in srgb, $primary 16%, $paper)',
+          borderBottom: '2px solid $ink', color: '$ink',
+        },
+        row:         { borderBottom: '1px dashed color-mix(in srgb, $ink 45%, transparent)', color: '$ink' },
+        rowHover:    { background: 'color-mix(in srgb, $primary 10%, $paper)' },
+        rowSelected: {
+          background: 'color-mix(in srgb, $primary 26%, $paper)',
+          boxShadow: 'inset 3px 0 0 $ink',
+        },
+        card: {
+          background: '$paper', border: '2px solid $ink',
+          borderRadius: SKETCH_B, color: '$ink',
+          boxShadow: '2px 3px 0 rgba(43,43,43,.15)',
+        },
+        cardSub:     { color: '$ink-soft' },
+        cardHover:   { transform: 'rotate(-0.4deg) translateY(-2px)', boxShadow: '4px 6px 0 rgba(43,43,43,.2)' },
+        cardSelected:{ background: 'color-mix(in srgb, $primary 24%, $paper)' },
+        input: {
+          background: 'white', border: '2px solid $ink',
+          borderRadius: SKETCH_B, color: '$ink',
+          fontFamily: "'Kalam', cursive",
+        },
+        inputFocus:  { boxShadow: '2px 3px 0 color-mix(in srgb, $primary 60%, transparent)', outline: 'none' },
+        tabStrip:    { borderBottom: 'none' },
+        tab: {
+          background: 'transparent', color: '$ink-soft',
+          border: '2px solid color-mix(in srgb, $ink 55%, transparent)',
+        },
+        tabSelected: {
+          background: '$paper', color: '$ink', border: '2px solid $ink',
+          position: 'relative', zIndex: '1', marginBottom: '-2px',
+        },
+        tabContent: {
+          background: '$paper', border: '2px solid $ink',
+          borderRadius: '0 15px 225px 15px / 0 225px 15px 255px',
+          boxShadow: '3px 4px 0 rgba(43,43,43,.18)',
+        },
+        button: {
+          background: 'color-mix(in srgb, $primary 75%, $paper)',
+          color: '$ink', border: '2px solid $ink',
+          borderRadius: SKETCH_A, fontWeight: '700',
+          boxShadow: '2px 3px 0 $ink',
+        },
+        buttonHover: { transform: 'translate(-1px, -1px)', boxShadow: '3px 4px 0 $ink' },
+        modal: {
+          background: '$paper', border: '2px solid $ink',
+          borderRadius: SKETCH_A,
+          boxShadow: '6px 8px 0 rgba(43,43,43,.25)',
+        },
       },
     },
 
@@ -582,6 +893,15 @@
 
   function compilePreset(preset, scope) {
     var out = [];
+    // Font @imports (Ink & Wash etc). Emitted first — @import must
+    // precede all other rules in a stylesheet. The shells' CSP already
+    // allows fonts.googleapis.com / fonts.gstatic.com (brand fonts use
+    // the same origins).
+    if (preset.imports) {
+      preset.imports.forEach(function (u) {
+        out.push("@import url('" + u + "');");
+      });
+    }
     if (preset.rootVars) {
       var rv = Object.keys(preset.rootVars).map(function (k) {
         return '  ' + k + ': ' + resolveTokens(preset.rootVars[k], preset.palette) + ';';
@@ -624,7 +944,16 @@
     if (!name || name === 'none') return '';
     var preset = get(name);
     if (!preset) return '';
-    return derivedTokensCss(branding, scope) + '\n\n' + compilePreset(preset, scope);
+    // compilePreset puts @imports first; they must also precede the
+    // derived-tokens rule, so compile first and splice.
+    var compiled = compilePreset(preset, scope);
+    var parts = compiled.split('\n\n');
+    var imports = [], rest = [];
+    parts.forEach(function (p) {
+      (p.indexOf('@import') === 0 ? imports : rest).push(p);
+    });
+    return (imports.length ? imports.join('\n') + '\n\n' : '')
+      + derivedTokensCss(branding, scope) + '\n\n' + rest.join('\n\n');
   }
 
   // Inject (or replace) the preset stylesheet in a document. Used by the
