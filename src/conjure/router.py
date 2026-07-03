@@ -5855,11 +5855,32 @@ async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest, user_id:
     await _assert_page_access(pool, page_id, user_id)
     import json as _json
     payload = _json.dumps(body.wireframe_doc) if body.wireframe_doc is not None else None
-    # Persisting a wireframe to a page commits it to design mode if not
-    # already committed. COALESCE keeps any existing mode untouched.
+    # Persisting a wireframe commits the page to design mode — but ONLY
+    # when the doc actually has content OR the page has no built code.
+    # An EMPTY shell PUT against a code page is the signature of the
+    # stale-state DesignSurface race (see saveWireframeOnly in index.html)
+    # and used to silently convert vibe-coded pages into blank design
+    # pages ("embed parent shows blank in /internal", 2026-07-02; repaired
+    # by migration 038). Deferring the mode commit is harmless for a
+    # genuine conversion: the user's first real edit adds a component and
+    # commits the mode then.
+    def _has_content(doc) -> bool:
+        if not doc:
+            return False
+        for sec in doc.get('layout') or []:
+            if (sec or {}).get('components'):
+                return True
+        for m in doc.get('modals') or []:
+            if (m or {}).get('components'):
+                return True
+        return False
+
     row = await pool.fetchrow(
-        "UPDATE pages SET wireframe_doc = $1::jsonb, mode = COALESCE(mode, 'design'), updated_at = now() WHERE id = $2 RETURNING id, wireframe_doc",
-        payload, page_id,
+        "UPDATE pages SET wireframe_doc = $1::jsonb, "
+        "mode = CASE WHEN $3 OR code IS NULL OR code = '' "
+        "            THEN COALESCE(mode, 'design') ELSE mode END, "
+        "updated_at = now() WHERE id = $2 RETURNING id, wireframe_doc",
+        payload, page_id, _has_content(body.wireframe_doc),
     )
     if not row:
         raise HTTPException(status_code=404, detail="Page not found")
