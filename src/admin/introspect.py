@@ -479,9 +479,29 @@ def _discover_joins(schemas: dict, fk_rows: list) -> list[dict]:
                 candidate_names = [base, base + "s"]
                 if base.endswith("y") and len(base) > 1:
                     candidate_names.append(base[:-1] + "ies")
+                # -es plural: status → statuses, box → boxes, batch → batches.
+                if base.endswith(("s", "x", "z", "ch", "sh")):
+                    candidate_names.append(base + "es")
                 for cand_name in candidate_names:
                     for sch, tbl in table_index.get(cand_name, []):
                         candidates.append((sch, tbl))
+
+                if not candidates:
+                    # Compound-name fallback: `status_id` should find
+                    # `project_statuses` even though no bare `statuses`
+                    # table exists. Accept a table whose name ENDS WITH
+                    # `_<candidate>` — but only when the suffix resolves to
+                    # exactly ONE table name, so a schema with both
+                    # `project_statuses` and `order_statuses` stays quiet
+                    # rather than guessing.
+                    suffix_names = {
+                        name for name in table_index
+                        if any(name.endswith("_" + cn) for cn in candidate_names)
+                    }
+                    if len(suffix_names) == 1:
+                        only = next(iter(suffix_names))
+                        for sch, tbl in table_index.get(only, []):
+                            candidates.append((sch, tbl))
 
                 if not candidates:
                     continue

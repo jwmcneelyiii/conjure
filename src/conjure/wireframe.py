@@ -455,13 +455,20 @@ class KanbanComponent(BaseModel):
     columnsLabelField: str = ''
     columnsKeyField: str = ''
     columnsOrderField: str = ''
+    # Numeric column on the CARD table that stores within-column position.
+    # When set: cards sort by it, and drag-drop reordering INSIDE a column
+    # is enabled (drops renumber the column and PATCH each moved card).
+    # When empty: cards can still be dragged BETWEEN columns (that's just a
+    # groupBy write), but not reordered within one — we never offer a
+    # reorder that silently doesn't persist.
+    cardOrderField: str = ''
     # Whole-card click action — same vocabulary as TableComponent.rowAction.
     rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
     rowActionTarget: Optional[str] = None
-    # Unified trigger→action wiring. v1 wires onCardClick (fires after the
-    # legacy rowAction runs); onCardMove is reserved for when kanban
-    # drag-drop ships (the renderer ignores it until then). caller carries
-    # `caller.row` with the clicked record.
+    # Unified trigger→action wiring. onCardClick fires after the legacy
+    # rowAction runs (caller.row = clicked record). onCardMove fires after
+    # a drag-drop move persists (caller.row = moved record with its new
+    # values, caller.fromColumn / caller.toColumn = column keys).
     triggers: list['TriggerEntry'] = []
 
 
@@ -1767,6 +1774,10 @@ def validate_wireframe_doc(
                 validate_field(comp.titleField, cat, f'{path}.titleField', dotted_ok)
             for i, fld in enumerate(comp.bodyFields):
                 validate_field(fld, cat, f'{path}.bodyFields[{i}]', dotted_ok)
+            if comp.cardOrderField:
+                # Write target (position PATCHes) — direct column only.
+                validate_field(comp.cardOrderField, cat,
+                               f'{path}.cardOrderField', dotted_ok=False)
             if comp.columnsSource is not None:
                 # Column set bound to a related table's rows. Label/key
                 # must be direct columns on THAT table.

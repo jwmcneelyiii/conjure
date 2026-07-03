@@ -3512,6 +3512,10 @@ function setFilterFieldType(doc, componentId, idx, type) {
 // than the component's source. Same-table → bare; cross-table → "<table>.<field>".
 function encodeFieldRef(componentSource, pickedFromTable, fieldName) {
   if (!componentSource) return fieldName;
+  // Joined-field picks arrive pre-labeled ('status.name' where 'status' is
+  // the join LABEL, not the table) — pass through, or we'd double-prefix
+  // into an invalid two-hop ref like 'project_statuses.status.name'.
+  if (fieldName.indexOf('.') >= 0) return fieldName;
   if (!pickedFromTable || pickedFromTable === componentSource.table) return fieldName;
   return pickedFromTable.split('.').pop() + '.' + fieldName;
 }
@@ -9619,13 +9623,24 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
                 <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
                   value={comp.columnsOrderField || ''}
                   onChange={(v) => onUpdateProp('columnsOrderField', v || '')}
-                  placeholder="— order by (optional, defaults to label) —" />
+                  placeholder="— sort columns by (optional, defaults to label) —" />
                 <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
                   Cards land in the column whose key equals their group-by value.
                   Cards matching no column collect under "—".
                 </span>
               </div>
             )}
+
+            <_SettingsSectionLabel>Drag &amp; drop</_SettingsSectionLabel>
+            <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginBottom: 6 }}>
+              Cards can always be dragged between columns (writes the group-by
+              field). Pick a numeric card order field to also enable reordering
+              WITHIN a column — cards sort by it and drops renumber the column.
+            </div>
+            <_FieldSelectRow pageSchema={pageSchema} source={source}
+              value={comp.cardOrderField || ''}
+              onChange={(v) => onUpdateProp('cardOrderField', v || '')}
+              placeholder="— card order field (optional, e.g. position) —" />
 
             <_RowActionPicker comp={comp}
               onUpdateProp={onUpdateProp}
@@ -9641,14 +9656,16 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
             <_SettingsSectionLabel>Triggers</_SettingsSectionLabel>
             <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
                            marginBottom: 6 }}>
-              Fires AFTER the card action above. `caller.row` carries the clicked record.
-              (onCardMove will be added when kanban drag-and-drop ships.)
+              Card click fires AFTER the card action above; card move fires
+              after a drag-drop persists. `caller.row` carries the record
+              (move also gets `caller.fromColumn` / `caller.toColumn`).
             </div>
             <TriggersInspector
               triggers={comp.triggers || []}
               onTriggersChange={(t) => onUpdateProp('triggers', t)}
               availableTriggers={[
                 ['onCardClick', 'On card click'],
+                ['onCardMove', 'On card move (drag-drop)'],
               ]} />
           </div>
         </Popover>
@@ -17493,6 +17510,14 @@ function App() {
           }
           if (!record) return '';
 
+          // Server-resolved joins come back as FLAT dotted keys
+          // (SELECT ... AS "assignee.name"), not nested objects — try the
+          // flat key before walking the path.
+          if (fieldPath.length > 1) {
+            var flatKey = fieldPath.join('.');
+            if (record[flatKey] != null) return String(record[flatKey]);
+          }
+
           var val = record;
           for (var i = 0; i < fieldPath.length; i++) {
             if (val == null) return '';
@@ -18535,7 +18560,12 @@ RULES FOR THIS REBUILD:
   // for the active page when Design Mode opens. Refetches when the page changes
   // or when the target audience changes (intersection logic affects what's visible).
   useEffect(() => {
-    if (!designMode || !activePage || !user) return;
+    // Fetched for BOTH surfaces now, not just Design Mode: the live
+    // iframe's unified renderer needs the schema catalog's joins for
+    // child auto-scope (record-emit filter → hub selection). Gating this
+    // on designMode left pageSchema null after a hard reload straight
+    // into Live view — scope wiring silently died.
+    if (!activePage || !user) return;
     let cancelled = false;
     setPageSchemaLoading(true);
     fetch('/conjure/pages/' + activePage.id + '/schema?user_id=' + user.id)
@@ -18544,7 +18574,21 @@ RULES FOR THIS REBUILD:
       .catch(() => { if (!cancelled) setPageSchema({ connections: [] }); })
       .finally(() => { if (!cancelled) setPageSchemaLoading(false); });
     return () => { cancelled = true; };
-  }, [designMode, activePage && activePage.id, user && user.id, activePage && activePage.target_type, activePage && activePage.target_role_id]);
+  }, [activePage && activePage.id, user && user.id, activePage && activePage.target_type, activePage && activePage.target_role_id]);
+
+  // Re-render the live preview once the schema catalog lands — the iframe
+  // serialized whatever pageSchema held when it was built; if that was
+  // null (page just opened), the scope wiring needs one rebuild. Design
+  // pages open in Design view with the live iframe ALREADY rendered
+  // (hidden) — clicking "Live" only reveals it — so this must re-render
+  // even in designMode or the revealed iframe keeps the empty catalog.
+  const pageSchemaConnCount = (pageSchema && pageSchema.connections || []).length;
+  useEffect(() => {
+    if (!pageSchemaConnCount) return;
+    if (activePage && (activePage.code || activePage.wireframe_doc) && !generating) {
+      renderPage(activePage.code, undefined, undefined, activePage.wireframe_doc);
+    }
+  }, [pageSchema]);
 
   // Load the working WireframeDoc when activePage changes. Mark this load on a
   // ref so the auto-save handler can distinguish "page just switched" from

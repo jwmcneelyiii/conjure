@@ -945,3 +945,140 @@ def test_legacy_kanban_unchanged_without_columns_source():
     code = render_page(wf, RenderContext())
     assert "_cjRowScopeDefs" not in code
     assert "cols = Object.keys(groups)" in code
+
+
+# ── Dotted (joined) bound fields in widget fetches ──────────────────────────
+
+
+def test_dotted_bound_fields_fetch_with_fields_param():
+    """A kanban showing assignee.name must ask the server to resolve the
+    join: fetch URL carries ?fields=*,<dotted refs>. Direct-only widgets
+    keep the bare URL."""
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status", "titleField": "title",
+         "bodyFields": ["assignee.name", "due"],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "?fields=*,assignee.name" in code
+
+    wf2 = _wireframe(
+        {"id": "kb-2", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status", "titleField": "title", "bodyFields": ["due"],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code2 = render_page(wf2, RenderContext())
+    assert "?fields=" not in code2
+
+
+def test_table_row_template_tokens_collect_dotted_refs():
+    """Shorthand {{relation.field}} tokens inside a rowTemplate ride the
+    table's fetch as dotted ?fields= refs."""
+    wf = _wireframe(
+        {"id": "tbl-1", "kind": "table",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "headerStrip": {"cols": 12, "components": []},
+         "rowTemplate": {"cols": 12, "rows": 1, "rowHeightPx": 44, "components": [
+             {"id": "c-1", "kind": "text", "text": "{{assignee.name}}",
+              "source": {"connectionId": "c", "table": "public.tasks"},
+              "gridLayout": {"col": 1, "row": 1, "colSpan": 12, "rowSpan": 1}},
+         ]},
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 20}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "?fields=*,assignee.name" in code
+
+
+def test_join_discovery_suffix_match():
+    """status_id must find project_statuses when no bare statuses table
+    exists — but stay quiet when two compound tables both match."""
+    from src.admin.introspect import _discover_joins
+
+    def _tbl(*fields):
+        return {"fields": [{"name": f} for f in fields]}
+
+    schemas = {"public": {"tables": {
+        "tasks": _tbl("id", "title", "status_id"),
+        "project_statuses": {"fields": [{"name": "id"}, {"name": "name"}],
+                              "name": "project_statuses"},
+    }}}
+    # _discover_joins reads t["name"] via _record? Build minimal shapes it uses.
+    for t_name, t in schemas["public"]["tables"].items():
+        t.setdefault("name", t_name)
+    joins = _discover_joins(schemas, fk_rows=[])
+    hits = [j for j in joins
+            if j["left_table"] == "tasks" and j["right_table"] == "project_statuses"
+            and j["cardinality"] == "to_one"]
+    assert len(hits) == 1, joins
+    assert hits[0]["left_column"] == "status_id"
+    assert hits[0]["discovery"] == "pattern"
+
+    # Ambiguous: two *_statuses tables → no guess.
+    schemas2 = {"public": {"tables": {
+        "tasks": _tbl("id", "status_id"),
+        "project_statuses": _tbl("id", "name"),
+        "order_statuses": _tbl("id", "name"),
+    }}}
+    for t_name, t in schemas2["public"]["tables"].items():
+        t.setdefault("name", t_name)
+    joins2 = _discover_joins(schemas2, fk_rows=[])
+    assert not [j for j in joins2 if j["left_column"] == "status_id"]
+
+
+# ── Kanban drag & drop ──────────────────────────────────────────────────────
+
+
+def test_kanban_dnd_emits_handlers_and_patch():
+    """cardOrderField enables within-column reorder: cards sort by it,
+    drops renumber via PATCH, adds seed the position, and onCardMove
+    triggers fire after persist."""
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status_id", "titleField": "title", "bodyFields": [],
+         "cardOrderField": "position",
+         "triggers": [{"trigger": "onCardMove",
+                       "action": {"type": "runAction", "actionId": "act-1"}}],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "var performDrop = function (id, at)" in code
+    assert "var cardPointerDown = function (row)" in code
+    assert "var canDrag = true" in code
+    assert "'data-cj-kb-col': col.k" in code
+    assert "method: 'PATCH'" in code
+    assert "var orderField = \"position\"" in code or "var orderField = 'position'" in code
+    assert "seed[orderField] = (count || 0) + 1" in code
+    # onCardMove dispatch runs after the PATCH chain resolves.
+    assert "fromColumn: fromColKey, toColumn: col.k" in code
+
+
+def test_kanban_without_order_field_still_drags_across():
+    """No cardOrderField → cross-column drag only; no renumbering, no
+    position seeding."""
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status", "titleField": "title", "bodyFields": [],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "var canDrag = true" in code
+    assert "var orderField = \"\"" in code or "var orderField = ''" in code
+    assert "if (sameCol && !orderField) return;" in code
+
+
+def test_kanban_dotted_group_by_disables_drag():
+    """A dotted groupBy is read-only (writes can't traverse joins) —
+    drag must be off."""
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "project_status.name", "titleField": "title", "bodyFields": [],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "var canDrag = false" in code

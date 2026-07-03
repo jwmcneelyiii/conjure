@@ -954,6 +954,61 @@
       });
     }
 
+    // ── Dotted (one-hop joined) bound fields ─────────────────────────────
+    //
+    // A widget bound to `assignee.name` needs the server to resolve the
+    // join — plain /data/<t> only returns direct columns. When any bound
+    // field is dotted, the fetch appends `?fields=*,<refs>`; rows come
+    // back with flat 'label.tail' keys that row[field] reads directly.
+    // Mirrors _dotted_bound_fields / _fields_qs in wireframe_render.py.
+
+    var SCALAR_FIELD_PROPS = {
+      kanban: ['groupBy', 'titleField'],
+      cardGrid: ['titleField', 'imageField'],
+      kpi: ['metric', 'metric2', 'sparklineField', 'sparklineDateField'],
+      chart: ['xAxis', 'yAxis', 'seriesField'],
+    };
+    var SHORTHAND_TOKEN_RE = /\{\{([A-Za-z0-9_]+\.[A-Za-z0-9_]+)\}\}/g;
+
+    function dottedBoundFields(comp) {
+      var kind = comp.kind || '';
+      var refs = {};
+      function maybe(v) {
+        if (typeof v === 'string' && v.split('.').length === 2
+            && v[0] !== '.' && v[v.length - 1] !== '.') {
+          refs[v] = true;
+        }
+      }
+      (SCALAR_FIELD_PROPS[kind] || []).forEach(function (p) { maybe(comp[p]); });
+      (comp.bodyFields || []).forEach(maybe);
+      if (kind === 'table') {
+        var scan = function (comps) {
+          (comps || []).forEach(function (c) {
+            if (!c) return;
+            maybe(c.field);
+            if (typeof c.text === 'string') {
+              var m;
+              SHORTHAND_TOKEN_RE.lastIndex = 0;
+              while ((m = SHORTHAND_TOKEN_RE.exec(c.text)) !== null) refs[m[1]] = true;
+            }
+            if (c.headerStrip) scan(c.headerStrip.components);
+            if (c.rowTemplate) scan(c.rowTemplate.components);
+            if (c.layout && c.layout.components) scan(c.layout.components);
+            (c.tabs || []).forEach(function (tab) { scan((tab || {}).components); });
+          });
+        };
+        if (comp.headerStrip) scan(comp.headerStrip.components);
+        if (comp.rowTemplate) scan(comp.rowTemplate.components);
+      }
+      return Object.keys(refs).sort();
+    }
+
+    function fieldsQs(comp) {
+      var refs = dottedBoundFields(comp);
+      if (!refs.length) return '';
+      return '?fields=' + ['*'].concat(refs).join(',');
+    }
+
     function scopeDefsFor(conn, qualified, ctx) {
       // Canvas authoring shows mock content — never the runtime blank
       // state or selection-narrowed rows.
@@ -1094,7 +1149,7 @@
           return undefined;
         }
         var cancelled = false;
-        fetch('/data/' + conn + '/' + schema + '/' + table)
+        fetch('/data/' + conn + '/' + schema + '/' + table + fieldsQs(comp))
           .then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();
@@ -1483,7 +1538,7 @@
           return undefined;
         }
         var cancelled = false;
-        fetch('/data/' + conn + '/' + schema + '/' + table)
+        fetch('/data/' + conn + '/' + schema + '/' + table + fieldsQs(comp))
           .then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();
@@ -2603,7 +2658,7 @@
         if (ctx.canvasMode) return undefined;
         if ((!dropdownFields.length && !recordFields.length) || !qualified) return undefined;
         var cancelled = false;
-        fetch('/data/' + conn + '/' + schema + '/' + table)
+        fetch('/data/' + conn + '/' + schema + '/' + table + fieldsQs(comp))
           .then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();
@@ -2875,7 +2930,7 @@
           return undefined;
         }
         var cancelled = false;
-        fetch('/data/' + conn + '/' + schema + '/' + table)
+        fetch('/data/' + conn + '/' + schema + '/' + table + fieldsQs(comp))
           .then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();
@@ -3014,6 +3069,15 @@
       var rowActionTarget = comp.rowActionTarget || '';
       var title = comp.title || '';
       var cardClickTriggers = triggersForEvent(comp.triggers, 'onCardClick');
+      var cardMoveTriggers = triggersForEvent(comp.triggers, 'onCardMove');
+
+      // Drag & drop. Cross-column moves write the card's groupBy — always
+      // available (groupBy must be a direct column; you can't write through
+      // a join). Within-column reorder needs cardOrderField (a numeric
+      // column that stores position); without it, same-column drops are
+      // no-ops rather than a reorder that silently doesn't persist.
+      var orderField = comp.cardOrderField || '';
+      var canDrag = !ctx.canvasMode && !!groupBy && groupBy.indexOf('.') < 0;
 
       // Column set from a related table (stable columns, empties render)
       // — mirrors _emit_kanban's columnsSource path in wireframe_render.py.
@@ -3029,6 +3093,18 @@
       var cst = React.useState({ rows: [], loading: hasColsSource, error: null });
       var colSt = cst[0]; var setColSt = cst[1];
       var filters = useFilters(qualified);
+      // DnD state: the dragged row id, the current drop slot {col, idx},
+      // and optimistic field patches ({rowId: {field: value}}) layered
+      // over fetched rows until the server confirms (reverted on failure).
+      var dgSt = React.useState(null); var dragId = dgSt[0]; var setDragId = dgSt[1];
+      var dpSt = React.useState(null); var dropAt = dpSt[0]; var setDropAt = dpSt[1];
+      var pSt = React.useState({}); var patches = pSt[0]; var setPatches = pSt[1];
+      // Refs are the authoritative DnD state — the pointer handlers are
+      // window-level listeners created at pointerdown, so React state
+      // would be stale inside them. State copies drive visuals only.
+      var dragIdRef = React.useRef(null);
+      var dropRef = React.useRef(null);
+      var suppressClickRef = React.useRef(false);
 
       // The kanban is the one widget with TWO scoped tables (rows +
       // columns): one union selection subscription, per-table scope
@@ -3051,7 +3127,7 @@
           return undefined;
         }
         var cancelled = false;
-        fetch('/data/' + conn + '/' + schema + '/' + table)
+        fetch('/data/' + conn + '/' + schema + '/' + table + fieldsQs(comp))
           .then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();
@@ -3100,6 +3176,10 @@
       }
 
       var visibleRows = applyScope(applyFilters(s.rows, filters), rowScopes);
+      // Optimistic move patches layer over fetched rows until confirmed.
+      visibleRows = visibleRows.map(function (r) {
+        return patches[r.id] ? Object.assign({}, r, patches[r.id]) : r;
+      });
       var groups = {};
       var cols;
       if (hasColsSource) {
@@ -3141,10 +3221,204 @@
           return { k: k, raw: k, label: k };
         });
       }
+      if (orderField) {
+        Object.keys(groups).forEach(function (k) {
+          groups[k].sort(function (a, b) {
+            var an = Number(a[orderField]), bn = Number(b[orderField]);
+            if (!isNaN(an) && !isNaN(bn)) return an - bn;
+            return String(a[orderField] == null ? '' : a[orderField])
+              .localeCompare(String(b[orderField] == null ? '' : b[orderField]));
+          });
+        });
+      }
+
+      // ── Drag & drop (pointer events) ──────────────────────────────────
+      // NOT HTML5 DnD: the live iframe is sandboxed without
+      // allow-same-origin (opaque origin), where Chrome's native drag
+      // events are unreliable. Pointer events + elementFromPoint
+      // hit-testing work everywhere. Drag arms after 5px of movement so
+      // plain clicks pass through untouched; a real drag suppresses the
+      // click that follows pointerup.
+      function setDrop(next) {
+        dropRef.current = next;
+        setDropAt(next);
+      }
+      function cardPointerDown(row) {
+        return function (e) {
+          if (!canDrag) return;
+          if (e.button != null && e.button !== 0) return;
+          var startX = e.clientX, startY = e.clientY;
+          var active = false;
+          var cardEl = e.currentTarget;
+          var kbRoot = cardEl.closest ? cardEl.closest('[data-cj-kb]') : null;
+          // Floating ghost — a clone of the card that follows the cursor.
+          // We own the drag (pointer events), so there's no native drag
+          // image; this is its replacement.
+          var ghost = null;
+          var grabX = 0, grabY = 0;
+          function makeGhost() {
+            var r = cardEl.getBoundingClientRect();
+            grabX = startX - r.left; grabY = startY - r.top;
+            ghost = cardEl.cloneNode(true);
+            ghost.style.position = 'fixed';
+            ghost.style.left = r.left + 'px';
+            ghost.style.top = r.top + 'px';
+            ghost.style.width = r.width + 'px';
+            ghost.style.margin = '0';
+            ghost.style.pointerEvents = 'none';
+            ghost.style.opacity = '0.85';
+            ghost.style.zIndex = '9999';
+            ghost.style.transform = 'rotate(2deg)';
+            ghost.style.boxShadow = '0 8px 24px rgba(0,0,0,0.3)';
+            document.body.appendChild(ghost);
+          }
+          function killGhost() {
+            if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+            ghost = null;
+          }
+          function hitTest(ev) {
+            var el = document.elementFromPoint(ev.clientX, ev.clientY);
+            if (!el || !el.closest) return null;
+            var colEl = el.closest('[data-cj-kb-col]');
+            if (!colEl || (kbRoot && !kbRoot.contains(colEl))) return null;
+            var colK = colEl.getAttribute('data-cj-kb-col');
+            if (colK === '—') return null;
+            var cardEl = el.closest('[data-cj-kb-card]');
+            var idx;
+            if (cardEl && colEl.contains(cardEl)) {
+              var i = parseInt(cardEl.getAttribute('data-cj-kb-idx'), 10) || 0;
+              var rect = cardEl.getBoundingClientRect();
+              idx = (ev.clientY - rect.top) < rect.height / 2 ? i : i + 1;
+            } else {
+              idx = colEl.querySelectorAll('[data-cj-kb-card]').length;
+            }
+            return { col: colK, idx: idx };
+          }
+          function onMove(ev) {
+            if (!active) {
+              var dx = ev.clientX - startX, dy = ev.clientY - startY;
+              if (dx * dx + dy * dy < 25) return;
+              active = true;
+              dragIdRef.current = row.id;
+              setDragId(row.id);
+              makeGhost();
+            }
+            ev.preventDefault();
+            if (ghost) {
+              ghost.style.left = (ev.clientX - grabX) + 'px';
+              ghost.style.top = (ev.clientY - grabY) + 'px';
+            }
+            var slot = hitTest(ev);
+            var cur = dropRef.current;
+            if (!slot) { if (cur) setDrop(null); return; }
+            if (!cur || cur.col !== slot.col || cur.idx !== slot.idx) setDrop(slot);
+          }
+          function onUp() {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            killGhost();
+            if (!active) return;
+            suppressClickRef.current = true;
+            setTimeout(function () { suppressClickRef.current = false; }, 0);
+            var at = dropRef.current;
+            var id = dragIdRef.current;
+            dragIdRef.current = null;
+            setDragId(null);
+            setDrop(null);
+            if (at != null && id != null) performDrop(id, at);
+          }
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onUp);
+        };
+      }
+      function performDrop(id, at) {
+          var col = null;
+          cols.forEach(function (c) { if (c.k === at.col) col = c; });
+          if (col == null || col.k === '—') return;
+          var moving = null;
+          var fromColKey = null;
+          var origIdx = -1;
+          cols.forEach(function (c) {
+            (groups[c.k] || []).forEach(function (r, i) {
+              if (String(r.id) === String(id)) { moving = r; fromColKey = c.k; origIdx = i; }
+            });
+          });
+          if (!moving) return;
+          var sameCol = fromColKey === col.k;
+          if (sameCol && !orderField) return;
+          var target = (groups[col.k] || []).filter(function (r) { return String(r.id) !== String(id); });
+          var idx = at.idx;
+          if (sameCol && origIdx >= 0 && origIdx < idx) idx = idx - 1;
+          idx = Math.max(0, Math.min(idx, target.length));
+          if (sameCol && idx === origIdx) return;
+          target.splice(idx, 0, moving);
+
+          var movePatch = {};
+          if (!sameCol) movePatch[groupBy] = col.raw;
+          var updates = [];
+          if (orderField) {
+            // Renumber the target column 1..n; PATCH only what changed.
+            target.forEach(function (r, i) {
+              var want = i + 1;
+              var patch = String(r.id) === String(id) ? Object.assign({}, movePatch) : {};
+              if (Number(r[orderField]) !== want) patch[orderField] = want;
+              if (Object.keys(patch).length) updates.push({ id: r.id, patch: patch });
+            });
+          } else if (Object.keys(movePatch).length) {
+            updates.push({ id: id, patch: movePatch });
+          }
+          if (!updates.length) return;
+
+          setPatches(function (p) {
+            var n = Object.assign({}, p);
+            updates.forEach(function (u) { n[u.id] = Object.assign({}, n[u.id] || {}, u.patch); });
+            return n;
+          });
+          var chain = Promise.resolve();
+          updates.forEach(function (u) {
+            chain = chain.then(function () {
+              return fetch('/data/' + conn + '/' + schema + '/' + table + '/' + u.id, {
+                method: 'PATCH',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
+                },
+                body: JSON.stringify(u.patch),
+              }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); });
+            });
+          });
+          chain.then(function () {
+            if (cardMoveTriggers.length) {
+              var caller = {
+                kind: 'kanban', id: comp.id || '',
+                cell: document.getElementById('cj-cmp-' + (comp.id || '')),
+                row: Object.assign({}, moving, movePatch),
+                fromColumn: fromColKey, toColumn: col.k,
+              };
+              runActions(cardMoveTriggers, caller, ctx, null);
+            }
+          }).catch(function (err) {
+            // Revert the optimistic layer + fail visibly.
+            setPatches(function (p) {
+              var n = Object.assign({}, p);
+              updates.forEach(function (u) { delete n[u.id]; });
+              return n;
+            });
+            if (window.Conjure && window.Conjure.toast) {
+              window.Conjure.toast('Move failed: ' + err.message, 'error');
+            } else {
+              console.error('Kanban move failed', err);
+            }
+          });
+      }
 
       function onCardClick(row) {
         return function (event) {
           if (ctx.canvasMode) return;
+          // A drag just ended on this card — swallow the synthetic click.
+          if (suppressClickRef.current) return;
           if (window.Conjure && window.Conjure.selection) {
             window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
           }
@@ -3169,13 +3443,15 @@
         };
       }
 
-      function addClick(colValue) {
+      function addClick(colValue, count) {
         return function () {
           if (ctx.canvasMode) return;
           var seed = {}; seed[groupBy] = colValue;
           // Adding while hub-scoped seeds the FK too — a task added to a
           // project-filtered board belongs to that project.
           rowScopes.forEach(function (sc) { if (sc.sel) seed[sc.fk] = sc.sel.id; });
+          // New card lands at the bottom of its column.
+          if (orderField) seed[orderField] = (count || 0) + 1;
           fetch('/data/' + conn + '/' + schema + '/' + table, {
             method: 'POST',
             headers: {
@@ -3188,6 +3464,7 @@
       }
 
       var inner = h('div', {
+        'data-cj-kb': comp.id || '',
         style: {
           height: '100%', display: 'flex', flexDirection: 'column',
           minHeight: 0, overflow: 'hidden',
@@ -3206,14 +3483,56 @@
           },
         }, cols.map(function (col) {
           var cards = groups[col.k] || [];
+          var isDropCol = dragId != null && dropAt && dropAt.col === col.k && col.k !== '—';
+          var indicator = function (key) {
+            return h('div', {
+              key: '__drop-' + key,
+              style: { height: 3, borderRadius: 2, background: 'var(--brand-primary)', flex: 'none' },
+            });
+          };
+          var cardEls = [];
+          cards.forEach(function (row, i) {
+            if (isDropCol && dropAt.idx === i) cardEls.push(indicator(i));
+            cardEls.push(h('div', {
+              key: row.id,
+              onClick: onCardClick(row),
+              onPointerDown: cardPointerDown(row),
+              'data-cj-kb-card': '',
+              'data-cj-kb-idx': i,
+              style: {
+                padding: 8, background: 'var(--brand-surface)',
+                borderRadius: 4,
+                opacity: dragId != null && String(dragId) === String(row.id) ? 0.4 : 1,
+                userSelect: canDrag ? 'none' : undefined,
+                cursor: canDrag ? 'grab'
+                  : (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
+              },
+            }, [
+              h('div', {
+                key: 'title',
+                style: { fontWeight: 600 },
+              }, String(row[titleField] || '')),
+            ].concat(bodyFields.map(function (f) {
+              return h('div', {
+                key: f,
+                style: {
+                  fontSize: 12, color: 'var(--brand-text-secondary)',
+                },
+              }, String(row[f] || ''));
+            }))));
+          });
+          if (isDropCol && dropAt.idx >= cards.length) cardEls.push(indicator('end'));
           return h('div', {
             key: col.k,
+            'data-cj-kb-col': col.k,
             style: {
               minWidth: 240,
               display: 'flex', flexDirection: 'column',
               minHeight: 0,
               background: 'var(--brand-bg)',
-              border: '1px solid var(--brand-border)',
+              border: isDropCol
+                ? '1px solid var(--brand-primary)'
+                : '1px solid var(--brand-border)',
               borderRadius: 'var(--brand-radius, 6px)',
             },
           }, [
@@ -3231,29 +3550,7 @@
                 flex: 1, minHeight: 0, overflowY: 'auto', padding: 6,
                 display: 'flex', flexDirection: 'column', gap: 6,
               },
-            }, cards.map(function (row) {
-              return h('div', {
-                key: row.id,
-                onClick: onCardClick(row),
-                style: {
-                  padding: 8, background: 'var(--brand-surface)',
-                  borderRadius: 4,
-                  cursor: (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
-                },
-              }, [
-                h('div', {
-                  key: 'title',
-                  style: { fontWeight: 600 },
-                }, String(row[titleField] || '')),
-              ].concat(bodyFields.map(function (f) {
-                return h('div', {
-                  key: f,
-                  style: {
-                    fontSize: 12, color: 'var(--brand-text-secondary)',
-                  },
-                }, String(row[f] || ''));
-              })));
-            })),
+            }, cardEls),
             h('div', {
               key: 'add',
               style: {
@@ -3261,7 +3558,7 @@
                 borderTop: '1px solid var(--brand-border)',
               },
             }, col.k === '—' && hasColsSource ? null : h('button', {
-              onClick: addClick(col.raw),
+              onClick: addClick(col.raw, cards.length),
               disabled: ctx.canvasMode,
               style: {
                 width: '100%', padding: '6px 8px',
@@ -3320,7 +3617,7 @@
           return undefined;
         }
         var cancelled = false;
-        fetch('/data/' + conn + '/' + schema + '/' + table)
+        fetch('/data/' + conn + '/' + schema + '/' + table + fieldsQs(comp))
           .then(function (r) {
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();

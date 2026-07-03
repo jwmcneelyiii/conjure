@@ -568,6 +568,68 @@ def _cj_scope_block(conn: str, qualified: str, ctx: 'RenderContext') -> str:
   }});"""
 
 
+_SCALAR_FIELD_PROPS = {
+    'kanban': ('groupBy', 'titleField'),
+    'cardGrid': ('titleField', 'imageField'),
+    'kpi': ('metric', 'metric2', 'sparklineField', 'sparklineDateField'),
+    'chart': ('xAxis', 'yAxis', 'seriesField'),
+}
+
+_SHORTHAND_TOKEN_RE = re.compile(r'\{\{([A-Za-z0-9_]+\.[A-Za-z0-9_]+)\}\}')
+
+
+def _dotted_bound_fields(comp: dict) -> list[str]:
+    """One-hop dotted refs bound anywhere on a data widget — scalar field
+    props, bodyFields, and shorthand {{relation.field}} tokens inside a
+    table's header/row templates. The widget appends these to its data
+    fetch as `?fields=*,<refs>` so the server resolves the joins; rows come
+    back with flat 'label.tail' keys that row[field] reads directly."""
+    kind = comp.get('kind') or ''
+    refs: set[str] = set()
+
+    def _maybe(v):
+        if isinstance(v, str) and v.count('.') == 1 and not v.startswith('.') \
+                and not v.endswith('.'):
+            refs.add(v)
+
+    for prop in _SCALAR_FIELD_PROPS.get(kind, ()):
+        _maybe(comp.get(prop))
+    for f in comp.get('bodyFields') or []:
+        _maybe(f)
+
+    if kind == 'table':
+        def _scan(comps):
+            for c in comps or []:
+                if not isinstance(c, dict):
+                    continue
+                _maybe(c.get('field'))
+                text = c.get('text')
+                if isinstance(text, str):
+                    for m in _SHORTHAND_TOKEN_RE.finditer(text):
+                        refs.add(m.group(1))
+                for key in ('headerStrip', 'rowTemplate', 'layout'):
+                    sub = c.get(key)
+                    if isinstance(sub, dict):
+                        _scan(sub.get('components'))
+                for tab in c.get('tabs') or []:
+                    _scan((tab or {}).get('components'))
+        for key in ('headerStrip', 'rowTemplate'):
+            sub = comp.get(key)
+            if isinstance(sub, dict):
+                _scan(sub.get('components'))
+
+    return sorted(refs)
+
+
+def _fields_qs(comp: dict) -> str:
+    """Query-string suffix for a widget's data fetch: empty when every bound
+    field is direct; `?fields=*,<dotted refs>` when any traverses a join."""
+    refs = _dotted_bound_fields(comp)
+    if not refs:
+        return ''
+    return '?fields=' + ','.join(['*'] + refs)
+
+
 def _walk_components(wf: dict):
     """Yield every component dict in the wireframe — sections, modals,
     tabs, table header/row templates, detail layouts."""
@@ -2093,7 +2155,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
   }}, []);
   React.useEffect(function () {{
     var cancelled = false;
-    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
       .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
       .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
@@ -3172,7 +3234,7 @@ def _emit_kpi(comp: dict, ctx: RenderContext) -> str:
   var s = st[0]; var setS = st[1];
   React.useEffect(function () {{
     var cancelled = false;
-    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
       .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
       .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
@@ -3271,7 +3333,7 @@ def _emit_chart(comp: dict, ctx: RenderContext) -> str:
   var s = st[0]; var setS = st[1];
   React.useEffect(function () {{
     var cancelled = false;
-    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
       .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
       .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
@@ -3437,7 +3499,7 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
   }}, []);
   React.useEffect(function () {{
     var cancelled = false;
-    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
       .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
       .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
@@ -3504,29 +3566,60 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         caller_kind='kanban',
     )
 
+    # Drag & drop config. Cross-column moves write the card's groupBy —
+    # available whenever groupBy is a direct column (writes can't traverse
+    # joins). Within-column reorder needs cardOrderField; without it,
+    # same-column drops are no-ops rather than a reorder that silently
+    # doesn't persist. Mirrors KanbanCell in wireframe_render.js.
+    order_field = comp.get('cardOrderField') or ''
+    can_drag = bool(group_by) and '.' not in group_by
+    move_actions = _triggers_for_event(comp.get('triggers'), 'onCardMove')
+    _cid = comp.get('id') or ''
+    _move_caller_js = (
+        "{ kind: 'kanban', id: " + _js(_cid)
+        + ", cell: document.getElementById('cj-cmp-" + _cid + "')"
+        + ", row: Object.assign({}, moving, movePatch)"
+        + ", fromColumn: fromColKey, toColumn: col.k }"
+    )
+    move_dispatch = ""
+    if move_actions:
+        _stmts = "; ".join(_emit_action_invocation(a, _move_caller_js) for a in move_actions)
+        move_dispatch = f"(function () {{ var event = null; {_stmts}; }})();"
+
     title_el = (
         f"React.createElement('h3', {{ style: {{ margin: '0 0 8px 0', flex: 'none' }} }}, {_js(title)})"
         if title else "null"
     )
     loading_el = "React.createElement('div', { style: { padding: 12, color: 'var(--brand-text-secondary)' } }, 'Loading…')"
     error_el = "React.createElement('div', { style: { padding: 12, color: '#b00' } }, s.error)"
+    card_cursor = "'grab'" if can_drag else _js('pointer' if row_action != 'none' else 'default')
+    # A real drag suppresses the click that follows pointerup — wrap the
+    # shared row-click handler rather than teaching it about kanban DnD.
+    guarded_click = (
+        f"function (event) {{ if (suppressClickRef.current) return; return ({on_click})(event); }}"
+    )
     content_el = (
-        "React.createElement('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } }, "
+        f"React.createElement('div', {{ 'data-cj-kb': {_js(comp.get('id') or '')}, style: {{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }} }}, "
         f"{title_el}, "
         "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'row', gap: 12, overflowX: 'auto', padding: 4 } }, "
         "cols.map(function (col) { "
         "var cards = groups[col.k] || []; "
-        "return React.createElement('div', { key: col.k, style: { minWidth: 240, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)' } }, "
-        "React.createElement('div', { style: { flex: 'none', padding: 8, fontWeight: 600, borderBottom: '1px solid var(--brand-border)' } }, col.label + ' (' + cards.length + ')'), "
-        "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 } }, "
-        "cards.map(function (row) { "
-        f"return React.createElement('div', {{ key: row.id, onClick: {on_click}, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, cursor: {_js('pointer' if row_action != 'none' else 'default')} }} }}, "
+        "var isDropCol = dragId != null && dropAt && dropAt.col === col.k && col.k !== '—'; "
+        "var indicator = function (key) { return React.createElement('div', { key: '__drop-' + key, style: { height: 3, borderRadius: 2, background: 'var(--brand-primary)', flex: 'none' } }); }; "
+        "var cardEls = []; "
+        "cards.forEach(function (row, i) { "
+        "if (isDropCol && dropAt.idx === i) cardEls.push(indicator(i)); "
+        f"cardEls.push(React.createElement('div', {{ key: row.id, onClick: {guarded_click}, onPointerDown: cardPointerDown(row), 'data-cj-kb-card': '', 'data-cj-kb-idx': i, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, opacity: dragId != null && String(dragId) === String(row.id) ? 0.4 : 1, userSelect: {_js('none') if can_drag else 'undefined'}, cursor: {card_cursor} }} }}, "
         f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
         "bodyFields.map(function (f) { return React.createElement('div', { key: f, style: { fontSize: 12, color: 'var(--brand-text-secondary)' } }, String(row[f] || '')); })"
-        "); })"
-        "), "
+        ")); "
+        "}); "
+        "if (isDropCol && dropAt.idx >= cards.length) cardEls.push(indicator('end')); "
+        "return React.createElement('div', { key: col.k, 'data-cj-kb-col': col.k, style: { minWidth: 240, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--brand-bg)', border: isDropCol ? '1px solid var(--brand-primary)' : '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)' } }, "
+        "React.createElement('div', { style: { flex: 'none', padding: 8, fontWeight: 600, borderBottom: '1px solid var(--brand-border)' } }, col.label + ' (' + cards.length + ')'), "
+        "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 } }, cardEls), "
         "React.createElement('div', { style: { flex: 'none', padding: 6, borderTop: '1px solid var(--brand-border)' } }, "
-        "col.k === '—' ? null : React.createElement('button', { onClick: addClick(col.raw), style: { width: '100%', padding: '6px 8px', background: 'transparent', border: '1px dashed var(--brand-text-secondary)', borderRadius: 4, cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, '+ Add item')"
+        "col.k === '—' ? null : React.createElement('button', { onClick: addClick(col.raw, cards.length), style: { width: '100%', padding: '6px 8px', background: 'transparent', border: '1px dashed var(--brand-text-secondary)', borderRadius: 4, cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, '+ Add item')"
         ")"
         "); })"
         "))"
@@ -3632,7 +3725,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
   var s = st[0]; var setS = st[1];
   React.useEffect(function () {{
     var cancelled = false;
-    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
       .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
       .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
@@ -3641,16 +3734,202 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
   {cols_fetch_block}
   {_cj_filter_subscribe_block(qualified)}
   {scope_block}
+  // DnD state: dragged row id, drop slot {{col, idx}}, optimistic patches
+  // ({{rowId: {{field: value}}}}) layered over rows until the server
+  // confirms (reverted + toasted on failure). Mirrors KanbanCell.
+  var dgSt = React.useState(null); var dragId = dgSt[0]; var setDragId = dgSt[1];
+  var dpSt = React.useState(null); var dropAt = dpSt[0]; var setDropAt = dpSt[1];
+  var pSt = React.useState({{}}); var patches = pSt[0]; var setPatches = pSt[1];
+  // Refs are the authoritative DnD state — the pointer handlers are
+  // window-level listeners created at pointerdown, so React state would
+  // be stale inside them. State copies drive visuals only. Mirrors
+  // KanbanCell in wireframe_render.js.
+  var dragIdRef = React.useRef(null);
+  var dropRef = React.useRef(null);
+  var suppressClickRef = React.useRef(false);
+  var canDrag = {_js(can_drag)};
+  var orderField = {_js(order_field)};
   var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
+  visibleRows = visibleRows.map(function (r) {{
+    return patches[r.id] ? Object.assign({{}}, r, patches[r.id]) : r;
+  }});
   var bodyFields = {_js(body_fields)};
   var groupBy = {_js(group_by)};
   {cols_build_block}
-  var addClick = function (colValue) {{
+  if (orderField) {{
+    Object.keys(groups).forEach(function (k) {{
+      groups[k].sort(function (a, b) {{
+        var an = Number(a[orderField]), bn = Number(b[orderField]);
+        if (!isNaN(an) && !isNaN(bn)) return an - bn;
+        return String(a[orderField] == null ? '' : a[orderField]).localeCompare(String(b[orderField] == null ? '' : b[orderField]));
+      }});
+    }});
+  }}
+  // Pointer-based drag — NOT HTML5 DnD: the built-page iframe is
+  // sandboxed without allow-same-origin, where Chrome's native drag
+  // events are unreliable. Drag arms after 5px of movement so plain
+  // clicks pass through; a real drag suppresses the click after
+  // pointerup. Mirrors cardPointerDown/performDrop in KanbanCell.
+  var setDrop = function (next) {{ dropRef.current = next; setDropAt(next); }};
+  var cardPointerDown = function (row) {{
+    return function (e) {{
+      if (!canDrag) return;
+      if (e.button != null && e.button !== 0) return;
+      var startX = e.clientX, startY = e.clientY;
+      var active = false;
+      var cardEl = e.currentTarget;
+      var kbRoot = cardEl.closest ? cardEl.closest('[data-cj-kb]') : null;
+      // Floating ghost — a clone of the card that follows the cursor.
+      // We own the drag (pointer events), so there's no native drag
+      // image; this is its replacement. Mirrors KanbanCell.
+      var ghost = null;
+      var grabX = 0, grabY = 0;
+      var makeGhost = function () {{
+        var r = cardEl.getBoundingClientRect();
+        grabX = startX - r.left; grabY = startY - r.top;
+        ghost = cardEl.cloneNode(true);
+        ghost.style.position = 'fixed';
+        ghost.style.left = r.left + 'px';
+        ghost.style.top = r.top + 'px';
+        ghost.style.width = r.width + 'px';
+        ghost.style.margin = '0';
+        ghost.style.pointerEvents = 'none';
+        ghost.style.opacity = '0.85';
+        ghost.style.zIndex = '9999';
+        ghost.style.transform = 'rotate(2deg)';
+        ghost.style.boxShadow = '0 8px 24px rgba(0,0,0,0.3)';
+        document.body.appendChild(ghost);
+      }};
+      var killGhost = function () {{
+        if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+        ghost = null;
+      }};
+      var hitTest = function (ev) {{
+        var el = document.elementFromPoint(ev.clientX, ev.clientY);
+        if (!el || !el.closest) return null;
+        var colEl = el.closest('[data-cj-kb-col]');
+        if (!colEl || (kbRoot && !kbRoot.contains(colEl))) return null;
+        var colK = colEl.getAttribute('data-cj-kb-col');
+        if (colK === '—') return null;
+        var cardEl = el.closest('[data-cj-kb-card]');
+        var idx;
+        if (cardEl && colEl.contains(cardEl)) {{
+          var i = parseInt(cardEl.getAttribute('data-cj-kb-idx'), 10) || 0;
+          var rect = cardEl.getBoundingClientRect();
+          idx = (ev.clientY - rect.top) < rect.height / 2 ? i : i + 1;
+        }} else {{
+          idx = colEl.querySelectorAll('[data-cj-kb-card]').length;
+        }}
+        return {{ col: colK, idx: idx }};
+      }};
+      var onMove = function (ev) {{
+        if (!active) {{
+          var dx = ev.clientX - startX, dy = ev.clientY - startY;
+          if (dx * dx + dy * dy < 25) return;
+          active = true;
+          dragIdRef.current = row.id;
+          setDragId(row.id);
+          makeGhost();
+        }}
+        ev.preventDefault();
+        if (ghost) {{
+          ghost.style.left = (ev.clientX - grabX) + 'px';
+          ghost.style.top = (ev.clientY - grabY) + 'px';
+        }}
+        var slot = hitTest(ev);
+        var cur = dropRef.current;
+        if (!slot) {{ if (cur) setDrop(null); return; }}
+        if (!cur || cur.col !== slot.col || cur.idx !== slot.idx) setDrop(slot);
+      }};
+      var onUp = function () {{
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        killGhost();
+        if (!active) return;
+        suppressClickRef.current = true;
+        setTimeout(function () {{ suppressClickRef.current = false; }}, 0);
+        var at = dropRef.current;
+        var id = dragIdRef.current;
+        dragIdRef.current = null;
+        setDragId(null);
+        setDrop(null);
+        if (at != null && id != null) performDrop(id, at);
+      }};
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    }};
+  }};
+  var performDrop = function (id, at) {{
+      var col = null;
+      cols.forEach(function (c) {{ if (c.k === at.col) col = c; }});
+      if (col == null || col.k === '—') return;
+      var moving = null; var fromColKey = null; var origIdx = -1;
+      cols.forEach(function (c) {{
+        (groups[c.k] || []).forEach(function (r, i) {{
+          if (String(r.id) === String(id)) {{ moving = r; fromColKey = c.k; origIdx = i; }}
+        }});
+      }});
+      if (!moving) return;
+      var sameCol = fromColKey === col.k;
+      if (sameCol && !orderField) return;
+      var target = (groups[col.k] || []).filter(function (r) {{ return String(r.id) !== String(id); }});
+      var idx = at.idx;
+      if (sameCol && origIdx >= 0 && origIdx < idx) idx = idx - 1;
+      idx = Math.max(0, Math.min(idx, target.length));
+      if (sameCol && idx === origIdx) return;
+      target.splice(idx, 0, moving);
+      var movePatch = {{}};
+      if (!sameCol) movePatch[groupBy] = col.raw;
+      var updates = [];
+      if (orderField) {{
+        // Renumber the target column 1..n; PATCH only what changed.
+        target.forEach(function (r, i) {{
+          var want = i + 1;
+          var patch = String(r.id) === String(id) ? Object.assign({{}}, movePatch) : {{}};
+          if (Number(r[orderField]) !== want) patch[orderField] = want;
+          if (Object.keys(patch).length) updates.push({{ id: r.id, patch: patch }});
+        }});
+      }} else if (Object.keys(movePatch).length) {{
+        updates.push({{ id: id, patch: movePatch }});
+      }}
+      if (!updates.length) return;
+      setPatches(function (p) {{
+        var n = Object.assign({{}}, p);
+        updates.forEach(function (u) {{ n[u.id] = Object.assign({{}}, n[u.id] || {{}}, u.patch); }});
+        return n;
+      }});
+      var chain = Promise.resolve();
+      updates.forEach(function (u) {{
+        chain = chain.then(function () {{
+          return fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + u.id, {{
+            method: 'PATCH',
+            headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
+            body: JSON.stringify(u.patch)
+          }}).then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); }});
+        }});
+      }});
+      chain.then(function () {{
+        {move_dispatch}
+      }}).catch(function (err) {{
+        setPatches(function (p) {{
+          var n = Object.assign({{}}, p);
+          updates.forEach(function (u) {{ delete n[u.id]; }});
+          return n;
+        }});
+        if (window.Conjure && window.Conjure.toast) window.Conjure.toast('Move failed: ' + err.message, 'error');
+        else console.error('Kanban move failed', err);
+      }});
+  }};
+  var addClick = function (colValue, count) {{
     return function () {{
       var seed = {{}}; seed[groupBy] = colValue;
       // Adding while hub-scoped seeds the FK too — a task added to a
       // project-filtered board belongs to that project.
       _cjScopes.forEach(function (sc) {{ if (sc.sel) seed[sc.fk] = sc.sel.id; }});
+      // New card lands at the bottom of its column.
+      if (orderField) seed[orderField] = (count || 0) + 1;
       fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)}, {{
         method: 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
         body: JSON.stringify(seed)
@@ -3805,7 +4084,7 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
         setRecordRows(sorted);"""
         fetch_block = f"""  React.useEffect(function () {{
     var cancelled = false;
-    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)})
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
       .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
       .then(function (rows) {{
         if (cancelled) return;

@@ -556,6 +556,11 @@ KANBAN COLUMNS from a related table
   render, and the board stays stable. `groupBy` must be the FK column on
   the card table that stores the key (e.g. groupBy: 'status_id',
   columnsKeyField: 'id').
+- Cards can be dragged between columns at runtime (writes groupBy). Set
+  `cardOrderField` to a NUMERIC column on the card table (e.g. 'position')
+  to also enable drag-reordering within a column — cards sort by it and
+  drops renumber it. Only set it when such a column exists; never invent
+  one.
 
 DO NOT
 - Do NOT invent annotation fields. Use only fields that appear in SCHEMA.

@@ -1418,6 +1418,20 @@ richTextEditor / aiPanel / chart)
                   page-selected table (rule 3), narrow the columns by that
                   selection as well.
 
+                  DRAG & DROP — cards are draggable when groupBy is a
+                  direct (non-dotted) column. Dropping on another column
+                  PATCHes the card's groupBy to that column's key value.
+                  When comp.cardOrderField is set (numeric position column
+                  on the card table): sort cards within each column by it,
+                  allow reordering WITHIN a column, and on any drop
+                  renumber the target column 1..n, PATCHing only rows
+                  whose position changed. Without cardOrderField,
+                  same-column drops are no-ops (never fake an unpersisted
+                  reorder). Apply moves optimistically; revert + toast on
+                  a failed PATCH. After a successful move, fire the
+                  component's onCardMove triggers with caller.row (moved
+                  record, new values) + caller.fromColumn/toColumn.
+
                   ── LAYOUT (PATTERN B — per-column horizontal scroll) ─────
                   The kanban container fills its grid cell exactly and never
                   pushes past it. Columns stay on a single row and scroll

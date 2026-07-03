@@ -305,6 +305,13 @@ async def read_rows(
     selected_dotted: list[str] = []
     if fields:
         requested = [f.strip() for f in fields.split(",") if f.strip()]
+        # '*' expands to every visible direct field — lets a client ask for
+        # "the whole row plus these joined fields" (?fields=*,assignee.name)
+        # without knowing the column list up front. Renderer widgets use
+        # this when a bound field is a dotted one-hop ref.
+        wildcard = "*" in requested
+        if wildcard:
+            requested = visible_source + [f for f in requested if f != "*"]
         allowed, joins_by_label = _resolve_dotted_fields(
             catalog, schema, table, requested, role_names, visible_source
         )
@@ -327,8 +334,9 @@ async def read_rows(
 
     visible_annotations = [f for f in annotation_fields if f in visible]
     # If an explicit field list was given and didn't include any annotations,
-    # skip the annotation merge (saves a query when the AI only wants direct/joined fields).
-    if fields:
+    # skip the annotation merge (saves a query when the AI only wants direct/joined
+    # fields). A '*' wildcard means "full row" — annotations included.
+    if fields and not ("*" in {f.strip() for f in fields.split(",")}):
         requested_set = set(f.strip() for f in fields.split(",") if f.strip())
         visible_annotations = [a for a in visible_annotations if a in requested_set]
     rows = await _merge_annotations(rows, connection_id, schema, table, table_meta, visible_annotations,
