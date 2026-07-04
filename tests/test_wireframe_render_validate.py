@@ -1133,3 +1133,33 @@ def test_kanban_quick_add_surfaces_failure():
     code = render_page(wf, RenderContext())
     assert "Add failed: " in code
     assert "use an Add modal" in code
+
+
+def test_table_multi_row_template():
+    """rowTemplate.rows > 1: each data row renders rows × rowHeightPx tall
+    with a matching inner grid — the 'Row height' Table setting."""
+    wf = _wireframe(
+        {"id": "tbl-1", "kind": "table",
+         "source": {"connectionId": "c", "table": "s.t"},
+         "headerStrip": {"cols": 12, "components": []},
+         "rowTemplate": {"cols": 12, "rows": 3, "rowHeightPx": 44, "components": [
+             {"id": "c-1", "kind": "text", "text": "{{name}}",
+              "source": {"connectionId": "c", "table": "s.t"},
+              "gridLayout": {"col": 1, "row": 1, "colSpan": 12, "rowSpan": 2}},
+         ]},
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 20}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "repeat(3, 1fr)" in code
+    assert "height: '132px'" in code
+
+
+def test_row_template_rows_bounded():
+    """rows is clamped 1–5 at the schema layer."""
+    import pytest as _pytest
+    from src.conjure.wireframe import TableRowTemplate
+    assert TableRowTemplate(rows=5).rows == 5
+    with _pytest.raises(Exception):
+        TableRowTemplate(rows=6)
+    with _pytest.raises(Exception):
+        TableRowTemplate(rows=0)

@@ -67,8 +67,11 @@ def _strip_discriminator(node):
 # confusion — force editable at generation.
 # AIPanel.image_url is an internal vision-input field, not author-facing.
 # Section/Modal/Tabs `notes` have no inspector affordance — drop from AI menu.
-# Table inner-grid fields (headerStrip.cols, rowTemplate.cols/rows/rowHeightPx)
+# Table inner-grid fields (headerStrip.cols, rowTemplate.cols/rowHeightPx)
 # have no inspector affordance; defaults render correct tables.
+# rowTemplate.rows IS authorable (Table settings "Row height", 1–5) so it
+# stays in the schema — though table generation normally rides the
+# `columns` intent and the compiler owns the strips.
 _FORBIDDEN_FIELDS_GLOBAL = {
     # `gridLayout` is the desktop coordinate. Stripped so the AI emits NO
     # position at all — placement is owned entirely by the layout-intent
@@ -91,7 +94,10 @@ _FORBIDDEN_FIELDS_BY_KIND = {
 # named $defs entries). Targeted by definition name.
 _FORBIDDEN_FIELDS_BY_DEFNAME = {
     "TableHeaderStrip": {"cols"},
-    "TableRowTemplate": {"cols", "rows", "rowHeightPx"},
+    # `rows` is now authorable (the Table settings "Row height" control
+    # exposes 1–5), so the AI may emit it — parity with the inspector.
+    # cols/rowHeightPx stay canvas-managed.
+    "TableRowTemplate": {"cols", "rowHeightPx"},
 }
 
 

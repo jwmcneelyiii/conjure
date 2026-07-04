@@ -8170,6 +8170,54 @@ function _TableSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRight
               </div>
             )}
 
+            {sourceKind === 'table' && (() => {
+              const rt = comp.rowTemplate || {};
+              const rtRows = rt.rows || 1;
+              // Shrinking below an occupied grid row would orphan placed
+              // cells outside the template bounds — clamp to the lowest
+              // legal height and say so.
+              const lowestFree = Math.max(1, ...((rt.components || []).map(c => {
+                const gl = c.gridLayout || {};
+                return (gl.row || 1) + (gl.rowSpan || 1) - 1;
+              })));
+              return (
+                <>
+                  <_SettingsSectionLabel>Row height</_SettingsSectionLabel>
+                  <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>
+                    Grid rows each data row spans — taller rows fit stacked
+                    fields (title over description, badges, etc.).
+                  </div>
+                  <div style={{ display: 'inline-flex', borderRadius: 4, overflow: 'hidden',
+                                border: '1px solid var(--brand-border)' }}>
+                    {[1, 2, 3, 4, 5].map((n) => {
+                      const active = rtRows === n;
+                      const blocked = n < lowestFree;
+                      return (
+                        <div key={n}
+                          title={blocked
+                            ? 'Cells are placed on row ' + lowestFree + ' — move them up first.'
+                            : n + ' grid row' + (n > 1 ? 's' : '') + ' (' + ((rt.rowHeightPx || 44) * n) + 'px per data row)'}
+                          onClick={() => {
+                            if (blocked || active) return;
+                            onUpdateProp('rowTemplate', { ...rt, rows: n });
+                          }}
+                          style={{ padding: '4px 12px', fontSize: 11,
+                                   cursor: blocked ? 'not-allowed' : 'pointer',
+                                   opacity: blocked ? 0.4 : 1,
+                                   background: active
+                                     ? 'color-mix(in srgb, var(--brand-primary) 14%, transparent 86%)'
+                                     : 'transparent',
+                                   color: active ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+                                   fontWeight: active ? 600 : 400, userSelect: 'none' }}>
+                          {n}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
+
             <_RowActionPicker comp={comp}
               onUpdateProp={onUpdateProp}
               onUpdateProps={onUpdateProps}

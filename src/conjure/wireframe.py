@@ -352,7 +352,11 @@ class TableRowTemplate(BaseModel):
     the parent table's source resolve `field` against the row."""
     model_config = ConfigDict(extra='forbid')
     cols: int = grid_spec.TABLE_COLS
-    rows: int = grid_spec.TABLE_ROWS
+    # Grid rows per DATA ROW (1–5). Taller templates stack fields
+    # vertically (title over description, badge rows) — each data row
+    # renders rows × rowHeightPx tall. Authored via the Table settings
+    # "Row height" control.
+    rows: int = Field(default=grid_spec.TABLE_ROWS, ge=1, le=5)
     rowHeightPx: int = grid_spec.TABLE_ROW_HEIGHT_PX
     components: list['Component'] = []
 
