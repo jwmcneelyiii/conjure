@@ -3583,14 +3583,20 @@ function Popover({ anchor, onClose, children, width: widthProp, triggerEl, chrom
     function onKey(e) {
       if (e.key === 'Escape') onClose();
     }
+    // Full-screen editors (modal designer, action editor) broadcast this
+    // when they open: the popover that launched them must close, or it
+    // paints on top of the editor and neither can be moved aside.
+    function onCloseAll() { onClose(); }
     // Capture phase — fires before any React handler can stopPropagation,
     // so clicks on the SectionGrid backdrop (which stops propagation for its
     // marquee-select machinery) still trigger the click-outside close.
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('cj-close-popovers', onCloseAll);
     return () => {
       document.removeEventListener('mousedown', onDown, true);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('cj-close-popovers', onCloseAll);
     };
   }, [onClose]);
 
@@ -15227,7 +15233,12 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
       onWireframeChange(next);
       return modalId;
     },
-    onOpenModal: (id) => setEditingModalId(id),
+    onOpenModal: (id) => {
+      // The editor takes the whole screen; the settings popover that
+      // launched it must not linger on top.
+      window.dispatchEvent(new Event('cj-close-popovers'));
+      setEditingModalId(id);
+    },
   }), [wireframeDoc, onWireframeChange, pendingModalsRef]);
 
   // Custom Actions helpers — same pattern as modals.
@@ -15254,7 +15265,12 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
       onWireframeChange(next);
       return actionId;
     },
-    onOpenAction: (id) => setEditingActionId(id),
+    onOpenAction: (id) => {
+      // Same as onOpenModal: clear floating popovers before the
+      // full-screen action editor comes up.
+      window.dispatchEvent(new Event('cj-close-popovers'));
+      setEditingActionId(id);
+    },
   }), [wireframeDoc, onWireframeChange, pendingActionsRef]);
 
   const selectionCtxValue = React.useMemo(() => ({
@@ -15272,8 +15288,8 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
       <PaletteStrip
         wireframeDoc={wireframeDoc}
         onWireframeChange={onWireframeChange}
-        onOpenModal={setEditingModalId}
-        onOpenAction={setEditingActionId} />
+        onOpenModal={(id) => { window.dispatchEvent(new Event('cj-close-popovers')); setEditingModalId(id); }}
+        onOpenAction={(id) => { window.dispatchEvent(new Event('cj-close-popovers')); setEditingActionId(id); }} />
       {/* Inner canvas wrapper — Canvas + Modal overlay live HERE so the
           modal's absolute-positioned overlay bounds itself to the canvas
           area only, leaving the palette strip above accessible (drag-from-
