@@ -561,6 +561,13 @@ KANBAN COLUMNS from a related table
   to also enable drag-reordering within a column — cards sort by it and
   drops renumber it. Only set it when such a column exists; never invent
   one.
+- `addAction` controls the per-column "+ Add item" button: 'quick'
+  (default) inserts a bare seeded row — only safe when the card table has
+  no required text fields; 'openModal' opens `addActionTarget` (a modal
+  you also emit, containing a create-mode Detail bound to the card
+  table) — PREFER this when the table has required fields like a title;
+  'none' hides the button. Cards also get a built-in right-click menu
+  (Edit / Move to top / Delete) — do not emit anything for it.
 
 DO NOT
 - Do NOT invent annotation fields. Use only fields that appear in SCHEMA.

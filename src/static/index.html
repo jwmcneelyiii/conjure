@@ -9548,6 +9548,18 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
     onUpdateProps({ source: next, groupBy: '', titleField: '', bodyFields: [] });
   };
 
+  // Labeled control row — the Columns bindings are three look-alike
+  // dropdowns; without a left-hand label there's no telling which is
+  // which after they're set.
+  const labeledRow = (label, tip, node) => (
+    <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 8 }} title={tip}>
+      <span style={{ fontSize: 10, fontWeight: 600, width: 92, flex: 'none',
+                     color: 'var(--brand-text-secondary)',
+                     textTransform: 'uppercase', letterSpacing: 0.3 }}>{label}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>{node}</div>
+    </div>
+  );
+
   return (
     <>
       {!hideGear && (
@@ -9556,7 +9568,7 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
           notesActive={!!(comp.notes && String(comp.notes).trim())} />
       )}
       {anchor && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={400}
                  chrome={{ comp, onUpdateProp, done: true }}>
           <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
             <_TitleSettingsBlock value={comp.title}
@@ -9606,27 +9618,35 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
             </div>
             {comp.columnsSource && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <_DataSourceRow source={comp.columnsSource} options={sourceOptions}
-                  onSourceChange={(next) => onUpdateProps({
-                    columnsSource: next, columnsLabelField: '',
-                    columnsKeyField: '', columnsOrderField: '',
-                  })}
-                  emptyMessage="No readable tables for this page audience." />
-                <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
-                  value={comp.columnsLabelField || ''}
-                  onChange={(v) => onUpdateProp('columnsLabelField', v || '')}
-                  placeholder="— column label field —" />
-                <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
-                  value={comp.columnsKeyField || ''}
-                  onChange={(v) => onUpdateProp('columnsKeyField', v || '')}
-                  placeholder="— column key field (matches the card group-by value) —" />
-                <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
-                  value={comp.columnsOrderField || ''}
-                  onChange={(v) => onUpdateProp('columnsOrderField', v || '')}
-                  placeholder="— sort columns by (optional, defaults to label) —" />
+                {labeledRow('Table',
+                  'The table whose rows become the columns.',
+                  <_DataSourceRow source={comp.columnsSource} options={sourceOptions}
+                    onSourceChange={(next) => onUpdateProps({
+                      columnsSource: next, columnsLabelField: '',
+                      columnsKeyField: '', columnsOrderField: '',
+                    })}
+                    emptyMessage="No readable tables for this page audience." />)}
+                {labeledRow('Heading',
+                  'Shown as each column’s title.',
+                  <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
+                    value={comp.columnsLabelField || ''}
+                    onChange={(v) => onUpdateProp('columnsLabelField', v || '')}
+                    placeholder="— pick the column title field —" />)}
+                {labeledRow('Match key',
+                  'A card lands in the column where this field equals the card’s group-by value.',
+                  <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
+                    value={comp.columnsKeyField || ''}
+                    onChange={(v) => onUpdateProp('columnsKeyField', v || '')}
+                    placeholder="— pick the key field (usually id) —" />)}
+                {labeledRow('Sort by',
+                  'Column order, left to right. Defaults to the heading field.',
+                  <_FieldSelectRow pageSchema={pageSchema} source={comp.columnsSource}
+                    value={comp.columnsOrderField || ''}
+                    onChange={(v) => onUpdateProp('columnsOrderField', v || '')}
+                    placeholder="— optional, defaults to heading —" />)}
                 <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
-                  Cards land in the column whose key equals their group-by value.
-                  Cards matching no column collect under "—".
+                  Cards land in the column whose match key equals their group-by
+                  value. Cards matching no column collect under "—".
                 </span>
               </div>
             )}
@@ -9637,10 +9657,56 @@ function _KanbanSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRigh
               field). Pick a numeric card order field to also enable reordering
               WITHIN a column — cards sort by it and drops renumber the column.
             </div>
-            <_FieldSelectRow pageSchema={pageSchema} source={source}
-              value={comp.cardOrderField || ''}
-              onChange={(v) => onUpdateProp('cardOrderField', v || '')}
-              placeholder="— card order field (optional, e.g. position) —" />
+            {labeledRow('Card order',
+              'Numeric field on the card table that stores position within a column.',
+              <_FieldSelectRow pageSchema={pageSchema} source={source}
+                value={comp.cardOrderField || ''}
+                onChange={(v) => onUpdateProp('cardOrderField', v || '')}
+                placeholder="— optional, e.g. sort_order —" />)}
+
+            <_SettingsSectionLabel>"+ Add item" button</_SettingsSectionLabel>
+            <div style={{ display: 'inline-flex', borderRadius: 4, overflow: 'hidden',
+                          border: '1px solid var(--brand-border)', marginBottom: 4 }}>
+              {[
+                { key: 'quick', label: 'Quick add',
+                  hint: 'Inserts a bare row seeded with the column value and active filters. Fails if the table requires fields it can\'t provide.' },
+                { key: 'openModal', label: 'Open modal',
+                  hint: 'Opens the chosen modal — put a create-mode Detail inside it for a full add form.' },
+                { key: 'none', label: 'Hidden',
+                  hint: 'No add button on the columns.' },
+              ].map(({ key, label, hint: tip }) => {
+                const active = (comp.addAction || 'quick') === key;
+                return (
+                  <div key={key}
+                    title={tip}
+                    onClick={() => onUpdateProps(key === 'openModal'
+                      ? { addAction: key, addActionTarget: comp.addActionTarget || '' }
+                      : { addAction: key, addActionTarget: null })}
+                    style={{ padding: '4px 10px', fontSize: 11, cursor: 'pointer',
+                             background: active
+                               ? 'color-mix(in srgb, var(--brand-primary) 14%, transparent 86%)'
+                               : 'transparent',
+                             color: active ? 'var(--brand-text)' : 'var(--brand-text-secondary)',
+                             fontWeight: active ? 600 : 400, userSelect: 'none' }}>
+                    {label}
+                  </div>
+                );
+              })}
+            </div>
+            {(comp.addAction || 'quick') === 'quick' && (
+              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)', marginBottom: 4 }}>
+                Quick add inserts a bare row. If the card table has required
+                fields (like a title), switch to "Open modal".
+              </div>
+            )}
+            {comp.addAction === 'openModal' && (
+              <div style={{ marginBottom: 4 }}>
+                <_ModalTargetPicker
+                  value={comp.addActionTarget || ''}
+                  onChange={(id) => onUpdateProp('addActionTarget', id)}
+                  rowContext={false} />
+              </div>
+            )}
 
             <_RowActionPicker comp={comp}
               onUpdateProp={onUpdateProp}
@@ -15031,7 +15097,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
                           selectedNodeId, selectedIds, onSelect, onToggleSelect, onSetSelection,
                           pageSchema, activePage, onPageMediaChange,
                           viewport = 'desktop',
-                          pendingActionsRef }) {
+                          pendingActionsRef, pendingModalsRef }) {
   // openPicker shape:
   //   {type: 'table', componentId, anchor: {x, y}}
   //   {type: 'field', componentId, slot, index?, mode: 'replace'|'append', anchor: {x, y}}
@@ -15144,11 +15210,25 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     modals: (wireframeDoc && wireframeDoc.modals) || [],
     onCreateModal: () => {
       const { doc: next, modalId } = addModal(wireframeDoc || emptyWireframeDoc());
+      // Stash the new modal so the caller's follow-up setState (attaching
+      // the id to rowActionTarget / addActionTarget, computed from a
+      // stale doc) can't commit a wireframe that's missing it. Cleared
+      // after the current synchronous flow drains — same lost-update
+      // guard as pendingActionsRef for create-action-and-attach.
+      if (pendingModalsRef) {
+        const newModal = next.modals[next.modals.length - 1];
+        if (newModal) {
+          pendingModalsRef.current.push(newModal);
+          Promise.resolve().then(() => {
+            pendingModalsRef.current = pendingModalsRef.current.filter(m => m.id !== newModal.id);
+          });
+        }
+      }
       onWireframeChange(next);
       return modalId;
     },
     onOpenModal: (id) => setEditingModalId(id),
-  }), [wireframeDoc, onWireframeChange]);
+  }), [wireframeDoc, onWireframeChange, pendingModalsRef]);
 
   // Custom Actions helpers — same pattern as modals.
   const actionsCtxValue = React.useMemo(() => ({
@@ -15601,6 +15681,10 @@ function App() {
   // microtask, the ref is cleared — pending only carries within ONE
   // synchronous flow.
   const pendingActionsRef = useRef([]);
+  // Same lost-update guard for the create-modal-and-attach flow ("+ New"
+  // in _ModalTargetPicker): the follow-up rowActionTarget/addActionTarget
+  // write computes from a stale doc missing the just-added modal.
+  const pendingModalsRef = useRef([]);
   // Tracks which page's history is in the stacks. When the user switches
   // pages, the stacks are reset — undoing on page B should never restore
   // page A's wireframe.
@@ -16853,10 +16937,17 @@ function App() {
     // Join catalog for the unified renderer's child auto-scope
     // (record-emit filter → hub selection → scoped widgets). Keyed by
     // connection id; the page-schema joins are already permission-
-    // filtered and qualified ('schema.table' strings).
+    // filtered and qualified ('schema.table' strings). `ops` carries the
+    // audience-intersected per-table permissions so widgets can hide
+    // affordances the viewer can't use (add / delete) — UI courtesy
+    // only, the server always enforces.
     const schemaCatalogJson = JSON.stringify(
       Object.fromEntries(((pageSchema && pageSchema.connections) || [])
-        .map(c => [c.id, { joins: c.joins || [] }]))
+        .map(c => [c.id, {
+          joins: c.joins || [],
+          ops: Object.fromEntries((c.schemas || []).flatMap(s => (s.tables || [])
+            .map(t => [t.qualified, t.permissions || null]))),
+        }]))
     ).replace(/<\//g, '<\\/');
     const b = _brandingCache || BRANDING_DEFAULTS;
     const textOnPrimary = textOnColor(b.color_primary || '#2563eb');
@@ -19106,6 +19197,16 @@ RULES FOR THIS REBUILD:
         nextDoc = { ...nextDoc, actions: [...(nextDoc.actions || []), ...toMerge] };
       }
     }
+    // Same guard for the create-modal-and-attach flow ("+ New" in the
+    // modal picker) — without it the target-id write clobbers the
+    // modal-add and the picker reports "modal id no longer exists".
+    if (nextDoc && typeof nextDoc === 'object' && pendingModalsRef.current.length > 0) {
+      const existingModalIds = new Set((nextDoc.modals || []).map(m => m.id));
+      const modalsToMerge = pendingModalsRef.current.filter(m => !existingModalIds.has(m.id));
+      if (modalsToMerge.length > 0) {
+        nextDoc = { ...nextDoc, modals: [...(nextDoc.modals || []), ...modalsToMerge] };
+      }
+    }
     // Push the PRIOR state to the undo stack before applying the new one.
     var pageId = activePage && activePage.id;
     if (undoHistoryPageRef.current !== pageId) {
@@ -19822,6 +19923,7 @@ RULES FOR THIS REBUILD:
                         onPageMediaChange={(updated) => setActive(prev => prev ? { ...prev, available_media: updated } : prev)}
                         viewport={previewViewport}
                         pendingActionsRef={pendingActionsRef}
+                        pendingModalsRef={pendingModalsRef}
                       />
                     </div>
                   </div>
@@ -21669,6 +21771,15 @@ RULES FOR THIS REBUILD:
                 modals: (wireframeDoc && wireframeDoc.modals) || [],
                 onCreateModal: () => {
                   const { doc: next, modalId } = addModal(wireframeDoc || emptyWireframeDoc());
+                  // Same lost-update guard as the DesignSurface picker —
+                  // the caller attaches the id from a stale doc next.
+                  const newModal = next.modals[next.modals.length - 1];
+                  if (newModal) {
+                    pendingModalsRef.current.push(newModal);
+                    Promise.resolve().then(() => {
+                      pendingModalsRef.current = pendingModalsRef.current.filter(m => m.id !== newModal.id);
+                    });
+                  }
                   handleWireframeChange(next);
                   return modalId;
                 },

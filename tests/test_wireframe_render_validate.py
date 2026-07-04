@@ -1082,3 +1082,54 @@ def test_kanban_dotted_group_by_disables_drag():
     )
     code = render_page(wf, RenderContext())
     assert "var canDrag = false" in code
+
+
+# ── Kanban add button + context menu ────────────────────────────────────────
+
+
+def test_kanban_add_modal_and_context_menu():
+    """addAction='openModal' routes + Add through the modal with the seed
+    as context; every kanban gets the right-click menu with confirm-gated
+    delete and refetch-on-success."""
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status_id", "titleField": "title", "bodyFields": [],
+         "cardOrderField": "position",
+         "addAction": "openModal", "addActionTarget": "mdl-add",
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+        modals=[{"id": "mdl-add", "kind": "modal", "components": []}],
+    )
+    code = render_page(wf, RenderContext())
+    assert "cj-open-modal" in code and "mdl-add" in code
+    assert "_cjRenderCtxMenu" in code
+    assert "window.confirm('Delete" in code
+    assert "method: 'DELETE'" in code
+    assert "setReloadNonce" in code
+    assert "Move to top" in code
+
+
+def test_kanban_add_none_hides_button():
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status", "titleField": "title", "bodyFields": [],
+         "addAction": "none",
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "+ Add item" not in code
+
+
+def test_kanban_quick_add_surfaces_failure():
+    """Quick add must check the response and toast on failure — a table
+    with required fields 500s and previously died silently."""
+    wf = _wireframe(
+        {"id": "kb-1", "kind": "kanban",
+         "source": {"connectionId": "c", "table": "public.tasks"},
+         "groupBy": "status", "titleField": "title", "bodyFields": [],
+         "gridLayout": {"col": 1, "row": 1, "colSpan": 24, "rowSpan": 24}},
+    )
+    code = render_page(wf, RenderContext())
+    assert "Add failed: " in code
+    assert "use an Add modal" in code

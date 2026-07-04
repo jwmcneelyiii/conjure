@@ -3093,12 +3093,30 @@
       var cst = React.useState({ rows: [], loading: hasColsSource, error: null });
       var colSt = cst[0]; var setColSt = cst[1];
       var filters = useFilters(qualified);
+      // Bumping the nonce refetches rows — used after quick-add / delete
+      // so the board reflects server truth without a page reload.
+      var nSt = React.useState(0); var reloadNonce = nSt[0]; var setReloadNonce = nSt[1];
+      // Right-click context menu: { x, y, row, colK } | null.
+      var cmSt = React.useState(null); var ctxMenu = cmSt[0]; var setCtxMenu = cmSt[1];
       // DnD state: the dragged row id, the current drop slot {col, idx},
       // and optimistic field patches ({rowId: {field: value}}) layered
       // over fetched rows until the server confirms (reverted on failure).
       var dgSt = React.useState(null); var dragId = dgSt[0]; var setDragId = dgSt[1];
       var dpSt = React.useState(null); var dropAt = dpSt[0]; var setDropAt = dpSt[1];
       var pSt = React.useState({}); var patches = pSt[0]; var setPatches = pSt[1];
+      // Effective per-table ops when the catalog carries them (live path,
+      // audience-intersected). Absent → affordances show and the server's
+      // 403 is surfaced as a toast. Never a client-side security boundary.
+      var tableOps = (ctx.schemaCatalog && ctx.schemaCatalog[conn]
+        && ctx.schemaCatalog[conn].ops && ctx.schemaCatalog[conn].ops[qualified]) || null;
+      var canCreate = !tableOps || tableOps.create !== false;
+      var canDelete = !tableOps || tableOps.delete !== false;
+      var addAction = comp.addAction || 'quick';
+      var addTarget = comp.addActionTarget || '';
+      function toast(msg, tone) {
+        if (window.Conjure && window.Conjure.toast) window.Conjure.toast(msg, tone || 'error');
+        else console.error(msg);
+      }
       // Refs are the authoritative DnD state — the pointer handlers are
       // window-level listeners created at pointerdown, so React state
       // would be stale inside them. State copies drive visuals only.
@@ -3133,13 +3151,16 @@
             return r.json();
           })
           .then(function (rows) {
-            if (!cancelled) setS({ rows: rows || [], loading: false, error: null });
+            if (cancelled) return;
+            setS({ rows: rows || [], loading: false, error: null });
+            // Fresh server truth supersedes any optimistic move patches.
+            setPatches({});
           })
           .catch(function (e) {
             if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
           });
         return function () { cancelled = true; };
-      }, []);
+      }, [reloadNonce]);
 
       React.useEffect(function () {
         if (!hasColsSource || ctx.canvasMode) {
@@ -3160,6 +3181,20 @@
           });
         return function () { cancelled = true; };
       }, []);
+
+      // Context-menu dismissal. MUST sit above the loading/blank early
+      // returns with the other hooks — a hook after a conditional return
+      // changes the hook count between renders and crashes the component.
+      React.useEffect(function () {
+        if (!ctxMenu) return undefined;
+        var dismiss = function () { setCtxMenu(null); };
+        window.addEventListener('pointerdown', dismiss);
+        window.addEventListener('blur', dismiss);
+        return function () {
+          window.removeEventListener('pointerdown', dismiss);
+          window.removeEventListener('blur', dismiss);
+        };
+      }, [ctxMenu]);
 
       if (blankInfo.blank) {
         return wrapCell(comp, scopeBlankEl(blankInfo.label));
@@ -3268,7 +3303,6 @@
             ghost.style.pointerEvents = 'none';
             ghost.style.opacity = '0.85';
             ghost.style.zIndex = '9999';
-            ghost.style.transform = 'rotate(2deg)';
             ghost.style.boxShadow = '0 8px 24px rgba(0,0,0,0.3)';
             document.body.appendChild(ghost);
           }
@@ -3443,15 +3477,27 @@
         };
       }
 
+      function addSeed(colValue, count) {
+        var seed = {}; seed[groupBy] = colValue;
+        // Adding while hub-scoped seeds the FK too — a task added to a
+        // project-filtered board belongs to that project.
+        rowScopes.forEach(function (sc) { if (sc.sel) seed[sc.fk] = sc.sel.id; });
+        // New card lands at the bottom of its column.
+        if (orderField) seed[orderField] = (count || 0) + 1;
+        return seed;
+      }
       function addClick(colValue, count) {
         return function () {
           if (ctx.canvasMode) return;
-          var seed = {}; seed[groupBy] = colValue;
-          // Adding while hub-scoped seeds the FK too — a task added to a
-          // project-filtered board belongs to that project.
-          rowScopes.forEach(function (sc) { if (sc.sel) seed[sc.fk] = sc.sel.id; });
-          // New card lands at the bottom of its column.
-          if (orderField) seed[orderField] = (count || 0) + 1;
+          var seed = addSeed(colValue, count);
+          if (addAction === 'openModal' && addTarget) {
+            // The modal (a create-mode Detail) does the real add; the
+            // seed rides along as modal context.
+            window.dispatchEvent(new CustomEvent('cj-open-modal', {
+              detail: { id: addTarget, context: seed },
+            }));
+            return;
+          }
           fetch('/data/' + conn + '/' + schema + '/' + table, {
             method: 'POST',
             headers: {
@@ -3459,8 +3505,96 @@
               'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
             },
             body: JSON.stringify(seed),
+          }).then(function (r) {
+            if (!r.ok) {
+              // Required fields the seed can't know about are the usual
+              // cause — point the author at the modal option.
+              throw new Error('HTTP ' + r.status
+                + (r.status >= 500 ? ' (the table may require fields quick-add can’t provide — use an Add modal)' : ''));
+            }
+            setReloadNonce(function (n) { return n + 1; });
+          }).catch(function (e) {
+            toast('Add failed: ' + e.message);
           });
         };
+      }
+
+      // ── Right-click context menu (Edit / Move to top / Delete) ────────
+      // NOTE: the dismiss effect lives up with the other hooks (before
+      // the loading/blank early returns) — see the useEffect above.
+      function cardContextMenu(row, colK) {
+        return function (e) {
+          if (ctx.canvasMode) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setCtxMenu({ x: e.clientX, y: e.clientY, row: row, colK: colK });
+        };
+      }
+      function menuDelete(row) {
+        var label = String(row[titleField] || row.id);
+        if (!window.confirm('Delete "' + label + '"? This cannot be undone.')) return;
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + row.id, {
+          method: 'DELETE',
+          headers: { 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) },
+        }).then(function (r) {
+          if (!r.ok) {
+            throw new Error(r.status === 403
+              ? 'your role can’t delete from this table'
+              : 'HTTP ' + r.status);
+          }
+          setReloadNonce(function (n) { return n + 1; });
+        }).catch(function (e) {
+          toast('Delete failed: ' + e.message);
+        });
+      }
+      function renderCtxMenu() {
+        if (!ctxMenu) return null;
+        var row = ctxMenu.row;
+        var item = function (label, onPick, danger) {
+          return h('div', {
+            key: label,
+            // pointerdown fires before the window dismiss listener's
+            // effect teardown — run the action then close ourselves.
+            onPointerDown: function (e) {
+              e.stopPropagation();
+              setCtxMenu(null);
+              onPick();
+            },
+            style: {
+              padding: '7px 14px', fontSize: 12, cursor: 'pointer',
+              color: danger ? '#dc2626' : 'var(--brand-text)',
+              whiteSpace: 'nowrap',
+            },
+            onMouseEnter: function (e) { e.currentTarget.style.background = 'var(--brand-bg)'; },
+            onMouseLeave: function (e) { e.currentTarget.style.background = 'transparent'; },
+          }, label);
+        };
+        var items = [];
+        if (rowAction !== 'none') {
+          items.push(item('Edit', function () {
+            onCardClick(row)({ currentTarget: null });
+          }));
+        }
+        if (orderField && canDrag) {
+          items.push(item('Move to top', function () {
+            performDrop(row.id, { col: ctxMenu.colK, idx: 0 });
+          }));
+        }
+        if (canDelete) {
+          items.push(item('Delete…', function () { menuDelete(row); }, true));
+        }
+        if (!items.length) return null;
+        return h('div', {
+          key: '__ctxmenu',
+          style: {
+            position: 'fixed', left: ctxMenu.x, top: ctxMenu.y, zIndex: 10000,
+            minWidth: 150, padding: '4px 0',
+            background: 'var(--brand-surface)',
+            border: '1px solid var(--brand-border)',
+            borderRadius: 'var(--brand-radius, 6px)',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
+          },
+        }, items);
       }
 
       var inner = h('div', {
@@ -3497,6 +3631,7 @@
               key: row.id,
               onClick: onCardClick(row),
               onPointerDown: cardPointerDown(row),
+              onContextMenu: cardContextMenu(row, col.k),
               'data-cj-kb-card': '',
               'data-cj-kb-idx': i,
               style: {
@@ -3557,7 +3692,7 @@
                 flex: 'none', padding: 6,
                 borderTop: '1px solid var(--brand-border)',
               },
-            }, col.k === '—' && hasColsSource ? null : h('button', {
+            }, (col.k === '—' && hasColsSource) || addAction === 'none' || !canCreate ? null : h('button', {
               onClick: addClick(col.raw, cards.length),
               disabled: ctx.canvasMode,
               style: {
@@ -3571,6 +3706,7 @@
             }, '+ Add item')),
           ]);
         })),
+        renderCtxMenu(),
       ]);
       return wrapCell(comp, inner);
     }

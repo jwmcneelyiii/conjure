@@ -1418,6 +1418,20 @@ richTextEditor / aiPanel / chart)
                   page-selected table (rule 3), narrow the columns by that
                   selection as well.
 
+                  ADD BUTTON — comp.addAction: 'quick' POSTs a bare row
+                  seeded with the column key + hub FKs + position;
+                  'openModal' dispatches cj-open-modal for
+                  comp.addActionTarget with that seed as context;
+                  'none' renders no add button. Surface failed quick-adds
+                  as a toast (HTTP status), never silently.
+
+                  CONTEXT MENU — right-click on a card opens a small
+                  fixed-position menu: Edit (runs the card action),
+                  Move to top (only when cardOrderField is set; renumber
+                  like a drop at index 0), Delete… (window.confirm, then
+                  DELETE /data/<conn>/<schema>/<table>/<id>; 403 →
+                  "your role can't delete" toast; success → refetch).
+
                   DRAG & DROP — cards are draggable when groupBy is a
                   direct (non-dotted) column. Dropping on another column
                   PATCHes the card's groupBy to that column's key value.

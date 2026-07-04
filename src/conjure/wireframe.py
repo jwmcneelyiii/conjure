@@ -462,6 +462,13 @@ class KanbanComponent(BaseModel):
     # groupBy write), but not reordered within one — we never offer a
     # reorder that silently doesn't persist.
     cardOrderField: str = ''
+    # "+ Add item" behavior. 'quick' POSTs a bare row seeded with the
+    # column value / hub FK / position — fine for tables with no required
+    # text fields. 'openModal' opens addActionTarget (a modal holding a
+    # create-mode Detail) with the same seed passed as modal context.
+    # 'none' hides the button.
+    addAction: Literal['quick', 'openModal', 'none'] = 'quick'
+    addActionTarget: Optional[str] = None
     # Whole-card click action — same vocabulary as TableComponent.rowAction.
     rowAction: Optional[Literal['detail', 'edit', 'openModal', 'none']] = None
     rowActionTarget: Optional[str] = None
@@ -1945,6 +1952,19 @@ def validate_wireframe_doc(
                         f'unknown modal id {tgt!r} '
                         f'(known: {sorted(modal_ids) or "none"})',
                     )
+        if kind == 'kanban' and getattr(comp, 'addAction', None) == 'openModal':
+            atgt = getattr(comp, 'addActionTarget', None)
+            if not atgt:
+                result.add(
+                    f'{path}.addActionTarget',
+                    "addAction='openModal' requires addActionTarget (modal id)",
+                )
+            elif atgt not in modal_ids:
+                result.add(
+                    f'{path}.addActionTarget',
+                    f'unknown modal id {atgt!r} '
+                    f'(known: {sorted(modal_ids) or "none"})',
+                )
         # Recurse into containers.
         if kind == 'tabs':
             for ti, tab in enumerate(getattr(comp, 'tabs', []) or []):

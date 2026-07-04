@@ -3573,6 +3573,8 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
     # doesn't persist. Mirrors KanbanCell in wireframe_render.js.
     order_field = comp.get('cardOrderField') or ''
     can_drag = bool(group_by) and '.' not in group_by
+    add_action = comp.get('addAction') or 'quick'
+    add_target = comp.get('addActionTarget') or ''
     move_actions = _triggers_for_event(comp.get('triggers'), 'onCardMove')
     _cid = comp.get('id') or ''
     _move_caller_js = (
@@ -3609,7 +3611,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         "var cardEls = []; "
         "cards.forEach(function (row, i) { "
         "if (isDropCol && dropAt.idx === i) cardEls.push(indicator(i)); "
-        f"cardEls.push(React.createElement('div', {{ key: row.id, onClick: {guarded_click}, onPointerDown: cardPointerDown(row), 'data-cj-kb-card': '', 'data-cj-kb-idx': i, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, opacity: dragId != null && String(dragId) === String(row.id) ? 0.4 : 1, userSelect: {_js('none') if can_drag else 'undefined'}, cursor: {card_cursor} }} }}, "
+        f"cardEls.push(React.createElement('div', {{ key: row.id, onClick: {guarded_click}, onPointerDown: cardPointerDown(row), onContextMenu: cardContextMenu(row, col.k), 'data-cj-kb-card': '', 'data-cj-kb-idx': i, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, opacity: dragId != null && String(dragId) === String(row.id) ? 0.4 : 1, userSelect: {_js('none') if can_drag else 'undefined'}, cursor: {card_cursor} }} }}, "
         f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
         "bodyFields.map(function (f) { return React.createElement('div', { key: f, style: { fontSize: 12, color: 'var(--brand-text-secondary)' } }, String(row[f] || '')); })"
         ")); "
@@ -3619,10 +3621,14 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         "React.createElement('div', { style: { flex: 'none', padding: 8, fontWeight: 600, borderBottom: '1px solid var(--brand-border)' } }, col.label + ' (' + cards.length + ')'), "
         "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 } }, cardEls), "
         "React.createElement('div', { style: { flex: 'none', padding: 6, borderTop: '1px solid var(--brand-border)' } }, "
-        "col.k === '—' ? null : React.createElement('button', { onClick: addClick(col.raw, cards.length), style: { width: '100%', padding: '6px 8px', background: 'transparent', border: '1px dashed var(--brand-text-secondary)', borderRadius: 4, cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, '+ Add item')"
-        ")"
+        + ("null"
+           if add_action == 'none' else
+           "col.k === '—' ? null : React.createElement('button', { onClick: addClick(col.raw, cards.length), style: { width: '100%', padding: '6px 8px', background: 'transparent', border: '1px dashed var(--brand-text-secondary)', borderRadius: 4, cursor: 'pointer', color: 'var(--brand-text-secondary)' } }, '+ Add item')")
+        + ")"
         "); })"
-        "))"
+        "), "
+        "_cjRenderCtxMenu()"
+        ")"
     )
     inner_expr = f"(loading ? {loading_el} : s.error ? {error_el} : {content_el})"
 
@@ -3723,14 +3729,20 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
 
     body = f"""  var st = React.useState({{ rows: [], loading: true, error: null }});
   var s = st[0]; var setS = st[1];
+  var nSt = React.useState(0); var reloadNonce = nSt[0]; var setReloadNonce = nSt[1];
+  var cmSt = React.useState(null); var ctxMenu = cmSt[0]; var setCtxMenu = cmSt[1];
+  var _cjToast = function (msg) {{
+    if (window.Conjure && window.Conjure.toast) window.Conjure.toast(msg, 'error');
+    else console.error(msg);
+  }};
   React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
       .then(function (r) {{ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }})
-      .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
+      .then(function (rows) {{ if (!cancelled) {{ setS({{ rows: rows || [], loading: false, error: null }}); setPatches({{}}); }} }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
     return function () {{ cancelled = true; }};
-  }}, []);
+  }}, [reloadNonce]);
   {cols_fetch_block}
   {_cj_filter_subscribe_block(qualified)}
   {scope_block}
@@ -3796,7 +3808,6 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         ghost.style.pointerEvents = 'none';
         ghost.style.opacity = '0.85';
         ghost.style.zIndex = '9999';
-        ghost.style.transform = 'rotate(2deg)';
         ghost.style.boxShadow = '0 8px 24px rgba(0,0,0,0.3)';
         document.body.appendChild(ghost);
       }};
@@ -3930,11 +3941,74 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
       _cjScopes.forEach(function (sc) {{ if (sc.sel) seed[sc.fk] = sc.sel.id; }});
       // New card lands at the bottom of its column.
       if (orderField) seed[orderField] = (count || 0) + 1;
+      if ({_js(add_action)} === 'openModal' && {_js(add_target)}) {{
+        // The modal (a create-mode Detail) does the real add; the seed
+        // rides along as modal context.
+        window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(add_target)}, context: seed }} }}));
+        return;
+      }}
       fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)}, {{
         method: 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
         body: JSON.stringify(seed)
-      }});
+      }}).then(function (r) {{
+        if (!r.ok) throw new Error('HTTP ' + r.status + (r.status >= 500 ? ' (the table may require fields quick-add can’t provide — use an Add modal)' : ''));
+        setReloadNonce(function (n) {{ return n + 1; }});
+      }}).catch(function (e) {{ _cjToast('Add failed: ' + e.message); }});
     }};
+  }};
+  // ── Right-click context menu (Edit / Move to top / Delete) ──────────
+  var cardContextMenu = function (row, colK) {{
+    return function (e) {{
+      e.preventDefault();
+      e.stopPropagation();
+      setCtxMenu({{ x: e.clientX, y: e.clientY, row: row, colK: colK }});
+    }};
+  }};
+  React.useEffect(function () {{
+    if (!ctxMenu) return undefined;
+    var dismiss = function () {{ setCtxMenu(null); }};
+    window.addEventListener('pointerdown', dismiss);
+    window.addEventListener('blur', dismiss);
+    return function () {{
+      window.removeEventListener('pointerdown', dismiss);
+      window.removeEventListener('blur', dismiss);
+    }};
+  }}, [ctxMenu]);
+  var menuDelete = function (row) {{
+    var label = String(row[{_js(title_field)}] || row.id);
+    if (!window.confirm('Delete "' + label + '"? This cannot be undone.')) return;
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + row.id, {{
+      method: 'DELETE',
+      headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}
+    }}).then(function (r) {{
+      if (!r.ok) throw new Error(r.status === 403 ? 'your role can’t delete from this table' : 'HTTP ' + r.status);
+      setReloadNonce(function (n) {{ return n + 1; }});
+    }}).catch(function (e) {{ _cjToast('Delete failed: ' + e.message); }});
+  }};
+  var _cjRenderCtxMenu = function () {{
+    if (!ctxMenu) return null;
+    var row = ctxMenu.row;
+    var item = function (label, onPick, danger) {{
+      return React.createElement('div', {{
+        key: label,
+        onPointerDown: function (e) {{ e.stopPropagation(); setCtxMenu(null); onPick(); }},
+        style: {{ padding: '7px 14px', fontSize: 12, cursor: 'pointer', color: danger ? '#dc2626' : 'var(--brand-text)', whiteSpace: 'nowrap' }},
+        onMouseEnter: function (e) {{ e.currentTarget.style.background = 'var(--brand-bg)'; }},
+        onMouseLeave: function (e) {{ e.currentTarget.style.background = 'transparent'; }}
+      }}, label);
+    }};
+    var items = [];
+    if ({_js(row_action)} !== 'none') {{
+      items.push(item('Edit', function () {{ ({on_click})({{ currentTarget: null }}); }}));
+    }}
+    if (orderField && canDrag) {{
+      items.push(item('Move to top', function () {{ performDrop(row.id, {{ col: ctxMenu.colK, idx: 0 }}); }}));
+    }}
+    items.push(item('Delete…', function () {{ menuDelete(row); }}, true));
+    return React.createElement('div', {{
+      key: '__ctxmenu',
+      style: {{ position: 'fixed', left: ctxMenu.x, top: ctxMenu.y, zIndex: 10000, minWidth: 150, padding: '4px 0', background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius, 6px)', boxShadow: '0 8px 24px rgba(0,0,0,0.25)' }}
+    }}, items);
   }};
   return {_wrap_cell(comp, _cj_scope_blank_wrap(inner_expr))};"""
 
