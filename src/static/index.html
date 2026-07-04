@@ -15943,6 +15943,14 @@ function App() {
     if (window.location.pathname !== target) {
       // When switching pages, clear the hash (it belongs to the old page)
       history.pushState({ nav_path: activePage?.nav_path || null }, '', target);
+    } else if (activePage && !history.state?.nav_path) {
+      // Direct load / reload: the initial history entry has no state, so
+      // backing into it after an in-page push (route or selection) would
+      // deselect the page — popstate resolves the page from
+      // state.nav_path. Stamp it in place.
+      history.replaceState(
+        { nav_path: activePage.nav_path, hash: (window.location.hash || '').replace(/^#/, '') },
+        '', window.location.pathname + window.location.hash);
     }
   }, [activePage, appReady]);
 
@@ -17013,6 +17021,24 @@ function App() {
             .map(t => [t.qualified, t.permissions || null]))),
         }]))
     ).replace(/<\//g, '<\\/');
+    // Hub tables whose record-emit selections are URL-worthy (selection
+    // deep-links). Computed here, parent-side, from the wireframe doc so
+    // neither renderer needs a registration hook; code-only pages have no
+    // wireframe → no hubs → the shell's URL-selection sync stays inert.
+    const urlHubsJson = JSON.stringify(
+      (wireframeDoc && window.Conjure?.render?.collectRecordHubs)
+        ? Object.keys(window.Conjure.render.collectRecordHubs(wireframeDoc))
+        : []
+    ).replace(/<\//g, '<\\/');
+    // Bare table name → source map so the shell can rehydrate a detail
+    // route ('<table>/<id>') back into a selection + fetched record on
+    // cold loads. Vibe-code pages have no wireframe → empty map → their
+    // own generated code owns the bookmark case (PAGE_CONTRACT).
+    const urlTablesJson = JSON.stringify(
+      (wireframeDoc && window.Conjure?.render?.collectSourceTables)
+        ? window.Conjure.render.collectSourceTables(wireframeDoc)
+        : {}
+    ).replace(/<\//g, '<\\/');
     const b = _brandingCache || BRANDING_DEFAULTS;
     const textOnPrimary = textOnColor(b.color_primary || '#2563eb');
     const brandCSS = `:root {
@@ -17317,6 +17343,8 @@ function App() {
     window.__CONJURE_USER_ID__ = '${user.id}';
     window.__CONJURE_GROUP_ANNOTATIONS__ = ${activePage?.group_annotations ? 'true' : 'false'};
     window.__CONJURE_INITIAL_HASH__ = '${(window.location.hash || '').replace(/^#/, '').replace(/'/g, "\\'")}';
+    window.__CONJURE_URL_HUBS__ = ${urlHubsJson};
+    window.__CONJURE_URL_TABLES__ = ${urlTablesJson};
 
 
     // ---- Conjure router ----
@@ -17332,7 +17360,10 @@ function App() {
     (function() {
       var subs = new Set();
       var views = new Map();
-      var current = window.__CONJURE_INITIAL_HASH__ || '';
+      // The hash may carry a '?sel=...' selection suffix (see the
+      // selection deep-links module below). The router only ever sees the
+      // bare route — routes never contain '?'.
+      var current = (window.__CONJURE_INITIAL_HASH__ || '').split('?')[0];
       var currentParams = {};
 
       function parseRoute(pattern, route) {
@@ -17376,11 +17407,15 @@ function App() {
         });
       }
       function setRoute(next, opts) {
-        next = (next || '').replace(/^#/, '');
+        next = (next || '').replace(/^#/, '').split('?')[0];
         if (next === current) return;
         current = next;
         if (!opts || opts.push !== false) {
-          try { window.parent.postMessage({ type: 'conjure:hashchange', hash: current }, '*'); } catch(e){}
+          // Re-attach the selection suffix so route navigation preserves
+          // the current hub selection in the URL.
+          var full = window.Conjure._selUrl
+            ? window.Conjure._selUrl.compose(current) : current;
+          try { window.parent.postMessage({ type: 'conjure:hashchange', hash: full }, '*'); } catch(e){}
         }
         applyVisibility();
         subs.forEach(function(fn) { try { fn(current, currentParams); } catch(e){} });
@@ -17611,6 +17646,178 @@ function App() {
           }
           throw new Error('Conjure.useSelection requires React on window.React');
         };
+      })();
+
+      // ── Selection deep-links ─────────────────────────────────────────────
+      // The page hash may carry a query-style suffix after the route:
+      //   #<route>?sel=<schema.table>:<id>,<schema.table2>:<id2>
+      // Only hub tables — record-emit filter targets, injected by the
+      // parent as __CONJURE_URL_HUBS__ — are URL-worthy; row-click
+      // selections never touch the URL. The router above stays
+      // selection-unaware: this module splits inbound hashes (route vs
+      // selection), applies the selection half to Conjure.selection, and
+      // re-composes the suffix onto outbound hashchange posts. It also
+      // bridges the parent's popstate postMessage (conjure:navigate) to
+      // the CustomEvent the router listens for — a postMessage fires a
+      // 'message' event, never the custom event, so without this bridge
+      // back/forward never reached the router at all.
+      (function() {
+        var HUBS = window.__CONJURE_URL_HUBS__ || [];
+        // Bare table name -> {conn, schema, table, qualified} for every
+        // component-bound table — lets a detail route ('<table>/<id>')
+        // rehydrate its selection on cold loads.
+        var TABLES = window.__CONJURE_URL_TABLES__ || {};
+        var BY_QUALIFIED = {};
+        Object.keys(TABLES).forEach(function(k) {
+          BY_QUALIFIED[TABLES[k].qualified] = TABLES[k];
+        });
+        var applying = false; // inbound URL→selection must not echo back out
+        // Records seen passing through the store, so back/forward can
+        // restore a selection WITH its record (tokens, detail widgets)
+        // instead of downgrading to id-only.
+        var recordCache = {}; // table -> String(id) -> record
+
+        function split(hash) {
+          hash = String(hash || '');
+          var q = hash.indexOf('?');
+          var out = { route: q === -1 ? hash : hash.slice(0, q), sel: {} };
+          if (q === -1) return out;
+          hash.slice(q + 1).split('&').forEach(function(pair) {
+            if (pair.indexOf('sel=') !== 0) return;
+            pair.slice(4).split(',').forEach(function(entry) {
+              var c = entry.indexOf(':');
+              if (c < 1) return;
+              try {
+                var table = decodeURIComponent(entry.slice(0, c));
+                var id = decodeURIComponent(entry.slice(c + 1));
+                if (table && id) out.sel[table] = id;
+              } catch(e) {}
+            });
+          });
+          return out;
+        }
+
+        function suffix() {
+          var parts = [];
+          HUBS.forEach(function(table) {
+            var cur = window.Conjure.selection.get(table);
+            if (cur && cur.id != null && cur.id !== '') {
+              parts.push(encodeURIComponent(table) + ':' + encodeURIComponent(cur.id));
+            }
+          });
+          return parts.length ? '?sel=' + parts.join(',') : '';
+        }
+
+        window.Conjure._selUrl = {
+          split: split,
+          compose: function(route) { return (route || '') + suffix(); },
+        };
+
+        // Fetch a single row and upgrade an id-only selection to a full
+        // record — detail widgets and mail-merge tokens need record
+        // fields, not just the id. Uses the shell's wrapped fetch (parent
+        // proxies /data/* with the session cookie).
+        function hydrate(info, id) {
+          window.fetch('/data/' + info.conn + '/' + info.schema + '/'
+                       + info.table + '/' + encodeURIComponent(id))
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(row) {
+              if (!row) return;
+              if (!recordCache[info.qualified]) recordCache[info.qualified] = {};
+              recordCache[info.qualified][String(id)] = row;
+              var cur = window.Conjure.selection.get(info.qualified);
+              if (cur && String(cur.id) === String(id) && cur.record == null) {
+                applying = true;
+                try { window.Conjure.selection.set(info.qualified, null, { id: cur.id, record: row }); }
+                finally { applying = false; }
+              }
+            })
+            .catch(function() {});
+        }
+
+        // Diff-apply a decoded selection map: set what the URL names,
+        // clear hub selections the URL no longer carries.
+        function applySel(sel) {
+          applying = true;
+          try {
+            HUBS.forEach(function(table) {
+              var id = sel[table];
+              var cur = window.Conjure.selection.get(table);
+              if (id != null && (!cur || String(cur.id) !== String(id))) {
+                var rec = (recordCache[table] || {})[String(id)] || null;
+                window.Conjure.selection.set(table, null, { id: id, record: rec });
+                if (!rec && BY_QUALIFIED[table]) hydrate(BY_QUALIFIED[table], id);
+              } else if (id == null && cur) {
+                window.Conjure.selection.clear(table);
+              }
+            });
+          } finally { applying = false; }
+        }
+
+        // A route of the shape '<table>/<id>' is a row-click detail link.
+        // Row-click selections deliberately never enter the URL, so on a
+        // cold load / popstate the route id is the only trace — seed the
+        // selection from it (cached record if we have one, else fetch) so
+        // Detail widgets show the record instead of 'Select an item.'
+        // Routes are never cleared here: in-session back-to-list keeps
+        // the selection, matching live row-click behavior.
+        function applyRouteSel(route) {
+          var segs = String(route || '').split('/');
+          if (segs.length !== 2 || !segs[0] || !segs[1] || segs[1] === 'new') return;
+          var info = TABLES[segs[0]];
+          if (!info) return;
+          var id = segs[1];
+          var cur = window.Conjure.selection.get(info.qualified);
+          if (cur && String(cur.id) === String(id)) return;
+          var rec = (recordCache[info.qualified] || {})[String(id)] || null;
+          applying = true;
+          try { window.Conjure.selection.set(info.qualified, null, { id: id, record: rec }); }
+          finally { applying = false; }
+          if (!rec) hydrate(info, id);
+        }
+
+        // Bridge: the parent posts conjure:navigate on popstate. Apply the
+        // selection half here, hand the bare route to the router via the
+        // CustomEvent it already listens for.
+        window.addEventListener('message', function(e) {
+          var m = e.data;
+          if (!m || m.type !== 'conjure:navigate') return;
+          var parsed = split(m.hash);
+          applySel(parsed.sel);
+          applyRouteSel(parsed.route);
+          window.dispatchEvent(new CustomEvent('conjure:navigate', {
+            detail: { hash: parsed.route }
+          }));
+        });
+
+        // Boot: seed selections from the initial URL before the app
+        // mounts — hub picks from the ?sel suffix, the row-click detail
+        // record from the route itself. Widgets scope by sel.id
+        // immediately; records hydrate in as the fetches land.
+        var initialParsed = split(window.__CONJURE_INITIAL_HASH__ || '');
+        applySel(initialParsed.sel);
+        applyRouteSel(initialParsed.route);
+
+        // Outbound: hub selection changes update the parent URL. pushState
+        // (not replace) on the parent side — hub picks are rare, deliberate
+        // acts, and the history entries are what make back/forward step
+        // through selections. Non-hub selections only feed the record
+        // cache (for back/forward rehydration) — they never post.
+        window.Conjure.selection.subscribe(function(table, slot, next) {
+          if (slot !== 'primary') return;
+          if (next && next.record != null) {
+            if (!recordCache[table]) recordCache[table] = {};
+            recordCache[table][String(next.id)] = next.record;
+          }
+          if (HUBS.indexOf(table) === -1) return;
+          if (applying) return;
+          try {
+            window.parent.postMessage({
+              type: 'conjure:hashchange',
+              hash: window.Conjure._selUrl.compose(window.Conjure.router.current()),
+            }, '*');
+          } catch(e) {}
+        });
       })();
 
       // ── Conjure.renderTokens / useRenderedTokens ──────────────────────────

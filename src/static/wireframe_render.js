@@ -4797,6 +4797,41 @@
       return hubs;
     }
 
+    // Every table bound by any component on the page, keyed by BARE table
+    // name (the segment row-click routes use: '<table>/<id>'). The parent
+    // SPA injects this as __CONJURE_URL_TABLES__ so the iframe shell can
+    // rehydrate a route id back into a Conjure.selection on cold loads —
+    // deep links / refresh / back-forward. First binding wins on a rare
+    // bare-name collision across schemas.
+    function collectSourceTables(wf) {
+      var tables = {};
+      function add(src) {
+        if (!src || !src.connectionId || !src.table) return;
+        var parts = qualifiedSplit(src);
+        if (!parts[0] || !parts[1] || !parts[2]) return;
+        if (!tables[parts[2]]) {
+          tables[parts[2]] = {
+            conn: parts[0], schema: parts[1], table: parts[2],
+            qualified: parts[1] + '.' + parts[2],
+          };
+        }
+      }
+      function walk(comps) {
+        (comps || []).forEach(function (c) {
+          if (!c) return;
+          add(c.source);
+          add(c.columnsSource);
+          (c.tabs || []).forEach(function (tab) { walk((tab || {}).components); });
+          if (c.headerStrip) walk(c.headerStrip.components);
+          if (c.rowTemplate) walk(c.rowTemplate.components);
+          if (c.layout && c.layout.components) walk(c.layout.components);
+        });
+      }
+      (wf.layout || []).forEach(function (sec) { walk((sec || {}).components); });
+      (wf.modals || []).forEach(function (m) { walk((m || {}).components); });
+      return tables;
+    }
+
     function PageRoot(props) {
       var wf = props.wf || {};
       var opts = props.opts || {};
@@ -4895,6 +4930,14 @@
       // Per-component rendering, useful when the canvas wants to wrap a
       // single cell in editing chrome.
       renderComponent: renderComponent,
+      // Hub tables (record-emit filter targets) for a wireframe doc. The
+      // parent SPA calls this to inject __CONJURE_URL_HUBS__ into the
+      // iframe shell for selection deep-links — computed parent-side so
+      // neither render path needs a registration hook.
+      collectRecordHubs: collectRecordHubs,
+      // Bare-table-name → source map, injected as __CONJURE_URL_TABLES__
+      // for route-id → selection rehydration in the shell.
+      collectSourceTables: collectSourceTables,
       // Internals exposed for the parity test harness and future
       // canvas chrome positioning.
       _helpers: {
