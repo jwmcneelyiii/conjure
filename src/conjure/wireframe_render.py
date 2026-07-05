@@ -2090,30 +2090,33 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
     # cj-thead / cj-row / cj-selected class names + the --cj-* border vars
     # are the style-preset hooks (style_presets.js). Mirrors TableSql in
     # wireframe_render.js.
-    # Sticky header: sticky lives on THEAD (containing block = whole
-    # table; on the tr it has no room to stick inside thead), the table
-    # uses borderCollapse 'separate' (collapsed borders break sticky in
-    # several engines), and the tr carries a fill (--cj-thead-bg → preset,
-    # else the widget's own background) so scrolled rows can't ghost
-    # through. Mirrors TableSql in wireframe_render.js.
+    # Frozen header: the header lives OUTSIDE the scroll container in its
+    # own table (not position: sticky) so the scrollbar track starts
+    # below it instead of running up the header's right edge. Column
+    # alignment holds because header and body rows share the same
+    # repeat(cols, 1fr) grid + 12px scrollbar gutter. The tr carries a
+    # fill (--cj-thead-bg → preset, else the widget's own background).
+    # Mirrors TableSql in wireframe_render.js.
     inner_branch = (
         f"React.createElement('div', {{ style: {{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }} }},\n"
         f"          {title_js},\n"
-        # cj-scroll = slim styled scrollbar (shell CSS) that takes layout
-        # space instead of floating over the rightmost cells; a 1fr grid
-        # never legitimately scrolls sideways, so X is hidden.
-        "          React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' } },\n"
-        "            React.createElement('table', { style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 } },\n"
-        "              React.createElement('thead', { style: { position: 'sticky', top: 0, zIndex: 2 } },\n"
+        "          React.createElement('table', { style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 } },\n"
+        "            React.createElement('thead', null,\n"
         # paddingRight 12 reserves the macOS overlay-scrollbar zone (those
         # bars float over content and can't be forced to take layout
         # space); it sits INSIDE the row so the background still paints
         # edge-to-edge while cells clear the bar. Mirrors TableSql in
         # wireframe_render.js.
-        f"                React.createElement('tr', {{ className: 'cj-thead', style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', background: 'var(--cj-thead-bg, ' + {_bg_expr(comp)} + ')', borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))', paddingRight: 12 }} }},\n"
-        f"                  {header_cells_js}\n"
-        "                )\n"
-        "              ),\n"
+        f"              React.createElement('tr', {{ className: 'cj-thead', style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', background: 'var(--cj-thead-bg, ' + {_bg_expr(comp)} + ')', borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))', paddingRight: 12 }} }},\n"
+        f"                {header_cells_js}\n"
+        "              )\n"
+        "            )\n"
+        "          ),\n"
+        # cj-scroll = slim styled scrollbar (shell CSS) that takes layout
+        # space instead of floating over the rightmost cells; a 1fr grid
+        # never legitimately scrolls sideways, so X is hidden.
+        "          React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' } },\n"
+        "            React.createElement('table', { style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 } },\n"
         "              React.createElement('tbody', null,\n"
         "                visibleRows.map(function (row) {\n"
         f"                  return React.createElement('tr', {{ key: row.id, className: 'cj-row' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_row_click}; if (__h) __h(event); }}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))', cursor: {_js('pointer' if row_action != 'none' else 'default')}, paddingRight: 12, boxSizing: 'border-box' }} }},\n"

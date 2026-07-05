@@ -1633,6 +1633,30 @@
               style: { margin: '0 0 8px 0', fontFamily: 'var(--cj-font-heading, var(--brand-font-heading))' },
             }, title)
           : null,
+        // Frozen header lives OUTSIDE the scroll container (own table,
+        // not position: sticky) so the scrollbar track starts below it
+        // instead of running up the header's right edge. Column
+        // alignment holds because header and body rows share the same
+        // repeat(cols, 1fr) grid + 12px scrollbar gutter.
+        h('table', {
+          key: 'headtable',
+          style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 },
+        }, h('thead', null,
+          h('tr', {
+            className: 'cj-thead',
+            style: {
+              display: 'grid',
+              gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
+              background: 'var(--cj-thead-bg, ' + bgExpr(comp) + ')',
+              borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))',
+              // Right padding reserves the overlay-scrollbar zone (macOS
+              // overlay bars float over content and CANNOT be forced to
+              // take layout space). Padding sits INSIDE the row, so the
+              // background still paints edge-to-edge while cells clear
+              // the bar. Matches the body rows.
+              paddingRight: 12,
+            },
+          }, headerCells))),
         h('div', {
           key: 'scroll',
           // cj-scroll = slim styled scrollbar (shell CSS). Styling a
@@ -1642,37 +1666,8 @@
           className: 'cj-scroll',
           style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' },
         }, h('table', {
-          // borderCollapse 'separate': collapsed borders break position:
-          // sticky on thead in several engines. Visually identical here —
-          // all our borders are inline on the grid rows, not the table.
           style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 },
-        }, [
-          // Sticky goes on THEAD (its containing block is the whole
-          // table); on the tr it would have no room to stick inside
-          // thead. The tr carries the fill (--cj-thead-bg → preset, else
-          // the widget's own background) so scrolled rows can't ghost
-          // through the frozen header.
-          h('thead', {
-            key: 'thead',
-            style: { position: 'sticky', top: 0, zIndex: 2 },
-          },
-            h('tr', {
-              className: 'cj-thead',
-              style: {
-                display: 'grid',
-                gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
-                background: 'var(--cj-thead-bg, ' + bgExpr(comp) + ')',
-                borderBottom: 'var(--cj-thead-border, 1px solid var(--brand-border))',
-                // Right padding reserves the overlay-scrollbar zone (macOS
-                // overlay bars float over content and CANNOT be forced to
-                // take layout space). Padding sits INSIDE the row, so the
-                // background still paints edge-to-edge while cells clear
-                // the bar. Matches the body rows.
-                paddingRight: 12,
-              },
-            }, headerCells)),
-          h('tbody', { key: 'tbody' }, bodyRows),
-        ])),
+        }, h('tbody', { key: 'tbody' }, bodyRows))),
       ]);
 
       return wrapCell(comp, inner);
