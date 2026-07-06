@@ -7676,11 +7676,12 @@ function _SettingsSectionLabel({ children }) {
 function _NotesField() { return null; }
 
 // Universal cell-padding control. Lives on every Component (default 0).
-// Numeric px — symmetric breathing inside the cell, between the cell
-// background and its content. Wired into wrapCell (live) and
-// ComponentCard's Mock wrapper (canvas) so authoring shows up identically
-// on both surfaces. Mounted in the Popover chrome so every widget's
-// settings popover gets this control for free.
+// Numeric px — a symmetric inset of the pane inside its grid cell: the
+// pane (background, preset border/shadow) shrinks, revealing the canvas
+// background around it. Wired into wrapCell (live) and ComponentCard's
+// Mock wrapper (canvas) so authoring shows up identically on both
+// surfaces. Mounted in the Popover chrome so every widget's settings
+// popover gets this control for free.
 function _PaddingField({ comp, onUpdateProp }) {
   if (!comp || !onUpdateProp) return null;
   const current = (typeof comp.padding === 'number' && comp.padding >= 0)
@@ -13350,9 +13351,10 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           parentSource: parentSource || null,
         })
       ) : (() => {
-        // Mock-rendered path. Wrap in a padding div so author-set
-        // comp.padding shows up in canvas the same way it shows up in live
-        // (where the unified renderer's wrapCell applies it).
+        // Mock-rendered path. Wrap in a transparent padding div so the
+        // mock pane shrinks to the content box — the canvas background
+        // shows through the padding ring, matching wrapCell's margin
+        // inset on the unified/live side.
         // Zero-padding is a no-op — render the Renderer directly.
         const rendered = (
           <Renderer
@@ -20864,13 +20866,10 @@ RULES FOR THIS REBUILD:
                     horizontal reveal. */}
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, paddingLeft: 2 }}>
                   {/* Morphing toggle: "AI" ⇄ "×". */}
-                  {/* AI generation in design mode is SHELVED — human-only
-                      canvas for now (Jim's call). Hidden via `false &&` so the
-                      wireframe-from-prose flow is impossible to invoke; nothing
-                      else sets editWithAIOpen, so the whole panel stays closed.
-                      Re-enable by removing the `{false && (` here and the `)}`
-                      after this button's `</button>`. */}
-                  {false && (<button
+                  {/* Re-enabled 2026-07-06 (Jim's call) after the intent-
+                      compiler pipeline passed the 15-brief generation run and
+                      the 10-prompt amend shakeout — human testing phase. */}
+                  <button
                     onClick={() => {
                       const willOpen = !editWithAIOpen;
                       setEditWithAIOpen(willOpen);
@@ -20905,7 +20904,7 @@ RULES FOR THIS REBUILD:
                       transform: editWithAIOpen ? 'rotate(0) scale(1)' : 'rotate(90deg) scale(0.6)' }}>
                       &#x2715;
                     </span>
-                  </button>)}
+                  </button>
                   {/* Textarea wrapper — grows from 0→flex:1 when opening.
                       Renders even when closed so its ref is stable; the
                       collapsed state is achieved via flex:0 + max-width:0

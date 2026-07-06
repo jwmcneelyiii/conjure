@@ -148,16 +148,19 @@
     // their track by default) but harmless.
     function wrapCell(comp, inner, opts) {
       var suppressBg = opts && opts.suppressBg;
-      // `padding` is universal on every Component. Defaults to 0 (content
-      // flush to cell edges). Numeric px — applied symmetrically.
+      // `padding` is universal on every Component. Defaults to 0 (pane
+      // flush to cell edges). Numeric px — a symmetric INSET of the pane
+      // itself: the wrapper (which carries the background and any preset
+      // border/shadow) shrinks inside its grid cell, revealing the canvas
+      // background around it. Margin + calc (not CSS padding) so the
+      // visible pane edge moves, not just the content.
       var pad = (comp && typeof comp.padding === 'number') ? comp.padding : 0;
       var style = Object.assign({}, gridStyle(comp.gridLayout), {
         background: suppressBg ? 'transparent' : bgExpr(comp),
         borderRadius: 'var(--cj-widget-radius, var(--brand-radius, 6px))',
-        width: '100%',
-        height: '100%',
-        padding: pad || undefined,
-        boxSizing: pad ? 'border-box' : undefined,
+        width: pad ? 'calc(100% - ' + (pad * 2) + 'px)' : '100%',
+        height: pad ? 'calc(100% - ' + (pad * 2) + 'px)' : '100%',
+        margin: pad || undefined,
       });
       // Buttons carry glow/offset shadows on the INNER element (style
       // presets); the wrapper's overflow:hidden would clip them dead at

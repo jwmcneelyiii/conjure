@@ -402,6 +402,18 @@ def _wrap_cell(comp: dict, inner_js: str, *, suppress_bg: bool = False) -> str:
     overflow_override = (
         "overflow: 'visible', " if kind in ('button', 'iconButton') else ""
     )
+    # comp.padding is a symmetric INSET of the pane inside its grid cell:
+    # the wrapper (which carries the background and any preset border/
+    # shadow) shrinks, revealing the page background around it. Margin +
+    # calc, not CSS padding, so the visible pane edge moves — mirrors
+    # wrapCell in wireframe_render.js.
+    raw_pad = comp.get('padding')
+    pad = raw_pad if isinstance(raw_pad, (int, float)) and raw_pad > 0 else 0
+    inset = (
+        f"margin: '{pad}px', "
+        f"width: 'calc(100% - {pad * 2}px)', "
+        f"height: 'calc(100% - {pad * 2}px)', "
+    ) if pad else ""
     return (
         "React.createElement('div', {"
         f"id: 'cj-cmp-{comp['id']}', "
@@ -412,6 +424,7 @@ def _wrap_cell(comp: dict, inner_js: str, *, suppress_bg: bool = False) -> str:
         "style: { "
         f"{_grid_style(comp.get('gridLayout') or {})}, "
         f"{overflow_override}"
+        f"{inset}"
         f"background: {bg}, "
         "borderRadius: 'var(--cj-widget-radius, var(--brand-radius, 6px))' "
         "} }, "

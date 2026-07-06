@@ -139,10 +139,11 @@ class TextComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     text: str
     # Size: 1-5 selects a heading level (h1-h5 with brand-pack font sizes);
@@ -191,10 +192,11 @@ class BlockTextComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     text: str = ''                    # authored HTML (or legacy TipTap JSON)
@@ -233,10 +235,11 @@ class ImageComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     src: Optional[str] = None
@@ -255,10 +258,11 @@ class DividerComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
@@ -275,10 +279,11 @@ class VerticalLineComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # cell bg, or None for transparent (default)
     lineColor: Optional[str] = None   # CSS color, or None for brand default
@@ -317,10 +322,11 @@ class TabsComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     tabs: list[Tab] = []
@@ -371,10 +377,11 @@ class TableComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied heading rendered above the table. When None or
@@ -406,10 +413,11 @@ class CardGridComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the grid; AI fills if None/empty
@@ -436,10 +444,11 @@ class KanbanComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the board; AI fills if None/empty
@@ -517,10 +526,11 @@ class DetailComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # heading above the detail; AI fills if None/empty
@@ -562,10 +572,11 @@ class KpiComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     source: Optional[SourceRef] = None
@@ -615,10 +626,11 @@ class ChartComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     # Optional user-supplied title rendered above the chart. When None or
@@ -695,10 +707,11 @@ class FilterBarComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use kind default
     title: Optional[str] = None  # short label like "Filters"; AI fills if None/empty
@@ -737,10 +750,11 @@ class InputComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None
     textColor: Optional[str] = None
@@ -791,10 +805,11 @@ class IconButtonComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # button bg
     icon: ICON_NAMES = 'star'
@@ -847,10 +862,11 @@ class CheckboxComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None
     textColor: Optional[str] = None
@@ -892,10 +908,11 @@ class RichTextEditorComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the editor; AI fills if None/empty
@@ -949,10 +966,11 @@ class AIPanelComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None
     title: Optional[str] = None  # heading above the panel; AI fills if None/empty
@@ -1164,10 +1182,11 @@ class ButtonComponent(BaseModel):
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
     hiddenOnMobile: bool = False
-    # Symmetric internal padding in px between the cell's outer edge (its
-    # grid position) and its inner content. Default 0 = content flush to
-    # cell edges; cells touch when authored adjacent. Authors / AI bump this
-    # when a card needs visual breathing inside its grid slot.
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
     padding: int = 0
     background: Optional[str] = None  # CSS color string, or None to use brand default
     textColor: Optional[str] = None   # CSS color, or None to use brand default

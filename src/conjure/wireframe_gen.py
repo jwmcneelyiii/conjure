@@ -417,15 +417,16 @@ LAYOUT GRAMMAR — rows and cells, never coordinates
   AI honors when rendering the component.
 
 - Every Component carries an optional `padding: int` (px, default 0).
-  Symmetric breathing inside the cell — the gap between the cell's
-  background and its inner content. Cells touch their grid neighbors at
-  padding 0; bump it (typically 8 / 12 / 16) when a component reads as a
-  card-style container (KPI tiles, chart panels, data cards) and benefits
-  from visible interior whitespace. Leave at 0 for buttons, labels,
-  dividers, and anything that should sit flush in its cell. Authors can
-  override at any time from the settings popover; only set this when the
-  user's prose specifically asks for more breathing room or when the
-  widget kind clearly calls for it.
+  Symmetric inset of the pane inside its grid cell — the pane itself
+  shrinks, revealing the page background as a gutter around it. Cells
+  touch their grid neighbors at padding 0; bump it (typically 8 / 12 /
+  16) when a component reads as a card-style container (KPI tiles, chart
+  panels, data cards) and should float visibly rather than butt against
+  its neighbors. Leave at 0 for buttons, labels, dividers, and anything
+  that should sit flush in its cell. Authors can override at any time
+  from the settings popover; only set this when the user's prose
+  specifically asks for more breathing room or when the widget kind
+  clearly calls for it.
 
 SECTIONS — when to use one, when to use many
 Default to a SINGLE section per page that holds the entire layout. Sections
@@ -808,6 +809,16 @@ def _compile_and_validate(intent: dict, allowed_conn_ids, catalog_lookup):
         return None, f"The layout could not be placed: {e}", None
     except Exception as e:  # malformed intent the tool schema didn't catch
         return None, f"The layout intent was malformed: {e}", None
+    # An EMPTY wireframe is structurally legal but never what the user asked
+    # for — a doc with zero components would validate, skip the retry, and
+    # hand the user a silently blank canvas (observed live 2026-07-06: the
+    # "list-to-detail drill-down" brief returned zero sections). Treat it as
+    # a retry-able failure so the model gets a second attempt.
+    if not any((s or {}).get('components') for s in wireframe.get('layout') or []):
+        return None, (
+            "The emitted layout intent contained no components — the page "
+            "would be blank. Emit the full layout for the request."
+        ), None
     result = validate_wireframe_doc(wireframe, allowed_conn_ids, catalog_lookup)
     if not result.ok:
         return wireframe, _format_validation_errors(result), result
