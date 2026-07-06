@@ -104,14 +104,28 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
     # Record-emit selectors define the page's hub entities BEFORE any
     # component is emitted — every data widget's scope block reads
     # ctx.record_hubs. First selector per hub wins on emptyBehavior.
-    ctx.record_hubs = _collect_record_hubs(wf)
+    base_hubs = _collect_record_hubs(wf)
+    ctx.record_hubs = base_hubs
 
     any_scrollable = any((s or {}).get('scrollable') for s in sections)
     outer_height = "'minHeight'" if any_scrollable else "'height'"
 
     style_block = _emit_responsive_style(wf)
 
-    section_calls = ',\n      '.join(_emit_section(s, ctx) for s in sections)
+    # A Detail widget makes its bound table a hub for the OTHER widgets in
+    # its section — a sibling table with a to_one join to it is a related-
+    # records list, not a full-table view. Section-local by design: widgets
+    # in other sections (and modals) keep the page-level FilterBar hubs
+    # only. Detail-derived entries win on collision so emptyBehavior is
+    # 'none' inside the detail pane regardless of any selector's setting.
+    def _emit_section_hubbed(s: dict) -> str:
+        ctx.record_hubs = {**base_hubs, **_detail_hubs_for_section(s or {})}
+        try:
+            return _emit_section(s, ctx)
+        finally:
+            ctx.record_hubs = base_hubs
+
+    section_calls = ',\n      '.join(_emit_section_hubbed(s) for s in sections)
     modal_calls = ',\n      '.join(_emit_modal(m, ctx) for m in modals)
 
     # State plumbing for modals (open/close). Each modal owns one boolean
@@ -567,11 +581,19 @@ def _scope_defs_for(conn: str, qualified: str, ctx: 'RenderContext') -> list[dic
             # path; leave unwired (the canvas surfaces this, the built
             # page just shows all rows).
             continue
+        label = hub_qualified.split('.', 1)[-1]
         defs.append({
             'hub': hub_qualified,
             'fk': matches[0].get('left_column') or '',
             'empty': hub_meta.get('empty', 'all'),
-            'label': hub_qualified.split('.', 1)[-1],
+            'label': label,
+            # Blank-state copy differs by hub origin: a FilterBar hub has a
+            # visible selector to point at; a detail-derived hub doesn't.
+            'msg': (
+                f"Select a {label} record to see rows"
+                if hub_meta.get('src') == 'detail'
+                else f"Filter by {label} to see rows"
+            ),
         })
     return [d for d in defs if d['fk']]
 
@@ -607,11 +629,11 @@ def _cj_scope_block(conn: str, qualified: str, ctx: 'RenderContext') -> str:
     }});
   }}, []);
   var _cjScopes = _cjScopeDefs.map(function (d) {{
-    return {{ fk: d.fk, sel: _cjScopeSel[d.hub] || null, empty: d.empty, hub: d.hub, label: d.label }};
+    return {{ fk: d.fk, sel: _cjScopeSel[d.hub] || null, empty: d.empty, hub: d.hub, label: d.label, msg: d.msg }};
   }});
   var _cjScopeBlankLabel = '';
   var _cjScopeBlank = _cjScopes.some(function (sc) {{
-    if (sc.empty === 'none' && !sc.sel) {{ _cjScopeBlankLabel = _cjScopeBlankLabel || sc.label; return true; }}
+    if (sc.empty === 'none' && !sc.sel) {{ _cjScopeBlankLabel = _cjScopeBlankLabel || sc.msg; return true; }}
     return false;
   }});"""
 
@@ -738,15 +760,50 @@ def _collect_record_hubs(wf: dict) -> dict[str, dict]:
     return hubs
 
 
+def _detail_hubs_for_section(sec: dict) -> dict[str, dict]:
+    """Hub entries derived from the Detail widgets inside ONE section. A
+    data widget sitting next to a Detail bound to parent table P is a
+    related-records view when the catalog has a to_one join to P — it must
+    narrow to the Detail's current record, never show the whole table.
+    Registering P as a hub reuses the record-emit scoping path wholesale
+    (same selection store the Detail itself reads, same join matching,
+    same row filter). Scoped to the section so widgets elsewhere on the
+    page keep FilterBar-hub behavior only. empty='none': with no parent
+    record on screen there is nothing meaningful to list."""
+    hubs: dict[str, dict] = {}
+
+    def walk(comps):
+        for c in comps or []:
+            if not isinstance(c, dict):
+                continue
+            if c.get('kind') == 'detail':
+                src = c.get('source') or {}
+                if src.get('connectionId') and src.get('table'):
+                    _, schema, table = _qualified_split(src)
+                    hubs.setdefault(
+                        f"{schema}.{table}", {'empty': 'none', 'src': 'detail'}
+                    )
+            for tab in c.get('tabs') or []:
+                walk((tab or {}).get('components'))
+            for key in ('headerStrip', 'rowTemplate', 'layout'):
+                sub = c.get(key)
+                if isinstance(sub, dict):
+                    walk(sub.get('components'))
+
+    walk(sec.get('components') or [])
+    return hubs
+
+
 def _cj_scope_blank_wrap(inner_expr: str) -> str:
     """Wrap a widget's inner expression with the 'pick one first' blank
     state, shown when a scoping hub has emptyBehavior='none' and no
-    current selection."""
+    current selection. _cjScopeBlankLabel holds the full message — the
+    scope def composes it (FilterBar vs detail hubs word it differently)."""
     blank_el = (
         "React.createElement('div', { style: { height: '100%', display: 'flex', "
         "alignItems: 'center', justifyContent: 'center', padding: 12, "
         "color: 'var(--brand-text-secondary)' } }, "
-        "'Filter by ' + _cjScopeBlankLabel + ' to see rows')"
+        "_cjScopeBlankLabel)"
     )
     return f"(_cjScopeBlank ? {blank_el} : {inner_expr})"
 
@@ -3758,7 +3815,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
     for d in row_scope_defs + col_scope_defs:
         if d['hub'] not in _seen_hubs:
             _seen_hubs.add(d['hub'])
-            hub_defs.append({'hub': d['hub'], 'empty': d['empty'], 'label': d['label']})
+            hub_defs.append({'hub': d['hub'], 'empty': d['empty'], 'label': d['label'], 'msg': d['msg']})
     if hub_defs:
         scope_block = f"""var _cjHubDefs = {_js(hub_defs)};
   var _cjRowScopeDefs = {_js(row_scope_defs)};
@@ -3786,7 +3843,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
   var _cjColScopes = _cjColScopeDefs.map(_cjMapScope);
   var _cjScopeBlankLabel = '';
   var _cjScopeBlank = _cjHubDefs.some(function (d) {{
-    if (d.empty === 'none' && !_cjScopeSel[d.hub]) {{ _cjScopeBlankLabel = _cjScopeBlankLabel || d.label; return true; }}
+    if (d.empty === 'none' && !_cjScopeSel[d.hub]) {{ _cjScopeBlankLabel = _cjScopeBlankLabel || d.msg; return true; }}
     return false;
   }});"""
     else:

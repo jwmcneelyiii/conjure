@@ -1105,11 +1105,18 @@
             && (j.enabled !== false);
         });
         if (matches.length !== 1 || !matches[0].left_column) return;
+        var meta = hubs[hub] || {};
+        var label = hub.split('.').pop();
         defs.push({
           hub: hub,
           fk: matches[0].left_column,
-          empty: (hubs[hub] && hubs[hub].empty) || 'all',
-          label: hub.split('.').pop(),
+          empty: meta.empty || 'all',
+          label: label,
+          // Blank-state copy differs by hub origin: a FilterBar hub has a
+          // visible selector to point at; a detail-derived hub doesn't.
+          msg: meta.src === 'detail'
+            ? 'Select a ' + label + ' record to see rows'
+            : 'Filter by ' + label + ' to see rows',
         });
       });
       return defs;
@@ -1149,7 +1156,7 @@
     function scopeBlankInfo(defs, sel) {
       var label = '';
       var blank = defs.some(function (d) {
-        if (d.empty === 'none' && !sel[d.hub]) { label = label || d.label; return true; }
+        if (d.empty === 'none' && !sel[d.hub]) { label = label || d.msg; return true; }
         return false;
       });
       return { blank: blank, label: label };
@@ -1164,6 +1171,8 @@
       return { scopes: makeScopes(defs, sel), blank: info.blank, blankLabel: info.label };
     }
 
+    // `label` is the full blank-state message — the scope def composes it
+    // (FilterBar vs detail hubs word it differently).
     function scopeBlankEl(label) {
       return h('div', {
         style: {
@@ -1171,7 +1180,7 @@
           justifyContent: 'center', padding: 12,
           color: 'var(--brand-text-secondary)',
         },
-      }, 'Filter by ' + label + ' to see rows');
+      }, label);
     }
 
     // ── kpi ──────────────────────────────────────────────────────────────
@@ -4506,6 +4515,16 @@
       var rows = section.gridRows || 24;
       var scrollable = !!section.scrollable;
       var components = section.components || [];
+      // Detail widgets add section-local hubs; detail-derived entries win
+      // on collision so emptyBehavior is 'none' inside the detail pane
+      // regardless of any FilterBar selector's setting. Mirrors
+      // _emit_section_hubbed in wireframe_render.py.
+      var detailHubs = detailHubsForSection(section);
+      if (Object.keys(detailHubs).length) {
+        ctx = Object.assign({}, ctx, {
+          recordHubs: Object.assign({}, ctx.recordHubs || {}, detailHubs),
+        });
+      }
       var children = components.map(function (c) { return renderComponent(c, ctx); });
       var style;
       if (scrollable) {
@@ -4884,6 +4903,36 @@
       }
       (wf.layout || []).forEach(function (sec) { walk((sec || {}).components); });
       (wf.modals || []).forEach(function (m) { walk((m || {}).components); });
+      return hubs;
+    }
+
+    // Hub entries derived from the Detail widgets inside ONE section. A
+    // data widget sitting next to a Detail bound to parent table P is a
+    // related-records view when the catalog has a to_one join to P — it
+    // must narrow to the Detail's current record, never show the whole
+    // table. Registering P as a hub reuses the record-emit scoping path
+    // wholesale (same selection store the Detail itself reads, same join
+    // matching, same row filter). Scoped to the section so widgets
+    // elsewhere on the page keep FilterBar-hub behavior only. empty is
+    // 'none': with no parent record on screen there is nothing meaningful
+    // to list. Mirrors _detail_hubs_for_section in wireframe_render.py.
+    function detailHubsForSection(section) {
+      var hubs = {};
+      function walk(comps) {
+        (comps || []).forEach(function (c) {
+          if (!c) return;
+          if (c.kind === 'detail' && c.source && c.source.connectionId && c.source.table) {
+            var parts = qualifiedSplit(c.source);
+            var qualified = parts[1] + '.' + parts[2];
+            if (!hubs[qualified]) hubs[qualified] = { empty: 'none', src: 'detail' };
+          }
+          (c.tabs || []).forEach(function (tab) { walk((tab || {}).components); });
+          if (c.headerStrip) walk(c.headerStrip.components);
+          if (c.rowTemplate) walk(c.rowTemplate.components);
+          if (c.layout && c.layout.components) walk(c.layout.components);
+        });
+      }
+      walk((section || {}).components);
       return hubs;
     }
 
