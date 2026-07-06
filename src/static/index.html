@@ -18950,7 +18950,14 @@ RULES FOR THIS REBUILD:
       .catch(() => { if (!cancelled) setPageSchema({ connections: [] }); })
       .finally(() => { if (!cancelled) setPageSchemaLoading(false); });
     return () => { cancelled = true; };
-  }, [activePage && activePage.id, user && user.id, activePage && activePage.target_type, activePage && activePage.target_role_id]);
+    // connection_ids / selected_tables are in the deps (stringified — they
+    // arrive as jsonb strings from the server but live as arrays/objects
+    // after setActive) so attaching a data source on the welcome screen or
+    // in the settings drawer refetches the catalog immediately. Without
+    // them, the TablePicker saw a stale empty schema until a full reload.
+  }, [activePage && activePage.id, user && user.id, activePage && activePage.target_type, activePage && activePage.target_role_id,
+      activePage && JSON.stringify(activePage.connection_ids || null),
+      activePage && JSON.stringify(activePage.selected_tables || null)]);
 
   // Re-render the live preview once the schema catalog lands — the iframe
   // serialized whatever pageSchema held when it was built; if that was
