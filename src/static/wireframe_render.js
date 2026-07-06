@@ -100,6 +100,41 @@
       return [conn, '', qt];
     }
 
+    // Record identity. Tables are keyed by the catalog's key columns
+    // (`keys` map on the per-connection schemaCatalog entry: qualified
+    // table -> [col, ...]), NOT by a hardcoded `id` — OData/FMP sources
+    // routinely key on something else. Single-column keys resolve to the
+    // raw value; composite keys serialize to the 'col1=v1,col2=v2'
+    // predicate string the /data OData handler accepts as a row id.
+    // Fallback when the catalog has no entry (mock rows, script sources,
+    // canvas): 'id', which preserves the old behavior exactly.
+    function cjKeyCols(ctx, conn, qualified) {
+      var perConn = ctx && ctx.schemaCatalog && ctx.schemaCatalog[conn];
+      var cols = perConn && perConn.keys && perConn.keys[qualified];
+      return (cols && cols.length) ? cols : ['id'];
+    }
+
+    function cjRowIdFn(ctx, conn, qualified) {
+      var cols = cjKeyCols(ctx, conn, qualified);
+      if (cols.length === 1) {
+        var k = cols[0];
+        return function (row) {
+          var v = row ? row[k] : null;
+          return v == null ? null : v;
+        };
+      }
+      return function (row) {
+        if (!row) return null;
+        var parts = [];
+        for (var i = 0; i < cols.length; i++) {
+          var v = row[cols[i]];
+          if (v == null) return null;
+          parts.push(cols[i] + '=' + String(v));
+        }
+        return parts.join(',');
+      };
+    }
+
     // Wraps a per-kind inner React element in the standard cell div.
     // `suppressBg` is used for buttons that carry their own fill.
     //
@@ -401,17 +436,6 @@
       }
       var weight = comp.weight || defaultWeight;
 
-      // Resolve mail-merge tokens. canvasMode shows raw template so the
-      // author can see what they're editing; live mode interpolates against
-      // the selection store at render time.
-      var resolved = text;
-      var hasToken = text.indexOf('{{') >= 0 && text.indexOf('}}') >= 0;
-      if (hasToken && !ctx.canvasMode
-            && window.Conjure && window.Conjure.useRenderedTokens) {
-        resolved = window.Conjure.useRenderedTokens(text);
-      }
-      var titleAttr = typeof resolved === 'string' ? resolved : undefined;
-
       var justify = align === 'left' ? 'flex-start'
                   : align === 'right' ? 'flex-end' : 'center';
 
@@ -427,16 +451,56 @@
       };
       if (fontSizeOverride) innerSpanStyle.fontSize = fontSizeOverride;
 
-      var outer = h(tag, {
-        style: {
-          margin: 0,
-          display: 'flex', alignItems: 'center', justifyContent: justify,
-          height: '100%', width: '100%',
-          minWidth: 0, overflow: 'hidden',
-        },
-      }, h('span', { style: innerSpanStyle, title: titleAttr }, resolved));
+      function build(resolved) {
+        var titleAttr = typeof resolved === 'string' ? resolved : undefined;
+        var outer = h(tag, {
+          style: {
+            margin: 0,
+            display: 'flex', alignItems: 'center', justifyContent: justify,
+            height: '100%', width: '100%',
+            minWidth: 0, overflow: 'hidden',
+          },
+        }, h('span', { style: innerSpanStyle, title: titleAttr }, resolved));
+        return wrapCell(comp, outer);
+      }
 
-      return wrapCell(comp, outer);
+      // Mail-merge tokens. canvasMode shows the raw template so the author
+      // can see what they're editing; live mode resolves against the
+      // selection store. Token text mounts as a REAL component (TokenText)
+      // rather than calling the useRenderedTokens hook inline here —
+      // renderText runs inside whatever component is currently rendering
+      // (PageRoot, tabs, a modal), so an inline hook would land in that
+      // parent's hook list and make its count vary with the element tree
+      // (modal open, tab switch) → React #310.
+      var hasToken = text.indexOf('{{') >= 0 && text.indexOf('}}') >= 0;
+      if (hasToken && !ctx.canvasMode) {
+        return h(TokenText, { key: comp.id, text: text, build: build });
+      }
+      return build(text);
+    }
+
+    // Selection-driven mail-merge text. Hooks are UNCONDITIONAL (unlike
+    // Conjure.useRenderedTokens, which early-returns hook-free for
+    // token-less text) so this component's hook count never varies.
+    // setState with an identical resolved string is a no-op re-render.
+    function TokenText(props) {
+      var text = props.text;
+      var st = React.useState(function () {
+        return (window.Conjure && window.Conjure.renderTokens)
+          ? window.Conjure.renderTokens(text) : text;
+      });
+      var resolved = st[0]; var setResolved = st[1];
+      React.useEffect(function () {
+        if (!window.Conjure || !window.Conjure.selection
+            || !window.Conjure.renderTokens) return undefined;
+        var recompute = function () {
+          var next = window.Conjure.renderTokens(text);
+          setResolved(function (prev) { return prev === next ? prev : next; });
+        };
+        recompute(); // selection may have changed between init and mount
+        return window.Conjure.selection.subscribe(recompute);
+      }, []);
+      return props.build(resolved);
     }
 
     function renderDivider(comp, ctx) {
@@ -1498,6 +1562,7 @@
       var parts = qualifiedSplit(comp.source);
       var conn = parts[0], schema = parts[1], table = parts[2];
       var qualified = schema ? schema + '.' + table : table;
+      var rowId = cjRowIdFn(ctx, conn, qualified);
       var rowTemplate = comp.rowTemplate || {};
       var headerStrip = comp.headerStrip || {};
       var cols = parseInt(rowTemplate.cols, 10) || 12;
@@ -1571,10 +1636,10 @@
       function rowOnClick(row) {
         return function (event) {
           if (ctx.canvasMode) return;
-          setSelectedRowId(row.id);
+          setSelectedRowId(rowId(row));
           // Publish selection then run rowAction then fire onRowClick triggers.
           if (window.Conjure && window.Conjure.selection) {
-            window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
+            window.Conjure.selection.set(qualified, null, { id: rowId(row), record: row });
           }
           if (rowAction === 'openModal' && rowActionTarget) {
             window.dispatchEvent(new CustomEvent('cj-open-modal', {
@@ -1582,7 +1647,7 @@
             }));
           } else if (rowAction === 'edit' || rowAction === 'detail') {
             if (window.Conjure && window.Conjure.router) {
-              window.Conjure.router.go(table + '/' + row.id);
+              window.Conjure.router.go(table + '/' + rowId(row));
             }
           }
           if (rowClickTriggers.length) {
@@ -1606,9 +1671,9 @@
           return renderTableRowCell(c, qualified, comp.source, row, ctx);
         });
         return h('tr', {
-          key: row.id,
+          key: rowId(row),
           onClick: rowOnClick(row),
-          className: 'cj-row' + (selectedRowId === row.id ? ' cj-selected' : ''),
+          className: 'cj-row' + (selectedRowId === rowId(row) ? ' cj-selected' : ''),
           style: {
             display: 'grid',
             gridTemplateColumns: 'repeat(' + cols + ', 1fr)',
@@ -1893,14 +1958,15 @@
           var conn = (parentSrc && parentSrc.connectionId) || '';
           var parts = qualifiedSplit(parentSrc || {});
           var sch = parts[1], tbl = parts[2];
+          var editRowId = cjRowIdFn(ctx, conn, parentTable);
           inner = h('input', {
             className: 'cj-input',
             type: 'text',
             defaultValue: row[field] || '',
             onBlur: ctx.canvasMode ? undefined : function (e) {
-              if (row.id == null) return;
+              if (editRowId(row) == null) return;
               var body = {}; body[field] = e.target.value;
-              fetch('/data/' + conn + '/' + sch + '/' + tbl + '/' + row.id, {
+              fetch('/data/' + conn + '/' + sch + '/' + tbl + '/' + encodeURIComponent(editRowId(row)), {
                 method: 'PATCH',
                 headers: {
                   'Content-Type': 'application/json',
@@ -2010,6 +2076,7 @@
       var conn = (parentSrc && parentSrc.connectionId) || '';
       var parts = qualifiedSplit(parentSrc || {});
       var schema = parts[1], table = parts[2];
+      var rowId = cjRowIdFn(ctx, conn, parentTable);
       var bareTable = parentTable.indexOf('.') >= 0
         ? parentTable.slice(parentTable.lastIndexOf('.') + 1)
         : parentTable;
@@ -2019,16 +2086,16 @@
         // click handler, so a Detail pane on the same page updates.
         // Same fix rowOpenModal already had.
         if (window.Conjure && window.Conjure.selection) {
-          window.Conjure.selection.set(parentTable, null, { id: row.id, record: row });
+          window.Conjure.selection.set(parentTable, null, { id: rowId(row), record: row });
         }
         if (window.Conjure && window.Conjure.router) {
-          window.Conjure.router.go(bareTable + '/' + row.id);
+          window.Conjure.router.go(bareTable + '/' + rowId(row));
         }
         return;
       }
       if (atype === 'rowDelete') {
         if (action.confirm && !window.confirm('Delete?')) return;
-        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + row.id, {
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + encodeURIComponent(rowId(row)), {
           method: 'DELETE',
           headers: {
             'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
@@ -2039,7 +2106,7 @@
       if (atype === 'rowToggle') {
         var field = action.field || '';
         var body = {}; body[field] = !row[field];
-        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + row.id, {
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + encodeURIComponent(rowId(row)), {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
@@ -2051,7 +2118,7 @@
       }
       if (atype === 'rowOpenModal') {
         if (window.Conjure && window.Conjure.selection) {
-          window.Conjure.selection.set(parentTable, null, { id: row.id, record: row });
+          window.Conjure.selection.set(parentTable, null, { id: rowId(row), record: row });
         }
         window.dispatchEvent(new CustomEvent('cj-open-modal', {
           detail: { id: action.targetId || '', context: row },
@@ -2123,10 +2190,26 @@
       var innerCols = parseInt(gl.colSpan, 10) || 12;
       var innerRows = Math.max(1, parseInt(gl.rowSpan, 10) || 6);
 
-      var sel = window.Conjure && window.Conjure.useSelection
-        ? window.Conjure.useSelection(qualified)
-        : null;
-      var selected = sel && sel[0];
+      // Selection subscription with UNCONDITIONAL hooks — gating a hook
+      // call on window.Conjure availability makes the hook count vary
+      // between renders if the runtime attaches late, which is React
+      // error #310. Same subscribe pattern as TableSql's row highlight.
+      // Lazy initializer reads the current selection synchronously so the
+      // first render shows the record, not a 'Select an item' flash.
+      var selSt = React.useState(function () {
+        return (window.Conjure && window.Conjure.selection)
+          ? window.Conjure.selection.get(qualified, null) : null;
+      });
+      var selected = selSt[0]; var setSelected = selSt[1];
+      React.useEffect(function () {
+        if (!window.Conjure || !window.Conjure.selection) return undefined;
+        var cur = window.Conjure.selection.get(qualified, null);
+        if (cur) setSelected(cur);
+        return window.Conjure.selection.subscribe(function (t, slot, next) {
+          if (t !== qualified || slot !== 'primary') return;
+          setSelected(next);
+        });
+      }, []);
       var recState = React.useState(null);
       var setRec = recState[1];
       var rec = recState[0] != null
@@ -2323,7 +2406,10 @@
           }, h(window.Conjure.RichTextEditor, {
             // Keyed by record id — Quill is uncontrolled after mount, so
             // switching the Detail to another record must remount it.
-            key: 'rte-' + (rec.id == null ? '' : rec.id),
+            key: 'rte-' + (function () {
+              var rid = cjRowIdFn(ctx, (parentSrc && parentSrc.connectionId) || '', parentTable)(rec);
+              return rid == null ? '' : rid;
+            })(),
             value: String(rec[field] == null ? '' : rec[field]),
             placeholder: c.placeholder || '',
             toolbar: c.toolbar
@@ -2377,12 +2463,13 @@
       var conn = (parentSrc && parentSrc.connectionId) || '';
       var parts = qualifiedSplit(parentSrc || {});
       var schema = parts[1], table = parts[2];
+      var recId = cjRowIdFn(ctx, conn, parentTable)(rec);
 
       if (atype === 'detailSubmit') {
         var url = '/data/' + conn + '/' + schema + '/' + table
-                  + (rec && rec.id ? '/' + rec.id : '');
+                  + (recId != null ? '/' + encodeURIComponent(recId) : '');
         fetch(url, {
-          method: rec && rec.id ? 'PATCH' : 'POST',
+          method: recId != null ? 'PATCH' : 'POST',
           headers: {
             'Content-Type': 'application/json',
             'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
@@ -2395,8 +2482,8 @@
       }
       if (atype === 'detailDelete') {
         if (action.confirm && !window.confirm('Delete?')) return;
-        if (!rec || !rec.id) return;
-        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + rec.id, {
+        if (recId == null) return;
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + encodeURIComponent(recId), {
           method: 'DELETE',
           headers: {
             'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
@@ -2632,6 +2719,7 @@
       var parts = qualifiedSplit(src);
       var conn = parts[0], schema = parts[1], table = parts[2];
       var qualified = (conn && schema && table) ? (schema + '.' + table) : '';
+      var rowId = cjRowIdFn(ctx, conn, qualified);
       var title = comp.title || '';
 
       var st = React.useState({});
@@ -2746,9 +2834,9 @@
           if (val === '') { window.Conjure.selection.clear(qualified); return; }
           var row = null;
           for (var i = 0; i < recordRows.length; i++) {
-            if (String(recordRows[i].id) === val) { row = recordRows[i]; break; }
+            if (String(rowId(recordRows[i])) === val) { row = recordRows[i]; break; }
           }
-          window.Conjure.selection.set(qualified, null, { id: row ? row.id : val, record: row });
+          window.Conjure.selection.set(qualified, null, { id: row ? rowId(row) : val, record: row });
         };
       }
 
@@ -2779,8 +2867,8 @@
           var ropts = [h('option', { key: '__all', value: '' }, 'All ' + (table || fname))];
           recordRows.forEach(function (r) {
             ropts.push(h('option', {
-              key: String(r.id), value: String(r.id),
-            }, String(r[fname] == null ? r.id : r[fname])));
+              key: String(rowId(r)), value: String(rowId(r)),
+            }, String(r[fname] == null ? rowId(r) : r[fname])));
           });
           control = h('select', {
             className: 'cj-input',
@@ -2889,6 +2977,7 @@
       var parts = qualifiedSplit(comp.source);
       var conn = parts[0], schema = parts[1], table = parts[2];
       var qualified = schema + '.' + table;
+      var rowId = cjRowIdFn(ctx, conn, qualified);
       var titleField = comp.titleField || '';
       var bodyFields = comp.bodyFields || [];
       var imageField = comp.imageField || null;
@@ -2957,9 +3046,9 @@
       function onCardClick(row) {
         return function (event) {
           if (ctx.canvasMode) return;
-          setSelectedRowId(row.id);
+          setSelectedRowId(rowId(row));
           if (window.Conjure && window.Conjure.selection) {
-            window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
+            window.Conjure.selection.set(qualified, null, { id: rowId(row), record: row });
           }
           if (rowAction === 'openModal' && rowActionTarget) {
             window.dispatchEvent(new CustomEvent('cj-open-modal', {
@@ -2967,7 +3056,7 @@
             }));
           } else if (rowAction === 'edit' || rowAction === 'detail') {
             if (window.Conjure && window.Conjure.router) {
-              window.Conjure.router.go(table + '/' + row.id);
+              window.Conjure.router.go(table + '/' + rowId(row));
             }
           }
           if (cardClickTriggers.length) {
@@ -2997,9 +3086,9 @@
           },
         }, visibleRows.map(function (row) {
           return h('div', {
-            key: row.id,
+            key: rowId(row),
             onClick: onCardClick(row),
-            className: 'cj-card' + (selectedRowId === row.id ? ' cj-selected' : ''),
+            className: 'cj-card' + (selectedRowId === rowId(row) ? ' cj-selected' : ''),
             style: {
               background: 'var(--cj-card-bg, var(--brand-surface))',
               border: 'var(--cj-card-border, 1px solid var(--brand-border))',
@@ -3057,6 +3146,7 @@
       var parts = qualifiedSplit(comp.source);
       var conn = parts[0], schema = parts[1], table = parts[2];
       var qualified = schema + '.' + table;
+      var rowId = cjRowIdFn(ctx, conn, qualified);
       var groupBy = comp.groupBy || '';
       var titleField = comp.titleField || '';
       var bodyFields = comp.bodyFields || [];
@@ -3208,7 +3298,7 @@
       var visibleRows = applyScope(applyFilters(s.rows, filters), rowScopes);
       // Optimistic move patches layer over fetched rows until confirmed.
       visibleRows = visibleRows.map(function (r) {
-        return patches[r.id] ? Object.assign({}, r, patches[r.id]) : r;
+        return patches[rowId(r)] ? Object.assign({}, r, patches[rowId(r)]) : r;
       });
       var groups = {};
       var cols;
@@ -3328,8 +3418,8 @@
               var dx = ev.clientX - startX, dy = ev.clientY - startY;
               if (dx * dx + dy * dy < 25) return;
               active = true;
-              dragIdRef.current = row.id;
-              setDragId(row.id);
+              dragIdRef.current = rowId(row);
+              setDragId(rowId(row));
               makeGhost();
             }
             ev.preventDefault();
@@ -3371,13 +3461,13 @@
           var origIdx = -1;
           cols.forEach(function (c) {
             (groups[c.k] || []).forEach(function (r, i) {
-              if (String(r.id) === String(id)) { moving = r; fromColKey = c.k; origIdx = i; }
+              if (String(rowId(r)) === String(id)) { moving = r; fromColKey = c.k; origIdx = i; }
             });
           });
           if (!moving) return;
           var sameCol = fromColKey === col.k;
           if (sameCol && !orderField) return;
-          var target = (groups[col.k] || []).filter(function (r) { return String(r.id) !== String(id); });
+          var target = (groups[col.k] || []).filter(function (r) { return String(rowId(r)) !== String(id); });
           var idx = at.idx;
           if (sameCol && origIdx >= 0 && origIdx < idx) idx = idx - 1;
           idx = Math.max(0, Math.min(idx, target.length));
@@ -3391,9 +3481,9 @@
             // Renumber the target column 1..n; PATCH only what changed.
             target.forEach(function (r, i) {
               var want = i + 1;
-              var patch = String(r.id) === String(id) ? Object.assign({}, movePatch) : {};
+              var patch = String(rowId(r)) === String(id) ? Object.assign({}, movePatch) : {};
               if (Number(r[orderField]) !== want) patch[orderField] = want;
-              if (Object.keys(patch).length) updates.push({ id: r.id, patch: patch });
+              if (Object.keys(patch).length) updates.push({ id: rowId(r), patch: patch });
             });
           } else if (Object.keys(movePatch).length) {
             updates.push({ id: id, patch: movePatch });
@@ -3408,7 +3498,7 @@
           var chain = Promise.resolve();
           updates.forEach(function (u) {
             chain = chain.then(function () {
-              return fetch('/data/' + conn + '/' + schema + '/' + table + '/' + u.id, {
+              return fetch('/data/' + conn + '/' + schema + '/' + table + '/' + encodeURIComponent(u.id), {
                 method: 'PATCH',
                 headers: {
                   'Content-Type': 'application/json',
@@ -3449,7 +3539,7 @@
           // A drag just ended on this card — swallow the synthetic click.
           if (suppressClickRef.current) return;
           if (window.Conjure && window.Conjure.selection) {
-            window.Conjure.selection.set(qualified, null, { id: row.id, record: row });
+            window.Conjure.selection.set(qualified, null, { id: rowId(row), record: row });
           }
           if (rowAction === 'openModal' && rowActionTarget) {
             window.dispatchEvent(new CustomEvent('cj-open-modal', {
@@ -3457,7 +3547,7 @@
             }));
           } else if (rowAction === 'edit' || rowAction === 'detail') {
             if (window.Conjure && window.Conjure.router) {
-              window.Conjure.router.go(table + '/' + row.id);
+              window.Conjure.router.go(table + '/' + rowId(row));
             }
           }
           if (cardClickTriggers.length) {
@@ -3526,9 +3616,9 @@
         };
       }
       function menuDelete(row) {
-        var label = String(row[titleField] || row.id);
+        var label = String(row[titleField] || rowId(row));
         if (!window.confirm('Delete "' + label + '"? This cannot be undone.')) return;
-        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + row.id, {
+        fetch('/data/' + conn + '/' + schema + '/' + table + '/' + encodeURIComponent(rowId(row)), {
           method: 'DELETE',
           headers: { 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) },
         }).then(function (r) {
@@ -3572,7 +3662,7 @@
         }
         if (orderField && canDrag) {
           items.push(item('Move to top', function () {
-            performDrop(row.id, { col: ctxMenu.colK, idx: 0 });
+            performDrop(rowId(row), { col: ctxMenu.colK, idx: 0 });
           }));
         }
         if (canDelete) {
@@ -3623,7 +3713,7 @@
           cards.forEach(function (row, i) {
             if (isDropCol && dropAt.idx === i) cardEls.push(indicator(i));
             cardEls.push(h('div', {
-              key: row.id,
+              key: rowId(row),
               onClick: onCardClick(row),
               onPointerDown: cardPointerDown(row),
               onContextMenu: cardContextMenu(row, col.k),
@@ -3632,7 +3722,7 @@
               style: {
                 padding: 8, background: 'var(--brand-surface)',
                 borderRadius: 4,
-                opacity: dragId != null && String(dragId) === String(row.id) ? 0.4 : 1,
+                opacity: dragId != null && String(dragId) === String(rowId(row)) ? 0.4 : 1,
                 userSelect: canDrag ? 'none' : undefined,
                 cursor: canDrag ? 'grab'
                   : (rowAction === 'none' || ctx.canvasMode) ? 'default' : 'pointer',
@@ -3980,6 +4070,7 @@
       var comp = props.comp; var ctx = props.ctx;
       var parts = qualifiedSplit(comp.source);
       var conn = parts[0], schema = parts[1], table = parts[2];
+      var rowId = cjRowIdFn(ctx, conn, schema ? schema + '.' + table : table);
       var field = comp.field;
       var placeholder = comp.placeholder || '';
       var toolbar = comp.toolbar
@@ -4004,7 +4095,7 @@
             var row = (rows && rows[0]) || {};
             setS({
               html: row[field] || '', loading: false, error: null,
-              rowId: row.id,
+              rowId: rowId(row),
             });
           })
           .catch(function (e) {
@@ -4022,7 +4113,7 @@
         // A v2 should debounce inside Conjure.RichTextEditor.
         if (s.rowId != null) {
           var body = {}; body[field] = html;
-          fetch('/data/' + conn + '/' + schema + '/' + table + '/' + s.rowId, {
+          fetch('/data/' + conn + '/' + schema + '/' + table + '/' + encodeURIComponent(s.rowId), {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',
@@ -4266,7 +4357,7 @@
       if (src && field) {
         return h(InputImage, {
           key: comp.id, comp: comp, src: src, field: field, alt: alt,
-          canvasMode: ctx.canvasMode,
+          canvasMode: ctx.canvasMode, ctx: ctx,
         });
       }
 
@@ -4292,6 +4383,7 @@
       var comp = props.comp;
       var parts = qualifiedSplit(props.src);
       var conn = parts[0], schema = parts[1], table = parts[2];
+      var rowId = cjRowIdFn(props.ctx, conn, schema ? schema + '.' + table : table);
       var stateHook = React.useState({ url: '', loading: true, rowId: null });
       var s = stateHook[0]; var setS = stateHook[1];
       React.useEffect(function () {
@@ -4305,7 +4397,7 @@
           .then(function (rows) {
             if (cancelled) return;
             var row = (rows && rows[0]) || {};
-            setS({ url: row[props.field] || '', loading: false, rowId: row.id });
+            setS({ url: row[props.field] || '', loading: false, rowId: rowId(row) });
           });
         return function () { cancelled = true; };
       }, []);
@@ -4315,7 +4407,7 @@
         if (!window.Conjure || !window.Conjure.openMediaPicker) return;
         window.Conjure.openMediaPicker({}).then(function (url) {
           if (!url || !s.rowId) return;
-          fetch('/data/' + conn + '/' + schema + '/' + table + '/' + s.rowId, {
+          fetch('/data/' + conn + '/' + schema + '/' + table + '/' + encodeURIComponent(s.rowId), {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',

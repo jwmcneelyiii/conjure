@@ -87,14 +87,23 @@ def _key_segment(table_meta: dict | None, row_id: str) -> str:
     """Build the `(<key>)` URL segment for a single row.
 
     Single-key tables format the lone key value by its declared type. For
-    composite keys the caller must pass the full predicate
-    (`OrderID=10248,ProductID=11`); we pass it through verbatim inside parens.
+    composite keys the caller passes `col1=v1,col2=v2` with RAW values (the
+    renderers' serialized row identity); each value is formatted here by its
+    column's declared type so string keys get quoted correctly. Values
+    containing ',' or '=' aren't representable in this predicate encoding —
+    a predicate that doesn't parse cleanly passes through verbatim (the
+    caller may have pre-formatted it).
     """
     key_cols = (table_meta or {}).get("key_columns")
     if key_cols and len(key_cols) > 1:
-        # Composite: trust a pre-built predicate, otherwise we can't split a
-        # single opaque id across columns safely.
-        return f"({row_id})"
+        types = _field_types(table_meta)
+        pairs = []
+        for part in row_id.split(","):
+            col, eq, val = part.partition("=")
+            if not eq:
+                return f"({row_id})"
+            pairs.append(f"{col}={_literal(val, types.get(col))}")
+        return f"({','.join(pairs)})"
     types = _field_types(table_meta)
     row_key = (table_meta or {}).get("row_key")
     return f"({_literal(row_id, types.get(row_key))})"

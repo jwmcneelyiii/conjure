@@ -260,6 +260,16 @@ class RenderContext:
         # Insertion-ordered (Python 3.7+ dicts are ordered).
         self.helpers: dict[str, str] = {}
 
+    def key_cols(self, conn: str, qualified: str) -> list[str]:
+        """Key column(s) for `qualified` (schema.table) on connection
+        `conn`, from the catalog's `keys` map (key_columns / row_key,
+        resolved by the router when it builds schema_catalog). Falls back
+        to ['id'] — the pre-catalog behavior — when the catalog doesn't
+        know the table."""
+        per = self.schema_catalog.get(conn) or {}
+        cols = (per.get('keys') or {}).get(qualified)
+        return list(cols) if cols else ['id']
+
     def register_helper(self, comp_id: str, kind: str, body: str) -> str:
         """Register a helper component and return its name. The body is the
         function body (without the surrounding `function NAME(props) { ... }`
@@ -319,6 +329,16 @@ def _js(s) -> str:
     """JSON-encode a Python value as a JS literal. None → null, bools → true/
     false, strings get proper escaping. Safe for embedding inside emitted JS."""
     return json.dumps(s, ensure_ascii=False)
+
+
+def _row_id_expr(var: str, key_cols: list[str]) -> str:
+    """JS expression for a row's identity, given its table's key columns.
+    Single-key tables index the row directly; composite keys go through the
+    _cjRowId runtime helper (emitted in _FILTERS_RUNTIME_HELPER), which
+    serializes to the 'col1=v1,col2=v2' predicate the /data layer accepts."""
+    if len(key_cols) == 1:
+        return f"{var}[{_js(key_cols[0])}]"
+    return f"_cjRowId({var}, {_js(key_cols)})"
 
 
 def _grid_style(gl: dict) -> str:
@@ -458,6 +478,21 @@ function _cjApplyScope(rows, scopes) {
       return String(row[sc.fk]) === String(sc.sel.id);
     });
   });
+}
+
+// Composite-key record identity: serialize the key columns into the
+// 'col1=v1,col2=v2' predicate string the /data OData handler accepts as
+// a row id. Single-key tables never call this — their emitters inline
+// row[<key>] directly. Null when any key column is missing.
+function _cjRowId(row, cols) {
+  if (!row) return null;
+  var parts = [];
+  for (var i = 0; i < cols.length; i++) {
+    var v = row[cols[i]];
+    if (v == null) return null;
+    parts.push(cols[i] + '=' + String(v));
+  }
+  return parts.join(',');
 }
 """.strip()
 
@@ -1419,23 +1454,46 @@ def _emit_text(comp: dict, ctx: RenderContext) -> str:
         f"{font_size_decl}"
     )
 
-    # Mail-merge tokens — render via the runtime resolver when present.
+    def _inner(text_expr: str) -> str:
+        return (
+            f"React.createElement({_js(tag)}, "
+            f"{{ style: {{ {outer_style} }} }}, "
+            f"React.createElement('span', {{ "
+            f"style: {{ {inner_style} }}, "
+            f"title: typeof ({text_expr}) === 'string' ? ({text_expr}) : undefined "
+            f"}}, {text_expr})"
+            ")"
+        )
+
+    # Mail-merge tokens resolve against the selection store. Token text
+    # becomes its OWN helper component with unconditional hooks — an inline
+    # useRenderedTokens call would execute in the enclosing scope's render
+    # (App, tabs helper, modal), making that scope's hook count vary with
+    # the element tree (modal open, tab switch) → React #310. Mirrors
+    # TokenText in wireframe_render.js.
     has_token = '{{' in text and '}}' in text
     if has_token:
-        text_expr = f"window.Conjure.useRenderedTokens({_js(text)})"
-    else:
-        text_expr = _js(text)
+        body = f"""  var text = {_js(text)};
+  var st = React.useState(function () {{
+    return (window.Conjure && window.Conjure.renderTokens)
+      ? window.Conjure.renderTokens(text) : text;
+  }});
+  var resolved = st[0]; var setResolved = st[1];
+  React.useEffect(function () {{
+    if (!window.Conjure || !window.Conjure.selection
+        || !window.Conjure.renderTokens) return undefined;
+    var recompute = function () {{
+      var next = window.Conjure.renderTokens(text);
+      setResolved(function (prev) {{ return prev === next ? prev : next; }});
+    }};
+    recompute();
+    return window.Conjure.selection.subscribe(recompute);
+  }}, []);
+  return {_wrap_cell(comp, _inner('resolved'))};"""
+        name = ctx.register_helper(comp['id'], 'text', body)
+        return f"React.createElement({name}, null)"
 
-    inner = (
-        f"React.createElement({_js(tag)}, "
-        f"{{ style: {{ {outer_style} }} }}, "
-        f"React.createElement('span', {{ "
-        f"style: {{ {inner_style} }}, "
-        f"title: typeof ({text_expr}) === 'string' ? ({text_expr}) : undefined "
-        f"}}, {text_expr})"
-        ")"
-    )
-    return _wrap_cell(comp, inner)
+    return _wrap_cell(comp, _inner(_js(text)))
 
 
 # ── blockText ───────────────────────────────────────────────────────────────
@@ -1573,6 +1631,7 @@ def _emit_image(comp: dict, ctx: RenderContext) -> str:
     if src and field:
         # INPUT mode — bound to a row's URL field.
         conn, schema, table = _qualified_split(src)
+        rid = _row_id_expr('row', ctx.key_cols(conn, f"{schema}.{table}" if schema else table))
         image_el = (
             f"React.createElement('img', {{ src: s.url, alt: {_js(alt)}, onClick: onClick, "
             "style: { width: '100%', height: '100%', objectFit: 'contain', cursor: 'pointer' } })"
@@ -1591,7 +1650,7 @@ def _emit_image(comp: dict, ctx: RenderContext) -> str:
       .then(function (rows) {{
         if (cancelled) return;
         var row = (rows && rows[0]) || {{}};
-        setS({{ url: row[{_js(field)}] || '', loading: false, rowId: row.id }});
+        setS({{ url: row[{_js(field)}] || '', loading: false, rowId: {rid} }});
       }});
     return function () {{ cancelled = true; }};
   }}, []);
@@ -1599,7 +1658,7 @@ def _emit_image(comp: dict, ctx: RenderContext) -> str:
     if (!window.Conjure || !window.Conjure.openMediaPicker) return;
     window.Conjure.openMediaPicker({{}}).then(function (url) {{
       if (!url || !s.rowId) return;
-      fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + s.rowId, {{
+      fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + encodeURIComponent(s.rowId), {{
         method: 'PATCH',
         headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
         body: JSON.stringify({{ [{_js(field)}]: url }})
@@ -2050,6 +2109,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
 
     conn, schema, table = _qualified_split(src)
     qualified = f"{schema}.{table}" if schema else table
+    rid = _row_id_expr('row', ctx.key_cols(conn, qualified))
     title = comp.get('title')
 
     row_template = comp.get('rowTemplate') or {}
@@ -2062,7 +2122,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
         _emit_table_header_cell(c, qualified) for c in header_strip.get('components') or []
     )
     row_cells_js = ', '.join(
-        _emit_table_row_cell(c, qualified, conn) for c in row_template.get('components') or []
+        _emit_table_row_cell(c, qualified, conn, ctx) for c in row_template.get('components') or []
     )
 
     row_action = comp.get('rowAction') or 'detail'
@@ -2074,6 +2134,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
         qualified, row_action, row_action_target, schema, table,
         table_id=comp.get('id') or '',
         row_click_triggers=row_click_triggers,
+        rid=rid,
     )
 
     title_js = (
@@ -2119,7 +2180,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
         "            React.createElement('table', { style: { width: '100%', borderCollapse: 'separate', borderSpacing: 0 } },\n"
         "              React.createElement('tbody', null,\n"
         "                visibleRows.map(function (row) {\n"
-        f"                  return React.createElement('tr', {{ key: row.id, className: 'cj-row' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_row_click}; if (__h) __h(event); }}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))', cursor: {_js('pointer' if row_action != 'none' else 'default')}, paddingRight: 12, boxSizing: 'border-box' }} }},\n"
+        f"                  return React.createElement('tr', {{ key: {rid}, className: 'cj-row' + (selectedRowId === {rid} ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId({rid}); var __h = {on_row_click}; if (__h) __h(event); }}, style: {{ display: 'grid', gridTemplateColumns: 'repeat({cols}, 1fr)', gridTemplateRows: 'repeat({rt_rows}, 1fr)', height: '{row_height * rt_rows}px', borderBottom: 'var(--cj-row-border, 1px solid var(--brand-border))', cursor: {_js('pointer' if row_action != 'none' else 'default')}, paddingRight: 12, boxSizing: 'border-box' }} }},\n"
         f"                    {row_cells_js}\n"
         "                  );\n"
         "                })\n"
@@ -2324,7 +2385,8 @@ def _emit_table_header_cell(c: dict, parent_table: str) -> str:
     )
 
 
-def _emit_table_row_cell(c: dict, parent_table: str, parent_conn: str = '') -> str:
+def _emit_table_row_cell(c: dict, parent_table: str, parent_conn: str = '',
+                         ctx: RenderContext | None = None) -> str:
     """A row-template cell. The CURRENT ROW variable `row` is in scope (we
     emit cells inside `s.rows.map(function (row) { ... })`). Cells whose
     source matches the parent table render row[field] directly; others fall
@@ -2381,12 +2443,13 @@ def _emit_table_row_cell(c: dict, parent_table: str, parent_conn: str = '') -> s
             )
         else:
             _sch, _tbl = (eff_table.split('.', 1) + [''])[:2] if '.' in eff_table else ('', eff_table)
+            _rid = _row_id_expr('row', ctx.key_cols(eff_conn, eff_table) if ctx else ['id'])
             inner = (
                 "React.createElement('input', { "
                 f"type: 'text', defaultValue: row[{_js(field)}] || '', "
                 "onBlur: function (e) { "
-                f"  if (row.id == null) return;"
-                f"  fetch('/data/{eff_conn}/{_sch}/{_tbl}/' + row.id, {{ "
+                f"  if ({_rid} == null) return;"
+                f"  fetch('/data/{eff_conn}/{_sch}/{_tbl}/' + encodeURIComponent({_rid}), {{ "
                 "    method: 'PATCH', "
                 "    headers: { 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }, "
                 f"    body: JSON.stringify({{ [{_js(field)}]: e.target.value }}) "
@@ -2415,7 +2478,7 @@ def _emit_table_row_cell(c: dict, parent_table: str, parent_conn: str = '') -> s
         action_list = _normalize_actions(c.get('action'))
         cid = c.get('id') or ''
         handler_calls = "; ".join(
-            f"({_emit_row_button_handler(a, parent_table, eff_src, cid)})(row, e)"
+            f"({_emit_row_button_handler(a, parent_table, eff_src, cid, ctx)})(row, e)"
             for a in action_list
         )
         label = c.get('label') or ''
@@ -2446,7 +2509,7 @@ def _emit_table_row_cell(c: dict, parent_table: str, parent_conn: str = '') -> s
         action_list = _normalize_actions(c.get('action'))
         cid = c.get('id') or ''
         handler_calls = "; ".join(
-            f"({_emit_row_button_handler(a, parent_table, eff_src, cid)})(row, e)"
+            f"({_emit_row_button_handler(a, parent_table, eff_src, cid, ctx)})(row, e)"
             for a in action_list
         )
         icon = c.get('icon') or 'star'
@@ -2502,7 +2565,8 @@ def _emit_table_row_cell(c: dict, parent_table: str, parent_conn: str = '') -> s
     )
 
 
-def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id: str = '') -> str:
+def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id: str = '',
+                             ctx: RenderContext | None = None) -> str:
     """Emit a JS function that takes (row, event) and performs the row
     action. Returns a JS arrow expression.
 
@@ -2514,6 +2578,7 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
     runAction branch to construct `caller.id` and `caller.cell`."""
     atype = (action or {}).get('type', 'custom')
     conn = src.get('connectionId') or ''
+    rid = _row_id_expr('row', ctx.key_cols(conn, parent_table) if ctx else ['id'])
     if atype == 'rowDetail':
         # Publish selection BEFORE navigating — mirror the whole-row click
         # handler. A Detail pane on the same page consumes selection via
@@ -2522,9 +2587,9 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
         return (
             "function (row, event) { "
             "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
-            f"{_js(parent_table)}, null, {{ id: row.id, record: row }}); "
+            f"{_js(parent_table)}, null, {{ id: {rid}, record: row }}); "
             "if (window.Conjure && window.Conjure.router) "
-            f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
+            f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + {rid}); }}"
         )
     if atype == 'rowDelete':
         confirm_msg = "if (!window.confirm('Delete?')) return; " if action.get('confirm') else ""
@@ -2532,7 +2597,7 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
         return (
             "function (row, event) { "
             + confirm_msg +
-            f"fetch('/data/{conn}/{schema}/{table}/' + row.id, {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}); "
+            f"fetch('/data/{conn}/{schema}/{table}/' + encodeURIComponent({rid}), {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}); "
             "}"
         )
     if atype == 'rowToggle':
@@ -2540,7 +2605,7 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
         schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
         return (
             "function (row, event) { "
-            f"fetch('/data/{conn}/{schema}/{table}/' + row.id, {{ "
+            f"fetch('/data/{conn}/{schema}/{table}/' + encodeURIComponent({rid}), {{ "
             "  method: 'PATCH', "
             "  headers: { 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }, "
             f"  body: JSON.stringify({{ [{_js(field)}]: !row[{_js(field)}] }}) "
@@ -2556,7 +2621,7 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
         return (
             "function (row, event) { "
             "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
-            f"{_js(parent_table)}, null, {{ id: row.id, record: row }}); "
+            f"{_js(parent_table)}, null, {{ id: {rid}, record: row }}); "
             f"window.dispatchEvent(new CustomEvent('cj-open-modal', {{ detail: {{ id: {_js(tid)}, context: row }} }})); "
             "}"
         )
@@ -2566,9 +2631,9 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
         return (
             "function (row, event) { "
             "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
-            f"{_js(parent_table)}, null, {{ id: row.id, record: row }}); "
+            f"{_js(parent_table)}, null, {{ id: {rid}, record: row }}); "
             "if (window.Conjure && window.Conjure.router) "
-            f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + row.id); }}"
+            f"window.Conjure.router.go({_js(parent_table.split('.')[-1])} + '/' + {rid}); }}"
         )
     if atype == 'closeModal':
         # Useful when a row button sits inside a modal — closes that modal.
@@ -2600,7 +2665,7 @@ def _emit_row_button_handler(action: dict, parent_table: str, src: dict, comp_id
 def _emit_row_click_handler(
     parent_table: str, row_action: str, target: str, schema: str, table: str,
     *, table_id: str = '', row_click_triggers: list | None = None,
-    caller_kind: str = 'table',
+    caller_kind: str = 'table', rid: str = "row['id']",
 ) -> str:
     """The whole-row click handler. Always publishes selection; runs the
     configured rowAction (default 'detail'); then fires onRowClick (or
@@ -2613,10 +2678,13 @@ def _emit_row_click_handler(
 
     `caller_kind` is used as `caller.kind` in trigger callers — 'table'
     for table rows, 'cardGrid' for card grid cards, 'kanban' for kanban
-    cards. Lets one Action distinguish where it was invoked from."""
+    cards. Lets one Action distinguish where it was invoked from.
+
+    `rid` is the JS expression for the clicked row's identity (from
+    _row_id_expr — the table's catalog key, not a hardcoded id)."""
     publish = (
         "window.Conjure && window.Conjure.selection && window.Conjure.selection.set("
-        f"{_js(parent_table)}, null, {{ id: row.id, record: row }});"
+        f"{_js(parent_table)}, null, {{ id: {rid}, record: row }});"
     )
     if row_action == 'none':
         body = publish
@@ -2628,13 +2696,13 @@ def _emit_row_click_handler(
     elif row_action == 'edit':
         body = (
             publish +
-            f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + row.id);"
+            f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + {rid});"
         )
     else:
         # default 'detail'
         body = (
             publish +
-            f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + row.id);"
+            f"window.Conjure && window.Conjure.router && window.Conjure.router.go({_js(table)} + '/' + {rid});"
         )
 
     # Append onRowClick / onCardClick trigger dispatches. `row` and `event`
@@ -2683,7 +2751,7 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
     conn, schema, table = _qualified_split(src)
     qualified = f"{schema}.{table}"
 
-    children = ', '.join(_emit_detail_inner(c, qualified, mode, conn) for c in layout.get('components') or [])
+    children = ', '.join(_emit_detail_inner(c, qualified, mode, conn, ctx) for c in layout.get('components') or [])
 
     # Post-event trigger dispatch — _detailOnSave / _detailOnCancel /
     # _detailOnDelete are defined in the helper body below and called by
@@ -2725,8 +2793,26 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
     else:
         cols_template = f"'auto repeat({inner_cols - 1}, minmax(0, 1fr))'"
 
-    body = f"""  var sel = window.Conjure && window.Conjure.useSelection ? window.Conjure.useSelection({_js(qualified)}) : null;
-  var selected = sel && sel[0];
+    body = f"""  // Selection subscription with UNCONDITIONAL hooks — gating a hook call
+  // on window.Conjure availability makes the hook count vary between
+  // renders if the runtime attaches late, which is React error #310.
+  // Same subscribe pattern as the table's row-highlight effect. Lazy
+  // initializer reads the current selection synchronously so the first
+  // render shows the record, not a 'Select an item' flash.
+  var selSt = React.useState(function () {{
+    return (window.Conjure && window.Conjure.selection)
+      ? window.Conjure.selection.get({_js(qualified)}, null) : null;
+  }});
+  var selected = selSt[0]; var setSelected = selSt[1];
+  React.useEffect(function () {{
+    if (!window.Conjure || !window.Conjure.selection) return undefined;
+    var cur = window.Conjure.selection.get({_js(qualified)}, null);
+    if (cur) setSelected(cur);
+    return window.Conjure.selection.subscribe(function (t, slot, next) {{
+      if (t !== {_js(qualified)} || slot !== 'primary') return;
+      setSelected(next);
+    }});
+  }}, []);
   var recState = React.useState(null);
   var rec = recState[0] != null ? recState[0] : (selected && selected.record) || null;
   var setRec = recState[1];
@@ -2753,7 +2839,8 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
     return f"React.createElement({name}, null)"
 
 
-def _emit_detail_inner(c: dict, parent_table: str, mode: str, parent_conn: str = '') -> str:
+def _emit_detail_inner(c: dict, parent_table: str, mode: str, parent_conn: str = '',
+                       ctx: RenderContext | None = None) -> str:
     """Render one inner detail-layout component. The record is in scope as
     `rec`; updates go through `updateField(field, value)`.
 
@@ -2866,7 +2953,7 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str, parent_conn: str =
                 # Keyed by record id — Quill is uncontrolled after mount, so
                 # switching the Detail to another record must remount it.
                 "React.createElement(window.Conjure.RichTextEditor, { "
-                "key: 'rte-' + (rec.id == null ? '' : rec.id), "
+                f"key: 'rte-' + ({_row_id_expr('rec', ctx.key_cols(parent_conn, parent_table) if ctx else ['id'])} == null ? '' : {_row_id_expr('rec', ctx.key_cols(parent_conn, parent_table) if ctx else ['id'])}), "
                 f"value: String(rec[{_js(field)}] == null ? '' : rec[{_js(field)}]), "
                 f"placeholder: {_js(rte_placeholder)}, toolbar: {_js(rte_toolbar)}, "
                 f"onChange: function (html) {{ updateField({_js(field)}, html); }} "
@@ -2887,7 +2974,7 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str, parent_conn: str =
             'connectionId': parent_conn, 'table': parent_table,
         }
         handler_calls = "; ".join(
-            f"({_emit_detail_button_handler(a, parent_table, _btn_src, cid)})(event)"
+            f"({_emit_detail_button_handler(a, parent_table, _btn_src, cid, ctx)})(event)"
             for a in action_list
         )
         label = c.get('label') or ''
@@ -2945,7 +3032,8 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str, parent_conn: str =
     )
 
 
-def _emit_detail_button_handler(action: dict, parent_table: str, src: dict, comp_id: str = '') -> str:
+def _emit_detail_button_handler(action: dict, parent_table: str, src: dict, comp_id: str = '',
+                                ctx: RenderContext | None = None) -> str:
     """Emit the onClick handler for a button placed INSIDE a Detail's
     form layout. `rec` (the form's record state) is in scope from the
     enclosing helper.
@@ -2956,11 +3044,13 @@ def _emit_detail_button_handler(action: dict, parent_table: str, src: dict, comp
     atype = (action or {}).get('type', 'custom')
     conn = src.get('connectionId') or ''
     schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
+    rid = _row_id_expr('rec', ctx.key_cols(conn, parent_table) if ctx else ['id'])
     if atype == 'detailSubmit':
         return (
             "function () { "
-            f"var u = '/data/{conn}/{schema}/{table}' + (rec.id ? '/' + rec.id : ''); "
-            f"fetch(u, {{ method: rec.id ? 'PATCH' : 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}, body: JSON.stringify(rec) }}).then(function (r) {{ if (r.ok && typeof _detailOnSave === 'function') _detailOnSave(); }}); "
+            f"var __rid = {rid}; "
+            f"var u = '/data/{conn}/{schema}/{table}' + (__rid != null ? '/' + encodeURIComponent(__rid) : ''); "
+            f"fetch(u, {{ method: __rid != null ? 'PATCH' : 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}, body: JSON.stringify(rec) }}).then(function (r) {{ if (r.ok && typeof _detailOnSave === 'function') _detailOnSave(); }}); "
             "}"
         )
     if atype == 'detailDelete':
@@ -2968,8 +3058,9 @@ def _emit_detail_button_handler(action: dict, parent_table: str, src: dict, comp
         return (
             "function () { "
             + confirm_msg +
-            "if (!rec.id) return; "
-            f"fetch('/data/{conn}/{schema}/{table}/' + rec.id, {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}).then(function (r) {{ if (r.ok && typeof _detailOnDelete === 'function') _detailOnDelete(); }}); "
+            f"var __rid = {rid}; "
+            "if (__rid == null) return; "
+            f"fetch('/data/{conn}/{schema}/{table}/' + encodeURIComponent(__rid), {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}).then(function (r) {{ if (r.ok && typeof _detailOnDelete === 'function') _detailOnDelete(); }}); "
             "}"
         )
     if atype == 'detailCancel':
@@ -3442,6 +3533,7 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
 
     conn, schema, table = _qualified_split(src)
     qualified = f"{schema}.{table}"
+    rid = _row_id_expr('row', ctx.key_cols(conn, qualified))
     title_field = comp.get('titleField') or ''
     body_fields = comp.get('bodyFields') or []
     image_field = comp.get('imageField')
@@ -3455,6 +3547,7 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
         table_id=comp.get('id') or '',
         row_click_triggers=card_click_triggers,
         caller_kind='cardGrid',
+        rid=rid,
     )
 
     title_el = (
@@ -3473,7 +3566,7 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
         f"{title_el}, "
         "React.createElement('div', { className: 'cj-scroll', style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, padding: 4 } }, "
         "visibleRows.map(function (row) { "
-        f"return React.createElement('div', {{ key: row.id, className: 'cj-card' + (selectedRowId === row.id ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId(row.id); var __h = {on_click}; if (__h) __h(event); }}, style: {{ background: 'var(--cj-card-bg, var(--brand-surface))', border: 'var(--cj-card-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-card-radius, var(--brand-radius, 6px))', padding: 12, cursor: {_js('pointer' if row_action != 'none' else 'default')}, display: 'flex', flexDirection: 'column', gap: 6 }} }}, "
+        f"return React.createElement('div', {{ key: {rid}, className: 'cj-card' + (selectedRowId === {rid} ? ' cj-selected' : ''), onClick: function (event) {{ setSelectedRowId({rid}); var __h = {on_click}; if (__h) __h(event); }}, style: {{ background: 'var(--cj-card-bg, var(--brand-surface))', border: 'var(--cj-card-border, 1px solid var(--brand-border))', borderRadius: 'var(--cj-card-radius, var(--brand-radius, 6px))', padding: 12, cursor: {_js('pointer' if row_action != 'none' else 'default')}, display: 'flex', flexDirection: 'column', gap: 6 }} }}, "
         f"{img_field_js} && row[{img_field_str}] ? React.createElement('img', {{ src: row[{img_field_str}], style: {{ width: '100%', height: 100, objectFit: 'cover', borderRadius: 4 }} }}) : null, "
         f"React.createElement('div', {{ className: 'cj-card-name', style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
         "bodyFields.map(function (f) { return React.createElement('div', { key: f, className: 'cj-card-sub', style: { fontSize: 13, color: 'var(--cj-card-sub-color, var(--brand-text-secondary))' } }, String(row[f] || '')); })"
@@ -3545,6 +3638,8 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
 
     conn, schema, table = _qualified_split(src)
     qualified = f"{schema}.{table}"
+    rid = _row_id_expr('row', ctx.key_cols(conn, qualified))
+    rid_r = _row_id_expr('r', ctx.key_cols(conn, qualified))
     group_by = comp.get('groupBy') or ''
     title_field = comp.get('titleField') or ''
     body_fields = comp.get('bodyFields') or []
@@ -3567,6 +3662,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         table_id=comp.get('id') or '',
         row_click_triggers=card_click_triggers,
         caller_kind='kanban',
+        rid=rid,
     )
 
     # Drag & drop config. Cross-column moves write the card's groupBy —
@@ -3614,7 +3710,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         "var cardEls = []; "
         "cards.forEach(function (row, i) { "
         "if (isDropCol && dropAt.idx === i) cardEls.push(indicator(i)); "
-        f"cardEls.push(React.createElement('div', {{ key: row.id, onClick: {guarded_click}, onPointerDown: cardPointerDown(row), onContextMenu: cardContextMenu(row, col.k), 'data-cj-kb-card': '', 'data-cj-kb-idx': i, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, opacity: dragId != null && String(dragId) === String(row.id) ? 0.4 : 1, userSelect: {_js('none') if can_drag else 'undefined'}, cursor: {card_cursor} }} }}, "
+        f"cardEls.push(React.createElement('div', {{ key: {rid}, onClick: {guarded_click}, onPointerDown: cardPointerDown(row), onContextMenu: cardContextMenu(row, col.k), 'data-cj-kb-card': '', 'data-cj-kb-idx': i, style: {{ padding: 8, background: 'var(--brand-surface)', borderRadius: 4, opacity: dragId != null && String(dragId) === String({rid}) ? 0.4 : 1, userSelect: {_js('none') if can_drag else 'undefined'}, cursor: {card_cursor} }} }}, "
         f"React.createElement('div', {{ style: {{ fontWeight: 600 }} }}, String(row[{_js(title_field)}] || '')), "
         "bodyFields.map(function (f) { return React.createElement('div', { key: f, style: { fontSize: 12, color: 'var(--brand-text-secondary)' } }, String(row[f] || '')); })"
         ")); "
@@ -3766,7 +3862,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
   var orderField = {_js(order_field)};
   var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
   visibleRows = visibleRows.map(function (r) {{
-    return patches[r.id] ? Object.assign({{}}, r, patches[r.id]) : r;
+    return patches[{rid_r}] ? Object.assign({{}}, r, patches[{rid_r}]) : r;
   }});
   var bodyFields = {_js(body_fields)};
   var groupBy = {_js(group_by)};
@@ -3841,8 +3937,8 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
           var dx = ev.clientX - startX, dy = ev.clientY - startY;
           if (dx * dx + dy * dy < 25) return;
           active = true;
-          dragIdRef.current = row.id;
-          setDragId(row.id);
+          dragIdRef.current = {rid};
+          setDragId({rid});
           makeGhost();
         }}
         ev.preventDefault();
@@ -3882,13 +3978,13 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
       var moving = null; var fromColKey = null; var origIdx = -1;
       cols.forEach(function (c) {{
         (groups[c.k] || []).forEach(function (r, i) {{
-          if (String(r.id) === String(id)) {{ moving = r; fromColKey = c.k; origIdx = i; }}
+          if (String({rid_r}) === String(id)) {{ moving = r; fromColKey = c.k; origIdx = i; }}
         }});
       }});
       if (!moving) return;
       var sameCol = fromColKey === col.k;
       if (sameCol && !orderField) return;
-      var target = (groups[col.k] || []).filter(function (r) {{ return String(r.id) !== String(id); }});
+      var target = (groups[col.k] || []).filter(function (r) {{ return String({rid_r}) !== String(id); }});
       var idx = at.idx;
       if (sameCol && origIdx >= 0 && origIdx < idx) idx = idx - 1;
       idx = Math.max(0, Math.min(idx, target.length));
@@ -3901,9 +3997,9 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
         // Renumber the target column 1..n; PATCH only what changed.
         target.forEach(function (r, i) {{
           var want = i + 1;
-          var patch = String(r.id) === String(id) ? Object.assign({{}}, movePatch) : {{}};
+          var patch = String({rid_r}) === String(id) ? Object.assign({{}}, movePatch) : {{}};
           if (Number(r[orderField]) !== want) patch[orderField] = want;
-          if (Object.keys(patch).length) updates.push({{ id: r.id, patch: patch }});
+          if (Object.keys(patch).length) updates.push({{ id: {rid_r}, patch: patch }});
         }});
       }} else if (Object.keys(movePatch).length) {{
         updates.push({{ id: id, patch: movePatch }});
@@ -3917,7 +4013,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
       var chain = Promise.resolve();
       updates.forEach(function (u) {{
         chain = chain.then(function () {{
-          return fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + u.id, {{
+          return fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + encodeURIComponent(u.id), {{
             method: 'PATCH',
             headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }},
             body: JSON.stringify(u.patch)
@@ -3978,9 +4074,9 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
     }};
   }}, [ctxMenu]);
   var menuDelete = function (row) {{
-    var label = String(row[{_js(title_field)}] || row.id);
+    var label = String(row[{_js(title_field)}] || {rid});
     if (!window.confirm('Delete "' + label + '"? This cannot be undone.')) return;
-    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + row.id, {{
+    fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + '/' + encodeURIComponent({rid}), {{
       method: 'DELETE',
       headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}
     }}).then(function (r) {{
@@ -4005,7 +4101,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
       items.push(item('Edit', function () {{ ({on_click})({{ currentTarget: null }}); }}));
     }}
     if (orderField && canDrag) {{
-      items.push(item('Move to top', function () {{ performDrop(row.id, {{ col: ctxMenu.colK, idx: 0 }}); }}));
+      items.push(item('Move to top', function () {{ performDrop({rid}, {{ col: ctxMenu.colK, idx: 0 }}); }}));
     }}
     items.push(item('Delete…', function () {{ menuDelete(row); }}, true));
     return React.createElement('div', {{
@@ -4067,6 +4163,8 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
     if src.get('connectionId') and src.get('table'):
         conn, schema, table = _qualified_split(src)
         qualified = f"{schema}.{table}"
+    rid_r = _row_id_expr('r', ctx.key_cols(conn, qualified) if qualified else ['id'])
+    rid_row = _row_id_expr('row', ctx.key_cols(conn, qualified) if qualified else ['id'])
     title = comp.get('title') or ''
 
     field_blocks = []
@@ -4095,7 +4193,7 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
                 f"style: {{ {control_style} }} "
                 "}, "
                 f"React.createElement('option', {{ value: '' }}, 'All ' + {_js(table or fname)}), "
-                f"recordRows.map(function (r) {{ return React.createElement('option', {{ key: String(r.id), value: String(r.id) }}, String(r[{_js(fname)}] == null ? r.id : r[{_js(fname)}])); }})"
+                f"recordRows.map(function (r) {{ return React.createElement('option', {{ key: String({rid_r}), value: String({rid_r}) }}, String(r[{_js(fname)}] == null ? {rid_r} : r[{_js(fname)}])); }})"
                 ")"
             )
         elif ftype == 'dropdown':
@@ -4201,9 +4299,9 @@ def _emit_filter_bar(comp: dict, ctx: RenderContext) -> str:
       if (val === '') {{ window.Conjure.selection.clear({_js(qualified)}); return; }}
       var row = null;
       for (var i = 0; i < recordRows.length; i++) {{
-        if (String(recordRows[i].id) === val) {{ row = recordRows[i]; break; }}
+        if (String({_row_id_expr('recordRows[i]', ctx.key_cols(conn, qualified) if qualified else ['id'])}) === val) {{ row = recordRows[i]; break; }}
       }}
-      window.Conjure.selection.set({_js(qualified)}, null, {{ id: row ? row.id : val, record: row }});
+      window.Conjure.selection.set({_js(qualified)}, null, {{ id: row ? {rid_row} : val, record: row }});
     }};
   }};
   React.useEffect(function () {{

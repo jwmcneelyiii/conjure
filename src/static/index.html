@@ -17019,6 +17019,12 @@ function App() {
           joins: c.joins || [],
           ops: Object.fromEntries((c.schemas || []).flatMap(s => (s.tables || [])
             .map(t => [t.qualified, t.permissions || null]))),
+          // Record identity per table: key_columns (composite, OData) wins
+          // over row_key; tables with neither are omitted and the renderer
+          // falls back to 'id'. Consumed by cjRowIdFn in wireframe_render.js.
+          keys: Object.fromEntries((c.schemas || []).flatMap(s => (s.tables || [])
+            .map(t => [t.qualified, t.key_columns || (t.row_key ? [t.row_key] : null)])
+            .filter(([, k]) => k))),
         }]))
     ).replace(/<\//g, '<\\/');
     // Hub tables whose record-emit selections are URL-worthy (selection

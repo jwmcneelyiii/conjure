@@ -4438,7 +4438,22 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
                         _cat = _crow["catalog"]
                         if isinstance(_cat, str):
                             _cat = _json.loads(_cat)
-                        _scope_catalog[_cid] = {"joins": (_cat or {}).get("joins") or []}
+                        # Per-table key columns: 'schema.table' -> [col, ...].
+                        # key_columns (composite, OData) wins over row_key;
+                        # tables with neither are omitted and the renderer
+                        # falls back to 'id'.
+                        _keys: dict = {}
+                        for _s in (_cat or {}).get("schemas") or []:
+                            for _t in _s.get("tables") or []:
+                                _kc = _t.get("key_columns") or (
+                                    [_t["row_key"]] if _t.get("row_key") else None
+                                )
+                                if _kc:
+                                    _keys[f"{_s['name']}.{_t['name']}"] = _kc
+                        _scope_catalog[_cid] = {
+                            "joins": (_cat or {}).get("joins") or [],
+                            "keys": _keys,
+                        }
             except Exception as _sc_err:
                 print(f"[wireframe_render] scope-catalog load failed page={body.page_id}: {_sc_err}")
             ctx = wireframe_render.RenderContext(schema_catalog=_scope_catalog)
@@ -5460,6 +5475,7 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
                     "qualified": f"{schema['name']}.{table['name']}",
                     "description": table.get("description") or None,
                     "row_key": table.get("row_key") or None,
+                    "key_columns": table.get("key_columns") or None,
                     "permissions": effective,
                     "fields": fields_out,
                     "ai_hints": table.get("ai_hints") or [],
