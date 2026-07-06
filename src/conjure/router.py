@@ -4512,6 +4512,34 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
                     "\n\nℹ Validator warnings (non-blocking): " + violation_summary
                 )
 
+            # Deterministic changelog: diff this build's wireframe against
+            # the last version's snapshot so the version label/notes say
+            # WHAT changed instead of a constant "Canvas build". Pure
+            # Python (wireframe_diff) — no AI, no tokens. Never fatal.
+            _auto_label, _auto_notes = None, None
+            try:
+                from . import wireframe_diff as _wf_diff
+                _prev_raw = None
+                if body.page_id:
+                    _pool_v = await get_conjure_pool()
+                    _prev_raw = await _pool_v.fetchval(
+                        """
+                        SELECT wireframe_doc FROM page_versions
+                        WHERE page_id = $1 AND wireframe_doc IS NOT NULL
+                        ORDER BY version_num DESC LIMIT 1
+                        """,
+                        body.page_id,
+                    )
+                _prev_wf = _json.loads(_prev_raw) if isinstance(_prev_raw, str) else _prev_raw
+                # Diff the UNSTRIPPED doc — wf_for_render has aiPanel code
+                # stripped (_hasCode flag), which would read as phantom edits
+                # against the full snapshots that versions store.
+                _auto_label, _auto_notes = _wf_diff.version_meta(
+                    _prev_wf, existing_wireframe or wf_for_render,
+                    origin='Design canvas build')
+            except Exception as _diff_err:
+                print(f"[wireframe_diff] changelog failed page={body.page_id}: {_diff_err}")
+
             # Splice the aiPanel preamble (server-managed, same path as
             # the AI flow) and return as a single-chunk stream so the
             # frontend's existing JSON-accumulate parser works unchanged.
@@ -4520,11 +4548,22 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
                 "code": final_code,
                 "title": (page or {}).get("title", "") if body.page_id else "",
                 "nav_path": (page or {}).get("nav_path", "") if body.page_id else "",
-                "version_label": "Canvas build",
-                "notes": "Deterministic build from the wireframe. AI was not invoked for page rendering." + validation_notes_suffix,
+                "version_label": _auto_label or "Canvas build",
+                "notes": ((_auto_notes + "\n\n") if _auto_notes else "")
+                         + "Deterministic build — AI was not invoked for page rendering."
+                         + validation_notes_suffix,
                 "widget_settings": None,
             }
             payload = _json.dumps(response_obj)
+            # The AI system prompt was stashed (for version capture) before
+            # this branch decided — but no model was invoked, so storing it
+            # would be a lie. Replace with an honest marker; the version's
+            # System Prompt field shows this instead of a phantom prompt.
+            _pending_system_prompts[f"{get_current_tenant()}:{user_id}"] = (
+                "No AI — deterministic build. The page was rendered "
+                "mechanically from the wireframe; no model was invoked and "
+                "no system prompt was sent."
+            )
             print(f"[wireframe_render] deterministic SUCCESS page={body.page_id} bytes={len(final_code)}")
 
             async def deterministic_stream():

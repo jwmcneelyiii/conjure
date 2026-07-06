@@ -226,6 +226,24 @@ async def get_page_by_id(pool: Pool, page_id: str):
     )
 
 
+async def _auto_version_meta(conn, page_id: str, new_wf: dict, origin: str):
+    """(label, notes) from the deterministic wireframe diff against the last
+    version that snapshotted a wireframe (text/code builds leave it NULL, so
+    walk back to the latest non-null one — same rule restore uses)."""
+    import json as _json
+    from . import wireframe_diff
+    prev_raw = await conn.fetchval(
+        """
+        SELECT wireframe_doc FROM page_versions
+        WHERE page_id = $1 AND wireframe_doc IS NOT NULL
+        ORDER BY version_num DESC LIMIT 1
+        """,
+        page_id,
+    )
+    prev = _json.loads(prev_raw) if isinstance(prev_raw, str) else prev_raw
+    return wireframe_diff.version_meta(prev, new_wf, origin=origin)
+
+
 async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = None,
                            label: str = None, notes: str = None, system_prompt: str = None,
                            build_time_ms: int = None, user_id: str = None,
@@ -244,6 +262,15 @@ async def update_page_code(pool: Pool, page_id: str, code: str, prompt: str = No
                 "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
                 page_id
             )
+            # Deterministic changelog: when the caller supplies no label/notes
+            # for a design-mode build, derive them from the wireframe diff
+            # against the previous version. Caller-supplied values (explicit
+            # user labels, AI-path notes) always win.
+            if wireframe_doc is not None and (label is None or notes is None):
+                auto_label, auto_notes = await _auto_version_meta(
+                    conn, page_id, wireframe_doc, origin='Design canvas build')
+                label = label if label is not None else auto_label
+                notes = notes if notes is not None else auto_notes
             await conn.execute(
                 """
                 INSERT INTO page_versions (page_id, version_num, code, prompt, label, notes, system_prompt, build_time_ms, wireframe_doc, created_by)
@@ -292,12 +319,18 @@ async def save_design(pool: Pool, page_id: str, wireframe_doc: dict,
                 "SELECT COALESCE(MAX(version_num), 0) + 1 FROM page_versions WHERE page_id = $1",
                 page_id
             )
+            # Deterministic changelog when the user didn't type a label —
+            # same diff machinery as design-mode builds.
+            notes = None
+            if wireframe_doc is not None and label is None:
+                label, notes = await _auto_version_meta(
+                    conn, page_id, wireframe_doc, origin='Canvas save')
             await conn.execute(
                 """
-                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc, created_by)
-                VALUES ($1, $2, NULL, $3, $4::jsonb, $5)
+                INSERT INTO page_versions (page_id, version_num, code, label, notes, wireframe_doc, created_by)
+                VALUES ($1, $2, NULL, $3, $4, $5::jsonb, $6)
                 """,
-                page_id, next_version, label, wf_payload, user_id,
+                page_id, next_version, label, notes, wf_payload, user_id,
             )
             return await conn.fetchrow(
                 """
