@@ -693,7 +693,7 @@ function LoginScreen({ onLogin }) {
 }
 
 // ── Welcome / Suggestions Screen ──────────────────────────────────────────────
-function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onConnIdsChange, selectedUploadTables, onUploadTablesChange, onDesignImage }) {
+function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, selectedConnIds, onSelectionChange, selectedUploadTables, onDesignImage }) {
   const [text, setText]   = useState('');
   const [done, setDone]   = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -836,22 +836,24 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     return { raw: t, display: display.replace(/_/g, ' ') };
   }) : [];
 
-  // Unified selection handler: plain click = select only this, cmd/ctrl+click = toggle additive
+  // Unified selection handler: plain click = select only this, cmd/ctrl+click
+  // = toggle additive. Both handlers report the FULL selection (conn ids +
+  // upload tables) through one onSelectionChange call so the parent can
+  // persist connection_ids and selected_tables atomically.
+  const uploadConnId = uploadConn ? uploadConn.id : null;
+
   function handleSelectConn(connId, e) {
     const multi = e.metaKey || e.ctrlKey;
     if (multi) {
       // Toggle this connection additively
       const current = selectedConnIds && selectedConnIds.length > 0 ? selectedConnIds : [];
-      if (current.includes(connId)) {
-        const next = current.filter(id => id !== connId);
-        onConnIdsChange(next);
-      } else {
-        onConnIdsChange([...current, connId]);
-      }
+      const next = current.includes(connId)
+        ? current.filter(id => id !== connId)
+        : [...current, connId];
+      onSelectionChange(next, selectedUploadTables, uploadConnId);
     } else {
       // Exclusive: select only this connection, clear upload tables
-      onConnIdsChange([connId]);
-      onUploadTablesChange(null);
+      onSelectionChange([connId], null, uploadConnId);
     }
   }
 
@@ -860,24 +862,18 @@ function WelcomeScreen({ user, onSuggestionClick, targetType, targetRoleId, sele
     if (multi) {
       // Toggle this table additively
       const current = selectedUploadTables || [];
-      let next;
-      if (current.includes(tableName)) {
-        next = current.filter(n => n !== tableName);
-      } else {
-        next = [...current, tableName];
-      }
-      onUploadTablesChange(next.length > 0 ? next : null);
+      const next = current.includes(tableName)
+        ? current.filter(n => n !== tableName)
+        : [...current, tableName];
       // Ensure upload conn is in selectedConnIds when tables are selected
-      if (next.length > 0) {
-        const curConns = selectedConnIds || regularConns.map(c => c.id).concat([uploadConn.id]);
-        if (!curConns.includes(uploadConn.id)) {
-          onConnIdsChange([...curConns, uploadConn.id]);
-        }
+      let nextConns = selectedConnIds || regularConns.map(c => c.id).concat([uploadConn.id]);
+      if (next.length > 0 && !nextConns.includes(uploadConn.id)) {
+        nextConns = [...nextConns, uploadConn.id];
       }
+      onSelectionChange(nextConns, next.length > 0 ? next : null, uploadConnId);
     } else {
       // Exclusive: select only this upload table, clear regular connections
-      onUploadTablesChange([tableName]);
-      onConnIdsChange([uploadConn.id]);
+      onSelectionChange([uploadConn.id], [tableName], uploadConnId);
     }
   }
 
@@ -18845,9 +18841,21 @@ RULES FOR THIS REBUILD:
       } else {
         setSelectedConnIds([]);
       }
+      // Restore per-table scoping (spreadsheet-split). Only the Uploads
+      // connection writes entries today, so flattening the map's lists
+      // recovers the selected upload tables; null = all (legacy).
+      const storedSel = activePage.selected_tables;
+      if (storedSel) {
+        const selMap = typeof storedSel === 'string' ? JSON.parse(storedSel) : storedSel;
+        const flat = Object.values(selMap || {}).flat();
+        setSelectedUploadTables(flat.length ? flat : null);
+      } else {
+        setSelectedUploadTables(null);
+      }
     } else {
       setPublicSlug('');
       setSelectedConnIds([]);
+      setSelectedUploadTables(null);
     }
     // Reset published preview toggle when switching pages
     setViewingPublished(false);
@@ -20100,20 +20108,26 @@ RULES FOR THIS REBUILD:
             <WelcomeScreen user={user} onSuggestionClick={(t) => setPrompt(t)}
               targetType={targetType} targetRoleId={targetRoleId}
               selectedConnIds={selectedConnIds}
-              onConnIdsChange={(ids) => {
+              selectedUploadTables={selectedUploadTables}
+              onSelectionChange={(ids, tables, uploadConnId) => {
                 setSelectedConnIds(ids);
+                setSelectedUploadTables(tables);
                 // Persist to the draft so Schema Browser, capability context,
                 // and any future pick-aware feature reflect the choice immediately.
+                // selected_tables scopes the Uploads connection to the picked
+                // spreadsheets; {} clears back to all-tables.
                 if (activePage) {
+                  const selMap = (tables && tables.length && uploadConnId)
+                    ? { [uploadConnId]: tables } : {};
                   fetch('/conjure/pages/' + activePage.id + '/set-connection-ids', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ connection_ids: ids })
+                    body: JSON.stringify({ connection_ids: ids, selected_tables: selMap })
                   }).then(() => {
-                    setActive({ ...activePage, connection_ids: ids });
+                    setActive({ ...activePage, connection_ids: ids,
+                                selected_tables: Object.keys(selMap).length ? selMap : null });
                   });
                 }
               }}
-              selectedUploadTables={selectedUploadTables} onUploadTablesChange={setSelectedUploadTables}
               onDesignImage={(img) => { setPromptImage(img); }} />
           ) : (
             <div style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
@@ -21362,35 +21376,102 @@ RULES FOR THIS REBUILD:
               const storedIds = activePage?.connection_ids ? (typeof activePage.connection_ids === 'string' ? JSON.parse(activePage.connection_ids) : activePage.connection_ids) : null;
               // Active connections: stored or auto-detected from code
               const activeIds = storedIds || availConnections.filter(c => code.includes(c.id)).map(c => c.id);
-              const activeConns = availConnections.filter(c => activeIds.includes(c.id));
-              const inactiveConns = availConnections.filter(c => !activeIds.includes(c.id));
               const uploadConn = availConnections.find(c => c.is_upload_store);
+              // Every spreadsheet upload presents as its OWN data source —
+              // the Uploads connection never renders as a single row here.
+              const activeConns = availConnections.filter(c => activeIds.includes(c.id) && !c.is_upload_store);
+              const inactiveConns = availConnections.filter(c => !activeIds.includes(c.id) && !c.is_upload_store);
 
-              async function addConnection(connId) {
-                const newIds = [...activeIds, connId];
+              // Per-table scoping for the Uploads connection. Stored value
+              // wins; legacy pages (no stored scoping) fall back to the
+              // sheets referenced in code, else all sheets.
+              const storedSelRaw = activePage?.selected_tables;
+              const storedSel = storedSelRaw ? (typeof storedSelRaw === 'string' ? JSON.parse(storedSelRaw) : storedSelRaw) : null;
+              const uploadActive = uploadConn && activeIds.includes(uploadConn.id);
+              let activeUploadTables = [];
+              if (uploadActive) {
+                if (storedSel && storedSel[uploadConn.id]) {
+                  activeUploadTables = storedSel[uploadConn.id];
+                } else {
+                  const used = uploadConn.tables.filter(t => code.includes(t));
+                  activeUploadTables = used.length ? used : uploadConn.tables;
+                }
+              }
+              const inactiveUploadTables = uploadConn
+                ? uploadConn.tables.filter(t => !activeUploadTables.includes(t))
+                : [];
+              // Same display treatment as the new-page list: strip the
+              // username prefix, underscores to spaces.
+              const sheetName = (t) => {
+                const parts = t.split('_');
+                const d = parts.length > 1 ? parts.slice(1).join('_') : t;
+                return d.replace(/_/g, ' ');
+              };
+
+              async function persist(newIds, newUploadTables) {
                 setSelectedConnIds(newIds);
+                setSelectedUploadTables(newUploadTables && newUploadTables.length ? newUploadTables : null);
                 if (activePage) {
+                  const selMap = (uploadConn && newUploadTables && newUploadTables.length)
+                    ? { [uploadConn.id]: newUploadTables } : {};
                   await fetch(`/conjure/pages/${activePage.id}/set-connection-ids`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ connection_ids: newIds })
+                    body: JSON.stringify({ connection_ids: newIds, selected_tables: selMap })
                   });
-                  setActive({ ...activePage, connection_ids: newIds });
+                  setActive({ ...activePage, connection_ids: newIds,
+                              selected_tables: Object.keys(selMap).length ? selMap : null });
                 }
               }
 
-              async function removeConnection(connId) {
-                const newIds = activeIds.filter(id => id !== connId);
-                setSelectedConnIds(newIds);
-                if (activePage) {
-                  await fetch(`/conjure/pages/${activePage.id}/set-connection-ids`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ connection_ids: newIds })
-                  });
-                  setActive({ ...activePage, connection_ids: newIds });
-                }
-              }
+              const addConnection = (connId) => persist([...activeIds, connId], activeUploadTables);
+              const removeConnection = (connId) => persist(activeIds.filter(id => id !== connId), activeUploadTables);
+              const addUploadTable = (t) => {
+                const ids = activeIds.includes(uploadConn.id) ? activeIds : [...activeIds, uploadConn.id];
+                return persist(ids, [...activeUploadTables, t]);
+              };
+              const removeUploadTable = (t) => {
+                const next = activeUploadTables.filter(n => n !== t);
+                // Last sheet removed — detach the Uploads connection too.
+                const ids = next.length ? activeIds : activeIds.filter(id => id !== uploadConn.id);
+                return persist(ids, next);
+              };
+
+              const sourceRow = (key, title, subtitle, onRemove) => (
+                <div key={key} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{title}</div>
+                    <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
+                      {subtitle}
+                    </div>
+                  </div>
+                  <span onClick={onRemove}
+                    style={{ fontSize: 14, color: 'var(--brand-text-secondary)', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brand-radius)', lineHeight: 1 }}
+                    onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'color-mix(in srgb, #ef4444 10%, transparent 90%)'; }}
+                    onMouseLeave={e => { e.currentTarget.style.color = 'var(--brand-text-secondary)'; e.currentTarget.style.background = 'transparent'; }}
+                    title="Remove data source"
+                  >×</span>
+                </div>
+              );
+
+              const addRow = (key, title, subtitle, onAdd) => (
+                <div key={key} onClick={onAdd}
+                  style={{ padding: '8px 12px', cursor: 'pointer', borderRadius: 'var(--brand-radius)',
+                           border: '1px dashed var(--brand-border)', transition: 'all 0.15s',
+                           display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                  onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--brand-primary)'; e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 5%, var(--brand-bg) 95%)'; }}
+                  onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--brand-border)'; e.currentTarget.style.background = 'transparent'; }}
+                >
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--brand-text)' }}>{title}</div>
+                    <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{subtitle}</div>
+                  </div>
+                  <span style={{ fontSize: 16, color: 'var(--brand-primary)', fontWeight: 600 }}>+</span>
+                </div>
+              );
+
+              const hasActive = activeConns.length > 0 || activeUploadTables.length > 0;
+              const hasInactive = inactiveConns.length > 0 || inactiveUploadTables.length > 0;
 
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -21398,57 +21479,32 @@ RULES FOR THIS REBUILD:
                     <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
                       Active Data Sources
                     </div>
-                    {activeConns.length === 0 ? (
+                    {!hasActive ? (
                       <div style={{ fontSize: 12, color: 'var(--brand-text-secondary)', fontStyle: 'italic' }}>No data sources selected.</div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        {activeConns.map(c => {
-                          // For upload connections, only show tables actually used in the code
-                          const displayTables = c.is_upload_store
-                            ? c.tables.filter(t => code.includes(t))
-                            : c.tables;
-                          return (
-                          <div key={c.id} style={{ background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                            <div>
-                              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--brand-text)' }}>{c.name}</div>
-                              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
-                                {displayTables.join(', ')}
-                              </div>
-                            </div>
-                            <span onClick={() => removeConnection(c.id)}
-                              style={{ fontSize: 14, color: 'var(--brand-text-secondary)', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brand-radius)', lineHeight: 1 }}
-                              onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'color-mix(in srgb, #ef4444 10%, transparent 90%)'; }}
-                              onMouseLeave={e => { e.currentTarget.style.color = 'var(--brand-text-secondary)'; e.currentTarget.style.background = 'transparent'; }}
-                              title="Remove data source"
-                            >×</span>
-                          </div>
-                          );
-                        })}
+                        {activeConns.map(c => sourceRow(c.id, c.name, c.tables.join(', '), () => removeConnection(c.id)))}
+                        {uploadActive && activeUploadTables.map(t =>
+                          sourceRow('ut-' + t,
+                            <span style={{ textTransform: 'capitalize' }}>{sheetName(t)}</span>,
+                            'Uploaded spreadsheet',
+                            () => removeUploadTable(t)))}
                       </div>
                     )}
                   </div>
 
-                  {inactiveConns.length > 0 && (
+                  {hasInactive && (
                     <div>
                       <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
                         Add a Data Source
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        {inactiveConns.map(c => (
-                          <div key={c.id} onClick={() => addConnection(c.id)}
-                            style={{ padding: '8px 12px', cursor: 'pointer', borderRadius: 'var(--brand-radius)',
-                                     border: '1px dashed var(--brand-border)', transition: 'all 0.15s',
-                                     display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-                            onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--brand-primary)'; e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-primary) 5%, var(--brand-bg) 95%)'; }}
-                            onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--brand-border)'; e.currentTarget.style.background = 'transparent'; }}
-                          >
-                            <div>
-                              <div style={{ fontSize: 12, color: 'var(--brand-text)' }}>{c.name}</div>
-                              <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>{c.tables.join(', ')}</div>
-                            </div>
-                            <span style={{ fontSize: 16, color: 'var(--brand-primary)', fontWeight: 600 }}>+</span>
-                          </div>
-                        ))}
+                        {inactiveConns.map(c => addRow(c.id, c.name, c.tables.join(', '), () => addConnection(c.id)))}
+                        {inactiveUploadTables.map(t =>
+                          addRow('ut-' + t,
+                            <span style={{ textTransform: 'capitalize' }}>{sheetName(t)}</span>,
+                            'Uploaded spreadsheet',
+                            () => addUploadTable(t)))}
                       </div>
                     </div>
                   )}

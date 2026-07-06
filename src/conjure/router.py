@@ -3848,6 +3848,15 @@ async def debug_prompt(request: Request, body: DebugPromptRequest, user_id: str 
                 if isinstance(stored, str):
                     stored = _json3.loads(stored)
                 effective_conn_ids = stored
+            # Same for the stored per-table scoping (spreadsheet-split);
+            # explicit body value wins, then the page row, then the
+            # code-detection heuristic below.
+            if effective_selected_tables is None and page.get("selected_tables"):
+                import json as _json3b
+                stored_st = page["selected_tables"]
+                if isinstance(stored_st, str):
+                    stored_st = _json3b.loads(stored_st)
+                effective_selected_tables = stored_st or None
         # Get the most recent version's prompt, notes, and stored system prompt
         latest_version = await pool.fetchrow(
             "SELECT prompt, notes, system_prompt FROM page_versions WHERE page_id = $1 ORDER BY version_num DESC LIMIT 1",
@@ -3952,6 +3961,7 @@ async def chat(request: Request, body: ChatRequest, user_id: str = Depends(requi
     existing_code = None
     existing_wireframe = None
     effective_conn_ids = body.connection_ids
+    _page_selected_tables = None
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
@@ -3962,6 +3972,12 @@ async def chat(request: Request, body: ChatRequest, user_id: str = Depends(requi
                 if isinstance(stored, str):
                     stored = _json_chat.loads(stored)
                 effective_conn_ids = stored
+            if page.get("selected_tables"):
+                import json as _json_chat_st
+                stored_st = page["selected_tables"]
+                if isinstance(stored_st, str):
+                    stored_st = _json_chat_st.loads(stored_st)
+                _page_selected_tables = stored_st or None
             # Pull the working WireframeDoc so the advisor can SEE what the
             # designer is looking at on the canvas. Same shape /generate uses,
             # so the model gets one consistent view of "the design" across
@@ -3982,8 +3998,9 @@ async def chat(request: Request, body: ChatRequest, user_id: str = Depends(requi
                 ):
                     existing_wireframe = wf_parsed
 
-    # Auto-detect selected_tables for upload connections from existing code
-    effective_selected_tables = body.selected_tables
+    # Explicit body value wins, then the page's stored scoping
+    # (spreadsheet-split), then the code-detection heuristic below.
+    effective_selected_tables = body.selected_tables or _page_selected_tables
     if not effective_selected_tables and existing_code:
         upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_builtin = true AND name = 'Uploads'")
         if upload_conn:
@@ -4104,6 +4121,7 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
     existing_build_options = body.build_options or {}
     existing_wireframe = None
     effective_conn_ids = body.connection_ids
+    _page_selected_tables = None
     if body.page_id:
         page = await q.get_page_by_id(pool, body.page_id)
         if page:
@@ -4141,6 +4159,12 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
                 if isinstance(stored, str):
                     stored = _json2.loads(stored)
                 effective_conn_ids = stored
+            if page.get("selected_tables"):
+                import json as _json2_st
+                stored_st = page["selected_tables"]
+                if isinstance(stored_st, str):
+                    stored_st = _json2_st.loads(stored_st)
+                _page_selected_tables = stored_st or None
             # Pull the WireframeDoc draft so it can drive layout intent in the
             # system prompt. Skip if empty (no sections or no components placed
             # yet) so we don't add prompt overhead for unused wireframes.
@@ -4159,8 +4183,9 @@ async def generate(request: Request, body: GenerateRequest, user_id: str = Depen
                 ):
                     existing_wireframe = wf_parsed
 
-    # Auto-detect selected_tables for upload connections from existing code
-    effective_selected_tables = body.selected_tables
+    # Explicit body value wins, then the page's stored scoping
+    # (spreadsheet-split), then the code-detection heuristic below.
+    effective_selected_tables = body.selected_tables or _page_selected_tables
     if not effective_selected_tables and existing_code:
         upload_conn = await pool.fetchrow("SELECT id, catalog FROM connections WHERE is_builtin = true AND name = 'Uploads'")
         if upload_conn:
@@ -5286,11 +5311,19 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
     diagnostics: dict = {}
 
     page = await pool.fetchrow(
-        "SELECT connection_ids, target_type, target_role_id FROM pages WHERE id = $1",
+        "SELECT connection_ids, selected_tables, target_type, target_role_id FROM pages WHERE id = $1",
         page_id,
     )
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
+
+    # Per-table scoping ({conn_id: [bare table names]}). Written by the
+    # spreadsheet-split UI for the Uploads connection; NULL or a missing
+    # conn key means "all tables" (legacy pages).
+    raw_sel = page["selected_tables"]
+    page_selected_tables = (
+        _json.loads(raw_sel) if isinstance(raw_sel, str) else raw_sel
+    ) or {}
 
     creator_roles = await get_user_roles(user_id)
     if not creator_roles:
@@ -5426,10 +5459,18 @@ async def page_design_schema(page_id: str, user_id: str = None, caller_id: str =
             continue
         conn_diag["table_results"] = []
 
+        _conn_allowed_tables = page_selected_tables.get(str(conn["id"]))
+
         out_schemas = []
         for schema in catalog.get("schemas", []):
             out_tables = []
             for table in schema.get("tables", []):
+                if _conn_allowed_tables is not None and table["name"] not in _conn_allowed_tables:
+                    conn_diag["table_results"].append({
+                        "table": f"{schema['name']}.{table['name']}",
+                        "dropped": "not in page.selected_tables for this connection",
+                    })
+                    continue
                 perms = table.get("permissions", {})
                 creator_can = _role_can(perms, creator_role_names)
                 if not creator_can["read"]:
@@ -5769,10 +5810,17 @@ async def create_page(body: CreatePageRequest, user_id: str = Depends(require_us
         cleaned_bo = {k: True for k, v in body.build_options.items() if v and k in known_keys}
         if cleaned_bo:
             bo_json = _json.dumps(cleaned_bo)
+    # Per-table scoping (spreadsheet-split): persist only entries for
+    # attached connections; NULL when nothing is scoped.
+    sel_tables = {
+        cid: tables for cid, tables in (body.selected_tables or {}).items()
+        if tables and (not conn_ids or cid in conn_ids)
+    }
     page = await pool.fetchrow(
-        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb, widget_settings = $5::jsonb, build_options = $6::jsonb WHERE id = $7 RETURNING *",
+        "UPDATE pages SET purpose = $1, embeds = $2::jsonb, public_path = $3, connection_ids = $4::jsonb, widget_settings = $5::jsonb, build_options = $6::jsonb, selected_tables = $7::jsonb WHERE id = $8 RETURNING *",
         body.purpose, _json.dumps(body.embeds or []), body.public_path,
-        _json.dumps(conn_ids) if conn_ids else None, ws_json, bo_json, page["id"]
+        _json.dumps(conn_ids) if conn_ids else None, ws_json, bo_json,
+        _json.dumps(sel_tables) if sel_tables else None, page["id"]
     )
     return dict(page)
 
@@ -5834,6 +5882,10 @@ async def update_page(page_id: str, body: UpdatePageRequest, user_id: str = Depe
 
 class SetConnectionIdsRequest(BaseModel):
     connection_ids: list[str]
+    # Per-table scoping ({conn_id: [bare table names]}), used by the
+    # spreadsheet-split UI for the Uploads connection. None = leave the
+    # stored value untouched; {} = clear scoping back to "all tables".
+    selected_tables: dict[str, list[str]] | None = None
 
 
 @router.post("/pages/{page_id}/available-media/{media_id}")
@@ -6181,10 +6233,25 @@ async def set_connection_ids(page_id: str, body: SetConnectionIdsRequest, user_i
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     import json as _json
-    await pool.execute(
-        "UPDATE pages SET connection_ids = $1::jsonb WHERE id = $2",
-        _json.dumps(body.connection_ids), page_id
-    )
+    if body.selected_tables is None:
+        # Caller isn't table-scoping-aware — don't clobber a stored scoping.
+        await pool.execute(
+            "UPDATE pages SET connection_ids = $1::jsonb WHERE id = $2",
+            _json.dumps(body.connection_ids), page_id
+        )
+    else:
+        # Drop entries for connections no longer attached, and store NULL
+        # when nothing is scoped so legacy "all tables" semantics apply.
+        pruned = {
+            cid: tables for cid, tables in body.selected_tables.items()
+            if cid in body.connection_ids and tables
+        }
+        await pool.execute(
+            "UPDATE pages SET connection_ids = $1::jsonb, selected_tables = $2::jsonb WHERE id = $3",
+            _json.dumps(body.connection_ids),
+            _json.dumps(pruned) if pruned else None,
+            page_id
+        )
     return {"status": "ok"}
 
 

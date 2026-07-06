@@ -1,0 +1,11 @@
+-- Per-table data-source scoping for pages.
+--
+-- Shape: {"<connection_id>": ["schema.table", ...], ...} | NULL
+--
+-- Today only the builtin Uploads connection writes entries here (each
+-- uploaded spreadsheet is presented as its own data source; the page
+-- records which sheets it actually uses), but the shape is generic so any
+-- connection can be table-scoped later. NULL or a missing connection key
+-- means "all tables" — the pre-existing behavior, so legacy pages are
+-- unaffected.
+ALTER TABLE pages ADD COLUMN selected_tables jsonb;
