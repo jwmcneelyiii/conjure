@@ -34,13 +34,26 @@ constraint; nothing else needs constraining.
 
 ---
 
-## Auto-fill becomes a blank-only one-trick
+## Auto-fill is a one-click AI first-fill (NOT deterministic)
 
-`deriveBreakpointTree` (the deterministic desktop→device restack) is offered
-**only when the device tree is empty** — one instant, zero-token click that
-seeds the device tree from desktop. Once there's content, it's gone and the
-AI prompt is how you change things. (Bonus: the overwrite-confirm dialog
-disappears — it only ever fired on non-empty.)
+A blank device canvas is worse than useless if the first fill is a lame
+single-column stack — that's more work than starting from nothing. So
+Auto-fill is **the AI device-prompt path with a canned request**, not a
+mechanical restack:
+
+> One click → `handleDesign("Build the {mobile|tablet} layout by adapting the
+> desktop design … tasteful, {mobile}-first …")` on the current viewport.
+
+Same route, same pipeline, same server-side `_device_intent_block` guidance as
+a typed prompt — the only difference is the request is canned and there's no
+typing. The goal is a *tasteful, mostly-done* start you tweak lightly (or not
+at all), exactly like a human prompting "rebuild this for mobile."
+
+It's gated to the **blank** device canvas (never overwrites authored work);
+once there's content, the AI prompt is how you refine. The old deterministic
+`deriveBreakpointTree` / `_restackComponents` helpers are **deleted** — there
+is one mechanism now (AI on the canvas in focus), and Auto-fill is just its
+zero-typing shortcut.
 
 ---
 
@@ -113,7 +126,9 @@ mobile. No redirect, no toast, no "modals are desktop-only" rule.
   `setWireframeDoc(data.wireframe_doc)` as today (route returns the whole doc).
 - **Reverse the interim hide** — the AI button returns on device canvases,
   now meaningful.
-- Auto-fill: gate to *empty device tree only*; drop the overwrite-confirm.
+- Auto-fill: rewired to fire `handleDesign(cannedPrompt)` (AI, not the deleted
+  deterministic restack); gated to *empty device tree only*; disables while
+  generating. No overwrite-confirm (only ever fires on blank).
 
 ### Phase 3 — verify
 

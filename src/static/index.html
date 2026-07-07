@@ -1909,8 +1909,8 @@ function docForViewport(doc, viewport) {
   if (!bp || typeof bp !== 'object') {
     // Unauthored non-desktop viewport → a BLANK, EDITABLE view. One stable
     // empty section, tagged __bpView so edits fold under breakpoints[vp] via
-    // mergeViewportDoc. Blank is the default; Auto-fill (deriveBreakpointTree)
-    // is the opt-in. A tree that is emptied again auto-nulls back to unauthored
+    // mergeViewportDoc. Blank is the default; the one-click AI Auto-fill (or a
+    // prompt) is the opt-in. A tree emptied again auto-nulls back to unauthored
     // → the runtime falls back to the desktop layout on that device.
     return { ...doc, layout: [_blankViewSection()], __bpView: viewport };
   }
@@ -1951,54 +1951,13 @@ function mergeViewportDoc(baseDoc, editedView) {
   return merged;
 }
 
-// Deterministic desktop→breakpoint clone ("Auto-fill"). Deep-copies
-// sections + components KEEPING ids (safe: exactly one tree mounts at a time),
-// re-stacks everything into reading order on the breakpoint's narrower grid
-// (col:1, full width), recurses into detail/tabs inner layouts against the
-// container's inner width, marks sections scrollable when the stack overflows,
-// and strips the deprecated override fields. Everything it emits is a plain
-// authored value — fully editable afterward. No AI.
+// Deprecated per-component breakpoint-override fields (pre-2026-07 model).
+// Renderers ignore them; the canvas strips them on save (see below). The old
+// deterministic desktop→breakpoint restack that used to seed "Auto-fill" is
+// gone — Auto-fill now fires the AI device-prompt path with a canned request
+// (see the autofill() closure), so a first-fill is a tasteful AI adaptation,
+// not a lame single-column stack.
 const _DEPRECATED_OVERRIDE_FIELDS = ['tabletGridLayout', 'mobileGridLayout', 'hiddenOnTablet', 'hiddenOnMobile'];
-function _stripDeprecatedOverrides(obj) {
-  if (obj && typeof obj === 'object') {
-    for (const f of _DEPRECATED_OVERRIDE_FIELDS) if (f in obj) delete obj[f];
-  }
-}
-// Re-stack a list of components into single-column reading order on a grid
-// `cols` wide, returning the next free row. rowSpan is the desktop rowSpan
-// capped so a tall desktop chart doesn't eat the whole narrow viewport
-// (heuristic lifted from the old computeAutoFlowLayouts before its deletion).
-function _restackComponents(components, cols) {
-  let nextRow = 1;
-  for (const c of (components || [])) {
-    if (!c || typeof c !== 'object') continue;
-    _stripDeprecatedOverrides(c);
-    const desktopRowSpan = (c.gridLayout && c.gridLayout.rowSpan) || 2;
-    const rowSpan = Math.max(1, Math.min(desktopRowSpan, 6));
-    c.gridLayout = { col: 1, row: nextRow, colSpan: cols, rowSpan };
-    nextRow += rowSpan;
-    // Recurse into container inner layouts at the container's own width (the
-    // full breakpoint width, since containers re-stack full-bleed too).
-    if (Array.isArray(c.components)) _restackComponents(c.components, cols);
-    if (c.rowTemplate && Array.isArray(c.rowTemplate.components)) _restackComponents(c.rowTemplate.components, cols);
-    if (c.headerStrip && Array.isArray(c.headerStrip.components)) _restackComponents(c.headerStrip.components, cols);
-    if (c.layout && Array.isArray(c.layout.components)) _restackComponents(c.layout.components, cols);
-    if (Array.isArray(c.tabs)) for (const tab of c.tabs) if (tab && Array.isArray(tab.components)) _restackComponents(tab.components, cols);
-  }
-  return nextRow;
-}
-function deriveBreakpointTree(doc, viewport) {
-  const cols = (VIEWPORT_GRID[viewport] || VIEWPORT_GRID.mobile).cols;
-  const rows = (VIEWPORT_GRID[viewport] || VIEWPORT_GRID.mobile).rows;
-  const sections = JSON.parse(JSON.stringify((doc && doc.layout) || []));
-  for (const sec of sections) {
-    if (!sec || typeof sec !== 'object') continue;
-    const nextRow = _restackComponents(sec.components || [], cols);
-    // Scrollable when the stack overflows the breakpoint's row budget.
-    if (nextRow - 1 > rows) sec.scrollable = true;
-  }
-  return { layout: sections };
-}
 
 // Canonical "what's in this section" view for the CANVAS. Under the view-doc
 // seam the section IS already the tree being edited (desktop or the mounted
@@ -20597,17 +20556,21 @@ RULES FOR THIS REBUILD:
                     const bpHasContent = authored
                       && ((wireframeDoc.breakpoints[previewViewport] || {}).layout || [])
                           .some(s => s && (s.components || []).length > 0);
-                    // Auto-fill is the blank-canvas one-trick: a deterministic
-                    // desktop→device restack to SEED an empty device tree. Once
-                    // there's content the button is gone (see render gate below),
-                    // so this never overwrites authored work — no confirm needed.
-                    // From then on, the AI prompt is how you change the device.
+                    // Auto-fill is the one-click AI first-fill for a blank device
+                    // canvas: the SAME device-prompt path (handleDesign sends the
+                    // current viewport), fired with a canned request. The server
+                    // builds this breakpoint's tree from the desktop design
+                    // (reference) with the tasteful mobile-first guidance in
+                    // _device_intent_block. No deterministic restack — the goal is
+                    // a lovely start, not a lame stack you have to redo. Gated to
+                    // the blank canvas below, so it never overwrites authored work;
+                    // once there's content the AI prompt is how you tweak it.
                     const autofill = () => {
-                      const base = wireframeDoc || emptyWireframeDoc();
-                      const prevBps = base.breakpoints || {};
-                      handleWireframeChange({ ...base, breakpoints: { ...prevBps,
-                        [previewViewport]: deriveBreakpointTree(wireframeDoc, previewViewport) } });
-                      setSelectedIds(new Set());
+                      handleDesign('Build the ' + vpLabel + ' layout by adapting the '
+                        + 'desktop design for this screen — a tasteful, ' + vpLabel
+                        + '-first result: reflow into a comfortable reading order, '
+                        + 'lead with the most important content, and drop or shrink '
+                        + 'what does not earn its place on the smaller screen.');
                     };
                     const devices = [
                       { id: 'desktop', icon: 'monitor',    label: 'Desktop layout' },
@@ -20640,12 +20603,13 @@ RULES FOR THIS REBUILD:
                           }, React.createElement(Icon, { name: vp.icon, size: 13 })))}
                         </div>
                         {designMode && previewViewport !== 'desktop' && !bpHasContent && (
-                          <button onClick={autofill}
-                            title={'Seed the blank ' + vpLabel + ' layout from a copy of your desktop layout, then edit it with AI'}
+                          <button onClick={autofill} disabled={generating}
+                            title={'AI-build the ' + vpLabel + ' layout from your desktop design, then tweak it here'}
                             style={{ height: 22, padding: '0 10px', borderRadius: 4, fontSize: 11, fontWeight: 600,
-                                     cursor: 'pointer', border: '1px solid var(--brand-primary)',
+                                     cursor: generating ? 'wait' : 'pointer', border: '1px solid var(--brand-primary)',
+                                     opacity: generating ? 0.6 : 1,
                                      background: 'transparent', color: 'var(--brand-primary)', whiteSpace: 'nowrap' }}>
-                            Auto-fill
+                            {generating ? 'Auto-filling…' : 'Auto-fill'}
                           </button>
                         )}
                       </>
