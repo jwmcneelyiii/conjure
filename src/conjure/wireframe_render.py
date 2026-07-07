@@ -347,6 +347,12 @@ class RenderContext:
         # 12 tablet, 4 mobile). Same section idiom at every breakpoint —
         # only the column count differs.
         self.tree_cols: int = grid_spec.PAGE_COLS
+        # Id of the modal currently being emitted, or '' at page scope.
+        # Set by _emit_modal while walking its children so a Detail's
+        # built-in Submit/Cancel/Delete buttons know they live in a modal
+        # and close it (rather than history.back(), which is the detail-
+        # as-route behavior and a no-op for event-opened modals).
+        self.enclosing_modal_id: str = ''
 
     def key_cols(self, conn: str, qualified: str) -> list[str]:
         """Key column(s) for `qualified` (schema.table) on connection
@@ -678,6 +684,36 @@ def _cj_filter_subscribe_block(qualified: str) -> str:
         "      setFilters(payload.filters || {});\n"
         "    });\n"
         "    return unsubscribe;\n"
+        "  }, []);"
+    )
+
+
+def _cj_refresh_subscribe_block(qualified: str, declare_nonce: bool = True) -> str:
+    """Emit a reload-nonce + refresh-bus subscription for a data widget
+    bound to `qualified` (schema.table).
+
+    When `declare_nonce` is True this declares `reloadNonce`/`setReloadNonce`;
+    the widget's fetch effect must then list `reloadNonce` in its deps so a
+    'refresh' bus event refetches. A widget that already owns a nonce (the
+    kanban) passes declare_nonce=False and reuses its own setReloadNonce.
+
+    'refresh' events are emitted after a modal Submit/Delete writes (see
+    _emit_detail_button_handler) and by the ctx.refresh() action helper. A
+    refresh with no `table`, or one matching this widget's table, reloads."""
+    nonce = (
+        "var _rnSt = React.useState(0); var reloadNonce = _rnSt[0]; var setReloadNonce = _rnSt[1];\n  "
+        if declare_nonce else ""
+    )
+    if not qualified:
+        return nonce.rstrip()
+    return (
+        nonce +
+        "React.useEffect(function () {\n"
+        "    if (!window.Conjure || !window.Conjure.bus) return;\n"
+        "    return window.Conjure.bus.subscribe('refresh', function (payload) {\n"
+        f"      var t = payload && payload.table;\n"
+        f"      if (!t || t === {_js(qualified)}) setReloadNonce(function (n) {{ return n + 1; }});\n"
+        "    });\n"
         "  }, []);"
     )
 
@@ -1071,7 +1107,7 @@ def _emit_action_helpers(actions: list, modals: list) -> str:
       }} catch (err) {{ console.error('Action ' + id + ' threw:', err); }}
     }},
     refresh: function (table) {{
-      if (window.Conjure && window.Conjure.bus) window.Conjure.bus.emit('refresh', {{ table: table }});
+      if (window.Conjure && window.Conjure.bus) window.Conjure.bus.publish('refresh', {{ table: table }});
     }},
     toast: function (msg, tone) {{
       if (window.Conjure && window.Conjure.toast) {{
@@ -2171,6 +2207,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
       setSelectedRowId(next ? next.id : null);
     }});
   }}, []);
+  {_cj_refresh_subscribe_block(qualified)}
   React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
@@ -2178,7 +2215,7 @@ def _emit_table(comp: dict, ctx: RenderContext) -> str:
       .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
     return function () {{ cancelled = true; }};
-  }}, []);
+  }}, [reloadNonce]);
   {_cj_filter_subscribe_block(qualified)}
   {_cj_scope_block(conn, qualified, ctx)}
   var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
@@ -2704,6 +2741,8 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
 
     conn, schema, table = _qualified_split(src)
     qualified = f"{schema}.{table}"
+    # 'create' seeds a blank record; 'view'/'edit' hydrate from selection.
+    rec_fallback = "{}" if mode == 'create' else "(selected && selected.record) || null"
 
     children = ', '.join(_emit_detail_inner(c, qualified, mode, conn, ctx) for c in layout.get('components') or [])
 
@@ -2768,7 +2807,10 @@ def _emit_detail(comp: dict, ctx: RenderContext) -> str:
     }});
   }}, []);
   var recState = React.useState(null);
-  var rec = recState[0] != null ? recState[0] : (selected && selected.record) || null;
+  // 'create' mode starts from a blank record (never a selected row) so the
+  // form renders empty and Submit POSTs a new row. 'view'/'edit' hydrate
+  // from the page-wide selection. Mirrors DetailCell in wireframe_render.js.
+  var rec = recState[0] != null ? recState[0] : {rec_fallback};
   var setRec = recState[1];
   var updateField = function (f, v) {{ setRec(Object.assign({{}}, rec || {{}}, {{ [f]: v }})); }};
   // Detail post-event triggers — empty no-ops when nothing configured.
@@ -3007,12 +3049,25 @@ def _emit_detail_button_handler(action: dict, parent_table: str, src: dict, comp
     conn = src.get('connectionId') or ''
     schema, table = (parent_table.split('.', 1) + [''])[:2] if '.' in parent_table else ('', parent_table)
     rid = _row_id_expr('rec', ctx.key_cols(conn, parent_table) if ctx else ['id'])
+    # When the Detail lives inside a modal, its built-in Submit/Cancel/Delete
+    # close THAT modal on completion. Outside a modal (detail-as-route) they
+    # fall back to history.back() — the original behavior.
+    modal_id = ctx.enclosing_modal_id if ctx else ''
+    close_modal_js = (
+        f"window.dispatchEvent(new CustomEvent('cj-close-modal', {{ detail: {{ id: {_js(modal_id)} }} }})); "
+        if modal_id else ""
+    )
+    # After a successful write, tell any table/kanban bound to this table to
+    # reload. (ctx.refresh emits the same event; tables subscribe to it.)
+    refresh_js = (
+        f"window.Conjure && window.Conjure.bus && window.Conjure.bus.publish('refresh', {{ table: {_js(parent_table)} }}); "
+    )
     if atype == 'detailSubmit':
         return (
             "function () { "
             f"var __rid = {rid}; "
             f"var u = '/data/{conn}/{schema}/{table}' + (__rid != null ? '/' + encodeURIComponent(__rid) : ''); "
-            f"fetch(u, {{ method: __rid != null ? 'PATCH' : 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}, body: JSON.stringify(rec) }}).then(function (r) {{ if (r.ok && typeof _detailOnSave === 'function') _detailOnSave(); }}); "
+            f"fetch(u, {{ method: __rid != null ? 'PATCH' : 'POST', headers: {{ 'Content-Type': 'application/json', 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }}, body: JSON.stringify(rec) }}).then(function (r) {{ if (r.ok) {{ {refresh_js}if (typeof _detailOnSave === 'function') _detailOnSave(); {close_modal_js}}} }}); "
             "}"
         )
     if atype == 'detailDelete':
@@ -3022,10 +3077,15 @@ def _emit_detail_button_handler(action: dict, parent_table: str, src: dict, comp
             + confirm_msg +
             f"var __rid = {rid}; "
             "if (__rid == null) return; "
-            f"fetch('/data/{conn}/{schema}/{table}/' + encodeURIComponent(__rid), {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}).then(function (r) {{ if (r.ok && typeof _detailOnDelete === 'function') _detailOnDelete(); }}); "
+            f"fetch('/data/{conn}/{schema}/{table}/' + encodeURIComponent(__rid), {{ method: 'DELETE', headers: {{ 'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__) }} }}).then(function (r) {{ if (r.ok) {{ {refresh_js}if (typeof _detailOnDelete === 'function') _detailOnDelete(); {close_modal_js}}} }}); "
             "}"
         )
     if atype == 'detailCancel':
+        if modal_id:
+            return (
+                "function () { if (typeof _detailOnCancel === 'function') _detailOnCancel(); "
+                f"{close_modal_js}}}"
+            )
         return (
             "function () { if (typeof _detailOnCancel === 'function') _detailOnCancel(); if (window.history && window.history.length > 1) window.history.back(); }"
         )
@@ -3555,6 +3615,7 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
       setSelectedRowId(next ? next.id : null);
     }});
   }}, []);
+  {_cj_refresh_subscribe_block(qualified)}
   React.useEffect(function () {{
     var cancelled = false;
     fetch('/data/' + {_js(conn)} + '/' + {_js(schema)} + '/' + {_js(table)} + {_js(_fields_qs(comp))})
@@ -3562,7 +3623,7 @@ def _emit_card_grid(comp: dict, ctx: RenderContext) -> str:
       .then(function (rows) {{ if (!cancelled) setS({{ rows: rows || [], loading: false, error: null }}); }})
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
     return function () {{ cancelled = true; }};
-  }}, []);
+  }}, [reloadNonce]);
   {_cj_filter_subscribe_block(qualified)}
   {_cj_scope_block(conn, qualified, ctx)}
   var visibleRows = _cjApplyScope(_cjApplyFilters(s.rows, filters), _cjScopes);
@@ -3804,6 +3865,7 @@ def _emit_kanban(comp: dict, ctx: RenderContext) -> str:
       .catch(function (e) {{ if (!cancelled) setS({{ rows: [], loading: false, error: String(e) }}); }});
     return function () {{ cancelled = true; }};
   }}, [reloadNonce]);
+  {_cj_refresh_subscribe_block(qualified, declare_nonce=False)}
   {cols_fetch_block}
   {_cj_filter_subscribe_block(qualified)}
   {scope_block}
@@ -4565,7 +4627,15 @@ def _emit_modal(m: dict, ctx: RenderContext) -> str:
     pw = m.get('previewWidth') or 1000
     ph = m.get('previewHeight') or 640
 
-    children = ', '.join(_emit_component(c, ctx) for c in m.get('components') or [])
+    # Mark modal scope while emitting children so a Detail's built-in
+    # Submit/Cancel/Delete buttons close THIS modal on completion. Restore
+    # the prior value after (modals can't nest today, but keep it correct).
+    _prev_modal = ctx.enclosing_modal_id
+    ctx.enclosing_modal_id = mid
+    try:
+        children = ', '.join(_emit_component(c, ctx) for c in m.get('components') or [])
+    finally:
+        ctx.enclosing_modal_id = _prev_modal
 
     backdrop = "'rgba(0,0,0,0.4)'" if block_bg else "'transparent'"
 

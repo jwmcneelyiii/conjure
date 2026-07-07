@@ -308,7 +308,7 @@
           } catch (err) { console.error('Action ' + id + ' threw:', err); }
         },
         refresh: function (table) {
-          if (window.Conjure && window.Conjure.bus) window.Conjure.bus.emit('refresh', { table: table });
+          if (window.Conjure && window.Conjure.bus) window.Conjure.bus.publish('refresh', { table: table });
         },
         toast: function (msg, tone) {
           if (window.Conjure && window.Conjure.toast) {
@@ -1013,6 +1013,25 @@
       return filters;
     }
 
+    // Reload nonce: subscribe to the 'refresh' bus and bump a counter when a
+    // 'refresh' event arrives for this widget's table (or with no table =
+    // refresh all). Widgets thread the returned nonce into their fetch
+    // effect's deps so a modal Submit/Delete (which emits 'refresh' after a
+    // successful write) reloads the list. Mirrors _cj_refresh_subscribe_block
+    // in wireframe_render.py.
+    function useReloadNonce(qualified) {
+      var nst = React.useState(0);
+      var nonce = nst[0]; var setNonce = nst[1];
+      React.useEffect(function () {
+        if (!window.Conjure || !window.Conjure.bus) return undefined;
+        return window.Conjure.bus.subscribe('refresh', function (payload) {
+          var t = payload && payload.table;
+          if (!t || t === qualified) setNonce(function (n) { return n + 1; });
+        });
+      }, []);
+      return nonce;
+    }
+
     // ── Hub-selection scoping (child auto-scope) ─────────────────────────
     //
     // A record-emit FilterBar field turns its bound table into a page
@@ -1232,6 +1251,7 @@
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
       var scope = useScopes(conn, qualified, ctx);
+      var reloadNonce = useReloadNonce(qualified);
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -1251,7 +1271,7 @@
             if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
           });
         return function () { cancelled = true; };
-      }, []);
+      }, [reloadNonce]);
 
       function aggregate(rows, field, op) {
         if (op === 'count') return rows.length;
@@ -1603,6 +1623,7 @@
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
       var scope = useScopes(conn, qualified, ctx);
+      var reloadNonce = useReloadNonce(qualified);
       // Row highlight — drives the .cj-selected class that style presets
       // skin (rowSelected slot). Derived from the page-wide selection
       // store (not just local clicks) so row buttons and sibling widgets
@@ -1641,7 +1662,7 @@
             if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
           });
         return function () { cancelled = true; };
-      }, []);
+      }, [reloadNonce]);
 
       if (scope.blank) {
         return wrapCell(comp, scopeBlankEl(scope.blankLabel));
@@ -2238,9 +2259,13 @@
       }, []);
       var recState = React.useState(null);
       var setRec = recState[1];
+      // 'create' mode starts from a blank record (never a selected row) so
+      // the form renders empty and Submit POSTs a new row. 'view'/'edit'
+      // hydrate from the page-wide selection. Mirrors _emit_detail in
+      // wireframe_render.py.
       var rec = recState[0] != null
         ? recState[0]
-        : (selected && selected.record) || null;
+        : (mode === 'create' ? {} : (selected && selected.record) || null);
 
       function updateField(f, v) {
         setRec(Object.assign({}, rec || {}, (function () {
@@ -2494,6 +2519,23 @@
       var parts = qualifiedSplit(parentSrc || {});
       var schema = parts[1], table = parts[2];
       var recId = cjRowIdFn(ctx, conn, parentTable)(rec);
+      // When the Detail lives inside a modal, its built-in Submit/Cancel/
+      // Delete close THAT modal on completion; outside a modal (detail-as-
+      // route) Cancel falls back to history.back(). Mirrors the .py emitter.
+      var modalId = ctx.enclosingModalId || '';
+      function closeEnclosingModal() {
+        if (!modalId) return;
+        window.dispatchEvent(new CustomEvent('cj-close-modal', {
+          detail: { id: modalId },
+        }));
+      }
+      // After a successful write, tell any table/kanban bound to this table
+      // to reload (tables subscribe to the 'refresh' bus).
+      function emitRefresh() {
+        if (window.Conjure && window.Conjure.bus) {
+          window.Conjure.bus.publish('refresh', { table: parentTable });
+        }
+      }
 
       if (atype === 'detailSubmit') {
         var url = '/data/' + conn + '/' + schema + '/' + table
@@ -2506,7 +2548,11 @@
           },
           body: JSON.stringify(rec || {}),
         }).then(function (r) {
-          if (r.ok && detailHooks && detailHooks.onSave) detailHooks.onSave();
+          if (r.ok) {
+            emitRefresh();
+            if (detailHooks && detailHooks.onSave) detailHooks.onSave();
+            closeEnclosingModal();
+          }
         });
         return;
       }
@@ -2519,13 +2565,21 @@
             'x-group-annotations': String(window.__CONJURE_GROUP_ANNOTATIONS__),
           },
         }).then(function (r) {
-          if (r.ok && detailHooks && detailHooks.onDelete) detailHooks.onDelete();
+          if (r.ok) {
+            emitRefresh();
+            if (detailHooks && detailHooks.onDelete) detailHooks.onDelete();
+            closeEnclosingModal();
+          }
         });
         return;
       }
       if (atype === 'detailCancel') {
         if (detailHooks && detailHooks.onCancel) detailHooks.onCancel();
-        if (window.history && window.history.length > 1) window.history.back();
+        if (modalId) {
+          closeEnclosingModal();
+        } else if (window.history && window.history.length > 1) {
+          window.history.back();
+        }
         return;
       }
       if (atype === 'openModal') {
@@ -3035,6 +3089,7 @@
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
       var scope = useScopes(conn, qualified, ctx);
+      var reloadNonce = useReloadNonce(qualified);
       // Card highlight — derived from the page-wide selection store (not
       // just local clicks), same as TableSql's row highlight.
       var selSt = React.useState(null);
@@ -3071,7 +3126,7 @@
             if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
           });
         return function () { cancelled = true; };
-      }, []);
+      }, [reloadNonce]);
 
       if (scope.blank) {
         return wrapCell(comp, scopeBlankEl(scope.blankLabel));
@@ -3226,6 +3281,15 @@
       // Bumping the nonce refetches rows — used after quick-add / delete
       // so the board reflects server truth without a page reload.
       var nSt = React.useState(0); var reloadNonce = nSt[0]; var setReloadNonce = nSt[1];
+      // Also refetch when a 'refresh' bus event names this table (or names
+      // none = refresh all) — e.g. a modal Submit/Delete writing a row.
+      React.useEffect(function () {
+        if (!window.Conjure || !window.Conjure.bus) return undefined;
+        return window.Conjure.bus.subscribe('refresh', function (payload) {
+          var t = payload && payload.table;
+          if (!t || t === qualified) setReloadNonce(function (n) { return n + 1; });
+        });
+      }, []);
       // Right-click context menu: { x, y, row, colK } | null.
       var cmSt = React.useState(null); var ctxMenu = cmSt[0]; var setCtxMenu = cmSt[1];
       // DnD state: the dragged row id, the current drop slot {col, idx},
@@ -3876,6 +3940,7 @@
       var s = st[0]; var setS = st[1];
       var filters = useFilters(qualified);
       var scope = useScopes(conn, qualified, ctx);
+      var reloadNonce = useReloadNonce(qualified);
 
       React.useEffect(function () {
         if (ctx.canvasMode) {
@@ -3895,7 +3960,7 @@
             if (!cancelled) setS({ rows: [], loading: false, error: String(e) });
           });
         return function () { cancelled = true; };
-      }, []);
+      }, [reloadNonce]);
 
       if (s.loading) {
         return wrapCell(comp, h('div', {
@@ -4320,8 +4385,13 @@
         }));
       }
 
+      // Mark modal scope for children so a Detail's built-in Submit/Cancel/
+      // Delete buttons close THIS modal on completion (rather than
+      // history.back(), the detail-as-route behavior — a no-op for an
+      // event-opened modal). Mirrors ctx.enclosing_modal_id in the .py emitter.
+      var modalCtx = Object.assign({}, ctx, { enclosingModalId: mid });
       var children = (modal.components || []).map(function (c) {
-        return renderComponent(c, ctx);
+        return renderComponent(c, modalCtx);
       });
 
       return h('div', {
