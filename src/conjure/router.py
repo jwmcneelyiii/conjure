@@ -6030,6 +6030,9 @@ class WireframeFromProseRequest(BaseModel):
     amend: bool = True  # when True, send the page's current wireframe to the model
                         # so it modifies in place; when False, generate from scratch
     image: str | None = None  # data URL: data:image/png;base64,... or data:application/pdf;base64,...
+    viewport: str = "desktop"  # which canvas the prompt edits: 'desktop' authors
+                               # doc.layout; 'tablet'/'mobile' author that
+                               # breakpoint tree (see docs/responsive-ai-canvas.md)
 
 
 @router.post("/pages/{page_id}/wireframe-from-prose")
@@ -6038,7 +6041,7 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
     """Generate (or amend) a WireframeDoc from prose. Returns the validated
     wireframe — the client decides whether to save it via the PUT
     /wireframe-doc endpoint after the user confirms."""
-    from src.conjure.wireframe_gen import generate_wireframe_from_prose
+    from src.conjure.wireframe_gen import generate_wireframe_from_prose, fold_breakpoint_result
     import json as _json
 
     if not body.prompt.strip() and not body.image:
@@ -6060,6 +6063,7 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
             page_id, schema_data.get("_diagnostics"),
         )
 
+    wf = None
     existing_wireframe = None
     existing_style_preset = None
     existing_breakpoints = None
@@ -6089,6 +6093,27 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
             if has_content:
                 existing_wireframe = wf
 
+    # Which canvas the prompt edits (docs/responsive-ai-canvas.md). 'desktop'
+    # authors doc.layout — the amend target resolved above. 'tablet'/'mobile'
+    # author that breakpoint tree: the SEED handed to the model is the current
+    # device tree (or None when it's still blank), and the desktop tree rides
+    # along read-only as reference so the model knows the full design and the
+    # available bindings/modals.
+    viewport = body.viewport if body.viewport in ("desktop", "tablet", "mobile") else "desktop"
+    gen_existing = existing_wireframe
+    gen_reference = None
+    if viewport != "desktop":
+        _dev_bps = (wf or {}).get("breakpoints") or {}
+        _dev_tree = _dev_bps.get(viewport)
+        _dev_has_content = isinstance(_dev_tree, dict) and any(
+            (s or {}).get("components") for s in (_dev_tree.get("layout") or [])
+        )
+        gen_existing = _dev_tree if _dev_has_content else None
+        gen_reference = {
+            "layout": (wf or {}).get("layout") or [],
+            "modals": (wf or {}).get("modals") or [],
+        }
+
     ai_model = await _get_ai_model()
     await token_usage.check_caps(pool, user_id)
 
@@ -6103,8 +6128,10 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
             model=ai_model,
             schema_data=schema_data,
             prompt=body.prompt,
-            existing_wireframe=existing_wireframe,
+            existing_wireframe=gen_existing,
             image=body.image,
+            viewport=viewport,
+            reference_wireframe=gen_reference,
             pool=pool,
             user_id=user_id,
             page_id=page_id,
@@ -6114,10 +6141,19 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
                 try:
                     result = await asyncio.wait_for(asyncio.shield(task), timeout=15.0)
                     if (isinstance(result, dict) and result.get("wireframe_doc")):
-                        if existing_style_preset is not None:
-                            result["wireframe_doc"]["stylePreset"] = existing_style_preset
-                        if existing_breakpoints is not None:
-                            result["wireframe_doc"]["breakpoints"] = existing_breakpoints
+                        if viewport == "desktop":
+                            if existing_style_preset is not None:
+                                result["wireframe_doc"]["stylePreset"] = existing_style_preset
+                            if existing_breakpoints is not None:
+                                result["wireframe_doc"]["breakpoints"] = existing_breakpoints
+                        else:
+                            # Device edit: fold the freshly-compiled tree into
+                            # doc.breakpoints[viewport], preserving desktop /
+                            # other tree / actions / preset and merging any new
+                            # modal into the shared pool. See fold_breakpoint_result.
+                            result["wireframe_doc"] = fold_breakpoint_result(
+                                wf, viewport, result["wireframe_doc"]
+                            )
                     yield _json.dumps(result)
                     return
                 except asyncio.TimeoutError:

@@ -54,6 +54,21 @@ VIEWPORTS = {
 }
 
 
+def page_grid_for(viewport: str) -> tuple[int, int]:
+    """(cols, rows) for the page/section grid at a viewport.
+
+    Desktop is the fixed 24×24 human grid. Tablet (12-col) and mobile (4-col)
+    keep their narrower column width but are ROW-LOOSE (MAX_ROWS): a phone
+    legitimately stacks tall and scrolls, so the section-height bound must not
+    reject a long single-column stack. Mirrors the GridLayout schema, where
+    cols cap at the desktop width but rows are uncapped for mobile/tablet.
+
+    Unknown viewports fall back to desktop — the safe, strictest grid."""
+    if viewport == "desktop" or viewport not in VIEWPORTS:
+        return PAGE_COLS, PAGE_ROWS
+    return VIEWPORTS[viewport]["cols"], MAX_ROWS
+
+
 def detail_inner_grid(col_span: int, row_span: int) -> tuple[int, int]:
     """A Detail's inner grid is derived from its outer placement on its parent."""
     return col_span, row_span

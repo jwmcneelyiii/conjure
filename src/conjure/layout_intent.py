@@ -365,10 +365,16 @@ def _layout_rows(rows: list[IntentRow], col_start: int, col_width: int,
 
 # ───── Public API ────────────────────────────────────────────────────────────
 
-def compile_intent(intent) -> dict:
+def compile_intent(intent, *, page_cols: int = COLS, page_rows: int = PAGE_ROWS) -> dict:
     """Compile coordinate-free intent into a WireframeDoc dict with legal,
     non-overlapping grid placement for every component — page grid and every
     container's inner grid.
+
+    `page_cols`/`page_rows` size the top-level section grid so the SAME compiler
+    serves every device surface: desktop (24×24 fixed), tablet (12-col), mobile
+    (4-col). Container inner grids (table = 12-col, modal = 12×12) are fixed on
+    every device and are unaffected. Use grid_spec.page_grid_for(viewport) to
+    resolve these.
 
     Accepts an IntentDoc or an equivalent plain dict. Returns a plain
     (jsonb-ready) WireframeDoc dict. Raises LayoutError if the intent cannot be
@@ -378,10 +384,11 @@ def compile_intent(intent) -> dict:
 
     layout: list[dict] = []
     for s in intent.sections:
-        # A non-scrollable section is the human's fixed 24×24 grid; a scrollable
-        # one grows with content (the only surface whose row count isn't fixed).
-        bound = MAX_ROWS if s.scrollable else PAGE_ROWS
-        placements, _ = _layout_rows(s.rows, 1, COLS, 1, bound)
+        # A non-scrollable section is the human's fixed grid (24×24 on desktop);
+        # a scrollable one — and every device grid, which is passed page_rows =
+        # MAX_ROWS — grows with content.
+        bound = MAX_ROWS if s.scrollable else page_rows
+        placements, _ = _layout_rows(s.rows, 1, page_cols, 1, bound)
         section: dict = {
             'id': s.id or f'sec-{len(layout) + 1}',
             'kind': 'section',
@@ -408,7 +415,7 @@ def compile_intent(intent) -> dict:
         'modals': modals,
         'actions': [],
     }
-    assert_legal_layout(wf)
+    assert_legal_layout(wf, page_cols=page_cols, page_rows=page_rows)
     return wf
 
 
@@ -470,14 +477,18 @@ def _assert_inner(comp: dict) -> None:
                          inner_rows, f"tabs {cid} tab {t.get('id', '?')}")
 
 
-def assert_legal_layout(wf: dict) -> None:
+def assert_legal_layout(wf: dict, *, page_cols: int = COLS,
+                        page_rows: int = PAGE_ROWS) -> None:
     """Assert every grid in the doc is legal — page grid, each modal grid, and
     every container's inner grid, each checked in its own coordinate space.
     Non-overlap is a theorem of the compiler; this guards against a regression
-    in the compiler itself. Mirrors gridOverlaps/gridCollides in the canvas."""
+    in the compiler itself. Mirrors gridOverlaps/gridCollides in the canvas.
+
+    `page_cols`/`page_rows` bound the section grid for the target viewport
+    (desktop 24×24, tablet 12-col, mobile 4-col — device grids row-loose)."""
     for section in wf.get('layout', []):
-        rows_bound = MAX_ROWS if section.get('scrollable') else PAGE_ROWS
-        _assert_grid(section.get('components', []), COLS, rows_bound,
+        rows_bound = MAX_ROWS if section.get('scrollable') else page_rows
+        _assert_grid(section.get('components', []), page_cols, rows_bound,
                      f"section {section.get('id')}")
     for modal in wf.get('modals', []):
         _assert_grid(modal.get('components', []), MODAL_COLS, MODAL_ROWS,

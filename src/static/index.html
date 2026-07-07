@@ -12949,7 +12949,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   // because their per-child selection chrome lives there (port lands in
   // Phase 3.5). Until then, the kinds listed here are immune to drift.
   const _UNIFIED_LEAVES = new Set([
-    'button', 'iconButton', 'image', 'divider', 'verticalLine',
+    'iconButton', 'image', 'divider', 'verticalLine',
     'checkbox', 'kpi', 'chart', 'aiPanel',
   ]);
   // filterBar is intentionally NOT unified: its only field-authoring UI is the
@@ -12957,8 +12957,10 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   // just the live inputs + Clear button (no pickers), so unifying it leaves a
   // bound-but-empty bar with no way to add fields. kpi/chart stay unified
   // because they author fields in their settings popover, not inline.
+  // button lives here, not in _UNIFIED_LEAVES: its label is authored inline
+  // (MockButton's input), so edit mode must swap in the Mock like text/input.
   const _EDITABLE_LEAVES = new Set([
-    'text', 'blockText', 'input', 'richTextEditor',
+    'text', 'blockText', 'input', 'richTextEditor', 'button',
   ]);
   const _useUnified = (
     window.Conjure && window.Conjure.render
@@ -16568,12 +16570,10 @@ function App() {
     if (!activePage) return;
     setGen(true);
     setPrompt('');
-    // Generation ALWAYS authors the desktop tree — force the canvas onto the
-    // desktop surface so the result mounts where it was authored. (The
-    // viewport also resets on page switch, but a user can toggle to mobile
-    // and then prompt; without this the fresh desktop tree rendered on the
-    // 4-col fallback surface and read as a failed generation.)
-    setPreviewViewport('desktop');
+    // The prompt edits the canvas in focus: desktop authors doc.layout, a
+    // device viewport authors that breakpoint tree (the server routes on the
+    // `viewport` field sent below — docs/responsive-ai-canvas.md). No
+    // force-to-desktop: the result mounts on the surface it was authored for.
     setSelectedIds(new Set());
     const imageToSend = promptImage;
     setPromptImage(null);
@@ -16609,7 +16609,8 @@ function App() {
       const res = await fetch('/conjure/pages/' + activePage.id + '/wireframe-from-prose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.id, prompt: text, image: imageToSend || undefined }),
+        body: JSON.stringify({ user_id: user.id, prompt: text, image: imageToSend || undefined,
+                               viewport: previewViewport }),
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
@@ -19033,10 +19034,6 @@ RULES FOR THIS REBUILD:
   // into the iframe shell as window.__CONJURE_VIEWPORT__ + renderPage opts).
   const _firstViewportRender = useRef(true);
   useEffect(() => {
-    // Edit-with-AI is desktop-only (it authors the desktop tree). Close it when
-    // switching to a tablet/mobile device canvas so the morph panel can't linger
-    // open on a viewport where its button is hidden.
-    if (previewViewport !== 'desktop') setEditWithAIOpen(false);
     if (_firstViewportRender.current) { _firstViewportRender.current = false; return; }
     if (activePage && (activePage.code || activePage.wireframe_doc) && !generating) {
       renderPage(activePage.code, undefined, undefined, activePage.wireframe_doc);
@@ -20600,9 +20597,12 @@ RULES FOR THIS REBUILD:
                     const bpHasContent = authored
                       && ((wireframeDoc.breakpoints[previewViewport] || {}).layout || [])
                           .some(s => s && (s.components || []).length > 0);
+                    // Auto-fill is the blank-canvas one-trick: a deterministic
+                    // desktop→device restack to SEED an empty device tree. Once
+                    // there's content the button is gone (see render gate below),
+                    // so this never overwrites authored work — no confirm needed.
+                    // From then on, the AI prompt is how you change the device.
                     const autofill = () => {
-                      if (bpHasContent && !window.confirm('Replace the current ' + vpLabel
-                        + ' layout with a fresh copy of your desktop layout?')) return;
                       const base = wireframeDoc || emptyWireframeDoc();
                       const prevBps = base.breakpoints || {};
                       handleWireframeChange({ ...base, breakpoints: { ...prevBps,
@@ -20639,9 +20639,9 @@ RULES FOR THIS REBUILD:
                             },
                           }, React.createElement(Icon, { name: vp.icon, size: 13 })))}
                         </div>
-                        {designMode && previewViewport !== 'desktop' && (
+                        {designMode && previewViewport !== 'desktop' && !bpHasContent && (
                           <button onClick={autofill}
-                            title={'Fill the ' + vpLabel + ' layout from a copy of your desktop layout, then edit it here'}
+                            title={'Seed the blank ' + vpLabel + ' layout from a copy of your desktop layout, then edit it with AI'}
                             style={{ height: 22, padding: '0 10px', borderRadius: 4, fontSize: 11, fontWeight: 600,
                                      cursor: 'pointer', border: '1px solid var(--brand-primary)',
                                      background: 'transparent', color: 'var(--brand-primary)', whiteSpace: 'nowrap' }}>
@@ -20927,13 +20927,10 @@ RULES FOR THIS REBUILD:
                     fades in from width:0→88px so the transition reads as a
                     horizontal reveal. */}
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, paddingLeft: 2 }}>
-                  {/* AI editing (button + prompt + Submit) is DESKTOP-ONLY: the
-                      prose→wireframe pipeline always authors the desktop tree,
-                      so offering it on a tablet/mobile device canvas is
-                      misleading — the edit lands on a surface you aren't looking
-                      at. Hidden until breakpoint-aware prompting exists. The
-                      Design⇄Live toggle below stays on every viewport. */}
-                  {previewViewport === 'desktop' && (<>
+                  {/* AI editing works on EVERY viewport now: the prompt edits the
+                      canvas in focus — desktop authors doc.layout, a device
+                      viewport authors that breakpoint tree (handleDesign sends
+                      `viewport`). See docs/responsive-ai-canvas.md. */}
                   {/* Morphing toggle: "AI" ⇄ "×". */}
                   {/* Re-enabled 2026-07-06 (Jim's call) after the intent-
                       compiler pipeline passed the 15-brief generation run and
@@ -21022,7 +21019,6 @@ RULES FOR THIS REBUILD:
                       {editWithAITab === 'discuss' ? 'Send' : 'Submit'}
                     </button>
                   </div>
-                  </>)}
                   {/* Spacer when closed — pushes the chip + Design/Live to
                       the right edge. Collapses to nothing when open since
                       the textarea is now eating the remainder. */}

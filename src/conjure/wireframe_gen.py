@@ -795,9 +795,14 @@ def _format_validation_errors(result: ValidationResult) -> str:
     return "\n".join(f"  - {e.path}: {e.message}" for e in result.errors)
 
 
-def _compile_and_validate(intent: dict, allowed_conn_ids, catalog_lookup):
+def _compile_and_validate(intent: dict, allowed_conn_ids, catalog_lookup,
+                          *, page_cols: int = grid_spec.PAGE_COLS,
+                          page_rows: int = grid_spec.PAGE_ROWS):
     """Compile coordinate-free layout intent into a placed WireframeDoc, then
     validate its data bindings.
+
+    `page_cols`/`page_rows` size the section grid for the target viewport
+    (desktop 24×24, tablet 12-col, mobile 4-col) — see grid_spec.page_grid_for.
 
     Returns (wireframe | None, error_text | None, result | None):
       - compile fails  → (None, layout-error text, None)        retry-able
@@ -809,7 +814,7 @@ def _compile_and_validate(intent: dict, allowed_conn_ids, catalog_lookup):
     Detail too short for its fields — which surfaces here as a LayoutError and
     is fed back to the model on retry, exactly like a binding error."""
     try:
-        wireframe = compile_intent(intent)
+        wireframe = compile_intent(intent, page_cols=page_cols, page_rows=page_rows)
     except LayoutError as e:
         return None, f"The layout could not be placed: {e}", None
     except Exception as e:  # malformed intent the tool schema didn't catch
@@ -856,6 +861,57 @@ def _build_user_content(text: str, image: Optional[str]):
     return blocks
 
 
+def _device_intent_block(viewport: str, page_cols: int) -> str:
+    """The one extra instruction for a device (tablet/mobile) prompt. Kept in the
+    USER message, not the cached system block, so the desktop cache isn't
+    fragmented per viewport. States the narrower grid, the adapt-don't-invent
+    intent, and the modal/global-action boundary (those are shared across every
+    device and authored on desktop; re-pointing an EXISTING list action is fine)."""
+    label = "phone (mobile)" if viewport == "mobile" else "tablet"
+    return (
+        f"DEVICE CANVAS — you are arranging the {label} layout on a {page_cols}-"
+        "column grid, narrower than the 24-column desktop page. Adapt the design "
+        "for this screen: stack and reorder into a comfortable single-flow reading "
+        "order, group what belongs together, and drop or de-emphasize low-priority "
+        "widgets. Re-flow for the narrow grid — do NOT copy desktop widths. Bind "
+        "only to data and fields that already exist. Modals are a shared, page-wide "
+        "pool: point this device's lists at whichever modal fits (an existing one, "
+        "or a new simpler one you add — it just joins the shared pool), or set a "
+        "list's row action to 'none' / 'detail' when a dialog doesn't suit this "
+        "screen. Do not rewrite modals the reference already defines."
+    )
+
+
+def fold_breakpoint_result(existing_doc: Optional[dict], viewport: str,
+                           fresh_doc: dict) -> dict:
+    """Fold a freshly-compiled DEVICE tree into the full doc (the write-back for
+    a tablet/mobile prompt).
+
+    The fresh doc's `layout` becomes `doc.breakpoints[viewport].layout`.
+    Everything else in the existing doc is preserved: the desktop layout, the
+    OTHER breakpoint tree, actions, and stylePreset. Modals are a shared,
+    page-wide pool — any NEW modal in the fresh doc joins it (matched by id),
+    but a device edit NEVER rewrites an existing shared modal (id already
+    present → left as-is), so the desktop version of a dialog is always safe.
+
+    `existing_doc` may be None (no prior doc) — a minimal shell is created.
+    Returns a fresh dict; the input is not mutated."""
+    merged = json.loads(json.dumps(existing_doc)) if existing_doc else {
+        "schemaVersion": 1, "layout": [], "modals": [], "actions": [],
+    }
+    bp = merged.get("breakpoints") or {}
+    bp[viewport] = {"layout": fresh_doc.get("layout") or []}
+    merged["breakpoints"] = bp
+    pool = merged.get("modals") or []
+    pool_ids = {m.get("id") for m in pool if isinstance(m, dict)}
+    for m in (fresh_doc.get("modals") or []):
+        if isinstance(m, dict) and m.get("id") not in pool_ids:
+            pool.append(m)
+            pool_ids.add(m.get("id"))
+    merged["modals"] = pool
+    return merged
+
+
 async def generate_wireframe_from_prose(
     *,
     claude_client,
@@ -864,11 +920,22 @@ async def generate_wireframe_from_prose(
     prompt: str,
     existing_wireframe: Optional[dict] = None,
     image: Optional[str] = None,
+    viewport: str = "desktop",
+    reference_wireframe: Optional[dict] = None,
     pool=None,
     user_id: Optional[str] = None,
     page_id: Optional[str] = None,
 ) -> dict:
     """Generate (or amend) a WireframeDoc from prose.
+
+    `viewport` selects the target surface: 'desktop' authors the base tree on
+    the 24×24 grid; 'tablet' / 'mobile' author that breakpoint's tree on its
+    narrower grid (grid_spec.page_grid_for). On a device viewport,
+    `reference_wireframe` (the desktop tree) is handed to the model read-only so
+    it knows the full design, the available bindings, and which modals exist —
+    it re-flows that for the narrow grid rather than inventing from nothing.
+    `existing_wireframe` is always the tree being EDITED (the device tree on a
+    device prompt; may be None when that tree is still blank).
 
     Returns:
         {
@@ -884,12 +951,26 @@ async def generate_wireframe_from_prose(
     from fastapi import HTTPException  # local import — avoid module-level dep
 
     system_blocks = build_system_blocks(schema_data)
+    page_cols, page_rows = grid_spec.page_grid_for(viewport)
 
     prompt_text = prompt.strip() if prompt.strip() else "Build a wireframe that looks like this design."
     user_parts = []
+    if viewport != "desktop":
+        user_parts.append(_device_intent_block(viewport, page_cols))
+        if reference_wireframe:
+            user_parts.append(
+                "DESKTOP LAYOUT (reference only — the full design this device "
+                "adapts; re-flow it for the narrow grid, don't reproduce its "
+                "widths):\n"
+                f"{json.dumps(reference_wireframe, indent=2)}"
+            )
     if existing_wireframe:
+        cur_label = (
+            "CURRENT WIREFRAME" if viewport == "desktop"
+            else f"CURRENT {viewport.upper()} LAYOUT"
+        )
         user_parts.append(
-            "CURRENT WIREFRAME (modify per the request below; preserve what isn't addressed):\n"
+            f"{cur_label} (modify per the request below; preserve what isn't addressed):\n"
             f"{json.dumps(existing_wireframe, indent=2)}"
         )
     user_parts.append(f"REQUEST:\n{prompt_text}")
@@ -924,7 +1005,8 @@ async def generate_wireframe_from_prose(
     allowed_conn_ids = {str(c["id"]) for c in schema_data.get("connections", [])}
     catalog_lookup = build_catalog_lookup(schema_data)
     wireframe, error_text, result = _compile_and_validate(
-        intent, allowed_conn_ids, catalog_lookup
+        intent, allowed_conn_ids, catalog_lookup,
+        page_cols=page_cols, page_rows=page_rows,
     )
 
     retried = False
@@ -954,7 +1036,8 @@ async def generate_wireframe_from_prose(
         intent2 = _extract_tool_use(msg2)
         if intent2:
             wireframe, error_text, result = _compile_and_validate(
-                intent2, allowed_conn_ids, catalog_lookup
+                intent2, allowed_conn_ids, catalog_lookup,
+                page_cols=page_cols, page_rows=page_rows,
             )
 
     # Enforcement gate: a doc that still can't be placed/validated after one
