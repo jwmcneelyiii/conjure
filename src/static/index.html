@@ -19033,6 +19033,10 @@ RULES FOR THIS REBUILD:
   // into the iframe shell as window.__CONJURE_VIEWPORT__ + renderPage opts).
   const _firstViewportRender = useRef(true);
   useEffect(() => {
+    // Edit-with-AI is desktop-only (it authors the desktop tree). Close it when
+    // switching to a tablet/mobile device canvas so the morph panel can't linger
+    // open on a viewport where its button is hidden.
+    if (previewViewport !== 'desktop') setEditWithAIOpen(false);
     if (_firstViewportRender.current) { _firstViewportRender.current = false; return; }
     if (activePage && (activePage.code || activePage.wireframe_doc) && !generating) {
       renderPage(activePage.code, undefined, undefined, activePage.wireframe_doc);
@@ -20923,6 +20927,13 @@ RULES FOR THIS REBUILD:
                     fades in from width:0→88px so the transition reads as a
                     horizontal reveal. */}
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, paddingLeft: 2 }}>
+                  {/* AI editing (button + prompt + Submit) is DESKTOP-ONLY: the
+                      prose→wireframe pipeline always authors the desktop tree,
+                      so offering it on a tablet/mobile device canvas is
+                      misleading — the edit lands on a surface you aren't looking
+                      at. Hidden until breakpoint-aware prompting exists. The
+                      Design⇄Live toggle below stays on every viewport. */}
+                  {previewViewport === 'desktop' && (<>
                   {/* Morphing toggle: "AI" ⇄ "×". */}
                   {/* Re-enabled 2026-07-06 (Jim's call) after the intent-
                       compiler pipeline passed the 15-brief generation run and
@@ -21011,6 +21022,7 @@ RULES FOR THIS REBUILD:
                       {editWithAITab === 'discuss' ? 'Send' : 'Submit'}
                     </button>
                   </div>
+                  </>)}
                   {/* Spacer when closed — pushes the chip + Design/Live to
                       the right edge. Collapses to nothing when open since
                       the textarea is now eating the remainder. */}
