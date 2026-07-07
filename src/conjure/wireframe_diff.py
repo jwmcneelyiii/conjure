@@ -42,19 +42,45 @@ def _walk_components(comps: list, container: str, out: dict) -> None:
                              container, out)
 
 
+def _trees(wf: dict):
+    """(key_prefix, tree_name, sections) for the desktop tree plus each
+    authored breakpoint tree. The prefix disambiguates flat keys so the same
+    component id in two trees diffs independently (trees are independent —
+    a derived mobile tree keeps desktop ids on purpose)."""
+    yield '', 'desktop', (wf or {}).get('layout') or []
+    bps = (wf or {}).get('breakpoints') or {}
+    if isinstance(bps, dict):
+        for vp in ('mobile', 'tablet'):
+            tree = bps.get(vp)
+            if isinstance(tree, dict):
+                yield f'{vp}:', vp, tree.get('layout') or []
+
+
 def _flatten(wf: dict) -> dict:
-    """id -> {'comp': dict, 'container': str} for every component in the doc."""
+    """prefixed-id -> {'comp': dict, 'container': str, 'tree': str} for every
+    component in every tree, plus the global modals (tree='desktop')."""
     out: dict = {}
-    for s in (wf or {}).get('layout') or []:
-        if not isinstance(s, dict):
-            continue
-        label = s.get('title') or s.get('name') or 'section'
-        _walk_components(s.get('components') or [], label, out)
+    for prefix, tree_name, sections in _trees(wf):
+        sub: dict = {}
+        for s in sections:
+            if not isinstance(s, dict):
+                continue
+            label = s.get('title') or s.get('name') or 'section'
+            if tree_name != 'desktop':
+                label = f'{tree_name} · {label}'
+            _walk_components(s.get('components') or [], label, sub)
+        for cid, entry in sub.items():
+            entry['tree'] = tree_name
+            out[prefix + cid] = entry
     for m in (wf or {}).get('modals') or []:
         if not isinstance(m, dict):
             continue
         label = f"modal {(m.get('title') or '').strip() or m.get('id', '')}".strip()
-        _walk_components(m.get('components') or [], label, out)
+        sub = {}
+        _walk_components(m.get('components') or [], label, sub)
+        for cid, entry in sub.items():
+            entry['tree'] = 'desktop'
+            out[cid] = entry
     return out
 
 
@@ -101,7 +127,9 @@ def _layout_key(c: dict, prop: str):
 # Per-component scalar props whose change we count as an "edit" without
 # naming each one (keeps notes readable). Everything not otherwise
 # classified below lands here via a full-dict comparison. '_hasCode' is the
-# server-side aiPanel strip marker — never a real edit.
+# server-side aiPanel strip marker — never a real edit. The deprecated
+# override fields (tablet/mobileGridLayout, hiddenOn*) stay listed so the
+# canvas's one-time strip-on-save doesn't read as phantom edits.
 _CLASSIFIED = {'id', 'kind', 'source', 'gridLayout', 'tabletGridLayout',
                'mobileGridLayout', 'hiddenOnTablet', 'hiddenOnMobile',
                'prompt', 'code', '_hasCode'}
@@ -119,8 +147,9 @@ def diff_wireframes(old: Optional[dict], new: dict) -> dict:
         'added': [], 'removed': [], 'rebound': [], 'container_moved': [],
         'prompts': [], 'sections': [], 'modals': [], 'actions': [],
         'page': [],
+        # Per-tree reposition counts: gridLayout changes within that tree.
         'moved_desktop': 0, 'moved_tablet': 0, 'moved_mobile': 0,
-        'visibility': 0, 'edited': 0,
+        'edited': 0,
     }
     new = new or {}
 
@@ -135,12 +164,24 @@ def diff_wireframes(old: Optional[dict], new: dict) -> dict:
     old_flat = _flatten(old)
     new_flat = _flatten(new)
 
+    def _tree_label(entry: dict) -> str:
+        label = _comp_label(entry['comp'])
+        tree = entry.get('tree') or 'desktop'
+        return f'{label} ({tree})' if tree != 'desktop' else label
+
+    # A tree authored/removed wholesale reports as ONE fragment (below), not
+    # a flood of per-component adds/removes.
+    old_tree_names = {name for _, name, _ in _trees(old)}
+    new_tree_names = {name for _, name, _ in _trees(new)}
+    fresh_trees = new_tree_names - old_tree_names
+    gone_trees = old_tree_names - new_tree_names
+
     for cid, entry in new_flat.items():
-        if cid not in old_flat:
-            d['added'].append(_comp_label(entry['comp']))
+        if cid not in old_flat and entry.get('tree') not in fresh_trees:
+            d['added'].append(_tree_label(entry))
     for cid, entry in old_flat.items():
-        if cid not in new_flat:
-            d['removed'].append(_comp_label(entry['comp']))
+        if cid not in new_flat and entry.get('tree') not in gone_trees:
+            d['removed'].append(_tree_label(entry))
 
     for cid, ne in new_flat.items():
         oe = old_flat.get(cid)
@@ -153,19 +194,12 @@ def diff_wireframes(old: Optional[dict], new: dict) -> dict:
             # Label from the OLD component so the arrow reads as a change:
             # 'Table (orders) → suppliers', not 'Table (suppliers) → suppliers'.
             tgt = _bare_table(nc.get('source')) or 'unbound'
-            d['rebound'].append(f'{_comp_label(oc)} → {tgt}')
+            d['rebound'].append(f'{_tree_label(oe)} → {tgt}')
         if oe['container'] != ne['container']:
             d['container_moved'].append(f'{label} → {ne["container"]}')
 
         if _layout_key(oc, 'gridLayout') != _layout_key(nc, 'gridLayout'):
-            d['moved_desktop'] += 1
-        if _layout_key(oc, 'tabletGridLayout') != _layout_key(nc, 'tabletGridLayout'):
-            d['moved_tablet'] += 1
-        if _layout_key(oc, 'mobileGridLayout') != _layout_key(nc, 'mobileGridLayout'):
-            d['moved_mobile'] += 1
-        if (bool(oc.get('hiddenOnTablet')) != bool(nc.get('hiddenOnTablet'))
-                or bool(oc.get('hiddenOnMobile')) != bool(nc.get('hiddenOnMobile'))):
-            d['visibility'] += 1
+            d[f'moved_{ne.get("tree") or "desktop"}'] += 1
 
         # aiPanel prompt changes carry the new prompt into the notes — this
         # is the "versions lose any prompts" capture fix, not generation.
@@ -181,23 +215,38 @@ def diff_wireframes(old: Optional[dict], new: dict) -> dict:
         if o_rest != n_rest:
             d['edited'] += 1
 
-    # Sections — matched by id.
-    old_secs = {s['id']: s for s in old.get('layout') or [] if isinstance(s, dict) and s.get('id')}
-    new_secs = {s['id']: s for s in new.get('layout') or [] if isinstance(s, dict) and s.get('id')}
-    for sid, s in new_secs.items():
-        nm = s.get('title') or s.get('name') or 'section'
-        if sid not in old_secs:
-            d['sections'].append(f'added section “{nm}”')
-            continue
-        os_ = old_secs[sid]
-        for prop, word in (('name', 'renamed'), ('key_field', 'key field'),
-                           ('default', 'default'), ('scrollable', 'scrollable')):
-            if (os_.get(prop) or None) != (s.get(prop) or None):
-                d['sections'].append(f'section “{nm}” {word} changed')
-    for sid, s in old_secs.items():
-        if sid not in new_secs:
+    # Breakpoint trees appearing/disappearing wholesale — one fragment (the
+    # per-component adds/removes for these trees were suppressed above).
+    for vp in ('mobile', 'tablet'):
+        if vp in fresh_trees:
+            d['sections'].insert(0, f'authored {vp} layout')
+        elif vp in gone_trees:
+            d['sections'].insert(0, f'removed {vp} layout')
+
+    # Sections — matched by id, per tree.
+    old_tree_secs = {name: secs for _, name, secs in _trees(old)}
+    for _, tree_name, sections_new in _trees(new):
+        prefix = '' if tree_name == 'desktop' else f'{tree_name} '
+        old_secs = {s['id']: s for s in old_tree_secs.get(tree_name) or []
+                    if isinstance(s, dict) and s.get('id')}
+        new_secs = {s['id']: s for s in sections_new
+                    if isinstance(s, dict) and s.get('id')}
+        if tree_name != 'desktop' and tree_name not in old_tree_names:
+            continue  # whole tree is new — covered by the fragment above
+        for sid, s in new_secs.items():
             nm = s.get('title') or s.get('name') or 'section'
-            d['sections'].append(f'removed section “{nm}”')
+            if sid not in old_secs:
+                d['sections'].append(f'added {prefix}section “{nm}”')
+                continue
+            os_ = old_secs[sid]
+            for prop, word in (('name', 'renamed'), ('key_field', 'key field'),
+                               ('default', 'default'), ('scrollable', 'scrollable')):
+                if (os_.get(prop) or None) != (s.get(prop) or None):
+                    d['sections'].append(f'{prefix}section “{nm}” {word} changed')
+        for sid, s in old_secs.items():
+            if sid not in new_secs:
+                nm = s.get('title') or s.get('name') or 'section'
+                d['sections'].append(f'removed {prefix}section “{nm}”')
 
     # Modals — presence + title only (their components diff above).
     old_mods = {m['id']: m for m in old.get('modals') or [] if isinstance(m, dict) and m.get('id')}
@@ -262,8 +311,6 @@ def _fragments(d: dict) -> list[str]:
         moved_bits.append(f'{d["moved_mobile"]} mobile')
     if moved_bits:
         frags.append('Layout: ' + ', '.join(moved_bits) + ' repositioned')
-    if d['visibility']:
-        frags.append(f'{d["visibility"]} breakpoint visibility toggled')
     if d['edited']:
         frags.append(f'{d["edited"]} component{"s" if d["edited"] != 1 else ""} edited')
     return frags

@@ -22,14 +22,23 @@ flags missing sources at Build time.
 
 Storage columns are nullable: prose-only pages keep working unchanged.
 
-Responsive layouts — each Component carries `gridLayout` (24-col desktop,
-required), plus optional `tabletGridLayout` (12-col) and `mobileGridLayout`
-(4-col), plus `hiddenOnTablet` / `hiddenOnMobile` toggles. When a
-breakpoint override is None, the runtime falls back to the global auto-stack
-CSS in the iframe shell (single-column, document order). Author-managed via
-the design canvas viewport toggle — the AI generation prompt is instructed
-NOT to populate them. The three GridLayouts are independent coordinate
-spaces (different grids), not literal coordinate inheritance.
+Responsive layouts — independent trees per breakpoint. `doc.layout` is the
+desktop/base tree and always exists. `doc.breakpoints.mobile` /
+`doc.breakpoints.tablet` are each either None (not authored — the runtime
+renders the desktop tree, and on narrow screens the iframe-shell safety-net
+CSS auto-stacks it to one column) or a COMPLETE, independent section tree on
+that breakpoint's grid (mobile 4-col, tablet 12-col; see grid_spec.VIEWPORTS).
+Component/section ids may repeat ACROSS trees (a mobile tree derived from
+desktop keeps ids so bindings, action targets, and ?sel= deep links keep
+working) but must be unique WITHIN a tree. Exactly one tree is mounted at a
+time. Modals, actions, and pageTriggers are global — shared by all trees.
+Author-managed via the design canvas viewport toggle; the AI generation
+prompt never populates breakpoint trees.
+
+DEPRECATED (pre-2026-07 override model): each Component still carries
+`tabletGridLayout` / `mobileGridLayout` / `hiddenOnTablet` / `hiddenOnMobile`
+fields so old docs load under extra='forbid'. They are inert — renderers
+ignore them and the canvas strips them on save. Do not read or write them.
 """
 
 import re
@@ -135,6 +144,7 @@ class TextComponent(BaseModel):
     kind: Literal['text'] = 'text'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -188,6 +198,7 @@ class BlockTextComponent(BaseModel):
     kind: Literal['blockText'] = 'blockText'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -231,6 +242,7 @@ class ImageComponent(BaseModel):
     kind: Literal['image'] = 'image'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -254,6 +266,7 @@ class DividerComponent(BaseModel):
     kind: Literal['divider'] = 'divider'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -275,6 +288,7 @@ class VerticalLineComponent(BaseModel):
     kind: Literal['verticalLine'] = 'verticalLine'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -318,6 +332,7 @@ class TabsComponent(BaseModel):
     kind: Literal['tabs'] = 'tabs'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -373,6 +388,7 @@ class TableComponent(BaseModel):
     kind: Literal['table'] = 'table'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -409,6 +425,7 @@ class CardGridComponent(BaseModel):
     kind: Literal['cardGrid'] = 'cardGrid'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -440,6 +457,7 @@ class KanbanComponent(BaseModel):
     kind: Literal['kanban'] = 'kanban'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -522,6 +540,7 @@ class DetailComponent(BaseModel):
     kind: Literal['detail'] = 'detail'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -568,6 +587,7 @@ class KpiComponent(BaseModel):
     kind: Literal['kpi'] = 'kpi'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -622,6 +642,7 @@ class ChartComponent(BaseModel):
     kind: Literal['chart'] = 'chart'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -703,6 +724,7 @@ class FilterBarComponent(BaseModel):
     kind: Literal['filterBar'] = 'filterBar'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -746,6 +768,7 @@ class InputComponent(BaseModel):
     kind: Literal['input'] = 'input'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -801,6 +824,7 @@ class IconButtonComponent(BaseModel):
     kind: Literal['iconButton'] = 'iconButton'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -858,6 +882,7 @@ class CheckboxComponent(BaseModel):
     kind: Literal['checkbox'] = 'checkbox'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -904,6 +929,7 @@ class RichTextEditorComponent(BaseModel):
     kind: Literal['richTextEditor'] = 'richTextEditor'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -962,6 +988,7 @@ class AIPanelComponent(BaseModel):
     kind: Literal['aiPanel'] = 'aiPanel'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -1178,6 +1205,7 @@ class ButtonComponent(BaseModel):
     kind: Literal['button'] = 'button'
     notes: str = ''
     gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
     tabletGridLayout: Optional[GridLayout] = None
     mobileGridLayout: Optional[GridLayout] = None
     hiddenOnTablet: bool = False
@@ -1332,6 +1360,28 @@ DetailComponent.model_rebuild()
 ModalComponent.model_rebuild()
 
 
+# ───── Per-breakpoint layout trees ──────────────────────────────────────────
+
+class BreakpointTree(BaseModel):
+    """A complete, independent section tree for one non-desktop breakpoint.
+
+    Wrapper object (rather than a bare list[Section]) so per-tree metadata
+    can be added later without another doc-shape change. An authored tree —
+    even one with a single empty section — replaces the desktop tree
+    entirely at its breakpoint; there is no per-component inheritance."""
+    model_config = ConfigDict(extra='forbid')
+    layout: list[Section] = []
+
+
+class Breakpoints(BaseModel):
+    """Authored non-desktop trees. None = not authored: the runtime renders
+    the desktop tree at that width and the iframe-shell safety-net CSS
+    auto-stacks it. Desktop has no entry here — it IS doc.layout."""
+    model_config = ConfigDict(extra='forbid')
+    mobile: Optional[BreakpointTree] = None
+    tablet: Optional[BreakpointTree] = None
+
+
 # ───── Document root ────────────────────────────────────────────────────────
 
 # ───── Actions (custom behaviors authored in prose, generated as JS) ────────
@@ -1400,6 +1450,10 @@ class WireframeDoc(BaseModel):
     # names degrade to plain rendering — the shell resolves, never errors.
     stylePreset: Optional[str] = None
     layout: list[Section] = []
+    # Independent per-breakpoint trees (mobile 4-col, tablet 12-col). None —
+    # the common case — means no breakpoint has been authored. See the module
+    # docstring for the fallback contract.
+    breakpoints: Optional[Breakpoints] = None
     # Page-scoped modal surfaces. Addressed by id from button/row openModal
     # actions. A page can declare zero or many modals; they don't appear on
     # the layout grid until triggered.
@@ -1605,6 +1659,11 @@ def validate_wireframe_doc(
         result.add('$', f'Shape validation failed: {exc}')
         return result
 
+    # Id uniqueness is scoped PER TREE: within one tree's sections plus the
+    # global modals, ids must be unique. The same id in the desktop tree and
+    # an authored breakpoint tree is legal and expected (a derived mobile
+    # tree keeps ids so bindings/actions/deep-links keep working). seen_ids
+    # is re-seeded from the modal-scope base before each tree's walk.
     seen_ids: set[str] = set()
 
     def check_id(node_id: str, path: str) -> None:
@@ -1921,17 +1980,15 @@ def validate_wireframe_doc(
             if comp.field:
                 validate_field(comp.field, cat, f'{path}.field', dotted_ok=False)
 
-    def validate_section(sec: Section, path: str) -> None:
+    def validate_section(sec: Section, path: str, max_cols: int = 24, max_rows: int = 24) -> None:
         check_id(sec.id, f'{path}.id')
         for i, comp in enumerate(sec.components):
-            validate_component(comp, f'{path}.components[{i}]')
+            validate_component(comp, f'{path}.components[{i}]', max_cols=max_cols, max_rows=max_rows)
 
-    for i, sec in enumerate(wf.layout):
-        validate_section(sec, f'layout[{i}]')
-
-    # Modals: validate inner components on the modal's own grid (gridCols ×
-    # gridRows). Modals don't claim cells on the page layout, so they bypass
-    # the section-grid bounds check.
+    # Modals first — they're global (shared by every tree), so their ids form
+    # the base id-scope each tree's walk is seeded with. Inner components
+    # validate on the modal's own grid (gridCols × gridRows); modals don't
+    # claim cells on any section grid.
     modal_ids: set[str] = set()
     for mi, modal in enumerate(wf.modals):
         path = f'modals[{mi}]'
@@ -1944,6 +2001,26 @@ def validate_wireframe_doc(
                 comp, f'{path}.components[{ci}]',
                 max_cols=modal.gridCols, max_rows=modal.gridRows,
             )
+    shared_ids = set(seen_ids)
+
+    # Every tree: desktop (doc.layout) plus each authored breakpoint tree,
+    # walked with its own grid bounds and its own id scope. Non-desktop rows
+    # bound at MAX_ROWS, not 24 — stacked trees are legitimately tall.
+    def _authored_trees():
+        yield 'layout', wf.layout, 24, 24
+        bp = wf.breakpoints
+        if bp is not None:
+            for vp in ('mobile', 'tablet'):
+                tree = getattr(bp, vp)
+                if tree is not None:
+                    yield (f'breakpoints.{vp}.layout', tree.layout,
+                           grid_spec.VIEWPORTS[vp]['cols'], grid_spec.MAX_ROWS)
+
+    for tree_path, sections, tree_cols, tree_rows in _authored_trees():
+        seen_ids.clear()
+        seen_ids.update(shared_ids)
+        for i, sec in enumerate(sections):
+            validate_section(sec, f'{tree_path}[{i}]', max_cols=tree_cols, max_rows=tree_rows)
 
     # openModal / rowOpenModal targets must reference a real modal id.
     def check_modal_targets(comp, path: str) -> None:
@@ -2008,9 +2085,10 @@ def validate_wireframe_doc(
                 for ci, child in enumerate(rt.components):
                     check_modal_targets(child, f'{path}.rowTemplate.components[{ci}]')
 
-    for si, sec in enumerate(wf.layout):
-        for ci, comp in enumerate(sec.components):
-            check_modal_targets(comp, f'layout[{si}].components[{ci}]')
+    for tree_path, sections, _cols, _rows in _authored_trees():
+        for si, sec in enumerate(sections):
+            for ci, comp in enumerate(sec.components):
+                check_modal_targets(comp, f'{tree_path}[{si}].components[{ci}]')
     for mi, modal in enumerate(wf.modals):
         for ci, comp in enumerate(modal.components):
             check_modal_targets(comp, f'modals[{mi}].components[{ci}]')

@@ -733,124 +733,33 @@ GRAMMAR
 - Components NEVER overlap (the editor rejects overlap). Empty cells are
   intentional whitespace; do NOT fill them in.
 
-RESPONSIVE LAYOUT — per-breakpoint overrides (mobile / tablet)
-- Every Component may carry optional fields the designer set from the
-  canvas's viewport toggle:
-    tabletGridLayout: {{ col, row, colSpan, rowSpan }} | null
-    mobileGridLayout: {{ col, row, colSpan, rowSpan }} | null
-    hiddenOnTablet:   bool (default false)
-    hiddenOnMobile:   bool (default false)
-  None / false on every component → page is desktop-only; emit no responsive
-  CSS, skip the rest of this section.
+RESPONSIVE LAYOUT — independent trees per breakpoint (canvas-authored, NOT yours)
+Responsive layout is authored entirely on the design canvas and is NOT part of
+your job. Follow these rules and emit NOTHING extra for responsiveness:
 
-- The mobile coordinate space is 4 columns; tablet is 12 columns. Desktop is
-  the 24×24 grid you already render. Each space is independent: a value of
-  `colSpan: 4` means full-width on mobile, half-width on tablet, narrow-third
-  on desktop.
+  (1) You author the DESKTOP layout only. Emit the sections in `layout` on the
+      24-column desktop grid exactly as you do today. Do NOT emit any @media
+      rules, any <style> element for breakpoints, or any per-breakpoint CSS.
 
-- When ANY component on the page has a non-null tabletGridLayout or
-  mobileGridLayout, OR hiddenOnTablet / hiddenOnMobile is true, you MUST emit
-  per-breakpoint CSS that honors those overrides. The runtime iframe shell
-  includes a generic safety-net CSS that collapses every grid to one column
-  below 768px — your per-breakpoint rules must beat it via higher specificity
-  (id selectors) PLUS `!important`.
+  (2) A separate `breakpoints` object (breakpoints.mobile / breakpoints.tablet,
+      each an independent full layout tree) may exist on the wireframe. It is
+      authored on the canvas and carried across regeneration untouched — you do
+      NOT read it, write it, or include it in your tool call. Leave it alone.
 
-- THE CONTRACT:
+  (3) The runtime picks which tree to render by matchMedia (mobile ≤767px,
+      tablet 768–1023px, else desktop), remounting on a breakpoint crossing.
+      When an AUTHORED non-desktop tree is mounted it sets `data-cj-authored-bp`
+      on <body>; the shell's safety-net CSS is gated off by that attribute so
+      the authored grid renders as designed. All of this is handled by the
+      runtime shell + renderer — you emit none of it.
 
-  (1) Give each Section's grid div an `id` attribute:
-        id: 'cj-sec-' + section.id
-      Give each Component's outer wrapper div an `id` attribute:
-        id: 'cj-cmp-' + comp.id
-      These ids are the per-breakpoint CSS selectors. ID selectors have
-      specificity (1,0,0) which beats the safety-net's attribute selectors
-      (0,1,0), so your responsive rules always win.
+  (4) When NO non-desktop tree is authored, the shell's generic safety-net CSS
+      auto-stacks your desktop grid into a single column below 768px. That is
+      the correct fallback — do not try to pre-empt it with your own CSS.
 
-  (2) Emit a single <style> element as the FIRST child of the page's outer
-      App div, containing all responsive rules concatenated. Structure:
-
-        @media (max-width: 1023px) and (min-width: 768px) {{
-          /* TABLET — 12-col coordinate space */
-          #cj-sec-<sectionId> {{
-            grid-template-columns: repeat(12, 1fr) !important;
-            grid-template-rows: none !important;
-            grid-auto-rows: minmax(40px, auto) !important;
-            flex: 0 0 auto !important;
-          }}
-          #cj-cmp-<compId-A> {{
-            grid-column: <tabletGridLayout.col> / span <tabletGridLayout.colSpan> !important;
-            grid-row: <tabletGridLayout.row> / span <tabletGridLayout.rowSpan> !important;
-          }}
-          #cj-cmp-<compId-B> {{ display: none !important; }}  /* hiddenOnTablet */
-        }}
-        @media (max-width: 767px) {{
-          /* MOBILE — 4-col coordinate space */
-          #cj-sec-<sectionId> {{
-            grid-template-columns: repeat(4, 1fr) !important;
-            grid-template-rows: none !important;
-            grid-auto-rows: minmax(40px, auto) !important;
-            flex: 0 0 auto !important;
-          }}
-          #cj-cmp-<compId-A> {{
-            grid-column: <mobileGridLayout.col> / span <mobileGridLayout.colSpan> !important;
-            grid-row: <mobileGridLayout.row> / span <mobileGridLayout.rowSpan> !important;
-          }}
-          #cj-cmp-<compId-B> {{ display: none !important; }}  /* hiddenOnMobile */
-        }}
-
-      Render the <style> as a child element (NOT a sibling of the app div):
-        React.createElement('div', {{ style: {{ ...outerStyle }} }},
-          React.createElement('style', {{ dangerouslySetInnerHTML: {{ __html: '<the CSS string>' }} }}),
-          ...sections
-        )
-
-  (3) Only include a per-component rule when that component has a per-
-      breakpoint value at THAT breakpoint:
-        - tabletGridLayout set → emit a tablet grid-column/grid-row rule.
-        - mobileGridLayout set → emit a mobile grid-column/grid-row rule.
-        - hiddenOnTablet true  → emit a tablet `display: none !important` rule
-                                 (skip the placement rule entirely).
-        - hiddenOnMobile true  → emit a mobile `display: none !important` rule.
-      Components without an override at a given breakpoint inherit the
-      safety-net behavior at that breakpoint (full-width auto-flow in DOM
-      order) — do not emit explicit rules for them.
-
-  (4) Emit a per-section grid-template-columns rule at every breakpoint where
-      that section contains at least one explicit per-breakpoint placement.
-      Without this rule the safety-net forces the section to a single column
-      and your per-component column spans get clipped.
-
-  (5) Top-level section grids get the full per-breakpoint CSS contract
-      above. Inner grids (Tabs, Detail, Modal) keep their desktop layout at
-      every breakpoint — the safety-net's generic collapse handles them.
-
-  (5b) TABLE CELLS — The designer (and the viewport-prefill AI) author each
-       cell explicitly. Render exactly what they put there; do not invent
-       responsive behavior that overrides their layout. Two requirements:
-
-       (a) Give each <th> and <td> inside the table its component id:
-             <th id={{'cj-cmp-' + headerCell.id}} ...>
-             <td id={{'cj-cmp-' + rowCell.id}} ...>
-           These ids let per-cell visibility CSS target the right element.
-
-       (b) Honor `hiddenOnMobile` / `hiddenOnTablet` on individual table
-           cells (both headerStrip and rowTemplate children). For each
-           cell with hiddenOnMobile true, emit inside the mobile @media:
-             #cj-cmp-<cellId> {{ display: none !important; }}
-           Same pattern for tablet. The prefill AI uses these flags to
-           drop secondary columns on small screens; render that intent
-           faithfully and stop there.
-
-       Do NOT emit any rule that changes a cell's grid-column, grid-row,
-       grid-template-columns, or display values on mobile/tablet beyond
-       what the designer authored. Cells stay at their authored grid
-       coordinates at every breakpoint. The table will look narrower on
-       a phone — that is the designer's responsibility to handle by
-       hiding columns and authoring layouts that fit, not yours to
-       paper over with single-column-stack overrides.
-
-  (6) Empty CSS is fine — if NO component has any per-breakpoint field set
-      AND no table cell has hiddenOnMobile/hiddenOnTablet, emit no <style>
-      element at all (the safety-net handles everything).
+  (5) IGNORE the deprecated per-component fields `tabletGridLayout`,
+      `mobileGridLayout`, `hiddenOnTablet`, `hiddenOnMobile` if you ever see
+      them on an old doc. They are inert; never read them and never emit them.
 
 BACKGROUND FILL — per component
 - Every component may carry a `background` string field. Apply it as the cell
@@ -6050,9 +5959,15 @@ async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest, user_id:
     def _has_content(doc) -> bool:
         if not doc:
             return False
-        for sec in doc.get('layout') or []:
-            if (sec or {}).get('components'):
-                return True
+        trees = [doc.get('layout') or []]
+        bps = doc.get('breakpoints') or {}
+        if isinstance(bps, dict):
+            trees += [(t or {}).get('layout') or []
+                      for t in (bps.get('mobile'), bps.get('tablet')) if isinstance(t, dict)]
+        for tree in trees:
+            for sec in tree:
+                if (sec or {}).get('components'):
+                    return True
         for m in doc.get('modals') or []:
             if (m or {}).get('components'):
                 return True
@@ -6117,10 +6032,6 @@ class WireframeFromProseRequest(BaseModel):
     image: str | None = None  # data URL: data:image/png;base64,... or data:application/pdf;base64,...
 
 
-class PrefillViewportLayoutRequest(BaseModel):
-    viewport: str  # 'mobile' | 'tablet'
-
-
 @router.post("/pages/{page_id}/wireframe-from-prose")
 async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
                                 user_id: str = Depends(require_user)):
@@ -6151,6 +6062,7 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
 
     existing_wireframe = None
     existing_style_preset = None
+    existing_breakpoints = None
     wf_raw = page.get("wireframe_doc")
     if wf_raw:
         wf = _json.loads(wf_raw) if isinstance(wf_raw, str) else wf_raw
@@ -6158,12 +6070,22 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
         # The intent compiler emits a fresh doc, so carry the theme across
         # regeneration — re-prompting must not strip it.
         existing_style_preset = (wf or {}).get("stylePreset")
+        # breakpoints (per-breakpoint layout trees) are authored on the canvas,
+        # never by the AI (the AI tool schema doesn't include them). Carry them
+        # across regeneration the same way — re-prompting the desktop layout
+        # must not silently discard an authored mobile/tablet tree.
+        existing_breakpoints = (wf or {}).get("breakpoints")
         if body.amend:
             # Only treat as amend-target if there's actual content. An empty
             # shell (no sections with components) is effectively no wireframe.
-            has_content = wf and any(
-                (s or {}).get("components") for s in (wf.get("layout") or [])
-            )
+            # Authored breakpoint trees count as content too — a doc whose
+            # only substance is a mobile tree must not be discarded as empty.
+            _bps = (wf or {}).get("breakpoints") or {}
+            _all_secs = list(wf.get("layout") or []) + [
+                s for t in (_bps.get("mobile"), _bps.get("tablet"))
+                if isinstance(t, dict) for s in t.get("layout") or []
+            ]
+            has_content = wf and any((s or {}).get("components") for s in _all_secs)
             if has_content:
                 existing_wireframe = wf
 
@@ -6191,10 +6113,11 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
             while True:
                 try:
                     result = await asyncio.wait_for(asyncio.shield(task), timeout=15.0)
-                    if (existing_style_preset is not None
-                            and isinstance(result, dict)
-                            and result.get("wireframe_doc")):
-                        result["wireframe_doc"]["stylePreset"] = existing_style_preset
+                    if (isinstance(result, dict) and result.get("wireframe_doc")):
+                        if existing_style_preset is not None:
+                            result["wireframe_doc"]["stylePreset"] = existing_style_preset
+                        if existing_breakpoints is not None:
+                            result["wireframe_doc"]["breakpoints"] = existing_breakpoints
                     yield _json.dumps(result)
                     return
                 except asyncio.TimeoutError:
@@ -6205,64 +6128,6 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
             yield _json.dumps({"error": e.detail, "wireframe_doc": None})
         except Exception as e:
             yield _json.dumps({"error": str(e), "wireframe_doc": None})
-
-    return StreamingResponse(stream(), media_type="application/json")
-
-
-@router.post("/pages/{page_id}/prefill-viewport-layout")
-async def prefill_viewport_layout(page_id: str, body: PrefillViewportLayoutRequest,
-                                    user_id: str = Depends(require_user)):
-    """Generate per-component placement decisions for a non-desktop viewport
-    (mobile or tablet). Returns a list of {id, hidden, layout} decisions;
-    the client applies them onto the active wireframe (writing layout into
-    mobileGridLayout/tabletGridLayout and hidden into hiddenOnMobile/
-    hiddenOnTablet) and saves via the normal wireframe save path.
-
-    Streams whitespace keepalive past the ALB 60s idle timeout per
-    [feedback_alb_streaming_required] — same shape as wireframe-from-prose.
-    """
-    from src.conjure.wireframe_gen import generate_viewport_layout_decisions
-    import json as _json
-
-    if body.viewport not in ("mobile", "tablet"):
-        raise HTTPException(status_code=400, detail="viewport must be 'mobile' or 'tablet'")
-
-    pool = await get_conjure_pool()
-    page = await _assert_page_access(pool, page_id, user_id)
-
-    wf_raw = page.get("wireframe_doc")
-    if not wf_raw:
-        raise HTTPException(status_code=400, detail="Page has no wireframe to pre-fill from")
-    wireframe_doc = _json.loads(wf_raw) if isinstance(wf_raw, str) else wf_raw
-    if not (wireframe_doc.get("layout") or []):
-        raise HTTPException(status_code=400, detail="Wireframe has no sections")
-
-    ai_model = await _get_ai_model()
-    await token_usage.check_caps(pool, user_id)
-
-    import asyncio
-    async def stream():
-        task = asyncio.create_task(generate_viewport_layout_decisions(
-            claude_client=_claude,
-            model=ai_model,
-            wireframe_doc=wireframe_doc,
-            viewport=body.viewport,
-            pool=pool,
-            user_id=user_id,
-            page_id=page_id,
-        ))
-        try:
-            while True:
-                try:
-                    decisions = await asyncio.wait_for(asyncio.shield(task), timeout=15.0)
-                    yield _json.dumps({"decisions": decisions})
-                    return
-                except asyncio.TimeoutError:
-                    yield " "
-        except HTTPException as e:
-            yield _json.dumps({"error": e.detail, "decisions": None})
-        except Exception as e:
-            yield _json.dumps({"error": str(e), "decisions": None})
 
     return StreamingResponse(stream(), media_type="application/json")
 

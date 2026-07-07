@@ -80,6 +80,14 @@
     function bgExpr(comp) {
       var explicit = comp && comp.background;
       if (explicit) return explicit;
+      // Panes nested inside a panel (Detail layout) default to transparent
+      // so they sit ON the panel's fill instead of painting the canvas-
+      // level widget surface over it. Author-explicit backgrounds still
+      // win above; a preset can tint panel children via its panelChild
+      // slot (--cj-panel-child-bg). `__panelChild` is injected by the
+      // panel renderer; it never appears in an authored wireframe.
+      // Mirrors _bg_expr in wireframe_render.py.
+      if (comp && comp.__panelChild) return 'var(--cj-panel-child-bg, transparent)';
       return brandDefaultBg(comp && comp.kind);
     }
 
@@ -174,7 +182,13 @@
         'data-cj-kind': comp.kind,
         'data-cj-id': comp.id,
         // Stable style-preset hook (style_presets.js selectors).
-        className: 'cj-cmp cj-kind-' + comp.kind,
+        // cj-panel-child marks a pane nested on a panel (Detail layout):
+        // its FILL blends to the panel (transparent default via bgExpr),
+        // while preset widget chrome (border, shadow) stays — the
+        // component keeps its identity. A preset whose chrome IS a fill
+        // effect (glass frost) opts out via its panelChild slot.
+        className: 'cj-cmp cj-kind-' + comp.kind
+          + (comp.__panelChild ? ' cj-panel-child' : ''),
         key: comp.id,
         style: style,
       }, inner);
@@ -2446,7 +2460,11 @@
         };
         inner = buttonInnerEl(c, onBtnClick, null, ctx);
       } else {
-        inner = renderComponent(c, ctx);
+        // Full-widget kinds (KPI, chart, table, …) placed on the Detail
+        // panel: mark them as panel children so wrapCell defaults their
+        // background to transparent — they blend with the panel they sit
+        // on rather than painting the canvas-level surface color.
+        inner = renderComponent(Object.assign({}, c, { __panelChild: true }), ctx);
       }
 
       return h('div', {
@@ -2622,10 +2640,25 @@
       }
     }
 
+    // Iterate every section list in the doc: the desktop tree (wf.layout)
+    // plus each AUTHORED breakpoint tree. Union walk — collectors that need
+    // one tree pass a tree-scoped doc ({layout: tree, modals: [...]}).
+    // Mirrors _walk_components' tree coverage in wireframe_render.py.
+    function eachTreeSections(wf, fn) {
+      ((wf && wf.layout) || []).forEach(fn);
+      var bps = (wf && wf.breakpoints) || {};
+      ['mobile', 'tablet'].forEach(function (vp) {
+        var tree = bps[vp];
+        if (tree && typeof tree === 'object') {
+          (tree.layout || []).forEach(fn);
+        }
+      });
+    }
+
     function _walkAiPanels(wf, visit) {
-      // Walk every aiPanel anywhere in the wireframe (sections, tabs,
-      // detail layouts, table strips, modals). Mirrors _walk_aipanels
-      // in router.py.
+      // Walk every aiPanel anywhere in the wireframe (sections — every
+      // tree — tabs, detail layouts, table strips, modals). Mirrors
+      // _walk_aipanels in router.py.
       if (!wf || typeof wf !== 'object') return;
       function walk(comps) {
         if (!Array.isArray(comps)) return;
@@ -2647,7 +2680,7 @@
           }
         }
       }
-      (wf.layout || []).forEach(function (s) { walk(s && s.components); });
+      eachTreeSections(wf, function (s) { walk(s && s.components); });
       (wf.modals || []).forEach(function (m) { walk(m && m.components); });
     }
 
@@ -4511,7 +4544,10 @@
       // The flex value gives the grid its height inside the page's column
       // flex layout. Without it, `1fr` rows collapse to content sizing and
       // the layout reads completely wrong for sparse sections.
-      var cols = section.gridCols || 24;
+      // Column count comes from the tree being rendered (24 desktop,
+      // 12 tablet, 4 mobile) — same section idiom at every breakpoint,
+      // only the grid width differs. Explicit section.gridCols still wins.
+      var cols = section.gridCols || (ctx && ctx.treeCols) || 24;
       var rows = section.gridRows || 24;
       var scrollable = !!section.scrollable;
       var components = section.components || [];
@@ -4629,230 +4665,67 @@
       }, []);
     }
 
-    // ── Responsive (@media) style emit ───────────────────────────────────
+    // ── Breakpoint tree pick ─────────────────────────────────────────────
     //
-    // The Python emitter generates a <style> element with @media-wrapped
-    // rules that (a) reposition components carrying tablet/mobile grid
-    // overrides and (b) regrid the immediate container (section, modal,
-    // detail) to the breakpoint's column count. Without this, mobile-
-    // authored layouts collapse to the desktop grid and look nothing like
-    // the canvas's mobile preview. Mirrors _emit_responsive_style in
-    // src/conjure/wireframe_render.py — keep them in sync.
+    // Independent trees per breakpoint: wf.layout is the desktop/base tree;
+    // wf.breakpoints.mobile / .tablet are complete authored trees or null.
+    // Exactly one tree renders at a time. An unauthored breakpoint renders
+    // the desktop tree — on narrow screens the iframe shell's safety-net
+    // CSS auto-stacks it. While an AUTHORED non-desktop tree is mounted,
+    // <body> carries data-cj-authored-bp, which gates that safety net OFF
+    // so the authored 4/12-col grid renders exactly as designed. Mirrors
+    // render_page + _cjUseViewport in wireframe_render.py — keep in sync.
 
-    var _MODAL_BREAKPOINT_FIELDS = [
-      'tabletPreviewWidth', 'tabletPreviewHeight', 'tabletGridCols', 'tabletGridRows',
-      'mobilePreviewWidth', 'mobilePreviewHeight', 'mobileGridCols', 'mobileGridRows',
-    ];
+    var TREE_COLS = { desktop: 24, tablet: 12, mobile: 4 };
 
-    function _hasAnyResponsive(wf) {
-      var found = false;
-      function walk(comps) {
-        if (!Array.isArray(comps)) return;
-        for (var i = 0; i < comps.length; i++) {
-          var c = comps[i];
-          if (!c || typeof c !== 'object') continue;
-          if (c.tabletGridLayout || c.mobileGridLayout) found = true;
-          if (c.hiddenOnTablet || c.hiddenOnMobile) found = true;
-          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
-            for (var j = 0; j < c.tabs.length; j++) walk((c.tabs[j] || {}).components);
-          } else if (c.kind === 'detail') {
-            walk(((c.layout) || {}).components);
-          } else if (c.kind === 'table') {
-            walk(((c.headerStrip) || {}).components);
-            walk(((c.rowTemplate) || {}).components);
-          }
-        }
+    function treeFor(wf, vp) {
+      var bps = (wf && wf.breakpoints) || {};
+      if (vp !== 'desktop' && bps[vp] && typeof bps[vp] === 'object') {
+        // Authored non-desktop tree: rendered on its own column count.
+        return { sections: bps[vp].layout || [], authored: true,
+                 cols: TREE_COLS[vp] || TREE_COLS.desktop };
       }
-      (wf.layout || []).forEach(function (s) { walk(s && s.components); });
-      (wf.modals || []).forEach(function (m) {
-        walk(m && m.components);
-        for (var k = 0; k < _MODAL_BREAKPOINT_FIELDS.length; k++) {
-          if (m && m[_MODAL_BREAKPOINT_FIELDS[k]] != null) { found = true; break; }
-        }
-      });
-      return found;
+      // Fallback: the DESKTOP tree mounts even at a narrow viewport (no
+      // authored tree to switch to). It was authored on the 24-col grid, so
+      // its section cols MUST stay desktop — the shell safety net (gated on
+      // by the absent data-cj-authored-bp attr) collapses it to one column.
+      // Keying cols off `vp` here would render the desktop tree on a 4-col
+      // grid and overflow its col:9 cells into implicit tracks.
+      return { sections: (wf && wf.layout) || [], authored: false,
+               cols: TREE_COLS.desktop };
     }
 
-    function _regridRule(selector, cols, kind) {
-      // Sections keep a 40px row floor for legitimately empty/placeholder
-      // cells. Modals and details use plain auto — they hold real content
-      // and a 40px floor multiplies any oversized rowSpan into wasted height.
-      var autoRows = (kind === 'section') ? 'minmax(40px, auto)' : 'auto';
-      var chrome = (kind === 'section') ? 'flex: 0 0 auto !important; ' : '';
-      return selector + ' { '
-        + 'grid-template-columns: repeat(' + cols + ', 1fr) !important; '
-        + 'grid-template-rows: none !important; '
-        + 'grid-auto-rows: ' + autoRows + ' !important; '
-        + chrome
-        + '}';
+    function pickViewportFromWindow() {
+      if (window.__CONJURE_VIEWPORT__) return window.__CONJURE_VIEWPORT__;
+      try {
+        if (window.matchMedia('(max-width: 767px)').matches) return 'mobile';
+        if (window.matchMedia('(max-width: 1023px)').matches) return 'tablet';
+      } catch (e) { /* matchMedia unavailable -> desktop */ }
+      return 'desktop';
     }
 
-    function _modalPanelSizeRule(mid, width, height, desktopW, desktopH) {
-      var w = (width != null) ? width : desktopW;
-      var h = (height != null) ? height : desktopH;
-      if (w == null && h == null) return '';
-      var parts = [];
-      if (w != null) parts.push('width: ' + parseInt(w, 10) + 'px !important');
-      if (h != null) parts.push('height: ' + parseInt(h, 10) + 'px !important');
-      return '#cj-mdl-' + mid + '-panel { ' + parts.join('; ') + '; }';
+    // Current breakpoint. opts.viewport (canvas/preview) wins for
+    // determinism; otherwise matchMedia with a live re-pick when the
+    // window crosses a boundary.
+    function useViewport(opts) {
+      var forced = (opts && opts.viewport) || null;
+      var st = React.useState(forced || pickViewportFromWindow);
+      React.useEffect(function () {
+        if (forced || window.__CONJURE_VIEWPORT__ || !window.matchMedia) return undefined;
+        var qs = [window.matchMedia('(max-width: 767px)'),
+                  window.matchMedia('(max-width: 1023px)')];
+        function onCh() { st[1](pickViewportFromWindow()); }
+        qs.forEach(function (q) {
+          q.addEventListener ? q.addEventListener('change', onCh) : q.addListener(onCh);
+        });
+        return function () {
+          qs.forEach(function (q) {
+            q.removeEventListener ? q.removeEventListener('change', onCh) : q.removeListener(onCh);
+          });
+        };
+      }, [forced]);
+      return forced || st[0];
     }
-
-    function buildResponsiveCss(wf) {
-      if (!_hasAnyResponsive(wf)) return '';
-
-      var tabletRules = [];
-      var mobileRules = [];
-      var sectionsTablet = new Set();
-      var sectionsMobile = new Set();
-      var modalsTablet = new Set();
-      var modalsMobile = new Set();
-      var detailsTablet = new Set();
-      var detailsMobile = new Set();
-
-      function markTablet(sid, mid, did) {
-        if (did) detailsTablet.add(did);
-        else if (mid) modalsTablet.add(mid);
-        else if (sid) sectionsTablet.add(sid);
-      }
-      function markMobile(sid, mid, did) {
-        if (did) detailsMobile.add(did);
-        else if (mid) modalsMobile.add(mid);
-        else if (sid) sectionsMobile.add(sid);
-      }
-
-      function visit(c, sid, mid, did) {
-        var cid = c && c.id;
-        if (!cid) return;
-        if (c.tabletGridLayout) {
-          var gl = c.tabletGridLayout;
-          markTablet(sid, mid, did);
-          tabletRules.push(
-            '#cj-cmp-' + cid + ' { '
-            + 'grid-column: ' + (gl.col || 1) + ' / span ' + (gl.colSpan || 1) + ' !important; '
-            + 'grid-row: ' + (gl.row || 1) + ' / span ' + (gl.rowSpan || 1) + ' !important; '
-            + '}'
-          );
-        }
-        if (c.hiddenOnTablet) {
-          tabletRules.push('#cj-cmp-' + cid + ' { display: none !important; }');
-        }
-        if (c.mobileGridLayout) {
-          var glm = c.mobileGridLayout;
-          markMobile(sid, mid, did);
-          mobileRules.push(
-            '#cj-cmp-' + cid + ' { '
-            + 'grid-column: ' + (glm.col || 1) + ' / span ' + (glm.colSpan || 1) + ' !important; '
-            + 'grid-row: ' + (glm.row || 1) + ' / span ' + (glm.rowSpan || 1) + ' !important; '
-            + '}'
-          );
-        }
-        if (c.hiddenOnMobile) {
-          mobileRules.push('#cj-cmp-' + cid + ' { display: none !important; }');
-        }
-      }
-
-      function walk(comps, sid, mid, did) {
-        if (!Array.isArray(comps)) return;
-        for (var i = 0; i < comps.length; i++) {
-          var c = comps[i];
-          if (!c || typeof c !== 'object') continue;
-          visit(c, sid, mid, did);
-          if (c.kind === 'tabs' && Array.isArray(c.tabs)) {
-            for (var j = 0; j < c.tabs.length; j++) {
-              walk((c.tabs[j] || {}).components, sid, mid, did);
-            }
-          } else if (c.kind === 'detail') {
-            walk(((c.layout) || {}).components, sid, mid, c.id || '');
-          } else if (c.kind === 'table') {
-            walk(((c.headerStrip) || {}).components, sid, mid, did);
-            walk(((c.rowTemplate) || {}).components, sid, mid, did);
-          }
-        }
-      }
-
-      (wf.layout || []).forEach(function (s) {
-        var sid = (s && s.id) || '';
-        walk(s && s.components, sid, '', '');
-      });
-      (wf.modals || []).forEach(function (m) {
-        var mid = (m && m.id) || '';
-        walk(m && m.components, '', mid, '');
-      });
-
-      var tabletModalRules = '';
-      var mobileModalRules = '';
-      (wf.modals || []).forEach(function (m) {
-        if (!m || typeof m !== 'object') return;
-        var mid = m.id || '';
-        if (!mid) return;
-        var dw = m.previewWidth;
-        var dh = m.previewHeight;
-
-        var tabletDimsSet = (m.tabletPreviewWidth != null || m.tabletPreviewHeight != null);
-        var tabletGridOverride = m.tabletGridCols;
-        if (tabletDimsSet) {
-          tabletModalRules += _modalPanelSizeRule(mid, m.tabletPreviewWidth, m.tabletPreviewHeight, dw, dh);
-        }
-        if (tabletGridOverride != null || modalsTablet.has(mid)) {
-          var tCols = (tabletGridOverride != null) ? parseInt(tabletGridOverride, 10) : 12;
-          tabletModalRules += _regridRule('#cj-modal-' + mid + '-inner', tCols, 'modal');
-        }
-
-        var mobileDimsSet = (m.mobilePreviewWidth != null || m.mobilePreviewHeight != null);
-        var mobileGridOverride = m.mobileGridCols;
-        if (mobileDimsSet) {
-          mobileModalRules += _modalPanelSizeRule(mid, m.mobilePreviewWidth, m.mobilePreviewHeight, dw, dh);
-        }
-        if (mobileGridOverride != null || modalsMobile.has(mid)) {
-          var mCols = (mobileGridOverride != null) ? parseInt(mobileGridOverride, 10) : 4;
-          mobileModalRules += _regridRule('#cj-modal-' + mid + '-inner', mCols, 'modal');
-        }
-      });
-
-      var tabletContainer = '';
-      sectionsTablet.forEach(function (sid) {
-        tabletContainer += _regridRule('#cj-sec-' + sid, 12, 'section');
-      });
-      tabletContainer += tabletModalRules;
-      detailsTablet.forEach(function (did) {
-        tabletContainer += _regridRule('#cj-cmp-' + did + '-inner', 12, 'detail');
-      });
-
-      var mobileContainer = '';
-      sectionsMobile.forEach(function (sid) {
-        mobileContainer += _regridRule('#cj-sec-' + sid, 4, 'section');
-      });
-      mobileContainer += mobileModalRules;
-      detailsMobile.forEach(function (did) {
-        mobileContainer += _regridRule('#cj-cmp-' + did + '-inner', 4, 'detail');
-      });
-
-      var parts = [];
-      if (tabletRules.length || tabletContainer) {
-        parts.push(
-          '@media (max-width: 1023px) and (min-width: 768px) { '
-          + tabletContainer
-          + tabletRules.join('')
-          + ' }'
-        );
-      }
-      if (mobileRules.length || mobileContainer) {
-        parts.push(
-          '@media (max-width: 767px) { '
-          + mobileContainer
-          + mobileRules.join('')
-          + ' }'
-        );
-      }
-      return parts.join(' ');
-    }
-
-    function emitResponsiveStyleElement(wf) {
-      var css = buildResponsiveCss(wf);
-      if (!css) return null;
-      return h('style', { dangerouslySetInnerHTML: { __html: css } });
-    }
-
     // Page root component — owns the modal state hook and the page
     // lifecycle hooks. The renderPage entry point hands back this
     // component so the consumer can mount it anywhere in their React
@@ -4901,7 +4774,7 @@
           if (c.layout && c.layout.components) walk(c.layout.components);
         });
       }
-      (wf.layout || []).forEach(function (sec) { walk((sec || {}).components); });
+      eachTreeSections(wf, function (sec) { walk((sec || {}).components); });
       (wf.modals || []).forEach(function (m) { walk((m || {}).components); });
       return hubs;
     }
@@ -4966,7 +4839,7 @@
           if (c.layout && c.layout.components) walk(c.layout.components);
         });
       }
-      (wf.layout || []).forEach(function (sec) { walk((sec || {}).components); });
+      eachTreeSections(wf, function (sec) { walk((sec || {}).components); });
       (wf.modals || []).forEach(function (m) { walk((m || {}).components); });
       return tables;
     }
@@ -4990,13 +4863,35 @@
         }
         return fromCode;
       }, [wf]);
+      // Breakpoint tree pick — opts.viewport (canvas/preview) wins over
+      // matchMedia. treeFor falls back to the desktop tree when the
+      // breakpoint isn't authored.
+      var vp = useViewport(opts);
+      var tree = treeFor(wf, vp);
+      var allSecs = tree.sections;
+      var bpAuthored = tree.authored;
+      // Gate the shell safety-net CSS off while an authored non-desktop
+      // tree is mounted — its 4/12-col grid must render exactly as
+      // designed. Fallback (unauthored) trees never set the attribute, so
+      // they keep the auto-stack behavior. Skipped in canvasMode: the
+      // design surface lives in the parent SPA document.
+      React.useEffect(function () {
+        if (opts.canvasMode) return undefined;
+        if (bpAuthored) { document.body.setAttribute('data-cj-authored-bp', ''); }
+        else { document.body.removeAttribute('data-cj-authored-bp'); }
+        return function () { document.body.removeAttribute('data-cj-authored-bp'); };
+      }, [bpAuthored, opts.canvasMode]);
       var ctx = {
         canvasMode: !!opts.canvasMode,
         schemaCatalog: opts.schemaCatalog || null,
         // Hub entities selected by record-emit filter fields — the
         // scope resolver (scopeDefsFor) joins widget tables to these.
-        recordHubs: collectRecordHubs(wf),
+        // Per-tree: only the mounted tree's FilterBars are live selectors.
+        recordHubs: collectRecordHubs({ layout: allSecs, modals: wf.modals }),
         aiPanelIds: registeredIds,
+        // Section grid width for the tree ACTUALLY mounted (desktop cols
+        // when falling back, even at a narrow viewport — see treeFor).
+        treeCols: tree.cols || TREE_COLS.desktop,
         // Compiled custom-action registry (id → AsyncFunction). Empty in
         // canvasMode — actions are never fired during authoring anyway,
         // and skipping compilation avoids surfacing author syntax errors
@@ -5012,7 +4907,6 @@
       // Live/preview renders ONE section at a time (within-page routing, keyed
       // off opts.subRoute); canvas authoring keeps all sections visible so the
       // designer can see and edit them. Mirrors wireframe_render.py's App.
-      var allSecs = wf.layout || [];
       var sections;
       if (ctx.canvasMode) {
         sections = allSecs.map(function (s, i) { return renderSection(s, i, ctx); });
@@ -5023,24 +4917,20 @@
       var modals = (wf.modals || []).map(function (m) {
         return renderModal(m, modalState, ctx);
       });
-      // Per-breakpoint <style> block — repositions components and regrids
-      // their containers at tablet/mobile. Returns null when the page has
-      // no responsive overrides anywhere.
-      var responsiveStyle = React.useMemo(function () {
-        return emitResponsiveStyleElement(wf);
-      }, [wf]);
       // Outer page container — flex column with explicit height so the
       // flex:1 sections inside get a defined height to divide via
       // grid-template-rows: repeat(N, 1fr). Mirrors _emit_App in
       // wireframe_render.py: live (non-canvas) uses 100vh because the
       // iframe body has no defined height; canvas mode uses 100% so the
       // designer's content area governs sizing.
-      var anyScrollable = (wf.layout || []).some(function (s) {
+      var anyScrollable = allSecs.some(function (s) {
         return s && s.scrollable;
       });
       var heightVal = ctx.canvasMode ? '100%' : '100vh';
-      var children = sections.concat(modals);
-      if (responsiveStyle) children.unshift(responsiveStyle);
+      // Sections are wrapped in a fragment keyed by the viewport so
+      // crossing a breakpoint REMOUNTS the tree (components re-fetch; hub
+      // selection lives in the Conjure selection store and survives).
+      var children = [h(React.Fragment, { key: vp }, sections)].concat(modals);
       return h('div', {
         className: 'cj-page',
         style: {

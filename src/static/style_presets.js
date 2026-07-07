@@ -136,6 +136,14 @@
                             border: '--cj-btn-border' } },
     modal:        { sel: '.cj-modal',
                     vars: { background: '--cj-modal-bg', borderRadius: '--cj-modal-radius' } },
+    // Pane nested on a panel (Detail layout child). The renderers give
+    // these a transparent inline fill so they blend with the panel;
+    // preset widget chrome (border, shadow) applies as usual. A preset
+    // whose chrome IS a fill effect (glass frost) neutralizes it here.
+    // Double-class selector (0,2,0) so these declarations beat the
+    // .cj-kind-* widget rules (0,1,0) regardless of emission order.
+    panelChild:   { sel: '.cj-cmp.cj-panel-child',
+                    vars: { background: '--cj-panel-child-bg' } },
   };
 
   // ── the catalog ──────────────────────────────────────────────────────
@@ -163,6 +171,14 @@
         cardSelected:{ background: 'color-mix(in srgb, $primary 14%, $surface)' },
         button:      { background: '$primary', color: '$text-on-primary', borderRadius: '$radius' },
         buttonHover: { filter: 'brightness(1.1)' },
+        // Classic widgets are background-only — with the blended-fill
+        // default a nested pane would vanish into the Detail panel.
+        // Same recipe as classic cards: hairline border + a faint tonal
+        // step so it still reads as a panel.
+        panelChild: {
+          background: 'color-mix(in srgb, $contrast 4%, transparent)',
+          border: '1px solid $border',
+        },
       },
     },
 
@@ -523,6 +539,18 @@
         },
         buttonHover: { filter: 'brightness(1.12)', boxShadow: '0 6px 22px color-mix(in srgb, $primary 60%, transparent)' },
         modal: GLASS_PANEL,
+        // Glass chrome IS the fill (frost blur + brightness) — a nested
+        // pane keeping it reads as a second frosted card floating on the
+        // panel. Instead, panel children get the same treatment as cards
+        // sitting on a glass widget (the card slot): a subtle contrast
+        // tint + hairline border, no frost, no glow. Still reads as a
+        // panel, but one that belongs to the glass it sits on.
+        panelChild: {
+          background: 'color-mix(in srgb, $contrast 6%, transparent)',
+          border: '1px solid color-mix(in srgb, $contrast 12%, transparent)',
+          backdropFilter: 'none',
+          boxShadow: 'none',
+        },
       },
     },
 

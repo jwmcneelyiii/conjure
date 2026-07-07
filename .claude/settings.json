@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(poetry run pytest *)",
+      "Bash(poetry run pip-audit *)",
+      "Bash(poetry run python scripts/build_sweep_wireframe.py *)",
+      "Bash(poetry run python scripts/check-auth-coverage.py)",
+      "Bash(venv/bin/python scripts/component_sweep.py *)",
+      "Bash(venv/bin/python scripts/responsive_tree_probe.py *)"
+    ]
+  }
+}

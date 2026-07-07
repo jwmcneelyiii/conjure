@@ -1877,115 +1877,143 @@ const VIEWPORT_GRID = {
   mobile:  { cols: window.CONJURE_GRID.viewports.mobile.cols, rows: window.CONJURE_GRID.viewports.mobile.rows },
 };
 
-// Which Component field holds the per-viewport gridLayout override.
-const VIEWPORT_LAYOUT_FIELD = {
-  desktop: 'gridLayout',         // always present (or DEFAULT_GRID_LAYOUT)
-  tablet:  'tabletGridLayout',   // optional override; null = auto-flow
-  mobile:  'mobileGridLayout',   // optional override; null = auto-flow
-};
+// ── Responsive view-doc seam (independent trees per breakpoint) ──────────
+// Device axis: Desktop / Tablet / Mobile (the page's responsiveness taxonomy —
+// distinct from Mode, which is Design/Code). All three are fully modeled and
+// wired end-to-end (schema, both renderers, canvas). An un-authored Tablet
+// renders the Desktop tree as-is at tablet width — matching the old "tablet is
+// usually the same as desktop" behavior — until the author customizes it.
+const SHOW_TABLET_VIEWPORT = true;
 
-// Which Component field flags "hide this on this viewport". Desktop never
-// hides (the desktop layout is the source of truth).
-const VIEWPORT_HIDDEN_FIELD = {
-  desktop: null,
-  tablet:  'hiddenOnTablet',
-  mobile:  'hiddenOnMobile',
-};
-
-// Resolve effective placement for a component at a given viewport.
-// Returns { layout, isAuto, isHidden }:
-//   - layout: the {col, row, colSpan, rowSpan} to render at
-//   - isAuto: true when this came from auto-flow (no explicit override)
-//   - isHidden: true when this viewport's hidden flag is set
-// Desktop always returns the component's gridLayout with isAuto=false.
-function getActiveLayout(comp, viewport) {
-  if (viewport === 'desktop') {
-    return { layout: comp.gridLayout || DEFAULT_GRID_LAYOUT, isAuto: false, isHidden: false };
+// The doc the canvas edits at a given viewport. Desktop (and any unauthored
+// non-desktop viewport) → the doc itself. An AUTHORED non-desktop viewport →
+// a shallow-cloned doc whose `layout` IS that breakpoint's tree, tagged with
+// __bpView so mergeViewportDoc knows where to fold edits back. Every existing
+// mutation helper (findComponentContext, setComponentField(s),
+// updateComponentLayout, drops, marquee, collision) operates on "the doc whose
+// layout is the tree being edited", so they all become breakpoint-correct with
+// zero changes. Modals/actions stay on the doc and merge back globally.
+// Stable id for the placeholder section of an UNAUTHORED non-desktop view.
+// Fixed (not newId()) so the blank editable surface keeps a stable React key
+// across renders — no key churn — and, crucially, so the view carries exactly
+// ONE section (length 1). The Canvas's "materialize first section" effect fires
+// only when doc.layout.length === 0, so a length-1 blank view never
+// auto-appends → never auto-authors → no author/auto-null render loop.
+const _BLANK_BP_SECTION_ID = '__cj_blank_bp__';
+function _blankViewSection() {
+  return { id: _BLANK_BP_SECTION_ID, kind: 'section', components: [] };
+}
+function docForViewport(doc, viewport) {
+  if (!doc || viewport === 'desktop') return doc;
+  const bp = doc.breakpoints && doc.breakpoints[viewport];
+  if (!bp || typeof bp !== 'object') {
+    // Unauthored non-desktop viewport → a BLANK, EDITABLE view. One stable
+    // empty section, tagged __bpView so edits fold under breakpoints[vp] via
+    // mergeViewportDoc. Blank is the default; Auto-fill (deriveBreakpointTree)
+    // is the opt-in. A tree that is emptied again auto-nulls back to unauthored
+    // → the runtime falls back to the desktop layout on that device.
+    return { ...doc, layout: [_blankViewSection()], __bpView: viewport };
   }
-  const hiddenField = VIEWPORT_HIDDEN_FIELD[viewport];
-  if (hiddenField && comp[hiddenField]) {
-    return { layout: comp.gridLayout || DEFAULT_GRID_LAYOUT, isAuto: false, isHidden: true };
-  }
-  const layoutField = VIEWPORT_LAYOUT_FIELD[viewport];
-  const override = layoutField ? comp[layoutField] : null;
-  if (override) {
-    return { layout: override, isAuto: false, isHidden: false };
-  }
-  // Caller computes auto-flow placement — return a sentinel so the caller
-  // can sequence row positions across siblings. The actual coords get filled
-  // in by computeAutoFlowLayouts below.
-  return { layout: null, isAuto: true, isHidden: false };
+  return { ...doc, layout: bp.layout || [], __bpView: viewport };
 }
 
-// For a list of sibling components at a given viewport, compute the effective
-// gridLayout for each — using explicit overrides where set, and auto-flowing
-// (single-column, stacked in DOM order) for the rest. Returns parallel array
-// of { layout, isAuto, isHidden } matching the input order. Hidden components
-// keep their desktop layout but carry isHidden so the renderer can skip them.
-function computeAutoFlowLayouts(components, viewport, cols) {
-  const out = [];
+// Fold an edited view-doc back into the full doc. When the view was a
+// non-desktop tree (__bpView set), its `layout` lands under
+// breakpoints[vp].layout and EVERYTHING ELSE (modals, actions, pageTriggers,
+// stylePreset — all global in v1) is taken from the edited view so global
+// edits made while a mobile tree was mounted still persist. Desktop edits
+// (no __bpView) pass straight through.
+function mergeViewportDoc(baseDoc, editedView) {
+  if (!editedView || typeof editedView !== 'object') return editedView;
+  const vp = editedView.__bpView;
+  if (!vp) return editedView;  // desktop / unauthored — already the full doc
+  const merged = { ...editedView };
+  delete merged.__bpView;
+  const tree = merged.layout || [];
+  // Restore the desktop tree from the base; the edited view carried the
+  // breakpoint tree in `layout`.
+  merged.layout = (baseDoc && baseDoc.layout) || [];
+  const prevBps = (baseDoc && baseDoc.breakpoints) || {};
+  // Auto-null: a non-desktop tree with ZERO components anywhere is treated as
+  // UNAUTHORED — delete the key (null the whole breakpoints object if it goes
+  // empty). This makes "delete everything on mobile" cleanly un-author (→
+  // desktop fallback at runtime) with no dedicated Remove button, and keeps the
+  // blank default view (docForViewport) stable: an empty view never persists an
+  // authored empty tree.
+  const hasContent = tree.some((s) => s && (s.components || []).length > 0);
+  if (!hasContent) {
+    const nextBps = { ...prevBps };
+    delete nextBps[vp];
+    merged.breakpoints = Object.keys(nextBps).length ? nextBps : null;
+  } else {
+    merged.breakpoints = { ...prevBps, [vp]: { ...(prevBps[vp] || {}), layout: tree } };
+  }
+  return merged;
+}
+
+// Deterministic desktop→breakpoint clone ("Auto-fill"). Deep-copies
+// sections + components KEEPING ids (safe: exactly one tree mounts at a time),
+// re-stacks everything into reading order on the breakpoint's narrower grid
+// (col:1, full width), recurses into detail/tabs inner layouts against the
+// container's inner width, marks sections scrollable when the stack overflows,
+// and strips the deprecated override fields. Everything it emits is a plain
+// authored value — fully editable afterward. No AI.
+const _DEPRECATED_OVERRIDE_FIELDS = ['tabletGridLayout', 'mobileGridLayout', 'hiddenOnTablet', 'hiddenOnMobile'];
+function _stripDeprecatedOverrides(obj) {
+  if (obj && typeof obj === 'object') {
+    for (const f of _DEPRECATED_OVERRIDE_FIELDS) if (f in obj) delete obj[f];
+  }
+}
+// Re-stack a list of components into single-column reading order on a grid
+// `cols` wide, returning the next free row. rowSpan is the desktop rowSpan
+// capped so a tall desktop chart doesn't eat the whole narrow viewport
+// (heuristic lifted from the old computeAutoFlowLayouts before its deletion).
+function _restackComponents(components, cols) {
   let nextRow = 1;
-  // First pass: explicit overrides claim their rows so auto-flow doesn't
-  // collide with them. Track the highest occupied row.
-  for (const comp of components) {
-    const res = getActiveLayout(comp, viewport);
-    if (!res.isHidden && !res.isAuto && res.layout) {
-      const endRow = res.layout.row + (res.layout.rowSpan || 1);
-      if (endRow > nextRow) nextRow = endRow;
-    }
-  }
-  // Second pass: place each component. Explicit overrides at their own
-  // coords; auto-flowed below the highest explicit row, each at the next
-  // free row, full width.
-  for (const comp of components) {
-    const res = getActiveLayout(comp, viewport);
-    if (res.isHidden || !res.isAuto) {
-      out.push(res);
-      continue;
-    }
-    // Auto-flow: full-width, stacked. Use the desktop rowSpan as a height
-    // hint, capped at a sensible max so a tall desktop chart doesn't eat
-    // the whole mobile viewport.
-    const desktopRowSpan = (comp.gridLayout && comp.gridLayout.rowSpan) || 2;
+  for (const c of (components || [])) {
+    if (!c || typeof c !== 'object') continue;
+    _stripDeprecatedOverrides(c);
+    const desktopRowSpan = (c.gridLayout && c.gridLayout.rowSpan) || 2;
     const rowSpan = Math.max(1, Math.min(desktopRowSpan, 6));
-    out.push({
-      layout: { col: 1, row: nextRow, colSpan: cols, rowSpan },
-      isAuto: true,
-      isHidden: false,
-    });
+    c.gridLayout = { col: 1, row: nextRow, colSpan: cols, rowSpan };
     nextRow += rowSpan;
+    // Recurse into container inner layouts at the container's own width (the
+    // full breakpoint width, since containers re-stack full-bleed too).
+    if (Array.isArray(c.components)) _restackComponents(c.components, cols);
+    if (c.rowTemplate && Array.isArray(c.rowTemplate.components)) _restackComponents(c.rowTemplate.components, cols);
+    if (c.headerStrip && Array.isArray(c.headerStrip.components)) _restackComponents(c.headerStrip.components, cols);
+    if (c.layout && Array.isArray(c.layout.components)) _restackComponents(c.layout.components, cols);
+    if (Array.isArray(c.tabs)) for (const tab of c.tabs) if (tab && Array.isArray(tab.components)) _restackComponents(tab.components, cols);
   }
-  return out;
+  return nextRow;
+}
+function deriveBreakpointTree(doc, viewport) {
+  const cols = (VIEWPORT_GRID[viewport] || VIEWPORT_GRID.mobile).cols;
+  const rows = (VIEWPORT_GRID[viewport] || VIEWPORT_GRID.mobile).rows;
+  const sections = JSON.parse(JSON.stringify((doc && doc.layout) || []));
+  for (const sec of sections) {
+    if (!sec || typeof sec !== 'object') continue;
+    const nextRow = _restackComponents(sec.components || [], cols);
+    // Scrollable when the stack overflows the breakpoint's row budget.
+    if (nextRow - 1 > rows) sec.scrollable = true;
+  }
+  return { layout: sections };
 }
 
-// Canonical "what's in this section at this viewport" view. Every viewport-
-// aware reader in SectionGrid (collision, drop, marquee, multi-move ghost)
-// must go through this helper instead of touching section.components / each
-// component's gridLayout directly. Without it, hidden components' DESKTOP
-// coords get used as collision/hit-test footprints in mobile/tablet space
-// and silently squat on visibly-empty cells (the bug behind the "can't
-// drop a chart on an empty row" report).
-//
-// Returns:
-//   visibleComponents — components NOT hidden at this viewport, in source order
-//   placementsById    — Map<id, {col,row,colSpan,rowSpan}> in viewport coords
-//   hiddenIds         — Set<id> of components hidden at this viewport
-//   placements        — parallel array matching section.components (for the
-//                       renderer, which still iterates the raw list and skips
-//                       hidden via placements[i].isHidden)
-function getViewportView(section, viewport) {
-  const cols = (VIEWPORT_GRID[viewport] || VIEWPORT_GRID.desktop).cols;
-  const placements = computeAutoFlowLayouts(section.components || [], viewport, cols);
-  const visibleComponents = [];
+// Canonical "what's in this section" view for the CANVAS. Under the view-doc
+// seam the section IS already the tree being edited (desktop or the mounted
+// breakpoint tree), so every component simply uses its own gridLayout — no
+// overrides, no auto-flow, no hidden set. Kept as a thin shim so SectionGrid's
+// call sites stay unchanged.
+function getViewportView(section) {
+  const visibleComponents = (section.components || []).slice();
   const placementsById = new Map();
-  const hiddenIds = new Set();
-  (section.components || []).forEach((c, i) => {
-    const p = placements[i];
-    if (p && p.isHidden) { hiddenIds.add(c.id); return; }
-    visibleComponents.push(c);
-    if (p && p.layout) placementsById.set(c.id, p.layout);
+  const placements = (section.components || []).map((c) => {
+    const layout = c.gridLayout || DEFAULT_GRID_LAYOUT;
+    placementsById.set(c.id, layout);
+    return { layout, isAuto: false, isHidden: false };
   });
-  return { visibleComponents, placementsById, hiddenIds, placements };
+  return { visibleComponents, placementsById, hiddenIds: new Set(), placements };
 }
 
 // Per-kind default sizes for palette drops. Atomic primitives drop small —
@@ -2557,11 +2585,11 @@ const SelectionContext = React.createContext({
   onSetSelection: () => {},    // marquee result (array of ids)
 });
 
-// Active design-canvas preview viewport ('desktop' | 'tablet' | 'mobile').
-// Every nested ComponentCard reads this to compute its effective layout via
-// getActiveLayout(comp, viewport). Without this, nested widgets (inside
-// detail/tabs/table/modal) would fall back to comp.gridLayout (desktop) and
-// mobile/tablet authoring would never show visual feedback in the canvas.
+// Active design-canvas preview viewport ('desktop' | 'mobile'; tablet behind
+// SHOW_TABLET_VIEWPORT). Vestigial after the view-doc seam landed — nested
+// widgets now read their own gridLayout in the mounted tree's coordinate
+// space, so nothing consumes this context. Kept (inert) to avoid touching the
+// JSX Provider wrapper; safe to delete when that region is next refactored.
 const ViewportContext = React.createContext('desktop');
 
 // ── Modal helpers ───────────────────────────────────────────────────────────
@@ -3047,50 +3075,6 @@ function removeManyComponents(doc, ids) {
 // detail layout / modal); the helper just rewrites gridLayout. Caller is
 // responsible for clamping the delta beforehand (so no widget escapes its
 // container's bounds). Widgets not found are skipped silently.
-// Apply a list of per-viewport placement decisions (from the AI pre-fill
-// endpoint) to a wireframe. For each decision: if hidden, set the viewport's
-// hidden flag; otherwise clear it and write the layout into the viewport's
-// gridLayout field. Returns a new doc — original is untouched. Walks nested
-// containers (tabs, detail.layout, table.headerStrip/rowTemplate, modal
-// .components) so decisions on nested components apply too, even though
-// nested grids aren't yet viewport-aware in the runtime (the data is
-// preserved for when they become so).
-function applyViewportDecisions(doc, viewport, decisions) {
-  const layoutField = viewport === 'mobile' ? 'mobileGridLayout' : 'tabletGridLayout';
-  const hiddenField = viewport === 'mobile' ? 'hiddenOnMobile' : 'hiddenOnTablet';
-  const byId = new Map((decisions || []).map(d => [d.id, d]));
-  const next = JSON.parse(JSON.stringify(doc));
-
-  function walk(components) {
-    if (!Array.isArray(components)) return;
-    for (const c of components) {
-      const d = byId.get(c.id);
-      if (d) {
-        if (d.hidden) {
-          c[hiddenField] = true;
-        } else {
-          c[hiddenField] = false;
-          if (d.layout) c[layoutField] = d.layout;
-        }
-      }
-      if (c.kind === 'tabs') {
-        for (const t of (c.tabs || [])) walk(t.components);
-      }
-      if (c.kind === 'detail') {
-        walk((c.layout || {}).components);
-      }
-      if (c.kind === 'table') {
-        walk((c.headerStrip || {}).components);
-        walk((c.rowTemplate || {}).components);
-      }
-    }
-  }
-
-  for (const section of (next.layout || [])) walk(section.components);
-  for (const modal of (next.modals || [])) walk(modal.components);
-  return next;
-}
-
 function moveManyComponentsByDelta(doc, ids, dCol, dRow) {
   if (!ids || ids.length === 0 || (dCol === 0 && dRow === 0)) return doc;
   const next = JSON.parse(JSON.stringify(doc));
@@ -6002,13 +5986,12 @@ function MockTabs({ comp, isSelected, tabsHandlers, tableHandlers, detailHandler
 
   // Inner grid dimensions derived from parent widget cell size. The tab strip
   // takes the equivalent of "row 1"; remaining (rowSpan-1) rows form the inner
-  // canvas. Width is the full colSpan. At non-desktop preview the inner cols
-  // switch to the breakpoint's standard grid so AI auto-fill positions
-  // render at their authored locations — matches MockDetail + live @media.
-  const ctxViewportForTabs = React.useContext(ViewportContext);
+  // canvas. Width is the full colSpan — and under the view-doc seam the
+  // component's gridLayout is already in the active tree's coordinate space
+  // (desktop cells or the mounted breakpoint tree's cells), so colSpan is the
+  // correct inner width at every viewport. Mirrors MockDetail + live renderer.
   const cgl = comp.gridLayout || DEFAULT_GRID_LAYOUT;
-  const _vpGridTabs = VIEWPORT_GRID[ctxViewportForTabs] || VIEWPORT_GRID.desktop;
-  const innerCols = ctxViewportForTabs === 'desktop' ? cgl.colSpan : _vpGridTabs.cols;
+  const innerCols = cgl.colSpan;
   const innerRows = Math.max(1, cgl.rowSpan - 1);
   const innerSectionId = 'tab-' + comp.id + '-' + safeActiveIdx;
 
@@ -6612,14 +6595,11 @@ function MockDetail({ comp, isSelected, detailHandlers, draggingComponent, selec
   const components = layout.components || [];
 
   // Inner grid dimensions auto-derive from outer placement (Tabs-style 1:1).
-  // At non-desktop preview, switch the inner grid to the breakpoint's
-  // standard col count (4 mobile, 12 tablet) so positions the AI auto-fill
-  // writes — which assume that standard grid — render at their authored
-  // locations. Mirrors buildResponsiveCss's @media regrid on the live side.
-  const ctxViewportForDetail = React.useContext(ViewportContext);
+  // Under the view-doc seam the component's gridLayout is already in the
+  // active tree's coordinate space, so colSpan is the correct inner width at
+  // every viewport. Mirrors MockTabs + the live renderer.
   const cgl = comp.gridLayout || DEFAULT_GRID_LAYOUT;
-  const _vpGrid = VIEWPORT_GRID[ctxViewportForDetail] || VIEWPORT_GRID.desktop;
-  const innerCols = ctxViewportForDetail === 'desktop' ? cgl.colSpan : _vpGrid.cols;
+  const innerCols = cgl.colSpan;
   const innerRows = Math.max(1, cgl.rowSpan);
   const innerSectionId = 'detail-' + comp.id;
 
@@ -12705,19 +12685,12 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   // shape). parentSource is only passed by container mocks.
   const effectiveCardSource = comp.source || parentSource || null;
   const isUnbound = isDataWidget && !effectiveCardSource;
-  // Placement: prefer the effectiveLayout prop (top-level section path that
-  // already computes viewport placements + auto-flow). If not provided —
-  // happens when this card is nested inside a Mock container (Detail, Tabs,
-  // Table strip, Modal grid) — derive the layout from the active viewport
-  // context. That gives nested widgets per-breakpoint visual feedback in the
-  // canvas to match what the runtime renders.
-  const ctxViewport = React.useContext(ViewportContext);
-  const ctxResolvedLayout = React.useMemo(() => {
-    if (effectiveLayout) return null;
-    const res = getActiveLayout(comp, ctxViewport);
-    return (res && res.layout) || null;
-  }, [effectiveLayout, comp, ctxViewport]);
-  const layout = effectiveLayout || ctxResolvedLayout || comp.gridLayout || DEFAULT_GRID_LAYOUT;
+  // Placement: prefer the effectiveLayout prop (top-level section path). If
+  // not provided — this card is nested inside a Mock container (Detail, Tabs,
+  // Table strip, Modal grid) — use the component's own gridLayout. Under the
+  // view-doc seam the component already carries the correct tree's coords
+  // (desktop or the mounted breakpoint tree), so there's nothing to resolve.
+  const layout = effectiveLayout || comp.gridLayout || DEFAULT_GRID_LAYOUT;
   // Container dimensions — defaults to top-level section grid; tab children
   // pass their parent Tabs widget's auto-derived inner dimensions.
   const cols = parentCols || GRID_COLS;
@@ -12896,6 +12869,11 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   const explicitBg = comp.background && comp.background !== 'transparent'
     ? comp.background : null;
   const brandRadius = 'var(--brand-radius, 6px)';
+  // A card nested on a Detail panel blends with the panel: transparent
+  // default background (an explicit fill still wins) and no lift shadow.
+  // Mirrors the __panelChild rule in both runtime renderers so the canvas
+  // previews what the rendered page will do.
+  const panelBlend = inDetail && !comp.background;
 
   const baseStyle = isNaked
     ? {
@@ -12927,15 +12905,17 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
         border: isSelected ? '2px solid var(--brand-primary)' : '1.5px solid transparent',
         borderRadius: 8,
         padding: '20px 12px 12px 12px',
-        background: effectiveCardBackground(comp),
+        background: panelBlend ? 'transparent' : effectiveCardBackground(comp),
         color: 'var(--brand-text)',
         cursor: 'grab',
         position: 'relative',
         overflow: 'visible',
         // Subtle bottom shadow — lifts each card off the off-white section
         // surface so adjacent cards read as separate objects without needing
-        // a sketch border between them.
-        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.04)',
+        // a sketch border between them. Panel-blended cards skip it.
+        boxShadow: panelBlend
+          ? 'none'
+          : '0 1px 2px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.04)',
         // Visible (not hidden) so the floating controls — delete / gear /
         // resize handles, positioned at top: -8 / right: -8 etc. — render
         // fully outside the card the same way they do on naked widgets.
@@ -13430,8 +13410,8 @@ function SectionGrid({ section, sectionIndex, sectionCount,
   // coords can't accidentally block valid drops in mobile/tablet space.
   // Memoized so unrelated state changes don't recompute.
   const viewportView = React.useMemo(
-    () => getViewportView(section, viewport),
-    [section, viewport]
+    () => getViewportView(section),
+    [section]
   );
   const componentPlacements = viewportView.placements;
   const sectionRef = useRef(null);
@@ -13986,6 +13966,11 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
                     activePage, onPageMediaChange, pageSchema,
                     viewport = 'desktop' }) {
   const doc = wireframeDoc || emptyWireframeDoc();
+  // Active viewport's grid bounds — the tree being edited is authored in this
+  // coordinate space (24×24 desktop, 4×24 mobile), so multi-move clamps use it.
+  const _vpGridCanvas = VIEWPORT_GRID[viewport] || VIEWPORT_GRID.desktop;
+  const sectionCols = _vpGridCanvas.cols;
+  const sectionRows = _vpGridCanvas.rows;
   const [draggingComponentId, setDraggingComponentId] = useState(null);
   // Section whose settings popover is open: { id, anchor: { x, y } } | null.
   const [sectionSettings, setSectionSettings] = useState(null);
@@ -14014,28 +13999,18 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
     return findAncestorContainerId(doc, draggingComponentId);
   }, [draggingComponentId, doc]);
 
-  // Bundle 2: per-viewport writes. At non-desktop viewports, single-widget
-  // drag/resize/move-within-section writes to the active breakpoint's field
-  // (mobileGridLayout / tabletGridLayout) instead of the desktop gridLayout.
-  // Multi-move, duplicate, cross-section moves, and palette drops stay
-  // desktop-only — those flows don't yet handle the "create per-breakpoint
-  // override while preserving desktop" semantics cleanly. Author starts new
-  // widgets from desktop, then switches viewport to rearrange existing ones.
-  const layoutField = VIEWPORT_LAYOUT_FIELD[viewport] || 'gridLayout';
-  const isDesktop = viewport === 'desktop';
+  // View-doc seam: `doc` here is the tree being edited (desktop, or the
+  // mounted breakpoint tree). Every mutation writes to gridLayout on that
+  // tree, so palette drops, multi-move, duplicate, and cross-section moves
+  // all work at every viewport — no desktop-only guards. mergeViewportDoc
+  // folds the result back into the full doc at handleWireframeChange.
   const handleSectionDrop = (sectionId, payload, gridLayout, duplicate) => {
     if (payload.kind === 'palette') {
-      // New widgets only place from desktop — see comment above.
-      if (!isDesktop) return;
       const comp = buildEmptyComponent(payload.widgetType);
       if (!comp) return;
       onChange(placeComponentAt(doc, sectionId, comp, gridLayout));
     } else if (payload.kind === 'move-component') {
-      // Multi-move and duplicate stay desktop-only (multi-component layout
-      // edits across breakpoints need explicit per-breakpoint semantics
-      // we'll add when authoring matures past v1).
       if (Array.isArray(payload.multiMoveIds) && payload.multiMoveIds.length > 1) {
-        if (!isDesktop) return;
         const allInSourceSection = sectionId === payload.sourceSectionId
           && payload.multiMoveIds.every(id => {
             const ctx = findComponentContext(doc, id);
@@ -14045,7 +14020,7 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
           const dCol = gridLayout.col - payload.gridLayout.col;
           const dRow = gridLayout.row - payload.gridLayout.row;
           const clamped = clampMultiMoveDelta(doc, payload.multiMoveIds,
-            dCol, dRow, GRID_COLS, GRID_ROWS);
+            dCol, dRow, sectionCols, sectionRows);
           if (duplicate) {
             const { doc: next, newIds } = duplicateManyComponentsByDelta(
               doc, payload.multiMoveIds, clamped.dCol, clamped.dRow);
@@ -14059,15 +14034,9 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         }
       }
       if (duplicate) {
-        if (!isDesktop) return;  // duplicate flow is desktop-only for now
         onChange(duplicateComponentToSection(doc, payload.componentId, sectionId, gridLayout));
       } else {
-        // Cross-section single moves are desktop-only — sections are
-        // navigational and the structural change doesn't carry sensible
-        // per-breakpoint semantics. Same-section single moves DO write to
-        // the active breakpoint's field.
-        if (!isDesktop && sectionId !== payload.sourceSectionId) return;
-        onChange(moveComponentTo(doc, payload.componentId, sectionId, gridLayout, layoutField));
+        onChange(moveComponentTo(doc, payload.componentId, sectionId, gridLayout));
       }
     }
   };
@@ -14078,16 +14047,12 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
   };
 
   // Resize fires many times per drag (one per cell-boundary cross). Pass a
-  // coalesceKey so the entire drag becomes ONE undo entry, not dozens.
-  //
-  // Per-breakpoint authoring applies to every widget regardless of nesting.
-  // The renderer (Mock canvas + unified live) reads each widget's effective
-  // layout via getActiveLayout(comp, viewport) — overrides on nested
-  // components (inside tabs, tables, detail layouts, modal grids) are now
-  // honored on both surfaces.
+  // coalesceKey so the entire drag becomes ONE undo entry, not dozens. Writes
+  // land on the component's gridLayout in the tree being edited (view-doc
+  // seam), so resize works identically at every viewport and every nesting.
   const handleResize = (componentId, newLayout) => {
-    onChange(updateComponentLayout(doc, componentId, newLayout, layoutField),
-             'resize:' + componentId + ':' + layoutField);
+    onChange(updateComponentLayout(doc, componentId, newLayout),
+             'resize:' + componentId);
   };
 
   // Inline-edit a scalar prop on a component (e.g. Heading/Text typed text).
@@ -14154,13 +14119,11 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (duplicate) {
           onChange(duplicateComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
         } else {
-          // Same-container moves write to the active viewport's field so
-          // mobile/tablet authoring doesn't clobber the desktop position.
-          onChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout, layoutField));
+          onChange(moveComponentToTab(doc, payload.componentId, tabsCompId, tabIdx, gridLayout));
         }
       }
     },
-  }), [doc, onChange, onSetSelection, layoutField]);
+  }), [doc, onChange, onSetSelection]);
 
   // Table operations — drop targeting for both header strip and row template.
   // Mirrors tabsHandlers but for the two sub-grids inside a Table widget.
@@ -14199,11 +14162,11 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (duplicate) {
           onChange(duplicateComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
         } else {
-          onChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout, layoutField));
+          onChange(moveComponentToTableStrip(doc, payload.componentId, tableId, container, gridLayout));
         }
       }
     },
-  }), [doc, onChange, onSetSelection, layoutField]);
+  }), [doc, onChange, onSetSelection]);
 
   // Form operations — drop targeting for the form layout grid.
   const detailHandlers = React.useMemo(() => ({
@@ -14241,11 +14204,11 @@ function Canvas({ wireframeDoc, selectedNodeId, selectedIds, onChange, onSelect,
         if (duplicate) {
           onChange(duplicateComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
         } else {
-          onChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout, layoutField));
+          onChange(moveComponentToDetailLayout(doc, payload.componentId, detailId, gridLayout));
         }
       }
     },
-  }), [doc, onChange, onSetSelection, layoutField]);
+  }), [doc, onChange, onSetSelection]);
 
   const sections = doc.layout || [];
 
@@ -14572,17 +14535,16 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
                                 activePage, onPageMediaChange, pageSchema,
                                 viewport = 'desktop' }) {
   const doc = wireframeDoc;
-  // Modal dimensions and inner-grid shape are now per-breakpoint. At
-  // desktop authoring, reads/writes target previewWidth/Height + gridCols/
-  // Rows. At tablet/mobile, they target the matching override fields and
-  // fall back to the desktop value when an override hasn't been authored.
-  const dims = _modalDimsForViewport(modal, viewport);
+  // Modals are GLOBAL in v1 (shared across breakpoints, desktop-authored) —
+  // they are not part of any breakpoint tree. The modal editor therefore
+  // always reads/writes the desktop dims/grid/placement, regardless of the
+  // page's active preview viewport. The runtime's un-gated modal-collapse CSS
+  // handles narrow screens for modals.
+  const dims = _modalDimsForViewport(modal, 'desktop');
   const cols = dims.cols || 12;
   const rows = dims.rows || 12;
-  const modalFields = _modalFieldNamesForViewport(viewport);
-  // Active per-viewport placement field for nested moves/resizes inside the
-  // modal. Same convention as Canvas.layoutField (top-level sections).
-  const modalLayoutField = VIEWPORT_LAYOUT_FIELD[viewport] || 'gridLayout';
+  const modalFields = _modalFieldNamesForViewport('desktop');
+  const modalLayoutField = 'gridLayout';
   const gridRef = useRef(null);
   const [ghost, setGhost] = useState(null);
   const [draggingComponentId, setDraggingComponentId] = useState(null);
@@ -15058,13 +15020,10 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
 function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = 'desktop' }) {
   const [anchor, setAnchor] = useState(null);
   const btnRef = useRef(null);
-  // Per-breakpoint grid fields. At desktop we write gridCols/Rows directly.
-  // At tablet/mobile we write the breakpoint-specific field and fall back
-  // to the desktop value for the displayed input when the override is unset.
-  const fields = _modalFieldNamesForViewport(viewport);
-  const gridLabel = viewport === 'mobile' ? 'Inner grid (mobile)'
-                  : viewport === 'tablet' ? 'Inner grid (tablet)'
-                  : 'Inner grid';
+  // Modals are global/desktop-authored in v1 — always edit the desktop grid
+  // fields regardless of the page's active preview viewport.
+  const fields = _modalFieldNamesForViewport('desktop');
+  const gridLabel = 'Inner grid';
   // Edit a per-breakpoint grid count. Display the effective value
   // (override or desktop fallback); write to the breakpoint-specific slot
   // so the desktop value is preserved.
@@ -15148,7 +15107,7 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = '
 function DesignSurface({ wireframeDoc, onWireframeChange,
                           selectedNodeId, selectedIds, onSelect, onToggleSelect, onSetSelection,
                           pageSchema, activePage, onPageMediaChange,
-                          viewport = 'desktop',
+                          viewport = 'desktop', readOnly = false,
                           pendingActionsRef, pendingModalsRef }) {
   // openPicker shape:
   //   {type: 'table', componentId, anchor: {x, y}}
@@ -15182,7 +15141,23 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     }
   }, [editingModalId, wireframeDoc]);
 
-  const doc = wireframeDoc;
+  // View-doc seam. `doc` is the tree being edited at the active viewport:
+  // the full doc at desktop (or any unauthored non-desktop viewport), else a
+  // shallow clone whose `layout` IS the mounted breakpoint tree. Every reader
+  // and mutation helper below (pickers, Canvas, ModalOverlay) operates on it,
+  // so they're all breakpoint-correct unchanged. emitChange folds edits back:
+  // tree edits under breakpoints[vp], global edits (modals/actions) globally.
+  const doc = docForViewport(wireframeDoc, viewport);
+  const emitChange = React.useCallback(
+    (next, coalesceKey) => {
+      // Read-only fallback preview (unauthored breakpoint): the surface is
+      // pointer-events:none so edits shouldn't originate at all — this guard
+      // makes sure any that do (keyboard focus quirks, programmatic paths)
+      // can never write the derived preview back over the real doc.
+      if (readOnly) return;
+      onWireframeChange(mergeViewportDoc(wireframeDoc, next), coalesceKey);
+    },
+    [wireframeDoc, onWireframeChange, readOnly]);
   const targetComp = openPicker
     ? (findComponentContext(doc, openPicker.componentId) || {}).comp
     : null;
@@ -15196,12 +15171,12 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
 
   const handlePickTable = (source) => {
     if (!openPicker) return;
-    onWireframeChange(setComponentSource(doc, openPicker.componentId, source));
+    emitChange(setComponentSource(doc, openPicker.componentId, source));
     closePicker();
   };
   const handleUnbindTable = () => {
     if (!openPicker) return;
-    onWireframeChange(setComponentSource(doc, openPicker.componentId, null));
+    emitChange(setComponentSource(doc, openPicker.componentId, null));
     closePicker();
   };
 
@@ -15224,7 +15199,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
       // Scalar slot (titleField, metric, xAxis, etc.)
       next = setComponentField(doc, openPicker.componentId, openPicker.slot, ref);
     }
-    onWireframeChange(next);
+    emitChange(next);
     closePicker();
   };
   const handleClearField = () => {
@@ -15235,7 +15210,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     } else {
       next = setComponentField(doc, openPicker.componentId, openPicker.slot, '');
     }
-    onWireframeChange(next);
+    emitChange(next);
     closePicker();
   };
 
@@ -15336,6 +15311,22 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
         onWireframeChange={onWireframeChange}
         onOpenModal={(id) => { window.dispatchEvent(new Event('cj-close-popovers')); setEditingModalId(id); }}
         onOpenAction={(id) => { window.dispatchEvent(new Event('cj-close-popovers')); setEditingActionId(id); }} />
+      {/* Device width-clamp lives HERE — around the canvas ONLY — so the
+          PaletteStrip above spans the FULL work-area width at every Device.
+          Non-desktop → the canvas narrows to the device width, centered in a
+          dark surround; desktop → full width, no surround. (data-cj-canvas-
+          viewport marker rides on the clamp holder for the probes.) */}
+      <div style={{ flex: 1, display: 'flex', justifyContent: 'center',
+                    minHeight: 0, overflow: 'hidden',
+                    background: (viewport === 'mobile' || viewport === 'tablet') ? '#1f2937' : 'transparent' }}>
+        <div data-cj-canvas-viewport={viewport}
+             style={{ width: '100%',
+                      maxWidth: viewport === 'mobile' ? 375
+                              : viewport === 'tablet' ? 768
+                              : '100%',
+                      height: '100%',
+                      display: 'flex', flexDirection: 'column',
+                      boxShadow: (viewport === 'mobile' || viewport === 'tablet') ? '0 0 24px rgba(0,0,0,0.4)' : 'none' }}>
       {/* Inner canvas wrapper — Canvas + Modal overlay live HERE so the
           modal's absolute-positioned overlay bounds itself to the canvas
           area only, leaving the palette strip above accessible (drag-from-
@@ -15343,17 +15334,17 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden',
                      display: 'flex', flexDirection: 'column' }}>
         <Canvas
-          wireframeDoc={wireframeDoc}
+          wireframeDoc={doc}
           selectedNodeId={selectedNodeId}
           selectedIds={selectedIds}
-          onChange={onWireframeChange}
+          onChange={emitChange}
           onSelect={onSelect}
           onToggleSelect={onToggleSelect}
           onSetSelection={onSetSelection}
           onOpenTablePicker={handleOpenTablePicker}
           onOpenFieldPicker={handleOpenFieldPicker}
           onRemoveField={(componentId, slot, index) => {
-            onWireframeChange(removeFieldAt(doc, componentId, slot, index));
+            emitChange(removeFieldAt(doc, componentId, slot, index));
           }}
           activePage={activePage}
           onPageMediaChange={onPageMediaChange}
@@ -15362,8 +15353,8 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
         {editingModal && (
           <ModalDesignOverlay
             modal={editingModal}
-            wireframeDoc={wireframeDoc}
-            onWireframeChange={onWireframeChange}
+            wireframeDoc={doc}
+            onWireframeChange={emitChange}
             selectedNodeId={selectedNodeId}
             selectedIds={selectedIds}
             onSelect={onSelect}
@@ -15373,7 +15364,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
             onOpenTablePicker={handleOpenTablePicker}
             onOpenFieldPicker={handleOpenFieldPicker}
             onRemoveField={(componentId, slot, index) => {
-              onWireframeChange(removeFieldAt(doc, componentId, slot, index));
+              emitChange(removeFieldAt(doc, componentId, slot, index));
             }}
             activePage={activePage}
             onPageMediaChange={onPageMediaChange}
@@ -15388,6 +15379,8 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
             onClose={() => setEditingActionId(null)}
             activePage={activePage} />
         )}
+      </div>
+        </div>
       </div>
       {openPicker && openPicker.type === 'table' && (
         <TablePicker
@@ -15432,16 +15425,16 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
           const entryObj = (entry && typeof entry === 'object') ? entry : {};
           filterFieldType = entryObj.type || 'search';
           onSetFilterFieldType = (t) => {
-            onWireframeChange(setFilterFieldProps(doc, openPicker.componentId, idx, { type: t }));
+            emitChange(setFilterFieldProps(doc, openPicker.componentId, idx, { type: t }));
           };
           filterFieldEmit = entryObj.emit || 'value';
           onSetFilterFieldEmit = (v) => {
-            onWireframeChange(setFilterFieldProps(doc, openPicker.componentId, idx,
+            emitChange(setFilterFieldProps(doc, openPicker.componentId, idx,
               v === 'record' ? { emit: 'record' } : { emit: 'value' }));
           };
           filterFieldEmpty = entryObj.emptyBehavior || 'all';
           onSetFilterFieldEmpty = (v) => {
-            onWireframeChange(setFilterFieldProps(doc, openPicker.componentId, idx, { emptyBehavior: v }));
+            emitChange(setFilterFieldProps(doc, openPicker.componentId, idx, { emptyBehavior: v }));
           };
         }
         return (
@@ -15622,15 +15615,14 @@ function App() {
   const [designDirty, setDesignDirty] = useState(false); // true when canvas has unsaved edits since last Save (or since entering design mode); when false, exit button shows just "Exit" — no new version is created when nothing changed
   const [viewingPublished, setViewingPublished] = useState(false); // toggle: show published vs draft
   // Viewport preview mode — narrows the preview iframe to phone/tablet width
-  // so authors can see how the page responds. Phase A: preview only; does NOT
-  // affect drag/drop, gridLayout writes, or which breakpoint's layout is in
-  // effect — the runtime safety-net CSS does the responsive collapse below
-  // 768px regardless of which mode is selected. Per-breakpoint authoring
-  // lands in Phase B with a separate toggle on the design canvas itself.
-  const [previewViewport, setPreviewViewport] = useState('desktop'); // 'desktop' | 'tablet' | 'mobile'
-  // Phase C: AI pre-fill in flight. Stores the viewport being filled so the
-  // chrome can show a per-viewport loading state. null when idle.
-  const [prefillingViewport, setPrefillingViewport] = useState(null);
+  // Active authoring viewport. Drives which breakpoint tree the canvas edits
+  // (view-doc seam) and the live-preview iframe's forced viewport.
+  const [previewViewport, setPreviewViewport] = useState('desktop'); // 'desktop' | 'mobile' (tablet behind SHOW_TABLET_VIEWPORT)
+  // The viewport is PAGE-LOCAL state: a page switch must always land on the
+  // desktop canvas. Without this reset the mobile viewport leaked across
+  // pages — a brand-new draft opened straight into the phone canvas and
+  // prose generation mounted its (desktop) result on the 4-col surface.
+  useEffect(() => { setPreviewViewport('desktop'); }, [activePage && activePage.id]);
   const [debugPrompt, setDebugPrompt]   = useState(null);
   const [debugUserPrompt, setDebugUserPrompt] = useState(null);
   const [debugAiNotes, setDebugAiNotes] = useState(null);
@@ -15686,6 +15678,12 @@ function App() {
   const [wireframeDoc, setWireframeDoc]           = useState(null);   // working draft, mirrors pages.wireframe_doc
   // DEBUG: expose wireframe + activePage to console for diagnosis. Remove when done.
   React.useEffect(() => { window.__wireframeDoc = wireframeDoc; }, [wireframeDoc]);
+  // Unauthored non-desktop view = BLANK, EDITABLE canvas (docForViewport
+  // returns one empty section tagged __bpView). Blank is the default; Auto-fill
+  // in the prompt-area chrome is the opt-in to derive from the desktop layout.
+  // Emptying an authored tree auto-nulls it back to unauthored (mergeViewportDoc)
+  // → the runtime falls back to the desktop layout on that device. No dimmed
+  // read-only preview, no Remove button.
   // Selection model — selectedIds is the authoritative full selection (Set).
   // selectedNodeId is a derived "active widget" used by the properties drawer
   // and existing isSelected checks; it's the only id when exactly one widget
@@ -16551,6 +16549,13 @@ function App() {
     if (!activePage) return;
     setGen(true);
     setPrompt('');
+    // Generation ALWAYS authors the desktop tree — force the canvas onto the
+    // desktop surface so the result mounts where it was authored. (The
+    // viewport also resets on page switch, but a user can toggle to mobile
+    // and then prompt; without this the fresh desktop tree rendered on the
+    // 4-col fallback surface and read as a failed generation.)
+    setPreviewViewport('desktop');
+    setSelectedIds(new Set());
     const imageToSend = promptImage;
     setPromptImage(null);
     setBuilderNotes(null);
@@ -17125,54 +17130,73 @@ function App() {
     margin: 0.5em 0;
     font-style: italic;
   }
-  /* Responsive safety net — until per-breakpoint layouts ship, collapse every
-     designed grid into a single column on narrow viewports. Attribute selectors
-     match the inline styles the AI emits ('repeat(N, 1fr)' grids and
-     'grid-column: X / span Y' cells); !important is required because inline
-     styles outrank external CSS by spec. Below 768px: grids become single
-     column, every cell spans full width, viewport-share sections (flex: 1)
-     become content-sized so 5 sections don't each get 60px of viewport. */
+  /* Responsive safety net — for pages with NO authored mobile tree, collapse
+     every designed grid into a single column on narrow viewports. Attribute
+     selectors match the inline styles the renderers emit ('repeat(N, 1fr)'
+     grids and 'grid-column: X / span Y' cells); !important is required
+     because inline styles outrank external CSS by spec. Below 768px: grids
+     become single column, every cell spans full width, viewport-share
+     sections (flex: 1) become content-sized so 5 sections don't each get
+     60px of viewport.
+
+     GATE: every rule is prefixed with body:not([data-cj-authored-bp]). The
+     renderer sets that attribute while an AUTHORED non-desktop tree is
+     mounted — such trees take full responsibility for their narrow-screen
+     rendering, and the net must not flatten their 4/12-col grids.
+     EXCEPTION: modals are global (desktop-authored) in v1, so modal
+     interiors keep the collapse un-gated. Mirrors public.html. */
   @media (max-width: 767px) {
-    [style*="display: grid"],
-    [style*="display:grid"] {
+    body:not([data-cj-authored-bp]) [style*="display: grid"],
+    body:not([data-cj-authored-bp]) [style*="display:grid"],
+    .cj-modal [style*="display: grid"],
+    .cj-modal [style*="display:grid"] {
       grid-template-columns: 1fr !important;
       grid-template-rows: none !important;
       grid-auto-rows: minmax(48px, auto) !important;
       gap: 8px !important;
     }
-    [style*="grid-column"] {
+    /* Cell collapse. React serializes gridColumn+gridRow into the
+       grid-area shorthand in the inline style attribute, so match BOTH
+       grid-column (defensive, if ever emitted longhand) and grid-area —
+       matching only grid-column let overflowing cells (e.g. col:9/span 8)
+       spawn implicit tracks and defeat the section collapse above. */
+    body:not([data-cj-authored-bp]) [style*="grid-column"],
+    body:not([data-cj-authored-bp]) [style*="grid-area"],
+    .cj-modal [style*="grid-column"],
+    .cj-modal [style*="grid-area"] {
       grid-column: 1 / -1 !important;
       grid-row: auto !important;
     }
-    [style*="flex: 1"][style*="display: grid"],
-    [style*="flex:1"][style*="display: grid"],
-    [style*="flex: 1"][style*="display:grid"],
-    [style*="flex:1"][style*="display:grid"] {
+    body:not([data-cj-authored-bp]) [style*="flex: 1"][style*="display: grid"],
+    body:not([data-cj-authored-bp]) [style*="flex:1"][style*="display: grid"],
+    body:not([data-cj-authored-bp]) [style*="flex: 1"][style*="display:grid"],
+    body:not([data-cj-authored-bp]) [style*="flex:1"][style*="display:grid"] {
       flex: 0 0 auto !important;
     }
     /* Text shrink. Cap heading-element defaults and any explicit large
        inline font-size at a phone-readable clamp. Enumerated px values
        cover the common sizes the AI emits for KPI values, hero text,
        and level='normal' overrides; smaller inline sizes (labels,
-       captions) aren't in this list so they render unchanged. */
-    html body h1 { font-size: 1.4em !important; }
-    html body h2 { font-size: 1.2em !important; }
-    html body h3 { font-size: 1.05em !important; }
-    [style*="font-size: 24px"], [style*="font-size:24px"],
-    [style*="font-size: 28px"], [style*="font-size:28px"],
-    [style*="font-size: 30px"], [style*="font-size:30px"],
-    [style*="font-size: 32px"], [style*="font-size:32px"],
-    [style*="font-size: 36px"], [style*="font-size:36px"],
-    [style*="font-size: 40px"], [style*="font-size:40px"],
-    [style*="font-size: 44px"], [style*="font-size:44px"],
-    [style*="font-size: 48px"], [style*="font-size:48px"],
-    [style*="font-size: 52px"], [style*="font-size:52px"],
-    [style*="font-size: 56px"], [style*="font-size:56px"],
-    [style*="font-size: 60px"], [style*="font-size:60px"],
-    [style*="font-size: 64px"], [style*="font-size:64px"],
-    [style*="font-size: 72px"], [style*="font-size:72px"],
-    [style*="font-size: 80px"], [style*="font-size:80px"],
-    [style*="font-size: 96px"], [style*="font-size:96px"] {
+       captions) aren't in this list so they render unchanged. Gated
+       too: an authored mobile tree sets its own text sizes. */
+    html body:not([data-cj-authored-bp]) h1 { font-size: 1.4em !important; }
+    html body:not([data-cj-authored-bp]) h2 { font-size: 1.2em !important; }
+    html body:not([data-cj-authored-bp]) h3 { font-size: 1.05em !important; }
+    body:not([data-cj-authored-bp]) [style*="font-size: 24px"], body:not([data-cj-authored-bp]) [style*="font-size:24px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 28px"], body:not([data-cj-authored-bp]) [style*="font-size:28px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 30px"], body:not([data-cj-authored-bp]) [style*="font-size:30px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 32px"], body:not([data-cj-authored-bp]) [style*="font-size:32px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 36px"], body:not([data-cj-authored-bp]) [style*="font-size:36px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 40px"], body:not([data-cj-authored-bp]) [style*="font-size:40px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 44px"], body:not([data-cj-authored-bp]) [style*="font-size:44px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 48px"], body:not([data-cj-authored-bp]) [style*="font-size:48px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 52px"], body:not([data-cj-authored-bp]) [style*="font-size:52px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 56px"], body:not([data-cj-authored-bp]) [style*="font-size:56px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 60px"], body:not([data-cj-authored-bp]) [style*="font-size:60px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 64px"], body:not([data-cj-authored-bp]) [style*="font-size:64px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 72px"], body:not([data-cj-authored-bp]) [style*="font-size:72px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 80px"], body:not([data-cj-authored-bp]) [style*="font-size:80px"],
+    body:not([data-cj-authored-bp]) [style*="font-size: 96px"], body:not([data-cj-authored-bp]) [style*="font-size:96px"] {
       font-size: clamp(1rem, 5vw, 1.5rem) !important;
     }
   }
@@ -17345,6 +17369,11 @@ function App() {
     })();
 
     window.__CONJURE_USER_ID__ = '${user.id}';
+    // Preview viewport from the canvas toolbar. Only set for non-desktop so a
+    // desktop preview keeps live matchMedia behavior. Read by the unified
+    // renderer's useViewport (opts.viewport) AND the Python-emitted App's
+    // _cjUseViewport(), so both render paths preview the chosen breakpoint.
+    ${previewViewport && previewViewport !== 'desktop' ? `window.__CONJURE_VIEWPORT__ = ${JSON.stringify(previewViewport)};` : ''}
     window.__CONJURE_GROUP_ANNOTATIONS__ = ${activePage?.group_annotations ? 'true' : 'false'};
     window.__CONJURE_INITIAL_HASH__ = '${(window.location.hash || '').replace(/^#/, '').replace(/'/g, "\\'")}';
     window.__CONJURE_URL_HUBS__ = ${urlHubsJson};
@@ -18413,6 +18442,11 @@ function App() {
             canvasMode: false,
             schemaCatalog: _schemaCatalog,
             pageId: (props && props.pageId) || (window.__CONJURE_PAGE_ID || ''),
+            // Preview viewport from the canvas toolbar — makes the live
+            // preview deterministically render the chosen breakpoint's tree
+            // (opts.viewport wins over matchMedia in useViewport). 'desktop'
+            // ⇒ undefined so live matchMedia still governs a real preview.
+            viewport: (window.__CONJURE_VIEWPORT__ || undefined),
             // Thread the URL sub-route through so PageRoot can render ONE
             // section at a time (within-page list↔detail routing).
             subRoute: (props && props.subRoute) || '',
@@ -18975,6 +19009,17 @@ RULES FOR THIS REBUILD:
     }
   }, [pageSchema]);
 
+  // Rebuild the live-preview iframe when the canvas viewport toggle changes so
+  // the preview renders the chosen breakpoint's tree (the viewport is baked
+  // into the iframe shell as window.__CONJURE_VIEWPORT__ + renderPage opts).
+  const _firstViewportRender = useRef(true);
+  useEffect(() => {
+    if (_firstViewportRender.current) { _firstViewportRender.current = false; return; }
+    if (activePage && (activePage.code || activePage.wireframe_doc) && !generating) {
+      renderPage(activePage.code, undefined, undefined, activePage.wireframe_doc);
+    }
+  }, [previewViewport]);
+
   // Load the working WireframeDoc when activePage changes. Mark this load on a
   // ref so the auto-save handler can distinguish "page just switched" from
   // "user is editing" and skip the redundant save-back of state we just loaded.
@@ -19070,6 +19115,21 @@ RULES FOR THIS REBUILD:
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
       const cmdOrCtrl = e.metaKey || e.ctrlKey;
+      // View-doc seam for keyboard mutations. When authoring a non-desktop
+      // breakpoint, delete/cut/copy/paste/duplicate must operate on the
+      // MOUNTED tree, not the desktop layout. `vpDoc` is the tree being
+      // edited; `commit` folds tree edits back under breakpoints[vp] (globals
+      // stay global). Undo/redo above stay on the full doc snapshot. An
+      // unauthored non-desktop viewport is a BLANK editable view (one empty
+      // section) — edits author breakpoints[vp] through this same seam; a tree
+      // emptied back out auto-nulls to unauthored. The seam guarantees writes
+      // never touch the desktop tree.
+      const vpDoc = docForViewport(wireframeDoc, previewViewport);
+      const commit = (next) => {
+        if (handleWireframeChangeRef.current) {
+          handleWireframeChangeRef.current(mergeViewportDoc(wireframeDoc, next));
+        }
+      };
 
       // Cmd+Z — undo. Pop undo stack, push current to redo, restore.
       // Restored state goes through saveWireframeOnly (NOT
@@ -19114,8 +19174,7 @@ RULES FOR THIS REBUILD:
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds && selectedIds.size > 0) {
         e.preventDefault();
         const ids = Array.from(selectedIds);
-        const next = removeManyComponents(wireframeDoc, ids);
-        if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+        commit(removeManyComponents(vpDoc, ids));
         setSelectedIds(new Set());
         return;
       }
@@ -19124,7 +19183,7 @@ RULES FOR THIS REBUILD:
       if (cmdOrCtrl && (e.key === 'c' || e.key === 'C') && !e.altKey && !e.shiftKey
           && selectedIds && selectedIds.size > 0) {
         e.preventDefault();
-        clipboardRef.current = collectClipboardComps(wireframeDoc, Array.from(selectedIds));
+        clipboardRef.current = collectClipboardComps(vpDoc, Array.from(selectedIds));
         return;
       }
 
@@ -19133,9 +19192,8 @@ RULES FOR THIS REBUILD:
           && selectedIds && selectedIds.size > 0) {
         e.preventDefault();
         const ids = Array.from(selectedIds);
-        clipboardRef.current = collectClipboardComps(wireframeDoc, ids);
-        const next = removeManyComponents(wireframeDoc, ids);
-        if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+        clipboardRef.current = collectClipboardComps(vpDoc, ids);
+        commit(removeManyComponents(vpDoc, ids));
         setSelectedIds(new Set());
         return;
       }
@@ -19154,7 +19212,7 @@ RULES FOR THIS REBUILD:
           setPasteFailedAt({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
           return;
         }
-        const container = findContainerAtCursor(cursor.clientX, cursor.clientY, wireframeDoc);
+        const container = findContainerAtCursor(cursor.clientX, cursor.clientY, vpDoc);
         if (!container) {
           setPasteFailedAt({ x: cursor.clientX, y: cursor.clientY });
           return;
@@ -19168,14 +19226,14 @@ RULES FOR THIS REBUILD:
           setPasteFailedAt({ x: cursor.clientX, y: cursor.clientY });
           return;
         }
-        let next = wireframeDoc;
+        let next = vpDoc;
         const newIds = [];
         for (const p of placements) {
           const clone = cloneWithFreshIds(p.comp);
           newIds.push(clone.id);
           next = container.place(next, clone, p.layout);
         }
-        if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+        commit(next);
         setSelectedIds(new Set(newIds));
         return;
       }
@@ -19192,7 +19250,7 @@ RULES FOR THIS REBUILD:
         // Plan all placements first against a stable view of the doc, so
         // a duplicate can't squat on a cell another duplicate is heading
         // for. As we place each, the running siblings list grows.
-        let next = JSON.parse(JSON.stringify(wireframeDoc));
+        let next = JSON.parse(JSON.stringify(vpDoc));
         const placements = [];
         for (const id of ids) {
           const ctx = findComponentContext(next, id);
@@ -19218,8 +19276,8 @@ RULES FOR THIS REBUILD:
           ctx.parentComponents.push(clone);
           placements.push(clone.id);
         }
-        if (placements.length && handleWireframeChangeRef.current) {
-          handleWireframeChangeRef.current(next);
+        if (placements.length) {
+          commit(next);
           setSelectedIds(new Set(placements));
         }
         return;
@@ -19232,7 +19290,9 @@ RULES FOR THIS REBUILD:
     // the closure resolves it at key-press time, and the effect already
     // re-binds when wireframeDoc / activePage changes (which is what
     // would invalidate the saveWireframeOnly closure anyway).
-  }, [designMode, selectedIds, wireframeDoc]);
+    // previewViewport IS in deps so the seam (vpDoc/commit) tracks the
+    // active breakpoint tree.
+  }, [designMode, selectedIds, wireframeDoc, previewViewport]);
 
   // Paste from the OS clipboard directly onto the design canvas. Distinct
   // from the Cmd+V handler above (which pastes the in-app component
@@ -19272,10 +19332,13 @@ RULES FOR THIS REBUILD:
         }
       }
 
+      // Paste authors the MOUNTED tree at the active viewport (blank editable
+      // view included) via docForViewport/mergeViewportDoc — never the desktop
+      // tree from a non-desktop viewport.
       if (imageFile) {
         e.preventDefault();
         if (!cursor) { flashFail(); return; }
-        const docNow = currentDocRef.current || wireframeDoc;
+        const docNow = docForViewport(currentDocRef.current || wireframeDoc, previewViewport);
         const container = findContainerAtCursor(cursor.clientX, cursor.clientY, docNow);
         if (!container) { flashFail(); return; }
         const cell = cellFromCursor(
@@ -19300,9 +19363,10 @@ RULES FOR THIS REBUILD:
                 : prev);
             }
             const comp = { id: newId(), kind: 'image', src: '/media/' + item.id };
-            const docLatest = currentDocRef.current || wireframeDoc;
+            const _fullLatest = currentDocRef.current || wireframeDoc;
+            const docLatest = docForViewport(_fullLatest, previewViewport);
             const next = container.place(docLatest, comp, free);
-            if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+            if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(mergeViewportDoc(_fullLatest, next));
             setSelectedIds(new Set([comp.id]));
           } catch (err) {
             console.error('Image paste upload failed', err);
@@ -19322,7 +19386,9 @@ RULES FOR THIS REBUILD:
       if (!text) return;
       e.preventDefault();
       if (!cursor) { flashFail(); return; }
-      const docNow = currentDocRef.current || wireframeDoc;
+      // View-doc seam: place into the mounted tree at the active viewport.
+      const _full = currentDocRef.current || wireframeDoc;
+      const docNow = docForViewport(_full, previewViewport);
       const container = findContainerAtCursor(cursor.clientX, cursor.clientY, docNow);
       if (!container) { flashFail(); return; }
       const cell = cellFromCursor(
@@ -19360,12 +19426,12 @@ RULES FOR THIS REBUILD:
       );
       if (!free) { flashFail(); return; }
       const next = container.place(docNow, comp, free);
-      if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
+      if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(mergeViewportDoc(_full, next));
       setSelectedIds(new Set([comp.id]));
     };
     document.addEventListener('paste', onPaste);
     return () => document.removeEventListener('paste', onPaste);
-  }, [designMode, wireframeDoc, activePage && activePage.id]);
+  }, [designMode, wireframeDoc, activePage && activePage.id, previewViewport]);
 
   // Stable ref so the keyboard handler can call the latest handleWireframeChange
   // without re-binding the listener on every Canvas re-render.
@@ -19387,6 +19453,10 @@ RULES FOR THIS REBUILD:
         if (!c || typeof c !== 'object') continue;
         const stale = STALE_BY_KIND[c.kind];
         if (stale) for (const k of stale) if (k in c) delete c[k];
+        // Deprecated per-component responsive overrides (pre-2026-07 model).
+        // The canvas no longer writes these; strip them off any doc still
+        // carrying them so the new per-breakpoint trees are the only source.
+        for (const k of _DEPRECATED_OVERRIDE_FIELDS) if (k in c) delete c[k];
         if (Array.isArray(c.components)) walk(c.components);
         if (c.headerStrip && Array.isArray(c.headerStrip.components)) walk(c.headerStrip.components);
         if (c.rowTemplate && Array.isArray(c.rowTemplate.components)) walk(c.rowTemplate.components);
@@ -19394,7 +19464,17 @@ RULES FOR THIS REBUILD:
         if (Array.isArray(c.tabs)) for (const tab of c.tabs) if (tab && Array.isArray(tab.components)) walk(tab.components);
       }
     };
-    if (Array.isArray(doc.layout)) for (const sec of doc.layout) walk(sec && sec.components);
+    const walkTree = (sections) => {
+      if (Array.isArray(sections)) for (const sec of sections) walk(sec && sec.components);
+    };
+    walkTree(doc.layout);
+    // Per-breakpoint trees carry the same component shapes — scrub them too.
+    if (doc.breakpoints && typeof doc.breakpoints === 'object') {
+      for (const vp of Object.keys(doc.breakpoints)) {
+        const bp = doc.breakpoints[vp];
+        if (bp && Array.isArray(bp.layout)) walkTree(bp.layout);
+      }
+    }
     if (Array.isArray(doc.modals)) walk(doc.modals);
     return doc;
   }
@@ -20140,9 +20220,9 @@ RULES FOR THIS REBUILD:
               onDesignImage={(img) => { setPromptImage(img); }} />
           ) : (
             <div style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
-              {/* Viewport toggle + AI auto-fill live in the prompt-area chrome
-                  (above the prompt textarea, next to Enter Chat / Design) —
-                  see the toggle cluster in the App header below. The
+              {/* Viewport toggle lives in the prompt-area chrome (above the
+                  prompt textarea, next to Enter Chat / Design) — see the
+                  toggle cluster in the App header below. The
                   centering/narrowing logic for the iframe and design surface
                   still reads from `previewViewport` state set there. */}
               {/* Published / Draft toggle — always rendered to avoid DOM insertion conflicts with iframe */}
@@ -20197,36 +20277,31 @@ RULES FOR THIS REBUILD:
               </div>
               {designMode && (
                 <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', zIndex: 5,
-                              background: previewViewport === 'desktop' ? 'transparent' : '#1f2937' }}>
-                  {/* B1 centering wrapper — narrows the design surface to phone/tablet
-                      width with a dark surround so the author can see the layout
-                      cramped. The 24-col grid + desktop gridLayout reads are
-                      unchanged here; per-breakpoint grid + writes land in B2-B5. */}
-                  <div style={{ flex: 1, display: 'flex', justifyContent: 'center', minHeight: 0 }}>
-                    <div style={{ width: '100%',
-                                  maxWidth: previewViewport === 'mobile' ? 375
-                                          : previewViewport === 'tablet' ? 768
-                                          : '100%',
-                                  height: '100%',
-                                  display: 'flex', flexDirection: 'column',
-                                  boxShadow: previewViewport === 'desktop' ? 'none' : '0 0 24px rgba(0,0,0,0.4)' }}>
-                      <DesignSurface
-                        wireframeDoc={wireframeDoc}
-                        onWireframeChange={handleWireframeChange}
-                        selectedNodeId={selectedNodeId}
-                        selectedIds={selectedIds}
-                        onSelect={selectSingle}
-                        onToggleSelect={toggleSelection}
-                        onSetSelection={setSelection}
-                        pageSchema={pageSchema}
-                        activePage={activePage}
-                        onPageMediaChange={(updated) => setActive(prev => prev ? { ...prev, available_media: updated } : prev)}
-                        viewport={previewViewport}
-                        pendingActionsRef={pendingActionsRef}
-                        pendingModalsRef={pendingModalsRef}
-                      />
-                    </div>
-                  </div>
+                              background: 'transparent' }}>
+                  {/* Per-breakpoint authoring canvas. At a non-desktop Device the
+                      canvas edits that breakpoint's independent layout tree. An
+                      unauthored device shows a BLANK, EDITABLE surface (blank is
+                      the default; Auto-fill in the prompt-area chrome derives from
+                      desktop). Emptying the tree auto-nulls it back to unauthored
+                      → the device falls back to the desktop layout at runtime.
+                      The Device width-clamp + dark surround now live INSIDE
+                      DesignSurface (around the canvas only), so the palette strip
+                      spans the full work-area width at every Device. */}
+                  <DesignSurface
+                    wireframeDoc={wireframeDoc}
+                    onWireframeChange={handleWireframeChange}
+                    selectedNodeId={selectedNodeId}
+                    selectedIds={selectedIds}
+                    onSelect={selectSingle}
+                    onToggleSelect={toggleSelection}
+                    onSetSelection={setSelection}
+                    pageSchema={pageSchema}
+                    activePage={activePage}
+                    onPageMediaChange={(updated) => setActive(prev => prev ? { ...prev, available_media: updated } : prev)}
+                    viewport={previewViewport}
+                    pendingActionsRef={pendingActionsRef}
+                    pendingModalsRef={pendingModalsRef}
+                  />
                 </div>
               )}
               {pageError && !designMode && (() => {
@@ -20369,8 +20444,8 @@ RULES FOR THIS REBUILD:
             {/* Summary info line — three-column layout so the metadata sits
                 centered. Left slot carries the design-mode Edit/Discuss tabs
                 (when the AI slide-out is open); center is the metadata text;
-                right is the toolbar (viewport, AI auto-fill, Enter chat for
-                code mode, Settings). */}
+                right is the toolbar (viewport, Enter chat for code mode,
+                Settings). */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 2 }}>
               {/* Left slot — Edit/Discuss tabs when the slide-out is open
                   (design mode only). When closed or not design mode, this
@@ -20487,105 +20562,11 @@ RULES FOR THIS REBUILD:
                 </span>
               ) : null /* pre-commit (page exists, mode not yet chosen): metadata is hidden until the user picks Code or Design */ }
               </div>
-              {/* Right slot — viewport, AI auto-fill, Enter chat (code only),
-                  Settings. Sized to content; metadata centers between the
-                  two slots above. */}
+              {/* Right slot — Settings. Sized to content; metadata centers
+                  between the two slots above. The Device toggle + Auto-fill
+                  moved down to the prompt-area chrome (near the Design/Live
+                  action). */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 0, flex: '0 0 auto' }}>
-              {/* Viewport toggle — icon-only segmented control. HIDDEN
-                  (`false &&`) until responsive mode is rebuilt; the current
-                  per-breakpoint architecture is unreliable. `previewViewport`
-                  stays 'desktop', so the canvas/preview render full-width.
-                  Re-enable by removing the `false &&` guard. */}
-              {false && activePage && activePage.code && (
-                <div style={{ display: 'flex', alignItems: 'center', marginRight: 8 }}>
-                  {[
-                    { id: 'desktop', icon: 'monitor',    label: 'Desktop preview width' },
-                    { id: 'tablet',  icon: 'tablet',     label: 'Tablet preview width (768px)' },
-                    { id: 'mobile',  icon: 'smartphone', label: 'Mobile preview width (375px)' },
-                  ].map((vp, i, arr) => React.createElement('button', {
-                    key: vp.id,
-                    onClick: () => setPreviewViewport(vp.id),
-                    title: vp.label,
-                    style: {
-                      height: 18, padding: '0 6px',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      border: '1px solid var(--brand-border)',
-                      borderLeft: i === 0 ? '1px solid var(--brand-border)' : 'none',
-                      borderRadius: i === 0 ? '3px 0 0 3px' : i === arr.length - 1 ? '0 3px 3px 0' : '0',
-                      background: previewViewport === vp.id ? 'var(--brand-primary)' : 'var(--brand-bg)',
-                      color: previewViewport === vp.id ? '#fff' : 'var(--brand-text-secondary)',
-                      cursor: 'pointer',
-                    },
-                  }, React.createElement(Icon, { name: vp.icon, size: 12 })))}
-                </div>
-              )}
-              {/* AI auto-fill — design mode only. HIDDEN (`false &&`) along
-                  with the viewport toggle: it only fills tablet/mobile
-                  breakpoints, which are disabled while responsive mode is
-                  being rebuilt. Re-enable by removing the `false &&` guard. */}
-              {false && designMode && activePage && activePage.id && (() => {
-                const isLoading = prefillingViewport === previewViewport;
-                const hasComponents = !!(wireframeDoc && (wireframeDoc.layout || []).some(s => (s.components || []).length > 0));
-                const disabled = isLoading || previewViewport === 'desktop' || !hasComponents;
-                const titleText = previewViewport === 'desktop'
-                  ? 'Switch to Tablet or Mobile to use AI auto-fill'
-                  : !hasComponents
-                    ? 'Build the page first, then auto-fill the responsive layout'
-                    : 'Ask AI to propose a ' + previewViewport + ' layout for every component';
-                return React.createElement('button', {
-                  onClick: async () => {
-                    if (disabled) return;
-                    // Confirm before overwriting existing per-breakpoint work.
-                    const layoutField = previewViewport === 'mobile' ? 'mobileGridLayout' : 'tabletGridLayout';
-                    const hiddenField = previewViewport === 'mobile' ? 'hiddenOnMobile' : 'hiddenOnTablet';
-                    const hasExisting = (wireframeDoc.layout || []).some(s => (s.components || []).some(
-                      c => c[layoutField] || c[hiddenField]
-                    ));
-                    if (hasExisting && !window.confirm('Overwrite your existing ' + previewViewport + ' layout with a fresh AI proposal?')) {
-                      return;
-                    }
-                    setPrefillingViewport(previewViewport);
-                    try {
-                      const r = await fetch('/conjure/pages/' + activePage.id + '/prefill-viewport-layout', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ viewport: previewViewport }),
-                      });
-                      const text = await r.text();
-                      const data = JSON.parse(text);
-                      if (data.error) { alert('AI auto-fill failed: ' + data.error); return; }
-                      if (!Array.isArray(data.decisions) || data.decisions.length === 0) {
-                        alert('AI returned no decisions. Try again or author manually.');
-                        return;
-                      }
-                      const docNow = currentDocRef.current || wireframeDoc;
-                      const next = applyViewportDecisions(docNow, previewViewport, data.decisions);
-                      if (handleWireframeChangeRef.current) handleWireframeChangeRef.current(next);
-                    } catch (e) {
-                      alert('AI auto-fill failed: ' + (e && e.message ? e.message : String(e)));
-                    } finally {
-                      setPrefillingViewport(null);
-                    }
-                  },
-                  disabled,
-                  title: titleText,
-                  style: {
-                    height: 18, padding: '0 8px',
-                    display: 'flex', alignItems: 'center', gap: 4,
-                    border: '1px solid ' + (disabled ? 'var(--brand-border)' : 'var(--brand-primary)'),
-                    borderRadius: 3,
-                    background: disabled ? 'var(--brand-bg)' : 'var(--brand-primary)',
-                    color: disabled ? 'var(--brand-text-secondary)' : '#fff',
-                    cursor: disabled ? 'not-allowed' : (isLoading ? 'wait' : 'pointer'),
-                    fontSize: 10, fontWeight: 600,
-                    marginRight: 10,
-                    opacity: disabled && !isLoading ? 0.55 : 1,
-                  },
-                },
-                  React.createElement(Icon, { name: 'sparkles', size: 11 }),
-                  React.createElement('span', null, isLoading ? 'Filling…' : 'Auto-fill'),
-                );
-              })()}
               {/* Enter-chat toolbar button removed — the Edit/Chat tab pair
                   in the left slot is now the single door for committed
                   vibe-code pages. */}
@@ -20969,6 +20950,83 @@ RULES FOR THIS REBUILD:
                       ⌗ Live will rebuild
                     </span>
                   )}
+                  {/* Device toggle + Auto-fill — the page's responsive axis
+                      (Desktop / Tablet / Mobile), reunited with the derive
+                      action here in the prompt-area chrome. The toggle drives
+                      which breakpoint tree the canvas authors (and the Live
+                      preview width). Auto-fill + the blank-state hint appear
+                      only on a non-desktop Device in the canvas: switching to a
+                      device gives a BLANK editable canvas by default; Auto-fill
+                      is the opt-in that seeds it from a copy of the desktop
+                      layout. */}
+                  {activePage && activePage.id && (() => {
+                    const vpLabel = previewViewport === 'mobile' ? 'mobile' : 'tablet';
+                    const vpNoun  = previewViewport === 'mobile' ? 'Phones' : 'Tablets';
+                    const authored = !!(wireframeDoc && wireframeDoc.breakpoints
+                      && wireframeDoc.breakpoints[previewViewport]);
+                    const bpHasContent = authored
+                      && ((wireframeDoc.breakpoints[previewViewport] || {}).layout || [])
+                          .some(s => s && (s.components || []).length > 0);
+                    const autofill = () => {
+                      if (bpHasContent && !window.confirm('Replace the current ' + vpLabel
+                        + ' layout with a fresh copy of your desktop layout?')) return;
+                      const base = wireframeDoc || emptyWireframeDoc();
+                      const prevBps = base.breakpoints || {};
+                      handleWireframeChange({ ...base, breakpoints: { ...prevBps,
+                        [previewViewport]: deriveBreakpointTree(wireframeDoc, previewViewport) } });
+                      setSelectedIds(new Set());
+                    };
+                    const devices = [
+                      { id: 'desktop', icon: 'monitor',    label: 'Desktop layout' },
+                      ...(SHOW_TABLET_VIEWPORT ? [{ id: 'tablet', icon: 'tablet', label: 'Tablet layout (768px)' }] : []),
+                      { id: 'mobile',  icon: 'smartphone', label: 'Mobile layout (375px)' },
+                    ];
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3,
+                                    alignSelf: 'center', flexShrink: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
+                                         letterSpacing: '0.05em', color: 'var(--brand-text-secondary)' }}>Device</span>
+                          <div style={{ display: 'flex' }}>
+                            {devices.map((vp, i, arr) => React.createElement('button', {
+                              key: vp.id,
+                              onClick: () => {
+                                if (previewViewport === vp.id) return;
+                                setSelectedIds(new Set());   // remount may drop ids
+                                setPreviewViewport(vp.id);
+                              },
+                              title: vp.label,
+                              style: {
+                                height: 24, padding: '0 8px',
+                                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                border: '1px solid var(--brand-border)',
+                                borderLeft: i === 0 ? '1px solid var(--brand-border)' : 'none',
+                                borderRadius: i === 0 ? '4px 0 0 4px' : i === arr.length - 1 ? '0 4px 4px 0' : '0',
+                                background: previewViewport === vp.id ? 'var(--brand-primary)' : 'var(--brand-bg)',
+                                color: previewViewport === vp.id ? '#fff' : 'var(--brand-text-secondary)',
+                                cursor: 'pointer',
+                              },
+                            }, React.createElement(Icon, { name: vp.icon, size: 13 })))}
+                          </div>
+                          {designMode && previewViewport !== 'desktop' && (
+                            <button onClick={autofill}
+                              title={'Fill the ' + vpLabel + ' layout from a copy of your desktop layout, then edit it here'}
+                              style={{ height: 24, padding: '0 10px', borderRadius: 4, fontSize: 11, fontWeight: 600,
+                                       cursor: 'pointer', border: '1px solid var(--brand-primary)',
+                                       background: 'transparent', color: 'var(--brand-primary)', whiteSpace: 'nowrap' }}>
+                              Auto-fill
+                            </button>
+                          )}
+                        </div>
+                        {designMode && previewViewport !== 'desktop' && !authored && (
+                          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
+                                         maxWidth: 250, lineHeight: 1.3 }}>
+                            {vpNoun} use your desktop layout until you add components here.
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {/* Design ⇄ Live — always present on the right of this row. */}
                   <button onClick={async () => {
                       if (editWithAIOpen) setEditWithAIOpen(false);

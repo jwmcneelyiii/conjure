@@ -101,32 +101,80 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
     actions = wf.get('actions') or []
     page_triggers = wf.get('pageTriggers') or {}
 
-    # Record-emit selectors define the page's hub entities BEFORE any
-    # component is emitted — every data widget's scope block reads
-    # ctx.record_hubs. First selector per hub wins on emptyBehavior.
-    base_hubs = _collect_record_hubs(wf)
-    ctx.record_hubs = base_hubs
+    # Trees to emit: the desktop/base tree always, plus each authored
+    # breakpoint tree. Exactly one tree mounts at runtime (picked by
+    # _cjUseViewport); the others exist only as element descriptors.
+    bps = wf.get('breakpoints') or {}
+    trees: list[tuple[str, str, list, int]] = [
+        ('desktop', '', sections, grid_spec.PAGE_COLS)]
+    if isinstance(bps, dict):
+        for vp, prefix in (('mobile', 'mb'), ('tablet', 'tb')):
+            t = bps.get(vp)
+            if isinstance(t, dict):
+                trees.append((vp, prefix, t.get('layout') or [],
+                              grid_spec.VIEWPORTS[vp]['cols']))
+    multi_tree = len(trees) > 1
 
-    any_scrollable = any((s or {}).get('scrollable') for s in sections)
-    outer_height = "'minHeight'" if any_scrollable else "'height'"
+    # Within-page section routing metadata (per tree). The App renders ONE
+    # section at a time, chosen from props.subRoute (the runtime owns
+    # URL<->state — see project_within_page_url_convention). A section is
+    # "detail-style" when it sets key_field or holds a Detail widget; any
+    # non-empty subRoute whose first segment doesn't name a section falls to
+    # it (matches the row-click router.go(<table>/<id>) navigation, which
+    # doesn't carry a section name).
+    def _is_detail_section(s):
+        s = s or {}
+        if s.get('key_field'):
+            return True
+        return any((c or {}).get('kind') == 'detail' for c in (s.get('components') or []))
 
-    style_block = _emit_responsive_style(wf)
+    def _section_meta_js(tree_sections):
+        return json.dumps([
+            {'name': (s or {}).get('name'), 'def': bool((s or {}).get('default')),
+             'detail': _is_detail_section(s)}
+            for s in tree_sections
+        ])
 
-    # A Detail widget makes its bound table a hub for the OTHER widgets in
-    # its section — a sibling table with a to_one join to it is a related-
-    # records list, not a full-table view. Section-local by design: widgets
-    # in other sections (and modals) keep the page-level FilterBar hubs
-    # only. Detail-derived entries win on collision so emptyBehavior is
-    # 'none' inside the detail pane regardless of any selector's setting.
-    def _emit_section_hubbed(s: dict) -> str:
-        ctx.record_hubs = {**base_hubs, **_detail_hubs_for_section(s or {})}
-        try:
-            return _emit_section(s, ctx)
-        finally:
-            ctx.record_hubs = base_hubs
+    # Emit one tree's sections. Record-emit selectors define the tree's hub
+    # entities BEFORE any component is emitted — every data widget's scope
+    # block reads ctx.record_hubs. Hubs are per-tree: only one tree is
+    # mounted at a time, so its own FilterBars are the live selectors.
+    # A Detail widget additionally makes its bound table a hub for the OTHER
+    # widgets in its section — section-local by design; Detail-derived
+    # entries win on collision so emptyBehavior is 'none' inside the detail
+    # pane regardless of any selector's setting.
+    def _emit_tree(tree_sections, prefix, cols):
+        ctx.helper_prefix = prefix
+        ctx.tree_cols = cols
+        base_hubs = _collect_record_hubs({'layout': tree_sections, 'modals': modals})
+        ctx.record_hubs = base_hubs
 
-    section_calls = ',\n      '.join(_emit_section_hubbed(s) for s in sections)
+        def hubbed(s: dict) -> str:
+            ctx.record_hubs = {**base_hubs, **_detail_hubs_for_section(s or {})}
+            try:
+                return _emit_section(s, ctx)
+            finally:
+                ctx.record_hubs = base_hubs
+
+        calls = ',\n      '.join(hubbed(s) for s in tree_sections)
+        return '[' + calls + ']' if calls else '[]'
+
+    tree_arrays: dict[str, tuple[str, str]] = {}   # vp -> (sections_array, meta_js)
+    for vp, prefix, tree_sections, cols in trees:
+        tree_arrays[vp] = (_emit_tree(tree_sections, prefix, cols),
+                           _section_meta_js(tree_sections))
+
+    # Modals are global (shared by every tree) — emit once, on desktop
+    # hubs/prefix/cols, matching how they were authored.
+    ctx.helper_prefix = ''
+    ctx.tree_cols = grid_spec.PAGE_COLS
+    ctx.record_hubs = _collect_record_hubs({'layout': sections, 'modals': modals})
     modal_calls = ',\n      '.join(_emit_modal(m, ctx) for m in modals)
+
+    any_scrollable = any(
+        (s or {}).get('scrollable')
+        for _, _, tree_sections, _ in trees for s in tree_sections
+    )
 
     # State plumbing for modals (open/close). Each modal owns one boolean
     # plus an optional `context` payload (set when opened via rowOpenModal).
@@ -139,30 +187,12 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
 
     # Page-lifecycle trigger hooks (onLoad/onReady/onUnload/onEmbedNavigate/timer).
     # The wireframe doesn't carry a page id directly — we use a stable
-    # surrogate based on the section ids so multi-instance pages don't
-    # collide. Empty string is fine when nothing is configured.
+    # surrogate based on the DESKTOP section ids (stable across viewports)
+    # so multi-instance pages don't collide.
     page_id_surrogate = ','.join(s.get('id', '') for s in sections if isinstance(s, dict))
     page_trigger_effects = _emit_all_page_trigger_effects(page_triggers, page_id_surrogate)
 
-    sections_array = '[' + section_calls + ']' if section_calls else '[]'
     modals_array = '[' + modal_calls + ']' if modal_calls else '[]'
-
-    # Within-page section routing metadata. The App renders ONE section at a
-    # time, chosen from props.subRoute (the runtime owns URL<->state — see
-    # project_within_page_url_convention). A section is "detail-style" when it
-    # sets key_field or holds a Detail widget; any non-empty subRoute whose
-    # first segment doesn't name a section falls to it (matches the row-click
-    # router.go(<table>/<id>) navigation, which doesn't carry a section name).
-    def _is_detail_section(s):
-        s = s or {}
-        if s.get('key_field'):
-            return True
-        return any((c or {}).get('kind') == 'detail' for c in (s.get('components') or []))
-    section_meta_js = json.dumps([
-        {'name': (s or {}).get('name'), 'def': bool((s or {}).get('default')),
-         'detail': _is_detail_section(s)}
-        for s in sections
-    ])
 
     height_key = 'minHeight' if any_scrollable else 'height'
 
@@ -187,11 +217,46 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
         if helper_bodies else _FILTERS_RUNTIME_HELPER
     )
 
+    d_secs, d_meta = tree_arrays['desktop']
+    if multi_tree:
+        # Per-tree arrays + runtime pick. The mounted tree is keyed by the
+        # viewport name so crossing a breakpoint REMOUNTS it (components
+        # re-fetch; hub selection lives outside React and survives). While
+        # an authored non-desktop tree is mounted, <body> carries
+        # data-cj-authored-bp — the shells' safety-net CSS is gated off by
+        # it, so the authored 4/12-col grids render exactly as designed.
+        tree_decls = [f"  var __dSecs = {d_secs};", f"  var __dMeta = {d_meta};"]
+        pick_branches = []
+        for vp, short in (('mobile', 'm'), ('tablet', 't')):
+            if vp in tree_arrays:
+                secs_js, meta_js = tree_arrays[vp]
+                tree_decls.append(f"  var __{short}Secs = {secs_js};")
+                tree_decls.append(f"  var __{short}Meta = {meta_js};")
+                pick_branches.append(
+                    f"if (__vp === '{vp}') {{ __secs = __{short}Secs; "
+                    f"__meta = __{short}Meta; __bpAuthored = true; }}"
+                )
+        tree_decls_js = '\n'.join(tree_decls)
+        pick_js = '\n  else '.join(pick_branches)
+        viewport_block = f"""  var __vp = _cjUseViewport();
+{tree_decls_js}
+  var __secs = __dSecs, __meta = __dMeta, __bpAuthored = false;
+  {pick_js}
+  React.useEffect(function () {{
+    if (__bpAuthored) {{ document.body.setAttribute('data-cj-authored-bp', ''); }}
+    else {{ document.body.removeAttribute('data-cj-authored-bp'); }}
+    return function () {{ document.body.removeAttribute('data-cj-authored-bp'); }};
+  }}, [__bpAuthored]);"""
+        section_expr = "React.createElement(React.Fragment, { key: __vp }, __secs[__i] || null)"
+    else:
+        viewport_block = f"""  var __secs = {d_secs};
+  var __meta = {d_meta};"""
+        section_expr = "(__secs[__i] || null)"
+
     app_fn = f"""function App(props) {{
 {modal_state}
 {page_trigger_effects}
-  var __secs = {sections_array};
-  var __meta = {section_meta_js};
+{viewport_block}
   // Pick the active section from the URL sub-route. Empty -> the default
   // section; "<name>/..." -> the section named <name>; an unmatched non-empty
   // segment (e.g. the row-click's <table>/<id>) -> the detail-style section.
@@ -208,14 +273,14 @@ def render_page(wf: dict, ctx: 'RenderContext') -> str:
   return React.createElement(
     'div',
     {{ className: 'cj-page', style: {{ {height_key}: '100vh', display: 'flex', flexDirection: 'column', margin: 0, background: 'var(--cj-page-bg, var(--brand-bg))' }} }},
-    {style_block},
-    (__secs[__i] || null),
+    {section_expr},
     ...{modals_array}.flat()
   );
 }}
 """
 
-    return helper_decls + "\n\n" + action_helpers + "\n\n" + app_fn
+    viewport_helper = _VIEWPORT_RUNTIME_HELPER + "\n\n" if multi_tree else ""
+    return viewport_helper + helper_decls + "\n\n" + action_helpers + "\n\n" + app_fn
 
 
 # ── Errors ──────────────────────────────────────────────────────────────────
@@ -273,6 +338,15 @@ class RenderContext:
         self.record_hubs: dict[str, dict] = {}
         # Insertion-ordered (Python 3.7+ dicts are ordered).
         self.helpers: dict[str, str] = {}
+        # Helper-name tree prefix. A derived breakpoint tree keeps component
+        # ids on purpose, so emitting two trees would mint the same
+        # _Cmp_<kind>_<id> names — render_page sets 'mb'/'tb' while emitting
+        # a non-desktop tree to keep module-scope declarations distinct.
+        self.helper_prefix: str = ''
+        # Section grid width for the tree being emitted (24 desktop,
+        # 12 tablet, 4 mobile). Same section idiom at every breakpoint —
+        # only the column count differs.
+        self.tree_cols: int = grid_spec.PAGE_COLS
 
     def key_cols(self, conn: str, qualified: str) -> list[str]:
         """Key column(s) for `qualified` (schema.table) on connection
@@ -291,7 +365,8 @@ class RenderContext:
         React.createElement expression representing the component's full
         rendered output, including the data-cj-id cell wrapper."""
         safe_id = comp_id.replace('-', '_').replace('.', '_')
-        name = f"_Cmp_{kind}_{safe_id}"
+        prefix = f"{self.helper_prefix}_" if self.helper_prefix else ""
+        name = f"_Cmp_{prefix}{kind}_{safe_id}"
         # If two components share an id (shouldn't, but defensive), allow
         # idempotent re-registration.
         self.helpers[name] = body
@@ -329,6 +404,16 @@ def _used_kinds(wf: dict) -> set[str]:
     for s in wf.get('layout') or []:
         kinds.add('section')
         walk((s or {}).get('components') or [])
+    # Authored breakpoint trees are rendered too — the coverage gate must
+    # see their kinds as well.
+    bps = wf.get('breakpoints') or {}
+    if isinstance(bps, dict):
+        for vp in ('mobile', 'tablet'):
+            tree = bps.get(vp)
+            if isinstance(tree, dict):
+                for s in tree.get('layout') or []:
+                    kinds.add('section')
+                    walk((s or {}).get('components') or [])
     for m in wf.get('modals') or []:
         # Modal isn't gated by COVERED_KINDS as a top-level kind; treat its
         # inner components as the gate, plus add 'modal' so we know if any
@@ -399,6 +484,14 @@ def _bg_expr(comp: dict) -> str:
     raw = comp.get('background')
     if raw:
         return _js(raw)
+    # Panes nested inside a panel (Detail layout) default to transparent so
+    # they sit ON the panel's fill instead of painting the canvas-level
+    # widget surface over it. A preset can tint panel children via its
+    # panelChild slot (--cj-panel-child-bg). `__panelChild` is injected by
+    # the panel emitter; it never appears in an authored wireframe.
+    # Mirrors bgExpr in wireframe_render.js.
+    if comp.get('__panelChild'):
+        return "'var(--cj-panel-child-bg, transparent)'"
     return _brand_default_bg(comp.get('kind', ''))
 
 
@@ -416,6 +509,13 @@ def _wrap_cell(comp: dict, inner_js: str, *, suppress_bg: bool = False) -> str:
     overflow_override = (
         "overflow: 'visible', " if kind in ('button', 'iconButton') else ""
     )
+    # cj-panel-child marks a pane nested on a panel (Detail layout): its
+    # FILL blends to the panel (transparent default via _bg_expr), while
+    # preset widget chrome (border, shadow) stays — the component keeps
+    # its identity. A preset whose chrome IS a fill effect (glass frost)
+    # opts out via its panelChild slot. Mirrors wrapCell in
+    # wireframe_render.js.
+    panel_child_cls = ' cj-panel-child' if comp.get('__panelChild') else ''
     # comp.padding is a symmetric INSET of the pane inside its grid cell:
     # the wrapper (which carries the background and any preset border/
     # shadow) shrinks, revealing the page background around it. Margin +
@@ -434,7 +534,7 @@ def _wrap_cell(comp: dict, inner_js: str, *, suppress_bg: bool = False) -> str:
         f"'data-cj-kind': {_js(kind)}, "
         f"'data-cj-id': {_js(comp['id'])}, "
         # Stable style-preset hook (style_presets.js selectors).
-        f"className: 'cj-cmp cj-kind-{kind}', "
+        f"className: 'cj-cmp cj-kind-{kind}{panel_child_cls}', "
         "style: { "
         f"{_grid_style(comp.get('gridLayout') or {})}, "
         f"{overflow_override}"
@@ -463,6 +563,43 @@ def _qualified_split(src: dict) -> tuple[str, str, str]:
     else:
         schema, table = '', qt
     return conn, schema, table
+
+
+# ── Breakpoint runtime pick ─────────────────────────────────────────────────
+# Emitted (module scope, before App) ONLY when the doc has an authored
+# breakpoint tree. Mirrors the JS renderer's useViewport: matchMedia at the
+# canonical boundaries (mobile ≤767, tablet 768–1023), live re-pick on
+# breakpoint crossing. window.__CONJURE_VIEWPORT__ (set by the canvas
+# preview shell) wins over matchMedia so previews are deterministic.
+
+_VIEWPORT_RUNTIME_HELPER = """
+function _cjUseViewport() {
+  function pick() {
+    if (window.__CONJURE_VIEWPORT__) return window.__CONJURE_VIEWPORT__;
+    try {
+      if (window.matchMedia('(max-width: 767px)').matches) return 'mobile';
+      if (window.matchMedia('(max-width: 1023px)').matches) return 'tablet';
+    } catch (e) {}
+    return 'desktop';
+  }
+  var st = React.useState(pick);
+  React.useEffect(function () {
+    if (window.__CONJURE_VIEWPORT__ || !window.matchMedia) return undefined;
+    var qs = [window.matchMedia('(max-width: 767px)'),
+              window.matchMedia('(max-width: 1023px)')];
+    function onCh() { st[1](pick()); }
+    qs.forEach(function (q) {
+      q.addEventListener ? q.addEventListener('change', onCh) : q.addListener(onCh);
+    });
+    return function () {
+      qs.forEach(function (q) {
+        q.removeEventListener ? q.removeEventListener('change', onCh) : q.removeListener(onCh);
+      });
+    };
+  }, []);
+  return st[0];
+}
+"""
 
 
 # ── Cross-widget filter plumbing ────────────────────────────────────────────
@@ -701,8 +838,10 @@ def _fields_qs(comp: dict) -> str:
 
 
 def _walk_components(wf: dict):
-    """Yield every component dict in the wireframe — sections, modals,
-    tabs, table header/row templates, detail layouts."""
+    """Yield every component dict in the wireframe — sections (desktop tree
+    AND every authored breakpoint tree), modals, tabs, table header/row
+    templates, detail layouts. Union across trees: callers that need one
+    tree pass a tree-scoped doc ({'layout': tree, 'modals': [...]})."""
     def walk(comps):
         for c in comps or []:
             if not isinstance(c, dict):
@@ -721,6 +860,13 @@ def _walk_components(wf: dict):
                 yield from walk(lay.get('components'))
     for sec in wf.get('layout') or []:
         yield from walk((sec or {}).get('components'))
+    bps = wf.get('breakpoints') or {}
+    if isinstance(bps, dict):
+        for vp in ('mobile', 'tablet'):
+            tree = bps.get(vp)
+            if isinstance(tree, dict):
+                for sec in tree.get('layout') or []:
+                    yield from walk((sec or {}).get('components'))
     for modal in wf.get('modals') or []:
         yield from walk((modal or {}).get('components'))
 
@@ -1146,268 +1292,6 @@ def _emit_all_page_trigger_effects(page_triggers: dict, page_id: str) -> str:
     return "\n".join(parts)
 
 
-# ── Responsive CSS ──────────────────────────────────────────────────────────
-
-
-_MODAL_BREAKPOINT_FIELDS = (
-    'tabletPreviewWidth', 'tabletPreviewHeight', 'tabletGridCols', 'tabletGridRows',
-    'mobilePreviewWidth', 'mobilePreviewHeight', 'mobileGridCols', 'mobileGridRows',
-)
-
-
-def _has_any_responsive(wf: dict) -> bool:
-    """True if any component anywhere has a responsive override, OR any
-    modal carries per-breakpoint dimensions/grid overrides."""
-    found = [False]
-
-    def walk(comps):
-        for c in comps or []:
-            if not isinstance(c, dict):
-                continue
-            if c.get('tabletGridLayout') or c.get('mobileGridLayout'):
-                found[0] = True
-            if c.get('hiddenOnTablet') or c.get('hiddenOnMobile'):
-                found[0] = True
-            if c.get('kind') == 'tabs':
-                for t in c.get('tabs') or []:
-                    walk((t or {}).get('components') or [])
-            elif c.get('kind') == 'detail':
-                walk(((c.get('layout') or {}) or {}).get('components') or [])
-            elif c.get('kind') == 'table':
-                walk(((c.get('headerStrip') or {}) or {}).get('components') or [])
-                walk(((c.get('rowTemplate') or {}) or {}).get('components') or [])
-
-    for s in wf.get('layout') or []:
-        walk((s or {}).get('components') or [])
-    for m in wf.get('modals') or []:
-        walk((m or {}).get('components') or [])
-        if any((m or {}).get(f) is not None for f in _MODAL_BREAKPOINT_FIELDS):
-            found[0] = True
-    return found[0]
-
-
-def _emit_responsive_style(wf: dict) -> str:
-    """Emit a <style> React element with per-breakpoint rules derived from
-    each component's tablet/mobile overrides. Returns a JS createElement
-    expression OR `null` if nothing to emit.
-
-    Container regrid: when any child of a section/modal/detail has an
-    override at a breakpoint, that container's grid template needs to
-    switch to the breakpoint's column count (12 at tablet, 4 at mobile) so
-    the child's new col/colSpan refers to a grid that actually has those
-    columns. We track the IMMEDIATE container (detail > modal > section,
-    in nesting order) of each component with an override and emit the
-    regrid rule for that container alone."""
-    if not _has_any_responsive(wf):
-        return 'null'
-
-    tablet_rules: list[str] = []
-    mobile_rules: list[str] = []
-    sections_with_tablet: set[str] = set()
-    sections_with_mobile: set[str] = set()
-    modals_with_tablet: set[str] = set()
-    modals_with_mobile: set[str] = set()
-    details_with_tablet: set[str] = set()
-    details_with_mobile: set[str] = set()
-
-    def _mark_tablet(section_id: str, modal_id: str, detail_id: str) -> None:
-        # Mark the nearest enclosing container so its grid template gets
-        # regridded at this breakpoint. Inner-most container wins.
-        if detail_id:
-            details_with_tablet.add(detail_id)
-        elif modal_id:
-            modals_with_tablet.add(modal_id)
-        elif section_id:
-            sections_with_tablet.add(section_id)
-
-    def _mark_mobile(section_id: str, modal_id: str, detail_id: str) -> None:
-        if detail_id:
-            details_with_mobile.add(detail_id)
-        elif modal_id:
-            modals_with_mobile.add(modal_id)
-        elif section_id:
-            sections_with_mobile.add(section_id)
-
-    def visit(c: dict, section_id: str, modal_id: str, detail_id: str) -> None:
-        cid = c.get('id')
-        if not cid:
-            return
-        if c.get('tabletGridLayout'):
-            gl = c['tabletGridLayout']
-            _mark_tablet(section_id, modal_id, detail_id)
-            tablet_rules.append(
-                f"#cj-cmp-{cid} {{ "
-                f"grid-column: {gl.get('col', 1)} / span {gl.get('colSpan', 1)} !important; "
-                f"grid-row: {gl.get('row', 1)} / span {gl.get('rowSpan', 1)} !important; "
-                f"}}"
-            )
-        if c.get('hiddenOnTablet'):
-            tablet_rules.append(f"#cj-cmp-{cid} {{ display: none !important; }}")
-        if c.get('mobileGridLayout'):
-            gl = c['mobileGridLayout']
-            _mark_mobile(section_id, modal_id, detail_id)
-            mobile_rules.append(
-                f"#cj-cmp-{cid} {{ "
-                f"grid-column: {gl.get('col', 1)} / span {gl.get('colSpan', 1)} !important; "
-                f"grid-row: {gl.get('row', 1)} / span {gl.get('rowSpan', 1)} !important; "
-                f"}}"
-            )
-        if c.get('hiddenOnMobile'):
-            mobile_rules.append(f"#cj-cmp-{cid} {{ display: none !important; }}")
-
-    def walk(comps: list, *, section_id: str = '', modal_id: str = '', detail_id: str = '') -> None:
-        for c in comps or []:
-            if not isinstance(c, dict):
-                continue
-            visit(c, section_id, modal_id, detail_id)
-            if c.get('kind') == 'tabs':
-                # Tabs share the surrounding container's grid for placement
-                # of their inner panels; recurse without switching context.
-                for t in c.get('tabs') or []:
-                    walk((t or {}).get('components') or [],
-                         section_id=section_id, modal_id=modal_id, detail_id=detail_id)
-            elif c.get('kind') == 'detail':
-                # Detail.layout.components live inside the Detail's own
-                # inner grid — switch detail_id so child overrides regrid
-                # the Detail, not the section/modal wrapping it.
-                walk(((c.get('layout') or {}) or {}).get('components') or [],
-                     section_id=section_id, modal_id=modal_id, detail_id=c.get('id') or '')
-            elif c.get('kind') == 'table':
-                walk(((c.get('headerStrip') or {}) or {}).get('components') or [],
-                     section_id=section_id, modal_id=modal_id, detail_id=detail_id)
-                walk(((c.get('rowTemplate') or {}) or {}).get('components') or [],
-                     section_id=section_id, modal_id=modal_id, detail_id=detail_id)
-
-    # Top-level sections
-    for s in wf.get('layout') or []:
-        sid = (s or {}).get('id') or ''
-        walk((s or {}).get('components') or [], section_id=sid)
-
-    # Modals — their inner grid is `#cj-modal-<id>-inner`. Children placed
-    # by gridLayout against modal.gridCols × gridRows; modal_id context
-    # lets us regrid that inner grid to the breakpoint's column count.
-    for m in wf.get('modals') or []:
-        mid = (m or {}).get('id') or ''
-        walk((m or {}).get('components') or [], modal_id=mid)
-
-    # Per-container regrid rules — sections, modals, and details all need
-    # their grid template switched at the breakpoint that has overrides.
-    #
-    # The grid-auto-rows min varies by container kind:
-    # - Sections: keep `minmax(40px, auto)` because a section may legitimately
-    #   contain placeholder/empty cells that need visible height.
-    # - Modals and Details: use plain `auto`. They always carry real content,
-    #   and a 40px row floor multiplies any oversized rowSpan into wasted
-    #   height (a Detail at mobile rowSpan=10 would reserve 400px of vertical
-    #   regardless of how much content lives inside it).
-    def _regrid_rule(selector: str, cols: int, *, kind: str) -> str:
-        if kind == 'section':
-            auto_rows = f"minmax({grid_spec.SCROLL_MIN_ROW_PX}px, auto)"
-            chrome = "flex: 0 0 auto !important; "
-        else:
-            auto_rows = "auto"
-            chrome = ""
-        return (
-            f"{selector} {{ "
-            f"grid-template-columns: repeat({cols}, 1fr) !important; "
-            "grid-template-rows: none !important; "
-            f"grid-auto-rows: {auto_rows} !important; "
-            f"{chrome}"
-            "}"
-        )
-
-    # Per-modal panel size and inner-grid rules. Each modal can carry
-    # its own per-breakpoint dimensions (mobilePreviewWidth/Height,
-    # tabletPreviewWidth/Height) and grid counts (mobileGridCols/Rows,
-    # tabletGridCols/Rows). We iterate modals directly so a modal with
-    # ONLY dimension overrides (and no child overrides) still gets a
-    # panel-size rule. For inner-grid regrid, we use the modal's
-    # explicit cols if set, otherwise the breakpoint default (4 mobile,
-    # 12 tablet) — matching the section regrid convention.
-    def _modal_panel_size_rule(mid: str, width: int | None, height: int | None,
-                               desktop_w: int | None, desktop_h: int | None) -> str:
-        # Use the breakpoint-specific value if set, else fall back to the
-        # desktop dim so a partial override (only width OR only height)
-        # still pins the other axis to a known value.
-        w = width if width is not None else desktop_w
-        h = height if height is not None else desktop_h
-        if w is None and h is None:
-            return ''
-        parts = []
-        if w is not None: parts.append(f"width: {int(w)}px !important")
-        if h is not None: parts.append(f"height: {int(h)}px !important")
-        return f"#cj-mdl-{mid}-panel {{ {'; '.join(parts)}; }}"
-
-    tablet_modal_rules = ''
-    mobile_modal_rules = ''
-    for m in wf.get('modals') or []:
-        if not isinstance(m, dict):
-            continue
-        mid = m.get('id') or ''
-        if not mid:
-            continue
-        dw, dh = m.get('previewWidth'), m.get('previewHeight')
-
-        # Tablet
-        tablet_dims_set = (m.get('tabletPreviewWidth') is not None
-                           or m.get('tabletPreviewHeight') is not None)
-        tablet_grid_override = m.get('tabletGridCols')
-        if tablet_dims_set:
-            tablet_modal_rules += _modal_panel_size_rule(
-                mid, m.get('tabletPreviewWidth'), m.get('tabletPreviewHeight'), dw, dh)
-        if tablet_grid_override is not None or mid in modals_with_tablet:
-            cols = int(tablet_grid_override) if tablet_grid_override is not None else 12
-            tablet_modal_rules += _regrid_rule(f"#cj-modal-{mid}-inner", cols, kind='modal')
-
-        # Mobile
-        mobile_dims_set = (m.get('mobilePreviewWidth') is not None
-                           or m.get('mobilePreviewHeight') is not None)
-        mobile_grid_override = m.get('mobileGridCols')
-        if mobile_dims_set:
-            mobile_modal_rules += _modal_panel_size_rule(
-                mid, m.get('mobilePreviewWidth'), m.get('mobilePreviewHeight'), dw, dh)
-        if mobile_grid_override is not None or mid in modals_with_mobile:
-            cols = int(mobile_grid_override) if mobile_grid_override is not None else 4
-            mobile_modal_rules += _regrid_rule(f"#cj-modal-{mid}-inner", cols, kind='modal')
-
-    tablet_container_rules = (
-        ''.join(_regrid_rule(f"#cj-sec-{sid}", 12, kind='section') for sid in sections_with_tablet)
-        + tablet_modal_rules
-        + ''.join(_regrid_rule(f"#cj-cmp-{did}-inner", 12, kind='detail') for did in details_with_tablet)
-    )
-    mobile_container_rules = (
-        ''.join(_regrid_rule(f"#cj-sec-{sid}", 4, kind='section') for sid in sections_with_mobile)
-        + mobile_modal_rules
-        + ''.join(_regrid_rule(f"#cj-cmp-{did}-inner", 4, kind='detail') for did in details_with_mobile)
-    )
-
-    css_parts: list[str] = []
-    if tablet_rules or tablet_container_rules:
-        css_parts.append(
-            "@media (max-width: 1023px) and (min-width: 768px) { "
-            + tablet_container_rules
-            + ''.join(tablet_rules)
-            + " }"
-        )
-    if mobile_rules or mobile_container_rules:
-        css_parts.append(
-            "@media (max-width: 767px) { "
-            + mobile_container_rules
-            + ''.join(mobile_rules)
-            + " }"
-        )
-
-    if not css_parts:
-        return 'null'
-
-    css = ' '.join(css_parts)
-    return (
-        "React.createElement('style', { "
-        f"dangerouslySetInnerHTML: {{ __html: {_js(css)} }} "
-        "})"
-    )
-
-
 # ── Section ─────────────────────────────────────────────────────────────────
 
 
@@ -1423,7 +1307,7 @@ def _emit_section(sec: dict, ctx: RenderContext) -> str:
         grid_style = (
             "flex: '0 0 auto', "
             "display: 'grid', "
-            f"gridTemplateColumns: 'repeat({grid_spec.PAGE_COLS}, 1fr)', "
+            f"gridTemplateColumns: 'repeat({ctx.tree_cols}, 1fr)', "
             f"gridAutoRows: 'minmax({grid_spec.SCROLL_MIN_ROW_PX}px, auto)', "
             f"gap: '{grid_spec.SECTION_GAP_PX}px', "
             "minHeight: 0, "
@@ -1433,7 +1317,7 @@ def _emit_section(sec: dict, ctx: RenderContext) -> str:
         grid_style = (
             "flex: 1, "
             "display: 'grid', "
-            f"gridTemplateColumns: 'repeat({grid_spec.PAGE_COLS}, 1fr)', "
+            f"gridTemplateColumns: 'repeat({ctx.tree_cols}, 1fr)', "
             f"gridTemplateRows: 'repeat({grid_spec.PAGE_ROWS}, 1fr)', "
             f"gap: '{grid_spec.SECTION_GAP_PX}px', "
             "minHeight: 0, "
@@ -3080,7 +2964,15 @@ def _emit_detail_inner(c: dict, parent_table: str, mode: str, parent_conn: str =
             f"}}, {_js(label)}))"
         )
     else:
-        inner = _emit_component(c, RenderContext())
+        # Full-widget kinds (KPI, chart, table, …) placed on the Detail
+        # panel: mark them as panel children so _wrap_cell defaults their
+        # background to transparent — they blend with the panel they sit
+        # on rather than painting the canvas-level surface color. Pass the
+        # REAL ctx (not a throwaway RenderContext) so helper-based kinds
+        # register their module-scope helper where render_page can emit it
+        # — a fresh context here left the helper reference undeclared in
+        # the built page.
+        inner = _emit_component({**c, '__panelChild': True}, ctx or RenderContext())
 
     # Button cells stay overflow-visible so preset glow shadows aren't
     # clipped at the cell edge (same rule as _wrap_cell and the table
