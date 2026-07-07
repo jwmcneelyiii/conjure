@@ -14908,7 +14908,7 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
             value={modal.title || ''}
             onChange={(e) => onWireframeChange(updateModalProp(doc, modal.id, 'title', e.target.value))}
             placeholder="Modal title"
-            style={{ flex: 1, fontSize: 13, fontWeight: 600,
+            style={{ flex: 1, minWidth: 0, fontSize: viewport === 'desktop' ? 13 : 12, fontWeight: 600,
                      padding: '4px 6px', border: '1px solid var(--brand-border)',
                      borderRadius: 4, background: 'var(--brand-surface)',
                      color: 'var(--brand-text)' }} />
@@ -14922,10 +14922,11 @@ function ModalDesignOverlay({ modal, wireframeDoc, onWireframeChange,
               onClose();
             }}
             title="Delete modal"
-            style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+            style={{ width: 28, height: 28, padding: 0, cursor: 'pointer', flexShrink: 0,
+                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                      border: '1px solid var(--brand-border)', borderRadius: 4,
                      background: 'var(--brand-bg)', color: '#ef4444' }}>
-            Delete
+            <Icon name="trash" size={14} />
           </button>
           <button
             onClick={onClose}
@@ -15063,10 +15064,11 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = '
           setAnchor({ x: r.right - 280, y: r.bottom + 4 });
         }}
         title="Modal settings"
-        style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer',
+        style={{ width: 28, height: 28, padding: 0, cursor: 'pointer', flexShrink: 0,
+                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                  border: '1px solid var(--brand-border)', borderRadius: 4,
                  background: 'var(--brand-bg)', color: 'var(--brand-text)' }}>
-        Settings
+        <Icon name="settings" size={14} />
       </button>
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} width={320}
