@@ -15316,9 +15316,26 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
           Non-desktop → the canvas narrows to the device width, centered in a
           dark surround; desktop → full width, no surround. (data-cj-canvas-
           viewport marker rides on the clamp holder for the probes.) */}
-      <div style={{ flex: 1, display: 'flex', justifyContent: 'center',
+      <div style={{ flex: 1, position: 'relative', display: 'flex', justifyContent: 'center',
                     minHeight: 0, overflow: 'hidden',
                     background: (viewport === 'mobile' || viewport === 'tablet') ? '#1f2937' : 'transparent' }}>
+        {/* Blank-state hint — parked in the LEFT surround gutter beside the
+            narrowed canvas (otherwise-wasted space), vertically centered.
+            Anchored to end before the canvas (right: 50% + half the canvas
+            width) so it can never overlap it, and it self-collapses when the
+            work area is too narrow to leave a gutter. Non-interactive. Only
+            while a non-desktop Device is unauthored. */}
+        {viewport !== 'desktop'
+          && !(wireframeDoc && wireframeDoc.breakpoints && wireframeDoc.breakpoints[viewport]) && (
+          <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0,
+                        right: 'calc(50% + ' + (viewport === 'mobile' ? 188 : 384) + 'px)',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        padding: '0 24px', pointerEvents: 'none' }}>
+            <span style={{ fontSize: 11, lineHeight: 1.5, textAlign: 'center', color: '#9ca3af', maxWidth: 220 }}>
+              {(viewport === 'mobile' ? 'Phones' : 'Tablets')} use your desktop layout until you add components here.
+            </span>
+          </div>
+        )}
         <div data-cj-canvas-viewport={viewport}
              style={{ width: '100%',
                       maxWidth: viewport === 'mobile' ? 375
@@ -20562,29 +20579,87 @@ RULES FOR THIS REBUILD:
                 </span>
               ) : null /* pre-commit (page exists, mode not yet chosen): metadata is hidden until the user picks Code or Design */ }
               </div>
-              {/* Right slot — Settings. Sized to content; metadata centers
-                  between the two slots above. The Device toggle + Auto-fill
-                  moved down to the prompt-area chrome (near the Design/Live
-                  action). */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 0, flex: '0 0 auto' }}>
-              {/* Enter-chat toolbar button removed — the Edit/Chat tab pair
-                  in the left slot is now the single door for committed
-                  vibe-code pages. */}
-              {/* Settings — styled like Enter chat so the toolbar reads as a
-                  consistent row of buttons rather than a button + a link. The
-                  gear glyph is sized up so the icon is unambiguous at a
-                  glance. Always visible; the slide-out is an inline row
-                  below, not an overlay, so there's no reason for it to yield. */}
-              <button
-                onClick={() => openDrawer('settings')}
-                className="bg-blue-600 hover:bg-blue-500 text-white text-xs rounded transition-colors"
-                style={{ height: 18, fontSize: 10, lineHeight: '18px', padding: '0 8px',
-                         display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                title="Open page settings"
-              >
-                <span style={{ fontSize: 16, lineHeight: 1 }}>&#9881;</span> Settings
-              </button>
-              </div> {/* /right slot */}
+              {/* Right slot — Device toggle + Auto-fill + Settings in one tidy,
+                  matched-height (22px) row; metadata centers between the two
+                  slots above. The Device cluster drives which breakpoint tree
+                  the canvas authors (and the Live preview width); Auto-fill
+                  seeds a non-desktop tree from a copy of the desktop layout.
+                  The contextual blank-state hint sits just below, right-aligned. */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, flex: '0 0 auto' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {activePage && activePage.id && (() => {
+                    const vpLabel = previewViewport === 'mobile' ? 'mobile' : 'tablet';
+                    const authored = !!(wireframeDoc && wireframeDoc.breakpoints
+                      && wireframeDoc.breakpoints[previewViewport]);
+                    const bpHasContent = authored
+                      && ((wireframeDoc.breakpoints[previewViewport] || {}).layout || [])
+                          .some(s => s && (s.components || []).length > 0);
+                    const autofill = () => {
+                      if (bpHasContent && !window.confirm('Replace the current ' + vpLabel
+                        + ' layout with a fresh copy of your desktop layout?')) return;
+                      const base = wireframeDoc || emptyWireframeDoc();
+                      const prevBps = base.breakpoints || {};
+                      handleWireframeChange({ ...base, breakpoints: { ...prevBps,
+                        [previewViewport]: deriveBreakpointTree(wireframeDoc, previewViewport) } });
+                      setSelectedIds(new Set());
+                    };
+                    const devices = [
+                      { id: 'desktop', icon: 'monitor',    label: 'Desktop layout' },
+                      ...(SHOW_TABLET_VIEWPORT ? [{ id: 'tablet', icon: 'tablet', label: 'Tablet layout (768px)' }] : []),
+                      { id: 'mobile',  icon: 'smartphone', label: 'Mobile layout (375px)' },
+                    ];
+                    return (
+                      <>
+                        <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
+                                       letterSpacing: '0.05em', color: 'var(--brand-text-secondary)' }}>Device</span>
+                        <div style={{ display: 'flex' }}>
+                          {devices.map((vp, i, arr) => React.createElement('button', {
+                            key: vp.id,
+                            onClick: () => {
+                              if (previewViewport === vp.id) return;
+                              setSelectedIds(new Set());   // remount may drop ids
+                              setPreviewViewport(vp.id);
+                            },
+                            title: vp.label,
+                            style: {
+                              height: 22, padding: '0 9px',
+                              display: 'flex', alignItems: 'center', justifyContent: 'center',
+                              border: '1px solid var(--brand-border)',
+                              borderLeft: i === 0 ? '1px solid var(--brand-border)' : 'none',
+                              borderRadius: i === 0 ? '4px 0 0 4px' : i === arr.length - 1 ? '0 4px 4px 0' : '0',
+                              background: previewViewport === vp.id ? 'var(--brand-primary)' : 'var(--brand-bg)',
+                              color: previewViewport === vp.id ? '#fff' : 'var(--brand-text-secondary)',
+                              cursor: 'pointer',
+                            },
+                          }, React.createElement(Icon, { name: vp.icon, size: 13 })))}
+                        </div>
+                        {designMode && previewViewport !== 'desktop' && (
+                          <button onClick={autofill}
+                            title={'Fill the ' + vpLabel + ' layout from a copy of your desktop layout, then edit it here'}
+                            style={{ height: 22, padding: '0 10px', borderRadius: 4, fontSize: 11, fontWeight: 600,
+                                     cursor: 'pointer', border: '1px solid var(--brand-primary)',
+                                     background: 'transparent', color: 'var(--brand-primary)', whiteSpace: 'nowrap' }}>
+                            Auto-fill
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
+                  {/* Settings — matched to the Device buttons' height so the
+                      cluster reads as one consistent row. */}
+                  <button
+                    onClick={() => openDrawer('settings')}
+                    className="bg-blue-600 hover:bg-blue-500 text-white rounded transition-colors"
+                    style={{ height: 22, fontSize: 11, padding: '0 10px',
+                             display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                    title="Open page settings"
+                  >
+                    <span style={{ fontSize: 15, lineHeight: 1 }}>&#9881;</span> Settings
+                  </button>
+                </div>
+              </div> {/* /right slot — the blank-state hint moved to the canvas
+                        surround gutter (see DesignSurface); it was crowding the
+                        header. */}
             </div>
             {/* Image attachment preview — visible whenever the image can be
                 used (everywhere except design pages with the slide-out closed,
@@ -20950,84 +21025,9 @@ RULES FOR THIS REBUILD:
                       ⌗ Live will rebuild
                     </span>
                   )}
-                  {/* Device toggle + Auto-fill — the page's responsive axis
-                      (Desktop / Tablet / Mobile), reunited with the derive
-                      action here in the prompt-area chrome. The toggle drives
-                      which breakpoint tree the canvas authors (and the Live
-                      preview width). Auto-fill + the blank-state hint appear
-                      only on a non-desktop Device in the canvas: switching to a
-                      device gives a BLANK editable canvas by default; Auto-fill
-                      is the opt-in that seeds it from a copy of the desktop
-                      layout. */}
-                  {activePage && activePage.id && (() => {
-                    const vpLabel = previewViewport === 'mobile' ? 'mobile' : 'tablet';
-                    const vpNoun  = previewViewport === 'mobile' ? 'Phones' : 'Tablets';
-                    const authored = !!(wireframeDoc && wireframeDoc.breakpoints
-                      && wireframeDoc.breakpoints[previewViewport]);
-                    const bpHasContent = authored
-                      && ((wireframeDoc.breakpoints[previewViewport] || {}).layout || [])
-                          .some(s => s && (s.components || []).length > 0);
-                    const autofill = () => {
-                      if (bpHasContent && !window.confirm('Replace the current ' + vpLabel
-                        + ' layout with a fresh copy of your desktop layout?')) return;
-                      const base = wireframeDoc || emptyWireframeDoc();
-                      const prevBps = base.breakpoints || {};
-                      handleWireframeChange({ ...base, breakpoints: { ...prevBps,
-                        [previewViewport]: deriveBreakpointTree(wireframeDoc, previewViewport) } });
-                      setSelectedIds(new Set());
-                    };
-                    const devices = [
-                      { id: 'desktop', icon: 'monitor',    label: 'Desktop layout' },
-                      ...(SHOW_TABLET_VIEWPORT ? [{ id: 'tablet', icon: 'tablet', label: 'Tablet layout (768px)' }] : []),
-                      { id: 'mobile',  icon: 'smartphone', label: 'Mobile layout (375px)' },
-                    ];
-                    return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3,
-                                    alignSelf: 'center', flexShrink: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
-                                         letterSpacing: '0.05em', color: 'var(--brand-text-secondary)' }}>Device</span>
-                          <div style={{ display: 'flex' }}>
-                            {devices.map((vp, i, arr) => React.createElement('button', {
-                              key: vp.id,
-                              onClick: () => {
-                                if (previewViewport === vp.id) return;
-                                setSelectedIds(new Set());   // remount may drop ids
-                                setPreviewViewport(vp.id);
-                              },
-                              title: vp.label,
-                              style: {
-                                height: 24, padding: '0 8px',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                border: '1px solid var(--brand-border)',
-                                borderLeft: i === 0 ? '1px solid var(--brand-border)' : 'none',
-                                borderRadius: i === 0 ? '4px 0 0 4px' : i === arr.length - 1 ? '0 4px 4px 0' : '0',
-                                background: previewViewport === vp.id ? 'var(--brand-primary)' : 'var(--brand-bg)',
-                                color: previewViewport === vp.id ? '#fff' : 'var(--brand-text-secondary)',
-                                cursor: 'pointer',
-                              },
-                            }, React.createElement(Icon, { name: vp.icon, size: 13 })))}
-                          </div>
-                          {designMode && previewViewport !== 'desktop' && (
-                            <button onClick={autofill}
-                              title={'Fill the ' + vpLabel + ' layout from a copy of your desktop layout, then edit it here'}
-                              style={{ height: 24, padding: '0 10px', borderRadius: 4, fontSize: 11, fontWeight: 600,
-                                       cursor: 'pointer', border: '1px solid var(--brand-primary)',
-                                       background: 'transparent', color: 'var(--brand-primary)', whiteSpace: 'nowrap' }}>
-                              Auto-fill
-                            </button>
-                          )}
-                        </div>
-                        {designMode && previewViewport !== 'desktop' && !authored && (
-                          <span style={{ fontSize: 10, color: 'var(--brand-text-secondary)',
-                                         maxWidth: 250, lineHeight: 1.3 }}>
-                            {vpNoun} use your desktop layout until you add components here.
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  {/* Design ⇄ Live — always present on the right of this row. */}
+                  {/* Design ⇄ Live — always present on the right of this row.
+                      (Device toggle + Auto-fill now live in the header right
+                      slot, inline with Settings.) */}
                   <button onClick={async () => {
                       if (editWithAIOpen) setEditWithAIOpen(false);
                       if (designMode) {
