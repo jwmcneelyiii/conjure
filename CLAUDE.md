@@ -22,10 +22,12 @@ Available dependencies in [`src/auth.py`](src/auth.py):
 
 | Dependency | Use when |
 |---|---|
-| `require_user` | Standard authenticated route. Most cases. |
+| `require_user` | Any signed-in user, **including portal users**. Runtime routes only: change-password, MFA, logout, nav prefs, page-view beacon, landing. |
+| `require_builder` | Authenticated AND a role with `can_build` (or superadmin). **The default for new `/conjure/*` and `/uploads/*` mutations**: page CRUD, wireframe/design saves, AI generation, builder media, uploads. Portal users hold valid sessions but must never author pages or spend AI tokens. |
 | `require_admin` | Already applied to the whole `/admin` router. |
 | `require_superadmin` | Already applied to `/superadmin`. |
-| `require_user_or_public` | A route a public web visitor can hit (returns `__public__` if neither the `conjure_token` cookie nor an `Authorization` header is present) — currently `/data/*` and `/conjure/page-errors`. |
+| `require_user_or_public` | A route a public web visitor can hit (returns `__public__` if neither the `conjure_token` cookie nor an `Authorization` header is present; invalid/expired token → 401) — currently `/data/*`, `/conjure/page-errors`, `/conjure/page-view`. |
+| `resolve_user_or_public` | Lax variant for **page-serving GETs only** (`/conjure/public-page(s)`): invalid/expired credential silently downgrades to `__public__` so a stale cookie never blocks a public page (and produces the correct login-redirect on portal pages). |
 
 ### Hard rules
 
@@ -71,6 +73,25 @@ poetry run python scripts/check-auth-coverage.py
 Lists every mutation route in `src/conjure/`, `src/data/`, `src/admin/`,
 `src/uploads/`, and `src/email/` with its auth state. Any route that
 isn't on the allowlist and isn't protected is a bug.
+
+### Portals (public pages behind login)
+
+A **portal** (`portals` table, managed in Admin → Portals) is a named
+group of web pages behind a shared front door. The rules:
+
+- The portal carries **no role**. Each member page keeps its own
+  `target_role_id`; the serve-time gate in `/conjure/public-page`
+  checks THAT role. One portal can hold pages for several roles.
+- `pages.portal_id NULL` = public page (must be Public-targeted —
+  the gate 404s any other combination). Set = only a signed-in user
+  holding the page's role gets the code. **Everything fails closed**:
+  dangling portal_id, missing front door, unset role → no serve.
+- The front door is an ordinary Public web page holding the built-in
+  `login` wireframe component (fixed runtime — never AI-emitted).
+  Login is pure identity: it never fails for authorization reasons;
+  the page-level role check happens after, on every request.
+- Portal users are ordinary users. That's why `require_builder`
+  exists — see the dependency table above.
 
 ### History
 

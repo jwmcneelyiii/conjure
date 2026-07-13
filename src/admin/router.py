@@ -1061,6 +1061,278 @@ async def delete_website(website_id: str):
     return {"deleted": str(deleted)}
 
 
+# ── Portals ───────────────────────────────────────────────────────────────────
+# A portal is a name + a front-door login page + the pages that reference it
+# (pages.portal_id). It deliberately carries NO role — member pages keep their
+# own target_role_id; the serving gate in /conjure/public-page enforces it.
+
+class CreatePortalRequest(BaseModel):
+    name: str
+
+
+class UpdatePortalRequest(BaseModel):
+    name: Optional[str] = None
+    # Tri-state: None = leave unchanged, '' = clear, uuid = set (validated).
+    login_page_id: Optional[str] = None
+    # Where sign-in lands when there's no ?next= return path. Tri-state as
+    # above; '' / NULL means the site home. Usually a member page of this
+    # portal — gated is fine (the visitor just signed in).
+    home_page_id: Optional[str] = None
+
+
+def _slugify(name: str) -> str:
+    """Lowercase, non-alphanumeric → '-', collapse/trim '-'."""
+    import re
+    s = re.sub(r'[^a-z0-9]+', '-', (name or '').lower()).strip('-')
+    return s or 'portal'
+
+
+# Portal row enriched with page_count and front-door info. LEFT JOIN — the
+# front door may have been deleted; title/path come back NULL then.
+_PORTAL_SELECT = """
+    SELECT po.*,
+           (SELECT COUNT(*) FROM pages p WHERE p.portal_id = po.id) AS page_count,
+           lp.title AS login_page_title,
+           lp.public_path AS login_page_path,
+           hp.title AS home_page_title,
+           hp.public_path AS home_page_path
+    FROM portals po
+    LEFT JOIN pages lp ON lp.id = po.login_page_id
+    LEFT JOIN pages hp ON hp.id = po.home_page_id
+"""
+
+
+@router.get("/portals")
+async def get_portals():
+    import asyncpg
+    pool = await get_conjure_pool()
+    try:
+        rows = await pool.fetch(_PORTAL_SELECT + " ORDER BY po.name")
+    except asyncpg.exceptions.UndefinedTableError:
+        return []  # migration 040 not applied yet (same guard as /conjure/portals)
+    return [dict(r) for r in rows]
+
+
+@router.post("/portals")
+async def create_portal(body: CreatePortalRequest, user_id: str = Depends(require_admin)):
+    """Create a portal AND its front-door login page in one go. The front door
+    is an ordinary web page (portal_id NULL — it must stay publicly viewable)
+    owned by the calling admin, holding a single built-in Login component. Its
+    code is emitted with the same deterministic machinery design-canvas builds
+    use, and it opens in design mode so the admin can restyle it."""
+    from uuid import uuid4
+    from src.conjure.wireframe import WireframeDoc, Section, LoginComponent, GridLayout
+    from src.conjure import wireframe_render
+    from src.conjure.queries import _unique_nav_path
+
+    name = (body.name or '').strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Portal name is required")
+
+    pool = await get_conjure_pool()
+    public_role_id = await pool.fetchval(
+        "SELECT id FROM roles WHERE name = 'Public' AND is_system = true"
+    )
+    if not public_role_id:
+        raise HTTPException(status_code=400, detail="Public system role not configured")
+
+    # Front-door wireframe: one section, one login component, roughly centered
+    # on the 24×24 desktop grid. Built through the pydantic schema so it is
+    # valid by construction (same models save-design validates against).
+    wf = WireframeDoc(layout=[Section(
+        id=str(uuid4()),
+        components=[LoginComponent(
+            id=str(uuid4()),
+            gridLayout=GridLayout(col=9, row=7, colSpan=8, rowSpan=10),
+        )],
+    )])
+    wf_doc = wf.model_dump()
+    # Same call shape as the deterministic build path in /conjure/generate.
+    # The login component is bindingless, so an empty schema catalog is right.
+    code = wireframe_render.render_page(wf_doc, wireframe_render.RenderContext(schema_catalog={}))
+    wf_payload = json.dumps(wf_doc)
+
+    slug = _slugify(name)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            portal = await conn.fetchrow(
+                "INSERT INTO portals (name) VALUES ($1) RETURNING id", name
+            )
+            # Unique public_path: <slug>-login, then -2, -3, ...
+            public_path = f"{slug}-login"
+            suffix = 2
+            while await conn.fetchval("SELECT 1 FROM pages WHERE public_path = $1", public_path):
+                public_path = f"{slug}-login-{suffix}"
+                suffix += 1
+            nav_path = await _unique_nav_path(conn, user_id, f"{slug}-login")
+            page = await conn.fetchrow(
+                """
+                INSERT INTO pages (user_id, title, nav_path, code, target_type, target_role_id,
+                                   purpose, public_path, website_id, portal_id, wireframe_doc, mode)
+                VALUES ($1, $2, $3, $4, 'role', $5, 'web_page', $6, NULL, NULL, $7::jsonb, 'design')
+                RETURNING id
+                """,
+                user_id, f"{name} Sign-in", nav_path, code, public_role_id,
+                public_path, wf_payload,
+            )
+            # Initial version snapshot — same shape design-mode saves persist
+            # (code + wireframe together, created_by recorded).
+            await conn.execute(
+                """
+                INSERT INTO page_versions (page_id, version_num, code, label, wireframe_doc, created_by)
+                VALUES ($1, 1, $2, 'Portal front door created', $3::jsonb, $4)
+                """,
+                page["id"], code, wf_payload, user_id,
+            )
+            await conn.execute(
+                "UPDATE portals SET login_page_id = $1 WHERE id = $2",
+                page["id"], portal["id"],
+            )
+    row = await pool.fetchrow(_PORTAL_SELECT + " WHERE po.id = $1", portal["id"])
+    return dict(row)
+
+
+@router.put("/portals/{portal_id}")
+async def update_portal(portal_id: str, body: UpdatePortalRequest):
+    from uuid import UUID
+    pool = await get_conjure_pool()
+    existing = await pool.fetchrow("SELECT * FROM portals WHERE id = $1", portal_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Portal not found")
+    new_login_page_id = existing["login_page_id"]
+    if body.login_page_id is not None:
+        if body.login_page_id == "":
+            new_login_page_id = None  # explicit clear
+        else:
+            try:
+                UUID(body.login_page_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="login_page_id is not a valid page id")
+            page = await pool.fetchrow(
+                "SELECT id, portal_id, wireframe_doc FROM pages WHERE id = $1 AND purpose = 'web_page'",
+                body.login_page_id,
+            )
+            if not page:
+                raise HTTPException(status_code=400, detail="login_page_id must reference an existing web page")
+            if not _wireframe_has_login(page["wireframe_doc"]):
+                raise HTTPException(
+                    status_code=400,
+                    detail="That page has no Login component — add one in the builder first",
+                )
+            # A front door must be publicly reachable: if the page was placed
+            # INSIDE a portal (a natural authoring gesture — "this login page
+            # belongs to the portal"), honor the intent by lifting it out and
+            # restoring the public invariant, rather than leaving a sign-in
+            # page nobody signed-out can reach.
+            if page["portal_id"] is not None:
+                public_role_id = await pool.fetchval(
+                    "SELECT id FROM roles WHERE name = 'Public' AND is_system = true"
+                )
+                await pool.execute(
+                    "UPDATE pages SET portal_id = NULL, target_type = 'role', target_role_id = $1 WHERE id = $2",
+                    public_role_id, page["id"],
+                )
+            new_login_page_id = body.login_page_id
+    new_home_page_id = dict(existing).get("home_page_id")  # tolerant pre-041
+    if body.home_page_id is not None:
+        if body.home_page_id == "":
+            new_home_page_id = None  # explicit clear → site home
+        else:
+            try:
+                UUID(body.home_page_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="home_page_id is not a valid page id")
+            ok = await pool.fetchval(
+                "SELECT 1 FROM pages WHERE id = $1 AND purpose = 'web_page'",
+                body.home_page_id,
+            )
+            if not ok:
+                raise HTTPException(status_code=400, detail="home_page_id must reference an existing web page")
+            new_home_page_id = body.home_page_id
+    await pool.execute(
+        "UPDATE portals SET name = COALESCE($1, name), login_page_id = $2, home_page_id = $3 WHERE id = $4",
+        body.name, new_login_page_id, new_home_page_id, portal_id,
+    )
+    row = await pool.fetchrow(_PORTAL_SELECT + " WHERE po.id = $1", existing["id"])
+    return dict(row)
+
+
+@router.delete("/portals/{portal_id}")
+async def delete_portal(portal_id: str):
+    """Delete the portal row only. Member pages keep their portal_id and fail
+    closed at serve time (by design); the front-door page is an ordinary page
+    the admin may keep or delete themselves."""
+    pool = await get_conjure_pool()
+    deleted = await pool.fetchval("DELETE FROM portals WHERE id = $1 RETURNING id", portal_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Portal not found")
+    orphaned = await pool.fetchval(
+        "SELECT COUNT(*) FROM pages WHERE portal_id = $1", portal_id
+    )
+    return {"status": "ok", "orphaned_pages": orphaned}
+
+
+@router.get("/portals/{portal_id}/pages")
+async def get_portal_member_pages(portal_id: str):
+    """Member pages of a portal (for the 'after sign-in, land on' dropdown)."""
+    pool = await get_conjure_pool()
+    rows = await pool.fetch(
+        "SELECT id, title, public_path FROM pages WHERE portal_id = $1 ORDER BY title",
+        portal_id,
+    )
+    return [dict(r) for r in rows]
+
+
+def _wireframe_has_login(doc) -> bool:
+    """True if a wireframe_doc contains a `login` component anywhere —
+    sections, tabs, modals — by walking the whole JSON tree. What makes a
+    page a valid portal front door is that it demonstrably has a sign-in
+    form on it right now, not a label someone set once."""
+    if isinstance(doc, str):
+        try:
+            doc = json.loads(doc)
+        except (ValueError, TypeError):
+            return False
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") == "login":
+                return True
+            return any(walk(v) for v in node.values())
+        if isinstance(node, list):
+            return any(walk(v) for v in node)
+        return False
+
+    return walk(doc)
+
+
+@router.get("/portals/options/login-pages")
+async def get_portal_login_page_options():
+    """Web pages eligible to serve as a portal front door (for the admin UI
+    dropdown): drafts only (role_id IS NULL — publish-flow role copies
+    aren't visible in any builder's page list, so offering them reads as
+    pages that don't exist) that contain a Login component. Pages currently
+    inside a portal ARE listed (building a login page and assigning it to
+    the portal is a natural gesture) — assigning one as the front door
+    lifts it out of the portal and makes it public, see update_portal."""
+    pool = await get_conjure_pool()
+    rows = await pool.fetch(
+        """
+        SELECT p.id, p.title, p.public_path, p.portal_id, p.wireframe_doc,
+               u.username AS owner_name
+        FROM pages p
+        LEFT JOIN users u ON u.id = p.user_id
+        WHERE p.purpose = 'web_page' AND p.role_id IS NULL
+        ORDER BY p.title
+        """
+    )
+    return [
+        {"id": r["id"], "title": r["title"], "public_path": r["public_path"],
+         "owner_name": r["owner_name"], "in_portal": r["portal_id"] is not None}
+        for r in rows if _wireframe_has_login(r["wireframe_doc"])
+    ]
+
+
 # ── Media Library ─────────────────────────────────────────────────────────────
 
 @router.get("/media")

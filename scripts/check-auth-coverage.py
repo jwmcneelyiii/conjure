@@ -39,6 +39,7 @@ AUTH_DEPS = {
     "require_admin",
     "require_superadmin",
     "require_user_or_public",
+    "require_builder",  # authenticated + can_build; builder-authoring routes
 }
 
 # Routes that are intentionally callable without auth. Keep in sync with

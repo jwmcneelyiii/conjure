@@ -6,10 +6,10 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel
 from src.db import get_conjure_pool
-from src.auth import require_user
+from src.auth import require_builder
 from src.upload_limits import get_upload_limits, enforce_bytes, enforce_rows
 
-router = APIRouter(prefix="/uploads", tags=["uploads"], dependencies=[Depends(require_user)])
+router = APIRouter(prefix="/uploads", tags=["uploads"], dependencies=[Depends(require_builder)])
 
 
 def _sanitize_name(name: str) -> str:
@@ -106,7 +106,7 @@ def _cast_value(val: str, col_type: str):
 
 
 @router.post("/preview")
-async def preview_upload(file: UploadFile = File(...), user_id: str = Depends(require_user)):
+async def preview_upload(file: UploadFile = File(...), user_id: str = Depends(require_builder)):
     """Parse a spreadsheet and return column names, inferred types, and sample rows."""
     pool = await get_conjure_pool()
     limits = await get_upload_limits(pool)
@@ -169,7 +169,7 @@ async def confirm_upload(
     file: UploadFile = File(...),
     table_name: str = Form(...),
     columns_json: str = Form(...),
-    user_id: str = Depends(require_user)
+    user_id: str = Depends(require_builder)
 ):
     """Create the table and insert all rows."""
     pool = await get_conjure_pool()

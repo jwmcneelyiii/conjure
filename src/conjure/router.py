@@ -8,8 +8,9 @@ from src.db import get_conjure_pool, get_current_tenant
 import src.conjure.queries as q
 import bcrypt
 from src.auth import (
-    clear_auth_cookie, create_token, enrich_user_dict, require_user,
-    require_user_or_public, set_auth_cookie,
+    clear_auth_cookie, create_token, enrich_user_dict, require_builder,
+    require_user, require_user_or_public, resolve_user_or_public,
+    set_auth_cookie,
 )
 from src.data.capability import build_capability_context
 from src.upload_limits import (
@@ -3609,7 +3610,7 @@ async def debug_capability_context(target_type: str = "self", target_role_id: st
 
 @router.post("/suggest")
 @limiter.limit(rl_ai_chat)
-async def suggest(request: Request, body: SuggestRequest, user_id: str = Depends(require_user)):
+async def suggest(request: Request, body: SuggestRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, user_id)
     if not user:
@@ -3733,7 +3734,7 @@ class DebugPromptRequest(BaseModel):
 
 @router.post("/debug-prompt")
 @limiter.limit(rl_ai_debug)
-async def debug_prompt(request: Request, body: DebugPromptRequest, user_id: str = Depends(require_user)):
+async def debug_prompt(request: Request, body: DebugPromptRequest, user_id: str = Depends(require_builder)):
     """Return the full system prompt that would be sent to Claude, without generating."""
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, user_id)
@@ -3861,7 +3862,7 @@ async def debug_prompt(request: Request, body: DebugPromptRequest, user_id: str 
 
 @router.post("/chat")
 @limiter.limit(rl_ai_chat)
-async def chat(request: Request, body: ChatRequest, user_id: str = Depends(require_user)):
+async def chat(request: Request, body: ChatRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, user_id)
     if not user:
@@ -4018,7 +4019,7 @@ The user can click "Use as prompt" to extract this directly into the build input
 
 @router.post("/generate")
 @limiter.limit(rl_ai_generate)
-async def generate(request: Request, body: GenerateRequest, user_id: str = Depends(require_user)):
+async def generate(request: Request, body: GenerateRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     user = await q.get_user_by_id(pool, user_id)
     if not user:
@@ -4722,7 +4723,7 @@ doesn't crash the whole panel.
 
 @router.post("/ai-panel/generate")
 @limiter.limit(rl_ai_panel)
-async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, caller_id: str = Depends(require_user)):
+async def ai_panel_generate(request: Request, body: AIPanelGenerateRequest, caller_id: str = Depends(require_builder)):
     """Compile one panel's prompt into a React function. The returned code
     is stored on the panel's `code` field and spliced into the page at the
     next Build."""
@@ -4978,7 +4979,7 @@ RULES:
 
 @router.post("/actions/generate")
 @limiter.limit(rl_ai_panel)
-async def actions_generate(request: Request, body: ActionGenerateRequest, caller_id: str = Depends(require_user)):
+async def actions_generate(request: Request, body: ActionGenerateRequest, caller_id: str = Depends(require_builder)):
     """Compile the prose of a custom Action into a JS body. Returned `body`
     string is stored on the Action's `body` field and embedded into the page
     at the next Build (the deterministic renderer wraps it in
@@ -5058,7 +5059,7 @@ class CreateAnnotationFieldRequest(BaseModel):
 
 
 @router.post("/annotation-fields")
-async def create_annotation_field(body: CreateAnnotationFieldRequest, user_id: str = Depends(require_user)):
+async def create_annotation_field(body: CreateAnnotationFieldRequest, user_id: str = Depends(require_builder)):
     """Add an annotation field to a connection's catalog. Idempotent."""
     import json as _json
     import src.admin.queries as aq
@@ -5106,7 +5107,7 @@ class DeleteAnnotationFieldRequest(BaseModel):
 
 
 @router.post("/annotation-fields/delete")
-async def delete_annotation_field(body: DeleteAnnotationFieldRequest, user_id: str = Depends(require_user)):
+async def delete_annotation_field(body: DeleteAnnotationFieldRequest, user_id: str = Depends(require_builder)):
     """Remove an annotation field from a connection's catalog."""
     import json as _json
     import src.admin.queries as aq
@@ -5720,7 +5721,7 @@ async def update_nav_tree(user_id: str, body: UpdateNavTreeRequest, caller_id: s
 
 
 @router.post("/users/{user_id}/pages/draft")
-async def create_draft_page_endpoint(user_id: str, caller_id: str = Depends(require_user)):
+async def create_draft_page_endpoint(user_id: str, caller_id: str = Depends(require_builder)):
     """Create a blank draft page for + New. Path user_id is ignored — the
     draft is always created for the authenticated caller. Returns the new
     page row with NULL code; the empty-state UI renders against this real
@@ -5733,7 +5734,7 @@ async def create_draft_page_endpoint(user_id: str, caller_id: str = Depends(requ
 
 
 @router.post("/pages")
-async def create_page(body: CreatePageRequest, user_id: str = Depends(require_user)):
+async def create_page(body: CreatePageRequest, user_id: str = Depends(require_builder)):
     # Widgets cannot embed other widgets — they're meant to be flat reusable units.
     if body.purpose == 'widget' and body.embeds:
         raise HTTPException(status_code=400, detail="Widgets cannot embed other widgets. Embed widgets on a regular page instead.")
@@ -5787,7 +5788,7 @@ async def get_pages(user_id: str, caller_id: str = Depends(require_user)):
 
 
 @router.put("/pages/{page_id}")
-async def update_page(page_id: str, body: UpdatePageRequest, user_id: str = Depends(require_user)):
+async def update_page(page_id: str, body: UpdatePageRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     existing_page = await _assert_page_access(pool, page_id, user_id)
     import json as _json
@@ -5837,7 +5838,7 @@ class SetConnectionIdsRequest(BaseModel):
 
 
 @router.post("/pages/{page_id}/available-media/{media_id}")
-async def attach_available_media(page_id: str, media_id: str, user_id: str = Depends(require_user)):
+async def attach_available_media(page_id: str, media_id: str, user_id: str = Depends(require_builder)):
     """Attach a media item to a page's `available_media` set.
 
     Attached media is listed in the AI's capability context as "available for use"
@@ -5867,7 +5868,7 @@ async def attach_available_media(page_id: str, media_id: str, user_id: str = Dep
 
 
 @router.delete("/pages/{page_id}/available-media/{media_id}")
-async def detach_available_media(page_id: str, media_id: str, user_id: str = Depends(require_user)):
+async def detach_available_media(page_id: str, media_id: str, user_id: str = Depends(require_builder)):
     """Remove a media item from a page's `available_media` set.
 
     This does NOT touch the page code. If the image is currently placed in the
@@ -5934,7 +5935,7 @@ def _validate_wireframe_shape(doc: dict | None) -> None:
 
 
 @router.put("/pages/{page_id}/wireframe-doc")
-async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest, user_id: str = Depends(require_user)):
+async def set_wireframe_doc(page_id: str, body: SetWireframeDocRequest, user_id: str = Depends(require_builder)):
     """Persist the working WireframeDoc draft on the page row. Called by the
     Design Mode canvas on every edit (debounced client-side).
 
@@ -5991,7 +5992,7 @@ class SaveDesignRequest(BaseModel):
 
 
 @router.post("/pages/{page_id}/save-design")
-async def save_design(page_id: str, body: SaveDesignRequest, user_id: str = Depends(require_user)):
+async def save_design(page_id: str, body: SaveDesignRequest, user_id: str = Depends(require_builder)):
     """User-gesture canvas save (Save / Save & Exit in design mode). Creates
     a version row with code=NULL and the new wireframe, and updates
     pages.wireframe_doc to match. Distinct from the debounced
@@ -6013,7 +6014,7 @@ class RenameVersionRequest(BaseModel):
 
 
 @router.patch("/pages/{page_id}/versions/{version_id}")
-async def rename_version(page_id: str, version_id: str, body: RenameVersionRequest, user_id: str = Depends(require_user)):
+async def rename_version(page_id: str, version_id: str, body: RenameVersionRequest, user_id: str = Depends(require_builder)):
     """Rename the human-facing label on a specific version row. Used by the
     history UI's inline rename action; the row's auto-formatted display
     label gets overlaid by whatever the user types."""
@@ -6037,7 +6038,7 @@ class WireframeFromProseRequest(BaseModel):
 
 @router.post("/pages/{page_id}/wireframe-from-prose")
 async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
-                                user_id: str = Depends(require_user)):
+                                user_id: str = Depends(require_builder)):
     """Generate (or amend) a WireframeDoc from prose. Returns the validated
     wireframe — the client decides whether to save it via the PUT
     /wireframe-doc endpoint after the user confirms."""
@@ -6169,7 +6170,7 @@ async def wireframe_from_prose(page_id: str, body: WireframeFromProseRequest,
 
 
 @router.post("/pages/{page_id}/set-connection-ids")
-async def set_connection_ids(page_id: str, body: SetConnectionIdsRequest, user_id: str = Depends(require_user)):
+async def set_connection_ids(page_id: str, body: SetConnectionIdsRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     import json as _json
@@ -6196,7 +6197,7 @@ async def set_connection_ids(page_id: str, body: SetConnectionIdsRequest, user_i
 
 
 @router.post("/pages/backfill-connection-ids")
-async def backfill_connection_ids(user_id: str = Depends(require_user)):
+async def backfill_connection_ids(user_id: str = Depends(require_builder)):
     """Scan pages owned by the caller with no connection_ids and auto-detect
     from their code. Restricted to the caller's own pages because this is a
     bulk mutation."""
@@ -6225,7 +6226,7 @@ class SetEmbedsRequest(BaseModel):
 
 
 @router.post("/pages/{page_id}/set-embeds")
-async def set_embeds(page_id: str, body: SetEmbedsRequest, user_id: str = Depends(require_user)):
+async def set_embeds(page_id: str, body: SetEmbedsRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     page = await _assert_page_access(pool, page_id, user_id)
     import json as _json
@@ -6245,23 +6246,26 @@ class SetPurposeRequest(BaseModel):
 
 
 @router.post("/pages/{page_id}/set-purpose")
-async def set_purpose(page_id: str, body: SetPurposeRequest, user_id: str = Depends(require_user)):
+async def set_purpose(page_id: str, body: SetPurposeRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     if body.purpose not in ('internal', 'web_page', 'widget'):
         raise HTTPException(status_code=400, detail="Invalid purpose")
-    # Auto-set target to Public role for web_page and widget
+    # Auto-set target to Public role for web_page and widget. Every purpose
+    # switch also clears portal_id — picking "Public Web Page" is the
+    # explicit make-it-public gesture; portal membership is (re)assigned
+    # afterward via PATCH /meta from the Portal dropdown.
     if body.purpose in ('web_page', 'widget'):
         public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
         if public_role:
             await pool.execute(
-                "UPDATE pages SET purpose = $1, target_type = 'role', target_role_id = $2 WHERE id = $3",
+                "UPDATE pages SET purpose = $1, target_type = 'role', target_role_id = $2, portal_id = NULL WHERE id = $3",
                 body.purpose, public_role["id"], page_id
             )
         else:
-            await pool.execute("UPDATE pages SET purpose = $1 WHERE id = $2", body.purpose, page_id)
+            await pool.execute("UPDATE pages SET purpose = $1, portal_id = NULL WHERE id = $2", body.purpose, page_id)
     else:
-        await pool.execute("UPDATE pages SET purpose = $1 WHERE id = $2", body.purpose, page_id)
+        await pool.execute("UPDATE pages SET purpose = $1, portal_id = NULL WHERE id = $2", body.purpose, page_id)
     return {"status": "ok", "purpose": body.purpose}
 
 
@@ -6276,7 +6280,7 @@ async def get_build_options():
 
 
 @router.post("/pages/{page_id}/set-build-options")
-async def set_build_options(page_id: str, body: SetBuildOptionsRequest, user_id: str = Depends(require_user)):
+async def set_build_options(page_id: str, body: SetBuildOptionsRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     import json as _json
@@ -6333,7 +6337,7 @@ def _normalize_widget_settings(ws):
 
 
 @router.post("/pages/{page_id}/set-widget-settings")
-async def set_widget_settings(page_id: str, body: SetWidgetSettingsRequest, user_id: str = Depends(require_user)):
+async def set_widget_settings(page_id: str, body: SetWidgetSettingsRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     page = await _assert_page_access(pool, page_id, user_id)
     import json as _json
@@ -6357,7 +6361,7 @@ async def set_landing_page(page_id: str, user_id: str = Depends(require_user)):
 
 
 @router.post("/pages/{page_id}/clone")
-async def clone_page(page_id: str, user_id: str = Depends(require_user)):
+async def clone_page(page_id: str, user_id: str = Depends(require_builder)):
     """Clone a page into the caller's own account. Refuses to clone any
     page that belongs to a published-across-tenants app — cloning would
     create an unmanaged copy of app content, which is forbidden by design."""
@@ -6389,7 +6393,7 @@ async def clone_page(page_id: str, user_id: str = Depends(require_user)):
 
 
 @router.delete("/pages/{page_id}")
-async def delete_page(page_id: str, user_id: str = Depends(require_user)):
+async def delete_page(page_id: str, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     row = await pool.fetchrow("SELECT user_id, app_uuid, app_slug FROM pages WHERE id = $1", page_id)
     if not row:
@@ -6424,10 +6428,11 @@ class UpdatePageMetaRequest(BaseModel):
     favicon_media_id: str | None = None
     description: str | None = None
     website_id: str | None = None
+    portal_id: str | None = None  # "" clears (page becomes public again)
 
 
 @router.patch("/pages/{page_id}/meta")
-async def update_page_meta(page_id: str, body: UpdatePageMetaRequest, user_id: str = Depends(require_user)):
+async def update_page_meta(page_id: str, body: UpdatePageMetaRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     page_row = await _assert_page_access(pool, page_id, user_id)
     sets = []
@@ -6459,6 +6464,21 @@ async def update_page_meta(page_id: str, body: UpdatePageMetaRequest, user_id: s
     if body.website_id is not None:
         sets.append(f"website_id = ${len(params)+1}")
         params.append(body.website_id if body.website_id else None)
+    if body.portal_id is not None:
+        sets.append(f"portal_id = ${len(params)+1}")
+        params.append(body.portal_id if body.portal_id else None)
+        if not body.portal_id:
+            # Leaving a portal makes the page public again — restore the
+            # pre-portal invariant (web pages target the Public role) so
+            # the serving gate doesn't 404 it.
+            public_role = await pool.fetchrow(
+                "SELECT id FROM roles WHERE name = 'Public' AND is_system = true"
+            )
+            if public_role:
+                sets.append(f"target_type = ${len(params)+1}")
+                params.append("role")
+                sets.append(f"target_role_id = ${len(params)+1}")
+                params.append(public_role["id"])
     if not sets:
         page = await pool.fetchrow("SELECT * FROM pages WHERE id = $1", page_id)
     else:
@@ -6503,8 +6523,21 @@ async def get_public_home():
 
 
 @router.get("/public-page")
-async def get_public_page(request: Request, path: str = "", host: str = ""):
-    """Get a public page by its nav_path, with embed codes. No auth required."""
+async def get_public_page(
+    request: Request, path: str = "", host: str = "",
+    user_id: str = Depends(resolve_user_or_public),
+):
+    """Get a web page by its public_path, with embed codes.
+
+    Serves two kinds of page from one URL namespace:
+    - portal_id NULL  → ordinary public page (must be Public-targeted,
+      the pre-portal invariant) — anyone gets it.
+    - portal_id set   → portal page: requires a session AND the page's
+      own target role. Anonymous callers get 401 + the portal's login
+      path so the shell can redirect; authenticated callers without the
+      role get 403. Dangling portal/role references fail closed.
+    """
+    from src.auth import PUBLIC_USER
     pool = await get_conjure_pool()
     public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
     if not public_role:
@@ -6519,32 +6552,72 @@ async def get_public_page(request: Request, path: str = "", host: str = ""):
     # wireframe_doc->>'stylePreset' is the page's style preset name (see
     # static/style_presets.js); the shell resolves it against the tenant
     # default (branding.default_style_preset).
+    #
+    # Resolution is by path alone (no role filter) so portal pages are
+    # findable; the portal gate below decides whether the caller may have
+    # the code. `portal_id NULLS FIRST` keeps the public home page winning
+    # when a portal page also has an empty path.
     cols = ("id, title, nav_path, code, purpose, embeds, public_path, "
-            "favicon_media_id, published_version_id, "
+            "favicon_media_id, published_version_id, portal_id, target_role_id, "
             "wireframe_doc->>'stylePreset' AS style_preset")
     if website_id:
         if not path:
             page = await pool.fetchrow(
-                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1 AND (website_id = $2 OR website_id IS NULL) ORDER BY website_id NULLS LAST LIMIT 1",
-                public_role["id"], website_id
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND (website_id = $1 OR website_id IS NULL) ORDER BY website_id NULLS LAST, portal_id NULLS FIRST LIMIT 1",
+                website_id
             )
         else:
             page = await pool.fetchrow(
-                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2 AND (website_id = $3 OR website_id IS NULL) ORDER BY website_id NULLS LAST LIMIT 1",
-                path, public_role["id"], website_id
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND (website_id = $2 OR website_id IS NULL) ORDER BY website_id NULLS LAST, portal_id NULLS FIRST LIMIT 1",
+                path, website_id
             )
     else:
         if not path:
             page = await pool.fetchrow(
-                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) AND target_role_id = $1",
-                public_role["id"]
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND (public_path = '' OR public_path IS NULL) ORDER BY portal_id NULLS FIRST LIMIT 1"
             )
         else:
             page = await pool.fetchrow(
-                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND public_path = $1 AND target_role_id = $2",
-                path, public_role["id"]
+                f"SELECT {cols} FROM pages WHERE purpose = 'web_page' AND public_path = $1 ORDER BY portal_id NULLS FIRST LIMIT 1",
+                path
             )
     if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+
+    # ── Portal gate ─────────────────────────────────────────────────────
+    viewer_role_ids: set[str] | None = None  # lazy; also reused by embeds
+    if user_id != PUBLIC_USER:
+        from src.data.permissions import get_user_roles
+        viewer_role_ids = {str(r["id"]) for r in await get_user_roles(user_id) if r.get("id")}
+
+    if page["portal_id"]:
+        portal = await pool.fetchrow(
+            "SELECT id, name, login_page_id FROM portals WHERE id = $1", page["portal_id"]
+        )
+        portal_name = portal["name"] if portal else None
+        login_path = None
+        if portal and portal["login_page_id"]:
+            front_door = await pool.fetchrow(
+                "SELECT public_path FROM pages WHERE id = $1 AND purpose = 'web_page'",
+                portal["login_page_id"]
+            )
+            if front_door:
+                login_path = front_door["public_path"] or ""
+        if user_id == PUBLIC_USER:
+            raise HTTPException(status_code=401, detail={
+                "reason": "login_required",
+                "login_path": login_path,
+                "portal_name": portal_name,
+            })
+        # Fail closed: dangling portal, missing target role, or role not held.
+        if (not portal or not page["target_role_id"]
+                or str(page["target_role_id"]) not in viewer_role_ids):
+            raise HTTPException(status_code=403, detail={
+                "reason": "no_access",
+                "portal_name": portal_name,
+            })
+    elif str(page["target_role_id"] or "") != str(public_role["id"]):
+        # Non-portal web pages must be Public-targeted (pre-portal invariant).
         raise HTTPException(status_code=404, detail="Page not found")
 
     result = dict(page)
@@ -6560,6 +6633,21 @@ async def get_public_page(request: Request, path: str = "", host: str = ""):
             result["code"] = pub_ver["code"]
             result["style_preset"] = pub_ver["style_preset"]
     result.pop("published_version_id", None)
+
+    # If this page is some portal's front door, tell the shell where
+    # sign-in should land when no ?next= return path is present ('' =
+    # site home). Tolerant of migrations 040/041 not being applied.
+    import asyncpg as _asyncpg
+    try:
+        home = await pool.fetchrow(
+            "SELECT hp.public_path FROM portals po JOIN pages hp ON hp.id = po.home_page_id "
+            "WHERE po.login_page_id = $1 LIMIT 1",
+            page["id"],
+        )
+    except (_asyncpg.exceptions.UndefinedTableError, _asyncpg.exceptions.UndefinedColumnError):
+        home = None
+    if home:
+        result["portal_home_path"] = home["public_path"] or ""
 
     # Collect embeds: page-level embeds + website default embeds
     import json as _json
@@ -6594,9 +6682,15 @@ async def get_public_page(request: Request, path: str = "", host: str = ""):
         if not widget_id:
             continue
         emb_page = await pool.fetchrow(
-            "SELECT id, title, code, nav_path, widget_settings FROM pages WHERE id = $1",
+            "SELECT id, title, code, nav_path, widget_settings, portal_id, target_role_id FROM pages WHERE id = $1",
             widget_id
         )
+        # Portal-gated embeds only ship to viewers holding the embed's own
+        # target role — same fail-closed rule as the page gate above.
+        if emb_page and emb_page["portal_id"]:
+            if (viewer_role_ids is None or not emb_page["target_role_id"]
+                    or str(emb_page["target_role_id"]) not in viewer_role_ids):
+                continue
         if emb_page:
             func_name = "Embed_" + widget_id.replace("-", "_")
             # Rewrite App(...) → Embed_<id>(...) preserving any argument signature.
@@ -6627,9 +6721,11 @@ async def get_public_page(request: Request, path: str = "", host: str = ""):
     from src import audit
     await audit.log_event(
         pool, "page_view",
+        user_id=None if user_id == PUBLIC_USER else user_id,
         page_id=str(page["id"]),
         request=request,
-        metadata={"visibility": "public", "host": host or None, "public_path": path or ""},
+        metadata={"visibility": "portal" if page["portal_id"] else "public",
+                  "host": host or None, "public_path": path or ""},
     )
     return result
 
@@ -6671,9 +6767,39 @@ async def list_websites():
     return [dict(r) for r in rows]
 
 
+@router.get("/web-pages")
+async def list_web_pages(user_id: str = Depends(require_builder)):
+    """All web pages (drafts, not publish copies) for the builder's
+    navigate-destination picker. Unfiltered by the caller's roles on
+    purpose — an author may link to a portal page they can't view."""
+    pool = await get_conjure_pool()
+    rows = await pool.fetch(
+        "SELECT id, title, public_path, portal_id FROM pages "
+        "WHERE purpose = 'web_page' AND role_id IS NULL ORDER BY title"
+    )
+    return [dict(r) for r in rows]
+
+
+@router.get("/portals")
+async def list_portals(user_id: str = Depends(require_user)):
+    """List all portals for the builder UI portal selector. Management
+    (create/edit/delete) lives under /admin/portals."""
+    import asyncpg
+    pool = await get_conjure_pool()
+    try:
+        rows = await pool.fetch("SELECT id, name, login_page_id FROM portals ORDER BY name")
+    except asyncpg.exceptions.UndefinedTableError:
+        return []  # migration 040 not applied yet
+    return [dict(r) for r in rows]
+
+
 @router.get("/public-pages")
-async def list_public_pages(host: str = ""):
-    """List all public pages (title + path). No auth required. Used by AI for navigation links."""
+async def list_public_pages(host: str = "", user_id: str = Depends(resolve_user_or_public)):
+    """List web pages (title + path) for site navigation and AI link
+    context. Anonymous callers get the public pages; signed-in callers
+    additionally get the portal pages their roles unlock, so a member's
+    nav shows their portal entries without a separate concept."""
+    from src.auth import PUBLIC_USER
     pool = await get_conjure_pool()
     public_role = await pool.fetchrow("SELECT id FROM roles WHERE name = 'Public' AND is_system = true")
     if not public_role:
@@ -6683,15 +6809,28 @@ async def list_public_pages(host: str = ""):
         website_row = await pool.fetchrow("SELECT id FROM websites WHERE domain = $1", host)
         if website_row:
             website_id = website_row["id"]
+
+    role_ids: list = []
+    if user_id != PUBLIC_USER:
+        from src.data.permissions import get_user_roles
+        role_ids = [str(r["id"]) for r in await get_user_roles(user_id) if r.get("id")]
+
+    # Public pages always; portal pages only when the viewer holds the
+    # page's own target role.
+    visible = ("((portal_id IS NULL AND target_role_id = $1) "
+               "OR (portal_id IS NOT NULL AND target_role_id = ANY($2::uuid[])))")
     if website_id:
         pages = await pool.fetch(
-            "SELECT id, title, nav_path, public_path, purpose FROM pages WHERE purpose = 'web_page' AND target_role_id = $1 AND (website_id = $2 OR website_id IS NULL) ORDER BY public_path",
-            public_role["id"], website_id
+            f"SELECT id, title, nav_path, public_path, purpose, portal_id FROM pages "
+            f"WHERE purpose = 'web_page' AND {visible} AND (website_id = $3 OR website_id IS NULL) "
+            f"ORDER BY public_path",
+            public_role["id"], role_ids, website_id
         )
     else:
         pages = await pool.fetch(
-            "SELECT id, title, nav_path, public_path, purpose FROM pages WHERE purpose = 'web_page' AND target_role_id = $1 ORDER BY public_path",
-            public_role["id"]
+            f"SELECT id, title, nav_path, public_path, purpose, portal_id FROM pages "
+            f"WHERE purpose = 'web_page' AND {visible} ORDER BY public_path",
+            public_role["id"], role_ids
         )
     return [dict(p) for p in pages]
 
@@ -6741,7 +6880,7 @@ async def read_token_usage(user_id: str = Depends(require_user)):
 
 
 @router.post("/media")
-async def upload_media(user_id: str = Depends(require_user), file: UploadFile = File(...)):
+async def upload_media(user_id: str = Depends(require_builder), file: UploadFile = File(...)):
     from src.db import get_current_tenant_id
     from src import media_store, media_validate
 
@@ -6773,7 +6912,7 @@ async def upload_media(user_id: str = Depends(require_user), file: UploadFile = 
 
 
 @router.delete("/media/{media_id}")
-async def delete_media(media_id: str, user_id: str = Depends(require_user)):
+async def delete_media(media_id: str, user_id: str = Depends(require_builder)):
     from src import media_store
     pool = await get_conjure_pool()
     row = await pool.fetchrow(
@@ -6793,7 +6932,7 @@ class PublishPageRequest(BaseModel):
 
 
 @router.post("/pages/{page_id}/publish")
-async def publish_page(page_id: str, body: PublishPageRequest, user_id: str = Depends(require_user)):
+async def publish_page(page_id: str, body: PublishPageRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     # Verify user has permission to publish to this role
@@ -6832,7 +6971,7 @@ async def publish_page(page_id: str, body: PublishPageRequest, user_id: str = De
 
 
 @router.post("/pages/{page_id}/unpublish")
-async def unpublish_page(page_id: str, user_id: str = Depends(require_user)):
+async def unpublish_page(page_id: str, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     page = await q.unpublish_page(pool, page_id)
@@ -6859,7 +6998,7 @@ class SetPublishedVersionRequest(BaseModel):
 
 
 @router.post("/pages/{page_id}/set-published-version")
-async def set_published_version(page_id: str, body: SetPublishedVersionRequest, user_id: str = Depends(require_user)):
+async def set_published_version(page_id: str, body: SetPublishedVersionRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     page = await q.set_published_version(pool, page_id, body.version_id)
@@ -6881,7 +7020,7 @@ class RestoreVersionRequest(BaseModel):
 
 
 @router.post("/pages/{page_id}/restore")
-async def restore_version(page_id: str, body: RestoreVersionRequest, user_id: str = Depends(require_user)):
+async def restore_version(page_id: str, body: RestoreVersionRequest, user_id: str = Depends(require_builder)):
     pool = await get_conjure_pool()
     await _assert_page_access(pool, page_id, user_id)
     page = await q.restore_version(pool, page_id, body.version_id, user_id=user_id)

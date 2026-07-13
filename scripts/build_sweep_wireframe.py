@@ -159,7 +159,28 @@ def build(conn: str, table: str, tf: str, cf: str, ef: str) -> dict:
 
     doc = {
         "schemaVersion": 1,
-        "layout": [section],
+        # Portal components live in their OWN section — each section is its
+        # own fixed grid ("the cells a human gets per surface are the
+        # inviolable space"); cramming them into section 1 overcommits its
+        # rows and the flexible leaf rows collapse to zero height on canvas.
+        "layout": [section, {
+            "id": "swp-portal-section",
+            "kind": "section",
+            "name": "portal-bits",
+            "components": [
+                # login (portal front-door primitive): canvas/Live render is
+                # deliberately inert (submit shows a toast); the py-emitted
+                # form is live — sweep asserts presence + zero console errors.
+                {"id": "swp-login", "kind": "login", "heading": "Sweep Sign-in",
+                 "gridLayout": gl(1, 1, 8, 8)},
+                # navigate button (page-level target contract): '/'-prefixed
+                # target must post conjure:navigate-page to the shell (new
+                # tab in builder), never the section-route URL join.
+                {"id": "swp-nav-btn", "kind": "button", "label": "Nav Page",
+                 "action": [{"type": "navigate", "to": "/component-sweep"}],
+                 "gridLayout": gl(10, 1, 4, 1)},
+            ],
+        }],
         "modals": [modal],
     }
     # Validate through the real models — raises with precise paths on error.

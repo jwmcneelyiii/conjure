@@ -489,6 +489,7 @@ function Sidebar({ active, onNavigate, onLogout, errorCount, usageStatus, isSupe
     { key: 'roles', label: 'Roles' },
     { key: 'users', label: 'Users' },
     { key: 'websites', label: 'Websites' },
+    { key: 'portals', label: 'Portals' },
     { key: 'media', label: 'Media Library' },
     { key: 'errors', label: 'Page Errors', badge: errorCount || 0 },
     { key: 'usage', label: 'Usage', status: usageStatus },
@@ -3152,6 +3153,222 @@ function WebsitesPanel() {
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
             Select a website or create a new one
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+// ── Portals Panel ──────────────────────────────────────────────────────────
+function PortalsPanel() {
+  const [portals, setPortals] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [newPortal, setNewPortal] = useState({ name: '' });
+  const [loginPages, setLoginPages] = useState([]);
+  const [memberPages, setMemberPages] = useState([]);
+  const [createdHint, setCreatedHint] = useState(null);
+
+  async function load() {
+    const pRes = await adminFetch(`${API}/admin/portals`);
+    setPortals(await pRes.json());
+    const lRes = await adminFetch(`${API}/admin/portals/options/login-pages`);
+    setLoginPages(await lRes.json());
+  }
+
+  useEffect(() => { load(); }, []);
+
+  // Member pages of the selected portal — options for "after sign-in, land on".
+  useEffect(() => {
+    if (!selected?.id) { setMemberPages([]); return; }
+    adminFetch(`${API}/admin/portals/${selected.id}/pages`)
+      .then(r => r.ok ? r.json() : [])
+      .then(setMemberPages);
+  }, [selected?.id]);
+
+  async function handleCreate() {
+    const res = await adminFetch(`${API}/admin/portals`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newPortal)
+    });
+    const created = await res.json();
+    setCreating(false);
+    setNewPortal({ name: '' });
+    setCreatedHint(created);
+    setSelected(created);
+    await load();
+  }
+
+  async function handleSave() {
+    await adminFetch(`${API}/admin/portals/${selected.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: selected.name,
+        login_page_id: selected.login_page_id || '',
+        home_page_id: selected.home_page_id || '',
+      })
+    });
+    await load();
+  }
+
+  async function handleDelete(portal) {
+    const n = portal.page_count || 0;
+    if (!confirm('Delete portal "' + portal.name + '"? ' + n + ' page(s) are in this portal and will become inaccessible to visitors until reassigned.')) return;
+    await adminFetch(`${API}/admin/portals/${portal.id}`, { method: 'DELETE' });
+    if (selected?.id === portal.id) setSelected(null);
+    await load();
+  }
+
+  const panelStyle = { background: 'var(--brand-surface)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)' };
+
+  return (
+    <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      {/* Portal list */}
+      <div style={{ width: 280, borderRight: '1px solid var(--brand-surface)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--brand-surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Portals</div>
+          <button onClick={() => { setCreating(true); setCreatedHint(null); }}
+            className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded-lg transition-colors">
+            New Portal
+          </button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto' }}>
+          {portals.map(p => (
+            <div key={p.id}
+              onClick={() => setSelected(p)}
+              style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: '1px solid var(--brand-surface)',
+                       background: selected?.id === p.id ? 'color-mix(in srgb, var(--brand-primary) 20%, var(--brand-bg) 80%)' : 'transparent' }}
+              onMouseEnter={e => { if (selected?.id !== p.id) e.currentTarget.style.background = 'color-mix(in srgb, var(--brand-bg) 80%, var(--brand-surface) 20%)'; }}
+              onMouseLeave={e => { if (selected?.id !== p.id) e.currentTarget.style.background = 'transparent'; }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 500, color: selected?.id === p.id ? 'var(--brand-primary)' : 'var(--brand-text)' }}>{p.name}</div>
+              <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2 }}>
+                {(p.page_count || 0)} page{(p.page_count || 0) === 1 ? '' : 's'}
+                {p.login_page_path != null ? ' · /' + p.login_page_path : ' · front door missing'}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Detail / Edit */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
+        {creating ? (
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Portal</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 500 }}>
+              <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
+                <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+                  A sign-in front-door page is created automatically for the portal
+                </div>
+                <input value={newPortal.name} onChange={e => setNewPortal({ ...newPortal, name: e.target.value })}
+                  className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+              </label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={handleCreate} disabled={!newPortal.name.trim()}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Create
+                </button>
+                <button onClick={() => setCreating(false)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : selected ? (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+              <div style={{ fontSize: 18, fontWeight: 600 }}>{selected.name}</div>
+              <button onClick={() => handleDelete(selected)}
+                className="text-sm bg-red-600/20 hover:bg-red-600/40 text-red-400 px-3 py-1.5 rounded-lg transition-colors">
+                Delete
+              </button>
+            </div>
+            {createdHint?.id === selected.id && (
+              <div style={{ ...panelStyle, maxWidth: 500, marginBottom: 20, fontSize: 13, color: 'var(--brand-text)' }}>
+                Front-door page "{createdHint.login_page_title}" was created — style it in the builder,
+                and remember to grant the member role its data permissions under Connections.
+              </div>
+            )}
+            <div style={{ ...panelStyle, maxWidth: 500 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
+                  <input value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })}
+                    className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+                </label>
+                <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Front-door page
+                  <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 2, marginBottom: 4 }}>
+                    Anonymous visitors to this portal's pages are sent here to sign in
+                  </div>
+                  <select value={selected.login_page_id || ''}
+                    onChange={e => setSelected({ ...selected, login_page_id: e.target.value })}
+                    className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                    <option value="">— none —</option>
+                    {loginPages.map(pg => (
+                      <option key={pg.id} value={pg.id}>
+                        {pg.title}{pg.public_path ? ' (/' + pg.public_path + ')' : ' (home)'}{pg.owner_name ? ' — ' + pg.owner_name : ''}{pg.in_portal ? ' (in a portal — will be made public)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="text-xs text-slate-400 mt-1">
+                    Only pages containing a Login component are listed. A front door is
+                    always public — assigning a page here removes it from any portal.
+                  </div>
+                </label>
+
+                <label className="block mt-3">
+                  <div className="text-sm font-medium text-slate-300">After sign-in, land on</div>
+                  <div className="text-xs text-slate-400">
+                    Where sign-in lands when the visitor came straight to the login page.
+                    (Visitors bounced off a specific page always return to that page.)
+                  </div>
+                  <select value={selected.home_page_id || ''}
+                    onChange={e => setSelected({ ...selected, home_page_id: e.target.value })}
+                    className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                    <option value="">— site home —</option>
+                    {memberPages.map(pg => (
+                      <option key={pg.id} value={pg.id}>
+                        {pg.title}{pg.public_path ? ' (/' + pg.public_path + ')' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {memberPages.length === 0 && (
+                    <div className="text-xs text-slate-400 mt-1">
+                      No pages in this portal yet — assign pages to it in the builder's
+                      Page Settings, then pick a landing page here.
+                    </div>
+                  )}
+                </label>
+
+                <div style={{ marginTop: 4 }}>
+                  <button onClick={handleSave}
+                    className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ background: 'var(--brand-surface)', borderRadius: 'var(--brand-radius)', padding: 'var(--brand-pad)', boxShadow: 'var(--brand-shadow)', marginTop: 20, maxWidth: 500 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>
+                Quick Start
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)', lineHeight: 1.6 }}>
+                1. Style the portal's front-door sign-in page in the builder<br/>
+                2. Add pages to the portal via the portal selector in the builder's page settings<br/>
+                3. Each member page keeps its own target role — grant that role data permissions under Connections<br/>
+                4. Anonymous visitors hitting a portal page are redirected to the front door
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--brand-text-secondary)', fontSize: 14 }}>
+            Select a portal or create a new one
           </div>
         )}
       </div>
@@ -8003,6 +8220,7 @@ function App() {
         {page === 'roles' && <RolesPanel />}
         {page === 'users' && <UsersPanel />}
         {page === 'websites' && <WebsitesPanel />}
+        {page === 'portals' && <PortalsPanel />}
         {page === 'media' && <MediaPanel />}
         {page === 'errors' && <PageErrorsPanel onCountChange={setErrorCount} />}
         {page === 'usage' && <UsagePanel />}

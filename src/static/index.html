@@ -2537,6 +2537,12 @@ const ActionsContext = React.createContext({
 // and call multi-select helpers without prop-drilling. App owns the state;
 // DesignSurface provides the context with single-select + cmd-toggle +
 // marquee-replace setters.
+// Destinations for the Navigate action picker: the page's own named
+// sections (within-page routes). Provided wherever the wireframe is in
+// scope (canvas + settings drawer). Site pages are fetched lazily by the
+// picker itself (_ActionSubForm) via /conjure/web-pages.
+const NavTargetsContext = React.createContext({ sections: [] });
+
 const SelectionContext = React.createContext({
   selectedIds: new Set(),
   onSelect: () => {},          // single-click on a widget (or null = clear)
@@ -4159,6 +4165,7 @@ const PALETTE_ITEMS = [
 // _ModalPaletteTile below.)
 const ROOT_PALETTE_ITEMS = [
   { widgetType: 'aiPanel',        label: 'AI Panel',  glyph: '✧' },
+  { widgetType: 'login',          label: 'Login',     glyph: '⚿' },
 ];
 
 // A single group's palette button: shows the group label in the strip and
@@ -4584,6 +4591,8 @@ function buildEmptyComponent(widgetType) {
       toolbar: ['bold', 'italic', 'headings', 'bulletList', 'orderedList', 'link'] };
     case 'aiPanel': return { id, kind: 'aiPanel',
       title: null, prompt: '', code: null, mode: 'live', image_url: null };
+    case 'login': return { id, kind: 'login',
+      heading: 'Sign in', buttonLabel: '', showForgot: true };
     case 'input': return { id, kind: 'input', mode: 'plain',
       source: null, field: '', placeholder: '', readOnly: false,
       optionsSource: null, optionsLabelField: '', optionsStatic: [] };
@@ -4606,7 +4615,7 @@ const KIND_LABELS = {
   tabs: 'TABS', table: 'TABLE', cardGrid: 'CARD GRID', kanban: 'KANBAN', form: 'FORM',
   detail: 'DETAIL', kpi: 'KPI', chart: 'CHART', filterBar: 'FILTERS',
   richTextEditor: 'RICH TEXT', aiPanel: 'AI PANEL', input: 'INPUT', iconButton: 'ICON BTN',
-  checkbox: 'CHECKBOX', button: 'BUTTON',
+  checkbox: 'CHECKBOX', button: 'BUTTON', login: 'LOGIN',
 };
 
 const SKETCH_COLOR = 'var(--brand-text-secondary)';
@@ -10284,20 +10293,98 @@ function _ActionTypeDropdown({ action, onChange }) {
 // Sub-form for the chosen action type. Rendered full-width BELOW the
 // trigger row (not squished inside it) — gives the picker (e.g.
 // "pick an action" + New + Edit) room to breathe.
+// Site web pages for the Navigate picker — fetched once per session.
+let _webPagesPromise = null;
+function _fetchWebPages() {
+  if (!_webPagesPromise) {
+    _webPagesPromise = fetch('/conjure/web-pages')
+      .then(r => r.ok ? r.json() : []).catch(() => []);
+  }
+  return _webPagesPromise;
+}
+
+// Navigate destination picker. One stored string, three authoring modes —
+// the picker writes the runtime contract so humans never learn it:
+//   section on this page  -> bare section name ('' = default section)
+//   another site page     -> "/public-path"
+//   external URL          -> "https://…"
+// Mode is inferred from the stored string, so old buttons open correctly.
+function _NavigateTargetPicker({ to, onChange }) {
+  const { sections } = React.useContext(NavTargetsContext);
+  const [pages, setPages] = useState(null);
+  const inferred = /^https?:\/\//i.test(to) ? 'url' : (to.charAt(0) === '/' ? 'page' : 'section');
+  const [modeOverride, setModeOverride] = useState(null);
+  const mode = modeOverride || inferred;
+  useEffect(() => {
+    if (mode === 'page' && pages === null) _fetchWebPages().then(setPages);
+  }, [mode, pages]);
+  const named = (sections || []).filter(s => s.name);
+  const fieldStyle = { width: '100%', boxSizing: 'border-box', padding: '3px 6px', fontSize: 11,
+                       fontFamily: 'inherit', border: '1px solid var(--brand-border)', borderRadius: 3,
+                       background: 'var(--brand-bg)', color: 'var(--brand-text)' };
+  const modeBtn = (m, label) => (
+    <div key={m} onClick={() => { if (m !== mode) { setModeOverride(m); onChange(''); } }}
+         style={{ ..._radioRowBtnStyle(mode === m), padding: '3px 6px', fontSize: 10,
+                  justifyContent: 'center' }}>
+      {label}
+    </div>
+  );
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+        {modeBtn('section', 'Section here')}
+        {modeBtn('page', 'Another page')}
+        {modeBtn('url', 'External URL')}
+      </div>
+      {mode === 'section' && (
+        named.length > 0 ? (
+          <select value={to} onChange={(e) => onChange(e.target.value)} style={fieldStyle}>
+            <option value="">Default section</option>
+            {named.map(s => (
+              <option key={s.name} value={s.name}>{s.name}{s.default ? ' (default)' : ''}</option>
+            ))}
+            {to && !named.some(s => s.name === to) && (
+              <option value={to}>{to} (section not found)</option>
+            )}
+          </select>
+        ) : (
+          <div style={{ fontSize: 10, color: 'var(--brand-text-secondary)' }}>
+            No named sections on this page yet — name a section to link to it.
+          </div>
+        )
+      )}
+      {mode === 'page' && (
+        <select value={to} onChange={(e) => onChange(e.target.value)} style={fieldStyle}>
+          <option value="" disabled>— choose a page —</option>
+          {(pages || []).map(p => {
+            const path = '/' + (p.public_path || '');
+            return (
+              <option key={p.id} value={path}>
+                {p.title}{p.public_path ? ' (' + path + ')' : ' (home)'}
+              </option>
+            );
+          })}
+          {to && pages !== null && !(pages || []).some(p => ('/' + (p.public_path || '')) === to) && (
+            <option value={to}>{to}</option>
+          )}
+        </select>
+      )}
+      {mode === 'url' && (
+        <input value={to} onChange={(e) => onChange(e.target.value)} placeholder="https://…"
+          style={fieldStyle} />
+      )}
+    </div>
+  );
+}
+
 function _ActionSubForm({ action, onChange }) {
   const safe = action || {};
   const t = safe.type;
   const updateField = (field, value) => onChange({ ...safe, [field]: value });
   if (t === 'navigate') {
     return (
-      <input
-        value={safe.to || ''}
-        onChange={(e) => updateField('to', e.target.value)}
-        placeholder="page path or url"
-        style={{ width: '100%', boxSizing: 'border-box',
-                  padding: '3px 6px', fontSize: 11, fontFamily: 'inherit',
-                  border: '1px solid var(--brand-border)', borderRadius: 3,
-                  background: 'var(--brand-bg)', color: 'var(--brand-text)' }} />
+      <_NavigateTargetPicker to={safe.to || ''}
+        onChange={(v) => updateField('to', v)} />
     );
   }
   if (t === 'openModal' || t === 'closeModal') {
@@ -10589,7 +10676,10 @@ function _IconButtonSettingsButton({ comp, onUpdateProp, onUpdateProps, position
                   triggers={
                     (comp.triggers && comp.triggers.length > 0)
                       ? comp.triggers
-                      : ((comp.action || []).map(a => ({ trigger: 'onClick', action: a })))
+                      // action may be a legacy single object or an array —
+                      // normalize like the iconButton actionList does.
+                      : ((Array.isArray(comp.action) ? comp.action : (comp.action ? [comp.action] : []))
+                          .map(a => ({ trigger: 'onClick', action: a })))
                   }
                   onTriggersChange={(t) => onUpdateProp('triggers', t)}
                   availableTriggers={[
@@ -11137,6 +11227,59 @@ function _AIPanelSettingsButton({ comp, onUpdateProp, onUpdateProps, positionRig
   );
 }
 
+// Login widget settings — display text only. The form's behavior (login,
+// MFA, forgot-password) is fixed runtime logic, not authorable.
+function _LoginSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const inputStyle = { padding: '6px 8px', fontSize: 12, width: '100%',
+                       border: '1px solid var(--brand-border)', borderRadius: 4,
+                       background: 'var(--brand-bg)', color: 'var(--brand-text)' };
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Login settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={300}
+                 chrome={{ comp, onUpdateProp, done: true }}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Heading</_SettingsSectionLabel>
+            <input
+              value={comp.heading || ''}
+              onChange={(e) => onUpdateProp('heading', e.target.value)}
+              placeholder="Sign in"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={inputStyle} />
+
+            <_SettingsSectionLabel>Button label</_SettingsSectionLabel>
+            <input
+              value={comp.buttonLabel || ''}
+              onChange={(e) => onUpdateProp('buttonLabel', e.target.value)}
+              placeholder="Sign in"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={inputStyle} />
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8,
+                             marginTop: 12, fontSize: 12, cursor: 'pointer',
+                             color: 'var(--brand-text)' }}
+                   onMouseDown={(ev) => ev.stopPropagation()}>
+              <input type="checkbox"
+                checked={comp.showForgot !== false}
+                onChange={(e) => onUpdateProp('showForgot', e.target.checked)} />
+              Show “Forgot password?” link
+            </label>
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // Rich Text Editor widget settings — data source, field (filtered to text/jsonb),
 // toolbar feature checkboxes, placeholder, background fill.
 //
@@ -11540,7 +11683,10 @@ function _ButtonSettingsButton({ comp, onUpdateProp, positionRight, pageSchema, 
                   triggers={
                     (comp.triggers && comp.triggers.length > 0)
                       ? comp.triggers
-                      : ((comp.action || []).map(a => ({ trigger: 'onClick', action: a })))
+                      // action may be a legacy single object or an array —
+                      // normalize like the iconButton actionList does.
+                      : ((Array.isArray(comp.action) ? comp.action : (comp.action ? [comp.action] : []))
+                          .map(a => ({ trigger: 'onClick', action: a })))
                   }
                   onTriggersChange={(t) => onUpdateProp('triggers', t)}
                   availableTriggers={[
@@ -12909,7 +13055,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   // Phase 3.5). Until then, the kinds listed here are immune to drift.
   const _UNIFIED_LEAVES = new Set([
     'iconButton', 'image', 'divider', 'verticalLine',
-    'checkbox', 'kpi', 'chart', 'aiPanel',
+    'checkbox', 'kpi', 'chart', 'aiPanel', 'login',
   ]);
   // filterBar is intentionally NOT unified: its only field-authoring UI is the
   // inline "+ filter" chips in MockFilterBar. The runtime FilterBarCell renders
@@ -13102,6 +13248,12 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
           positionRight={8}
           pageSchema={pageSchema}
           activePage={activePage}
+          openRef={settingsOpenRef} hideGear={true} />
+      )}
+      {comp.kind === 'login' && (
+        <_LoginSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
           openRef={settingsOpenRef} hideGear={true} />
       )}
       {comp.kind === 'table' && (
@@ -15262,9 +15414,16 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     onSelect, onToggleSelect, onSetSelection,
   }), [selectedIds, onSelect, onToggleSelect, onSetSelection]);
 
+  const navTargetsCtxValue = React.useMemo(() => ({
+    sections: ((wireframeDoc && wireframeDoc.layout) || [])
+      .filter(s => s && s.kind === 'section')
+      .map(s => ({ name: s.name || '', default: !!s.default })),
+  }), [wireframeDoc]);
+
   return (
     <ViewportContext.Provider value={viewport}>
     <SelectionContext.Provider value={selectionCtxValue}>
+    <NavTargetsContext.Provider value={navTargetsCtxValue}>
     <ModalsContext.Provider value={modalsCtxValue}>
     <ActionsContext.Provider value={actionsCtxValue}>
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column',
@@ -15437,6 +15596,7 @@ function DesignSurface({ wireframeDoc, onWireframeChange,
     </div>
     </ActionsContext.Provider>
     </ModalsContext.Provider>
+    </NavTargetsContext.Provider>
     </SelectionContext.Provider>
     </ViewportContext.Provider>
   );
@@ -15608,6 +15768,7 @@ function App() {
   const [debugAiNotes, setDebugAiNotes] = useState(null);
   const [builderNotes, setBuilderNotes] = useState(null); // kept for media copy feedback
   const [allWebsites, setAllWebsites]   = useState([]);
+  const [allPortals, setAllPortals]     = useState([]);
   const [drawerOpen, setDrawerOpen]     = useState(false);
   const [drawerTab, setDrawerTab]       = useState('settings');
   const [promptHeight, setPromptHeight] = useState(null); // null = default, number = dragged height
@@ -16013,6 +16174,7 @@ function App() {
     });
     // Load websites for the web_page website selector
     fetch('/conjure/websites').then(r => r.ok ? r.json() : []).then(setAllWebsites);
+    fetch('/conjure/portals').then(r => r.ok ? r.json() : []).then(setAllPortals);
   }
 
   async function handleUnpublish(page) {
@@ -17433,7 +17595,17 @@ function App() {
         subs.forEach(function(fn) { try { fn(current, currentParams); } catch(e){} });
       }
       window.Conjure.router = {
-        go: function(name) { setRoute(name); },
+        go: function(name) {
+          // Page-level targets (full URL or site-absolute path) are real
+          // navigations, not section routes — hand them to the parent
+          // shell. Bare names stay within-page (tables/details rely on it).
+          var s = String(name || '');
+          if (/^https?:\\/\\//i.test(s) || (s.charAt(0) === '/' && s.charAt(1) !== '/')) {
+            try { window.parent.postMessage({ type: 'conjure:navigate-page', href: s }, '*'); } catch(e){}
+            return;
+          }
+          setRoute(name);
+        },
         current: function() { return current; },
         params: function() { return Object.assign({}, currentParams); },
         onChange: function(fn) { subs.add(fn); return function() { subs.delete(fn); }; },
@@ -18592,6 +18764,19 @@ function App() {
         }).catch((err) => {
           e.source.postMessage({ type: 'conjure-fetch-res', id, error: String(err) }, '*');
         });
+        return;
+      }
+
+      // Page-level navigation from a button/action (full URL or
+      // site-absolute path). Opened in a NEW TAB here: in the builder,
+      // navigating the whole SPA away would destroy unsaved canvas work,
+      // and internal-shell users keep their place. The public shell
+      // navigates in place instead (see public.html).
+      if (e.data.type === 'conjure:navigate-page') {
+        const href = String(e.data.href || '');
+        if (/^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href)) {
+          window.open(href, '_blank', 'noopener');
+        }
         return;
       }
 
@@ -21085,7 +21270,8 @@ RULES FOR THIS REBUILD:
                           method: 'POST', headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ purpose: val })
                         }).then(async () => {
-                          setActive({ ...activePage, purpose: val });
+                          // Server clears portal membership on any purpose switch.
+                          setActive({ ...activePage, purpose: val, portal_id: null });
                           // When converting to a widget and no widget_settings exist yet,
                           // seed a starter context from the page's first attached connection.
                           // Picks the first table as a reasonable default; user can change it.
@@ -21160,6 +21346,97 @@ RULES FOR THIS REBUILD:
                     </select>
                   </div>
                 )}
+
+                {/* Portal membership — a web page in a portal only serves to
+                    signed-in visitors holding the role picked below. Portal
+                    "None" = ordinary public page (role picker hidden, target
+                    stays Public). Portals are managed in Admin → Portals. */}
+                {currentPurpose === 'web_page' && activePage && (() => {
+                  const publicRoleId = allRoles.find(r => r.name === 'Public')?.id || null;
+                  const portalId = activePage.portal_id || '';
+                  // A page holding a Login form put INSIDE a portal is almost
+                  // certainly meant to be that portal's front door — warn,
+                  // because members-only sign-in pages are unreachable signed-out.
+                  const _wfRaw = activePage.wireframe_doc;
+                  const hasLoginComp = /"kind":\s*"login"/.test(
+                    typeof _wfRaw === 'string' ? _wfRaw : (_wfRaw ? JSON.stringify(_wfRaw) : ''));
+                  const viewRoleId = (activePage.target_type === 'role'
+                    && activePage.target_role_id
+                    && activePage.target_role_id !== publicRoleId)
+                    ? activePage.target_role_id : '';
+                  const selStyle = { width: '100%', fontSize: 13, background: 'var(--brand-bg)', border: '1px solid var(--brand-border)', borderRadius: 'var(--brand-radius)',
+                                     padding: '8px 12px', color: 'var(--brand-text)', outline: 'none' };
+                  return (
+                    <>
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Portal</div>
+                        <select value={portalId}
+                          onChange={e => {
+                            const val = e.target.value;
+                            fetch(`/conjure/pages/${activePage.id}/meta`, {
+                              method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ portal_id: val })
+                            }).then(() => {
+                              // Clearing the portal makes the page public again —
+                              // the server resets the target to Public; mirror it.
+                              setActive(val
+                                ? { ...activePage, portal_id: val }
+                                : { ...activePage, portal_id: null, target_type: 'role', target_role_id: publicRoleId });
+                              loadPages(user.id);
+                            });
+                          }}
+                          style={selStyle}>
+                          <option value="">None — public page</option>
+                          {allPortals.map(p => (
+                            <option key={p.id} value={p.id}>{p.name}</option>
+                          ))}
+                        </select>
+                        {allPortals.length === 0 && (
+                          <div style={{ fontSize: 11, color: 'var(--brand-text-secondary)', marginTop: 6 }}>
+                            No portals yet — create one in Admin → Portals.
+                          </div>
+                        )}
+                        {portalId && hasLoginComp && (
+                          <div style={{ fontSize: 11, color: '#f59e0b', marginTop: 6 }}>
+                            This page contains a Login form. If it’s meant to be this
+                            portal’s sign-in page, don’t put it in the portal — visitors
+                            must reach it signed out. Point the portal at it under
+                            Admin → Portals instead (that also makes it public again).
+                          </div>
+                        )}
+                      </div>
+                      {portalId && (
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--brand-text-secondary)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Who Can View</div>
+                          <select value={viewRoleId}
+                            onChange={e => {
+                              const roleId = e.target.value;
+                              if (!roleId) return;
+                              fetch(`/conjure/pages/${activePage.id}/meta`, {
+                                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ target_type: 'role', target_role_id: roleId })
+                              }).then(() => {
+                                setActive({ ...activePage, target_type: 'role', target_role_id: roleId });
+                                loadPages(user.id);
+                              });
+                            }}
+                            style={selStyle}>
+                            <option value="" disabled>— choose a role —</option>
+                            {publishableRoles.filter(r => r.name !== 'Public').map(r => (
+                              <option key={r.id} value={r.id}>{r.name}</option>
+                            ))}
+                          </select>
+                          <div style={{ fontSize: 11, marginTop: 6,
+                                        color: viewRoleId ? 'var(--brand-text-secondary)' : '#f59e0b' }}>
+                            {viewRoleId
+                              ? 'Visitors must sign in with this role to view the page.'
+                              : 'No role chosen yet — nobody can view this page until you pick one.'}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {(currentPurpose === 'internal' || currentPurpose === 'widget' || (!activePage && !isPublicTarget && !isWidget)) && (
                   <div>
@@ -22190,6 +22467,11 @@ RULES FOR THIS REBUILD:
               return (
                 <ActionsContext.Provider value={drawerActionsCtxValue}>
                 <ModalsContext.Provider value={drawerModalsCtxValue}>
+                <NavTargetsContext.Provider value={{
+                  sections: ((wireframeDoc && wireframeDoc.layout) || [])
+                    .filter(s => s && s.kind === 'section')
+                    .map(s => ({ name: s.name || '', default: !!s.default })),
+                }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, color: 'var(--brand-text)' }}>
                   <div style={{ fontSize: 13, color: 'var(--brand-text-secondary)',
                                   marginBottom: 16, lineHeight: 1.5 }}>
@@ -22234,6 +22516,7 @@ RULES FOR THIS REBUILD:
                     )}
                   </div>
                 </div>
+                </NavTargetsContext.Provider>
                 </ModalsContext.Provider>
                 </ActionsContext.Provider>
               );

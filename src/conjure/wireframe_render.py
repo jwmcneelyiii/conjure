@@ -62,6 +62,8 @@ COVERED_KINDS: set[str] = {
     'filterBar',
     'richTextEditor',
     'bottomTabs',
+    # Portal front door: fixed built-in login form (added 2026-07-12).
+    'login',
     # 'modal' is included via the modals array, not the layout — the
     # used_kinds walker handles it specially.
     'modal',
@@ -473,6 +475,10 @@ def _brand_default_bg(kind: str) -> str:
     transparent_kinds = {
         'image', 'divider', 'verticalLine', 'button', 'iconButton',
         'checkbox', 'input', 'text', 'blockText', 'bottomTabs',
+        # login draws its own panel chrome on the inner element (surface +
+        # border + radius), so the cell wrapper stays transparent — mirrors
+        # TRANSPARENT_BG_KINDS in wireframe_render.js.
+        'login',
     }
     if kind in transparent_kinds:
         return "'transparent'"
@@ -3148,6 +3154,196 @@ def _emit_aipanel(comp: dict, ctx: RenderContext) -> str:
     return _wrap_cell(comp, inner)
 
 
+# ── login ───────────────────────────────────────────────────────────────────
+
+
+def _emit_login(comp: dict, ctx: RenderContext) -> str:
+    """Fixed built-in login form for portal front-door pages. Bindingless —
+    the whole flow is baked in here and talks to the platform auth
+    endpoints. Emitted as a module-scope helper (like Detail/Kanban) so its
+    stage/field state survives App re-renders.
+
+    Stages: credentials → mfa (when the account has TOTP enrolled), and
+    credentials → forgot → sent. On success the session cookie is set by
+    the parent shell's fetch bridge; we just postMessage the parent
+    ('conjure:login-complete') and let it navigate away.
+
+    The canvas / live preview counterpart (renderLogin in
+    wireframe_render.js) renders the credentials stage pixel-identical but
+    deliberately inert — submitting in the builder's browser would
+    overwrite the builder's own session cookie.
+    """
+    heading = comp.get('heading') or 'Sign in'
+    button_label = comp.get('buttonLabel') or 'Sign in'
+    show_forgot = comp.get('showForgot') is not False
+
+    body = f"""  // Login state machine: 'credentials' | 'mfa' | 'forgot' | 'sent' | 'done'.
+  var stSt = React.useState('credentials'); var stage = stSt[0]; var setStage = stSt[1];
+  var unSt = React.useState(''); var username = unSt[0]; var setUsername = unSt[1];
+  var pwSt = React.useState(''); var password = pwSt[0]; var setPassword = pwSt[1];
+  var mcSt = React.useState(''); var mfaCode = mcSt[0]; var setMfaCode = mcSt[1];
+  var msSt = React.useState(''); var mfaSession = msSt[0]; var setMfaSession = msSt[1];
+  var fiSt = React.useState(''); var identifier = fiSt[0]; var setIdentifier = fiSt[1];
+  var erSt = React.useState(''); var error = erSt[0]; var setError = erSt[1];
+  var bySt = React.useState(false); var busy = bySt[0]; var setBusy = bySt[1];
+  // /conjure/* error details may be a string or a validation object —
+  // only strings are shown verbatim (429 lockout / rate-limit messages
+  // included); anything else falls back to a generic message.
+  var detailOf = function (data, fallback) {{
+    var d = data && data.detail;
+    return typeof d === 'string' && d ? d : fallback;
+  }};
+  var finish = function () {{
+    // Cookie is already set by the parent shell's fetch bridge — tell the
+    // parent so it can navigate away; show a brief signed-in state
+    // meanwhile.
+    setStage('done');
+    window.parent.postMessage({{ type: 'conjure:login-complete' }}, '*');
+  }};
+  var submitCredentials = function (e) {{
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setError('');
+    fetch('/conjure/login', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ username: username, password: password }})
+    }}).then(function (res) {{
+      return res.json().catch(function () {{ return {{}}; }}).then(function (data) {{
+        if (res.ok && data.requires_mfa) {{ setMfaSession(String(data.mfa_session || '')); setMfaCode(''); setStage('mfa'); return; }}
+        if (res.ok) {{ finish(); return; }}
+        setError(detailOf(data, 'Sign-in failed'));
+      }});
+    }}).catch(function (err) {{ setError('Sign-in failed: ' + err.message); }})
+      .then(function () {{ setBusy(false); }});
+  }};
+  var submitMfa = function (e) {{
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setError('');
+    fetch('/conjure/login', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ mfa_session: mfaSession, mfa_code: mfaCode }})
+    }}).then(function (res) {{
+      return res.json().catch(function () {{ return {{}}; }}).then(function (data) {{
+        if (res.ok) {{ finish(); return; }}
+        // 401 covers both a bad code and an expired MFA session — stay on
+        // the mfa stage; the Start over link below returns to credentials.
+        setError(detailOf(data, 'Verification failed'));
+      }});
+    }}).catch(function (err) {{ setError('Verification failed: ' + err.message); }})
+      .then(function () {{ setBusy(false); }});
+  }};
+  var submitForgot = function (e) {{
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setError('');
+    fetch('/conjure/forgot-password', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ identifier: identifier }})
+    }}).then(function () {{
+      // The endpoint always returns the same generic success (no account
+      // enumeration) — never branch on the response.
+      setStage('sent');
+    }}).catch(function (err) {{ setError('Request failed: ' + err.message); }})
+      .then(function () {{ setBusy(false); }});
+  }};
+  var startOver = function (e) {{
+    e.preventDefault();
+    setPassword(''); setMfaCode(''); setMfaSession(''); setError('');
+    setStage('credentials');
+  }};
+  // The built-page iframe is sandboxed WITHOUT allow-forms (a form can
+  // navigate the frame off-site with data in the URL, so it stays off).
+  // Native submission — submit buttons, implicit Enter submit — is blocked
+  // by the browser before any JS runs. Buttons are therefore type=button
+  // with onClick, and Enter submits through this key handler.
+  var enterKey = function (fn) {{
+    return function (e) {{ if (e.key === 'Enter') {{ fn(e); }} }};
+  }};
+  // cj-input / cj-btn + --cj-* vars are the style-preset hooks; fallbacks
+  // are the pre-preset look. Mirrors renderInput / buttonInnerEl styling.
+  var inputStyle = {{
+    width: '100%', padding: '8px 10px',
+    background: 'var(--cj-input-bg, var(--brand-bg))',
+    color: 'var(--cj-input-text, var(--brand-text))',
+    border: 'var(--cj-input-border, 1px solid var(--brand-border))',
+    borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))',
+    outline: 'none', fontSize: 13, boxSizing: 'border-box'
+  }};
+  var btnStyle = {{
+    padding: '8px 16px',
+    border: 'var(--cj-btn-border, 1.5px solid transparent)',
+    background: 'var(--cj-btn-bg, var(--brand-primary))',
+    color: 'var(--cj-btn-text, var(--brand-text-on-primary, #fff))',
+    borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
+    cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
+    fontSize: 13, fontWeight: 600, fontFamily: 'inherit'
+  }};
+  var linkStyle = {{
+    fontSize: 12, color: 'var(--brand-primary)', textDecoration: 'none',
+    cursor: 'pointer', alignSelf: 'flex-start'
+  }};
+  var headingEl = React.createElement('h3', {{ style: {{ margin: '0 0 4px 0', fontFamily: 'var(--brand-font-heading)' }} }}, {_js(heading)});
+  var errorEl = error ? React.createElement('div', {{ style: {{ color: '#b00', fontSize: 12 }} }}, error) : null;
+  var noteEl = function (text) {{
+    return React.createElement('div', {{ style: {{ fontSize: 12, color: 'var(--brand-text-secondary)' }} }}, text);
+  }};
+  var formStyle = {{ display: 'flex', flexDirection: 'column', gap: 10 }};
+  var stageEl;
+  if (stage === 'credentials') {{
+    stageEl = React.createElement('form', {{ onSubmit: submitCredentials, style: formStyle }},
+      headingEl,
+      React.createElement('input', {{ className: 'cj-input', type: 'text', placeholder: 'Email or username', autoComplete: 'username', value: username, onChange: function (e) {{ setUsername(e.target.value); }}, onKeyDown: enterKey(submitCredentials), style: inputStyle }}),
+      React.createElement('input', {{ className: 'cj-input', type: 'password', placeholder: 'Password', autoComplete: 'current-password', value: password, onChange: function (e) {{ setPassword(e.target.value); }}, onKeyDown: enterKey(submitCredentials), style: inputStyle }}),
+      errorEl,
+      React.createElement('button', {{ className: 'cj-btn', type: 'button', onClick: submitCredentials, disabled: busy, style: btnStyle }}, {_js(button_label)}),
+      {'''React.createElement('a', { href: '#', onClick: function (e) { e.preventDefault(); setError(''); setStage('forgot'); }, style: linkStyle }, 'Forgot password?')''' if show_forgot else 'null'}
+    );
+  }} else if (stage === 'mfa') {{
+    stageEl = React.createElement('form', {{ onSubmit: submitMfa, style: formStyle }},
+      headingEl,
+      noteEl('Enter the 6-digit code from your authenticator app.'),
+      React.createElement('input', {{ className: 'cj-input', type: 'text', inputMode: 'numeric', maxLength: 6, placeholder: '123456', autoComplete: 'one-time-code', value: mfaCode, onChange: function (e) {{ setMfaCode(e.target.value); }}, onKeyDown: enterKey(submitMfa), style: inputStyle }}),
+      errorEl,
+      React.createElement('button', {{ className: 'cj-btn', type: 'button', onClick: submitMfa, disabled: busy, style: btnStyle }}, 'Verify'),
+      React.createElement('a', {{ href: '#', onClick: startOver, style: linkStyle }}, 'Start over')
+    );
+  }} else if (stage === 'forgot') {{
+    stageEl = React.createElement('form', {{ onSubmit: submitForgot, style: formStyle }},
+      headingEl,
+      noteEl("Enter your email or username and we'll send a reset link."),
+      React.createElement('input', {{ className: 'cj-input', type: 'text', placeholder: 'Email or username', autoComplete: 'username', value: identifier, onChange: function (e) {{ setIdentifier(e.target.value); }}, onKeyDown: enterKey(submitForgot), style: inputStyle }}),
+      errorEl,
+      React.createElement('button', {{ className: 'cj-btn', type: 'button', onClick: submitForgot, disabled: busy, style: btnStyle }}, 'Send reset link'),
+      React.createElement('a', {{ href: '#', onClick: startOver, style: linkStyle }}, 'Back to sign in')
+    );
+  }} else if (stage === 'sent') {{
+    stageEl = React.createElement('div', {{ style: formStyle }},
+      headingEl,
+      noteEl('If an account exists, a reset email is on its way.'),
+      React.createElement('a', {{ href: '#', onClick: startOver, style: linkStyle }}, 'Back to sign in')
+    );
+  }} else {{
+    // 'done' — the parent shell is navigating away; brief confirmation.
+    stageEl = React.createElement('div', {{ style: formStyle }},
+      headingEl,
+      noteEl('Signed in…')
+    );
+  }}
+  var inner = React.createElement('div', {{ style: {{
+    height: '100%', boxSizing: 'border-box', overflow: 'auto',
+    display: 'flex', flexDirection: 'column', justifyContent: 'center',
+    padding: 20,
+    background: 'var(--brand-surface)',
+    border: '1px solid var(--brand-border)',
+    borderRadius: 'var(--brand-radius, 6px)'
+  }} }}, stageEl);
+  return {_wrap_cell(comp, 'inner')};"""
+
+    name = ctx.register_helper(comp['id'], 'login', body)
+    return f"React.createElement({name}, null)"
+
+
 # ── tabs ────────────────────────────────────────────────────────────────────
 
 
@@ -4680,6 +4876,7 @@ _DISPATCH = {
     'table': _emit_table,
     'detail': _emit_detail,
     'aiPanel': _emit_aipanel,
+    'login': _emit_login,
     'tabs': _emit_tabs,
     'kpi': _emit_kpi,
     'chart': _emit_chart,

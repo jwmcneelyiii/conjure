@@ -2,7 +2,7 @@ import jwt
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from fastapi import Cookie, Header, HTTPException, Request, Response
+from fastapi import Cookie, Depends, Header, HTTPException, Request, Response
 from src.db import get_tenant_settings, get_tenant_secret
 
 ALGORITHM = "HS256"
@@ -239,6 +239,28 @@ async def require_user(
     raise HTTPException(status_code=401, detail="Missing credentials")
 
 
+async def require_builder(user_id: str = Depends(require_user)) -> str:
+    """FastAPI dependency — authenticated user whose roles grant can_build
+    (superadmins pass too). Use on every builder-authoring route: page
+    CRUD, wireframe/design saves, AI generation, builder media. Routes any
+    signed-in viewer legitimately hits at runtime (change-password, MFA,
+    logout, nav prefs, page-view/page-errors beacons) stay on require_user.
+
+    Exists because portal users (see migration 040) are ordinary users
+    whose valid session must NOT let them author pages or spend AI tokens.
+    require_user proves who you are; this proves you're allowed to build.
+    """
+    from src.data.permissions import get_user_roles
+    from src.db import get_conjure_pool
+    roles = await get_user_roles(user_id)
+    if any(r.get("can_build") for r in roles):
+        return user_id
+    pool = await get_conjure_pool()
+    if await pool.fetchval("SELECT is_superadmin FROM users WHERE id = $1", user_id):
+        return user_id
+    raise HTTPException(status_code=403, detail="Builder permission required")
+
+
 async def require_user_or_public(
     authorization: Optional[str] = Header(default=None),
     conjure_token: Optional[str] = Cookie(default=None),
@@ -257,3 +279,27 @@ async def require_user_or_public(
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer token")
     return await decode_token(authorization[7:])
+
+
+async def resolve_user_or_public(
+    authorization: Optional[str] = Header(default=None),
+    conjure_token: Optional[str] = Cookie(default=None),
+) -> str:
+    """Lax variant of require_user_or_public for PAGE-SERVING routes only
+    (/conjure/public-page, /public-pages): an invalid or expired credential
+    silently downgrades to PUBLIC_USER instead of 401. A visitor with a
+    stale cookie must still get the public page — and on a portal page the
+    downgrade yields exactly the right UX (401 login_required → front-door
+    redirect → fresh session). Data routes keep the strict variant: a 401
+    there is a signal the SPA handles, not a page a human is stuck on."""
+    token = None
+    if conjure_token:
+        token = conjure_token
+    elif authorization and authorization.startswith("Bearer "):
+        token = authorization[7:]
+    if not token:
+        return PUBLIC_USER
+    try:
+        return await decode_token(token)
+    except HTTPException:
+        return PUBLIC_USER

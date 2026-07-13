@@ -62,7 +62,7 @@
     // Mirrors _brand_default_bg in wireframe_render.py.
     var TRANSPARENT_BG_KINDS = new Set([
       'text', 'button', 'iconButton', 'image', 'divider', 'verticalLine',
-      'aiPanel', 'tabs', 'bottomTabs',
+      'aiPanel', 'tabs', 'bottomTabs', 'login',
     ]);
 
     // Data-bearing widgets route their DEFAULT fill through --cj-widget-bg
@@ -2792,6 +2792,106 @@
       return wrapCell(comp, inner);
     }
 
+    // ── login ────────────────────────────────────────────────────────────
+    //
+    // Fixed built-in login form for portal front-door pages. The canvas /
+    // live preview renders the credentials stage VISUALLY identical to the
+    // built page but deliberately inert: submitting here would POST
+    // /conjure/login from the BUILDER's browser and overwrite the builder's
+    // own session cookie. The real state machine (mfa / forgot / sent
+    // stages, endpoint wiring) lives in _emit_login in wireframe_render.py.
+
+    function renderLogin(comp, ctx) {
+      var heading = comp.heading || 'Sign in';
+      var buttonLabel = comp.buttonLabel || 'Sign in';
+      var showForgot = comp.showForgot !== false;
+
+      // Inert submit — never touches /conjure/login from the builder.
+      var inert = function (e) {
+        e.preventDefault();
+        if (window.Conjure && window.Conjure.toast) {
+          window.Conjure.toast('Login form is live on the published page');
+        }
+      };
+
+      // cj-input / cj-btn + --cj-* vars are the style-preset hooks;
+      // fallbacks are the pre-preset look. Mirrors _emit_login styling.
+      var inputStyle = {
+        width: '100%', padding: '8px 10px',
+        background: 'var(--cj-input-bg, var(--brand-bg))',
+        color: 'var(--cj-input-text, var(--brand-text))',
+        border: 'var(--cj-input-border, 1px solid var(--brand-border))',
+        borderRadius: 'var(--cj-input-radius, var(--brand-radius, 4px))',
+        outline: 'none', fontSize: 13, boxSizing: 'border-box',
+      };
+      var btnStyle = {
+        padding: '8px 16px',
+        border: 'var(--cj-btn-border, 1.5px solid transparent)',
+        background: 'var(--cj-btn-bg, var(--brand-primary))',
+        color: 'var(--cj-btn-text, var(--brand-text-on-primary, #fff))',
+        borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
+        cursor: ctx.canvasMode ? 'default' : 'pointer',
+        fontSize: 13, fontWeight: 600, fontFamily: 'inherit',
+      };
+      var linkStyle = {
+        fontSize: 12, color: 'var(--brand-primary)', textDecoration: 'none',
+        cursor: ctx.canvasMode ? 'default' : 'pointer',
+        alignSelf: 'flex-start',
+      };
+
+      var form = h('form', {
+        onSubmit: inert,
+        style: { display: 'flex', flexDirection: 'column', gap: 10 },
+      }, [
+        h('h3', {
+          key: 'heading',
+          style: { margin: '0 0 4px 0', fontFamily: 'var(--brand-font-heading)' },
+        }, heading),
+        h('input', {
+          key: 'username',
+          className: 'cj-input', type: 'text',
+          placeholder: 'Email or username', autoComplete: 'username',
+          readOnly: ctx.canvasMode,
+          style: inputStyle,
+        }),
+        h('input', {
+          key: 'password',
+          className: 'cj-input', type: 'password',
+          placeholder: 'Password', autoComplete: 'current-password',
+          readOnly: ctx.canvasMode,
+          style: inputStyle,
+        }),
+        h('button', {
+          key: 'submit',
+          // type=button + onClick, never a native submit — mirrors the
+          // emitted component, where the sandboxed built-page iframe
+          // (no allow-forms) blocks native form submission entirely.
+          className: 'cj-btn', type: 'button', onClick: inert,
+          style: btnStyle,
+        }, buttonLabel),
+        showForgot
+          ? h('a', { key: 'forgot', href: '#', onClick: inert, style: linkStyle },
+              'Forgot password?')
+          : null,
+      ]);
+
+      // Panel chrome lives on the inner element (the cell wrapper is
+      // transparent for 'login' — see TRANSPARENT_BG_KINDS). Mirrors the
+      // container _emit_login emits.
+      var panel = h('div', {
+        style: {
+          height: '100%', boxSizing: 'border-box', overflow: 'auto',
+          display: 'flex', flexDirection: 'column', justifyContent: 'center',
+          padding: 20,
+          background: 'var(--brand-surface)',
+          border: '1px solid var(--brand-border)',
+          borderRadius: 'var(--brand-radius, 6px)',
+        },
+      }, form);
+
+      return wrapCell(comp, panel);
+    }
+
     // ── filterBar ────────────────────────────────────────────────────────
     //
     // Row of filter controls. Each field is either 'search' (freeform
@@ -4582,13 +4682,14 @@
       table:          renderTable,
       detail:         renderDetail,
       aiPanel:        renderAiPanel,
+      login:          renderLogin,
       filterBar:      renderFilterBar,
       cardGrid:       renderCardGrid,
       kanban:         renderKanban,
       chart:          renderChart,
       richTextEditor: renderRichTextEditor,
       // Modal handled at page level (renderPage iterates wf.modals).
-      // All 20 component kinds covered.
+      // All 21 component kinds covered.
     };
 
     function renderComponent(comp, ctx) {

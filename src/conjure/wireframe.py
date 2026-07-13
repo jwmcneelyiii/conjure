@@ -1007,6 +1007,39 @@ class AIPanelComponent(BaseModel):
     image_url: Optional[str] = None  # optional vision input for the prompt
 
 
+class LoginComponent(BaseModel):
+    """Fixed, built-in login form for portal front-door pages. Bindingless —
+    no source, no fields; the whole credentials → MFA → forgot-password flow
+    is baked into the renderer and talks to the platform auth endpoints
+    (/conjure/login, /conjure/forgot-password). The canvas / live preview
+    renders it deliberately inert (submitting in the builder's browser would
+    overwrite the builder's own session cookie); the built page emits the
+    real form.
+
+    Deliberately NOT in the AI vocabulary in v1 — the page AI never emits
+    this kind; authors place it by hand."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['login'] = 'login'
+    notes: str = ''
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
+    # Symmetric inset in px between the cell's grid bounds and the pane
+    # itself: padding shrinks the pane, revealing the page background
+    # around it. Default 0 = pane flush to cell edges; cells touch when
+    # authored adjacent. Authors / AI bump this when a card should float
+    # visibly inside its grid slot.
+    padding: int = 0
+    background: Optional[str] = None
+    heading: Optional[str] = None      # panel heading; renderer defaults to "Sign in"
+    buttonLabel: Optional[str] = None  # submit label; renderer defaults to "Sign in"
+    showForgot: Optional[bool] = None  # show the "Forgot password?" link; default True
+
+
 # ── Page-context actions ────────────────────────────────────────────────────
 
 class ButtonNavigateAction(BaseModel):
@@ -1249,6 +1282,7 @@ Component = Annotated[
         TableComponent, CardGridComponent, KanbanComponent,
         DetailComponent, KpiComponent, ChartComponent,
         FilterBarComponent, RichTextEditorComponent, AIPanelComponent,
+        LoginComponent,
         InputComponent, IconButtonComponent, CheckboxComponent,
         ButtonComponent,
     ],
@@ -1735,7 +1769,7 @@ def validate_wireframe_doc(
 
         kind = comp.kind
 
-        if kind in ('divider', 'verticalLine', 'aiPanel'):
+        if kind in ('divider', 'verticalLine', 'aiPanel', 'login'):
             # Truly source-less kinds with no data references in their text.
             return
 

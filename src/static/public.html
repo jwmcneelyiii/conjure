@@ -36,11 +36,36 @@
       // falls back to "blog" with "my-post" as the initial in-page route.
       let pagePath = window.location.pathname.replace(/^\/+/, '');
       const host = window.location.hostname;
+      // Return-to destination for the portal login flow. Captured at boot
+      // because in-page hash navigation pushState()s clean URLs that drop
+      // the query string.
+      const nextParam = new URLSearchParams(window.location.search).get('next');
       let page;
       let subRoute = '';
+
+      // Full-viewport message screen (portal gate states, styled like the
+      // 404 below). `signOut` adds a button that clears the session and
+      // reloads — lets a wrong-role user switch accounts.
+      function renderGate(title, message, signOut) {
+        document.body.innerHTML =
+          '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;"><div style="text-align:center;max-width:420px;padding:0 20px;">' +
+          '<h1 style="font-size:28px;font-weight:700;margin-bottom:8px;color:#f1f5f9;">' + title + '</h1>' +
+          '<p style="line-height:1.5;">' + message + '</p>' +
+          (signOut ? '<button id="cj-signout" style="margin-top:16px;padding:8px 20px;font-size:14px;border:1px solid #334155;border-radius:6px;background:transparent;color:#f1f5f9;cursor:pointer;">Sign out</button>' : '') +
+          '</div></div>';
+        if (signOut) {
+          document.getElementById('cj-signout').onclick = async function() {
+            try { await fetch('/conjure/logout', { method: 'POST' }); } catch {}
+            window.location.reload();
+          };
+        }
+      }
+
       try {
         let r = await fetch('/conjure/public-page?path=' + encodeURIComponent(pagePath) + '&host=' + encodeURIComponent(host));
-        if (!r.ok && pagePath.includes('/')) {
+        // Only 404 continues the path-fallback chain — 401/403 mean the
+        // page EXISTS but is portal-gated, so stop and handle it.
+        if (r.status === 404 && pagePath.includes('/')) {
           // Try parent path as the page, remainder becomes in-page route
           const slash = pagePath.indexOf('/');
           const parentPath = pagePath.substring(0, slash);
@@ -48,11 +73,33 @@
           r = await fetch('/conjure/public-page?path=' + encodeURIComponent(parentPath) + '&host=' + encodeURIComponent(host));
           if (r.ok) pagePath = parentPath;
         }
-        if (!r.ok && pagePath) {
+        if (r.status === 404 && pagePath) {
           // No exact match and no slash — try the home page with path as route
           subRoute = pagePath;
           r = await fetch('/conjure/public-page?path=&host=' + encodeURIComponent(host));
           if (r.ok) pagePath = '';
+        }
+        if (r.status === 401 || r.status === 403) {
+          let detail = {};
+          try { detail = (await r.json()).detail || {}; } catch {}
+          const portalName = detail.portal_name || 'this portal';
+          if (r.status === 401) {
+            const loginPath = detail.login_path != null
+              ? '/' + String(detail.login_path).replace(/^\/+/, '') : null;
+            // Redirect to the portal's front door — unless we're somehow
+            // already on it (a gated login page would loop forever).
+            if (loginPath !== null && loginPath !== window.location.pathname) {
+              const here = window.location.pathname + (window.location.hash || '');
+              window.location.href = loginPath + '?next=' + encodeURIComponent(here);
+              return;
+            }
+            renderGate('Sign in required',
+              'This page is part of ' + portalName + ', but no login page is configured for it. A site administrator needs to set one in Admin → Portals.');
+            return;
+          }
+          renderGate('No access',
+            'Your account doesn’t have access to ' + portalName + '. If you think it should, contact your administrator — or sign in with a different account.', true);
+          return;
         }
         if (!r.ok) {
           document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;"><div style="text-align:center;"><h1 style="font-size:48px;font-weight:700;margin-bottom:8px;color:#f1f5f9;">404</h1><p>Page not found</p></div></div>';
@@ -63,6 +110,11 @@
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui;color:#94a3b8;background:#0f172a;">Error loading page</div>';
         return;
       }
+
+      // When this page is a portal front door, the server includes where
+      // sign-in should land absent a ?next= return path ('' = site home).
+      const portalHomePath = (page.portal_home_path != null)
+        ? '/' + String(page.portal_home_path).replace(/^\/+/, '') : null;
 
       if (page.title) document.title = (b.app_name ? b.app_name + ' \u2014 ' : '') + page.title;
       if (b.color_background) document.body.style.background = b.color_background;
@@ -253,7 +305,17 @@ window.Conjure = window.Conjure || {};
     subs.forEach(function(fn) { try { fn(current, currentParams); } catch(e){} });
   }
   window.Conjure.router = {
-    go: function(name) { setRoute(name); },
+    go: function(name) {
+      // Page-level targets (full URL or site-absolute path) are real
+      // navigations, not section routes — hand them to the parent shell.
+      // Bare names stay within-page (tables/details depend on that).
+      var s = String(name || '');
+      if (/^https?:\\/\\//i.test(s) || (s.charAt(0) === '/' && s.charAt(1) !== '/')) {
+        try { window.parent.postMessage({ type: 'conjure:navigate-page', href: s }, '*'); } catch(e){}
+        return;
+      }
+      setRoute(name);
+    },
     current: function() { return current; },
     params: function() { return Object.assign({}, currentParams); },
     onChange: function(fn) { subs.add(fn); return function() { subs.delete(fn); }; },
@@ -480,6 +542,31 @@ window.Conjure = window.Conjure || {};
           }).catch((err) => {
             e.source.postMessage({ type: 'conjure-fetch-res', id, error: String(err) }, '*');
           });
+          return;
+        }
+
+        // Login component finished (cookie is set — its /conjure/login
+        // POST ran same-origin through the bridge above). Navigate to the
+        // ?next= destination captured at boot; same-origin relative paths
+        // only, so a crafted link can't bounce the user off-site.
+        if (e.data.type === 'conjure:login-complete') {
+          if (e.source !== frameEl.contentWindow) return;
+          // Priority: where they were headed → the portal's landing page
+          // → site home. Same-origin relative paths only.
+          let next = nextParam || portalHomePath || '/';
+          if (!/^\/(?!\/)/.test(next)) next = '/';
+          window.location.href = next;
+          return;
+        }
+
+        // Page-level navigation from a button/action: full URL or
+        // site-absolute path. Anything else (javascript:, //host) is dropped.
+        if (e.data.type === 'conjure:navigate-page') {
+          if (e.source !== frameEl.contentWindow) return;
+          const href = String(e.data.href || '');
+          if (/^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href)) {
+            window.location.href = href;
+          }
           return;
         }
 
