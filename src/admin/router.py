@@ -1078,6 +1078,10 @@ class UpdatePortalRequest(BaseModel):
     # above; '' / NULL means the site home. Usually a member page of this
     # portal — gated is fine (the visitor just signed in).
     home_page_id: Optional[str] = None
+    # Inactivity timeout in minutes (patient-portal style). None = leave
+    # unchanged, 0 = no timeout, else minutes; enforced by public.html's
+    # idle timer on this portal's pages.
+    idle_minutes: Optional[int] = None
 
 
 def _slugify(name: str) -> str:
@@ -1249,9 +1253,14 @@ async def update_portal(portal_id: str, body: UpdatePortalRequest):
             if not ok:
                 raise HTTPException(status_code=400, detail="home_page_id must reference an existing web page")
             new_home_page_id = body.home_page_id
+    new_idle_minutes = dict(existing).get("idle_minutes")  # tolerant pre-042
+    if body.idle_minutes is not None:
+        if body.idle_minutes < 0 or body.idle_minutes > 1440:
+            raise HTTPException(status_code=400, detail="idle_minutes must be 0–1440")
+        new_idle_minutes = body.idle_minutes or None  # 0 = no timeout
     await pool.execute(
-        "UPDATE portals SET name = COALESCE($1, name), login_page_id = $2, home_page_id = $3 WHERE id = $4",
-        body.name, new_login_page_id, new_home_page_id, portal_id,
+        "UPDATE portals SET name = COALESCE($1, name), login_page_id = $2, home_page_id = $3, idle_minutes = $4 WHERE id = $5",
+        body.name, new_login_page_id, new_home_page_id, new_idle_minutes, portal_id,
     )
     row = await pool.fetchrow(_PORTAL_SELECT + " WHERE po.id = $1", existing["id"])
     return dict(row)

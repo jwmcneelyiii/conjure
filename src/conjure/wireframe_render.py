@@ -62,8 +62,10 @@ COVERED_KINDS: set[str] = {
     'filterBar',
     'richTextEditor',
     'bottomTabs',
-    # Portal front door: fixed built-in login form (added 2026-07-12).
+    # Portal auth primitives: fixed built-in login form (2026-07-12) and
+    # sign-out button (2026-07-13).
     'login',
+    'logout',
     # 'modal' is included via the modals array, not the layout — the
     # used_kinds walker handles it specially.
     'modal',
@@ -477,8 +479,10 @@ def _brand_default_bg(kind: str) -> str:
         'checkbox', 'input', 'text', 'blockText', 'bottomTabs',
         # login draws its own panel chrome on the inner element (surface +
         # border + radius), so the cell wrapper stays transparent — mirrors
-        # TRANSPARENT_BG_KINDS in wireframe_render.js.
+        # TRANSPARENT_BG_KINDS in wireframe_render.js. logout is a bare
+        # button, same treatment.
         'login',
+        'logout',
     }
     if kind in transparent_kinds:
         return "'transparent'"
@@ -3344,6 +3348,71 @@ def _emit_login(comp: dict, ctx: RenderContext) -> str:
     return f"React.createElement({name}, null)"
 
 
+def _emit_logout(comp: dict, ctx: RenderContext) -> str:
+    """Fixed built-in sign-out button for portal pages. Bindingless. POSTs
+    /conjure/logout (the parent shell's same-origin fetch clears the
+    HttpOnly cookie — sessions are tenant-wide, so this signs out of
+    everything) then postMessages the parent ('conjure:logout-complete'),
+    which reloads; the serve gate bounces the now-anonymous visitor to the
+    portal front door with ?next= pointing back here.
+
+    The canvas / live preview counterpart (renderLogout in
+    wireframe_render.js) is pixel-identical but deliberately inert — a live
+    click in the builder would kill the builder's own session.
+    """
+    label = comp.get('label') or 'Sign out'
+    show_user = 'true' if comp.get('showUser') is not False else 'false'
+
+    body = f"""  var bySt = React.useState(false); var busy = bySt[0]; var setBusy = bySt[1];
+  var dnSt = React.useState(false); var done = dnSt[0]; var setDone = dnSt[1];
+  var unSt = React.useState(''); var username = unSt[0]; var setUsername = unSt[1];
+  React.useEffect(function () {{
+    if (!{show_user}) return undefined;
+    var alive = true;
+    fetch('/conjure/me').then(function (res) {{
+      return res.ok ? res.json() : null;
+    }}).then(function (data) {{
+      if (alive && data && data.username) setUsername(String(data.username));
+    }}).catch(function () {{}});
+    return function () {{ alive = false; }};
+  }}, []);
+  var signOut = function () {{
+    if (busy || done) return;
+    setBusy(true);
+    fetch('/conjure/logout', {{ method: 'POST' }}).catch(function () {{}}).then(function () {{
+      // Cookie is gone either way; the parent reloads and the serve gate
+      // takes the visitor to the front door with ?next= back to this page.
+      setDone(true);
+      window.parent.postMessage({{ type: 'conjure:logout-complete' }}, '*');
+    }});
+  }};
+  var btnStyle = {{
+    padding: '8px 16px',
+    border: 'var(--cj-btn-border, 1.5px solid transparent)',
+    background: 'var(--cj-btn-bg, var(--brand-primary))',
+    color: 'var(--cj-btn-text, var(--brand-text-on-primary, #fff))',
+    borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
+    cursor: (busy || done) ? 'default' : 'pointer', opacity: (busy || done) ? 0.6 : 1,
+    fontSize: 13, fontWeight: 600, fontFamily: 'inherit', whiteSpace: 'nowrap'
+  }};
+  var inner = React.createElement('div', {{ style: {{
+    height: '100%', boxSizing: 'border-box', overflow: 'hidden',
+    display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10
+  }} }},
+    (username && !done) ? React.createElement('span', {{ style: {{
+      fontSize: 12, color: 'var(--brand-text-secondary)', overflow: 'hidden',
+      textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    }} }}, 'Signed in as ' + username) : null,
+    React.createElement('button', {{ className: 'cj-btn', type: 'button',
+      onClick: signOut, disabled: busy || done, style: btnStyle }},
+      done ? 'Signed out…' : {_js(label)})
+  );
+  return {_wrap_cell(comp, 'inner')};"""
+
+    name = ctx.register_helper(comp['id'], 'logout', body)
+    return f"React.createElement({name}, null)"
+
+
 # ── tabs ────────────────────────────────────────────────────────────────────
 
 
@@ -4877,6 +4946,7 @@ _DISPATCH = {
     'detail': _emit_detail,
     'aiPanel': _emit_aipanel,
     'login': _emit_login,
+    'logout': _emit_logout,
     'tabs': _emit_tabs,
     'kpi': _emit_kpi,
     'chart': _emit_chart,

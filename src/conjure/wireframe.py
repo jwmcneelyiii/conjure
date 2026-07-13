@@ -1040,6 +1040,33 @@ class LoginComponent(BaseModel):
     showForgot: Optional[bool] = None  # show the "Forgot password?" link; default True
 
 
+class LogoutComponent(BaseModel):
+    """Fixed, built-in sign-out button for portal pages. Bindingless. On a
+    built page it POSTs /conjure/logout (clears the session cookie — the
+    session is tenant-wide, so this signs out of everything) and asks the
+    parent shell to reload; the serve gate then bounces the visitor to the
+    portal front door with ?next= pointing back. Canvas / live preview
+    renders it deliberately inert, same reason as login: a live click would
+    kill the builder's own session.
+
+    Like login, NOT in the AI vocabulary in v1 — authors place it by hand
+    (palette group "Auth")."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['logout'] = 'logout'
+    notes: str = ''
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
+    padding: int = 0
+    background: Optional[str] = None
+    label: Optional[str] = None      # button label; renderer defaults to "Sign out"
+    showUser: Optional[bool] = None  # show "Signed in as <username>"; default True
+
+
 # ── Page-context actions ────────────────────────────────────────────────────
 
 class ButtonNavigateAction(BaseModel):
@@ -1282,7 +1309,7 @@ Component = Annotated[
         TableComponent, CardGridComponent, KanbanComponent,
         DetailComponent, KpiComponent, ChartComponent,
         FilterBarComponent, RichTextEditorComponent, AIPanelComponent,
-        LoginComponent,
+        LoginComponent, LogoutComponent,
         InputComponent, IconButtonComponent, CheckboxComponent,
         ButtonComponent,
     ],
@@ -1769,7 +1796,7 @@ def validate_wireframe_doc(
 
         kind = comp.kind
 
-        if kind in ('divider', 'verticalLine', 'aiPanel', 'login'):
+        if kind in ('divider', 'verticalLine', 'aiPanel', 'login', 'logout'):
             # Truly source-less kinds with no data references in their text.
             return
 

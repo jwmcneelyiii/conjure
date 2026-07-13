@@ -62,7 +62,7 @@
     // Mirrors _brand_default_bg in wireframe_render.py.
     var TRANSPARENT_BG_KINDS = new Set([
       'text', 'button', 'iconButton', 'image', 'divider', 'verticalLine',
-      'aiPanel', 'tabs', 'bottomTabs', 'login',
+      'aiPanel', 'tabs', 'bottomTabs', 'login', 'logout',
     ]);
 
     // Data-bearing widgets route their DEFAULT fill through --cj-widget-bg
@@ -2892,6 +2892,60 @@
       return wrapCell(comp, panel);
     }
 
+    // ── logout ───────────────────────────────────────────────────────────
+    //
+    // Fixed built-in sign-out button for portal pages. Canvas / live
+    // preview is VISUALLY identical to the built page but deliberately
+    // inert — a live click would POST /conjure/logout from the BUILDER's
+    // browser and kill the builder's own session. The real behavior
+    // (logout POST + conjure:logout-complete to the parent shell) lives in
+    // _emit_logout in wireframe_render.py.
+
+    function renderLogout(comp, ctx) {
+      var label = comp.label || 'Sign out';
+      var showUser = comp.showUser !== false;
+
+      var inert = function (e) {
+        e.preventDefault();
+        if (window.Conjure && window.Conjure.toast) {
+          window.Conjure.toast('Sign-out is live on the published page');
+        }
+      };
+
+      var btnStyle = {
+        padding: '8px 16px',
+        border: 'var(--cj-btn-border, 1.5px solid transparent)',
+        background: 'var(--cj-btn-bg, var(--brand-primary))',
+        color: 'var(--cj-btn-text, var(--brand-text-on-primary, #fff))',
+        borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
+        cursor: ctx.canvasMode ? 'default' : 'pointer',
+        fontSize: 13, fontWeight: 600, fontFamily: 'inherit',
+        whiteSpace: 'nowrap',
+      };
+
+      var inner = h('div', {
+        style: {
+          height: '100%', boxSizing: 'border-box', overflow: 'hidden',
+          display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+          gap: 10,
+        },
+      }, [
+        showUser ? h('span', {
+          key: 'who',
+          style: { fontSize: 12, color: 'var(--brand-text-secondary)',
+                   overflow: 'hidden', textOverflow: 'ellipsis',
+                   whiteSpace: 'nowrap' },
+        }, 'Signed in as …') : null,
+        h('button', {
+          key: 'btn',
+          className: 'cj-btn', type: 'button', onClick: inert,
+          style: btnStyle,
+        }, label),
+      ]);
+
+      return wrapCell(comp, inner);
+    }
+
     // ── filterBar ────────────────────────────────────────────────────────
     //
     // Row of filter controls. Each field is either 'search' (freeform
@@ -4683,6 +4737,7 @@
       detail:         renderDetail,
       aiPanel:        renderAiPanel,
       login:          renderLogin,
+      logout:         renderLogout,
       filterBar:      renderFilterBar,
       cardGrid:       renderCardGrid,
       kanban:         renderKanban,

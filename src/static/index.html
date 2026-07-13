@@ -4064,7 +4064,7 @@ function FieldPicker({ anchor, pageSchema, source, currentField, onPick, onClear
 // separator between each. Adding a new group: append the key here, set
 // group='<key>' on the new PALETTE_ITEMS entries, and label it in
 // PALETTE_GROUP_LABELS below.
-const PALETTE_GROUP_ORDER = ['text', 'buttons', 'inputs', 'list', 'summary', 'layout'];
+const PALETTE_GROUP_ORDER = ['text', 'buttons', 'inputs', 'list', 'summary', 'layout', 'auth'];
 
 const PALETTE_GROUP_LABELS = {
   text:    'Text',
@@ -4073,6 +4073,7 @@ const PALETTE_GROUP_LABELS = {
   list:    'List',
   summary: 'Summary',
   layout:  'Layout',
+  auth:    'Auth',
 };
 
 const PALETTE_ITEMS = [
@@ -4156,6 +4157,11 @@ const PALETTE_ITEMS = [
   { widgetType: 'verticalLine',   label: 'V-Line',    glyph: '│',     group: 'layout' },
   { widgetType: 'tabs',           label: 'Tabs',      glyph: '▭▭▭',   group: 'layout' },
   { widgetType: 'detail',         label: 'Detail',    glyph: '☰',     group: 'layout' },
+
+  // Auth — portal primitives. Both render inert on the canvas / live
+  // preview (real behavior only on built pages).
+  { widgetType: 'login',          label: 'Login',     glyph: '⚿',     group: 'auth' },
+  { widgetType: 'logout',         label: 'Logout',    glyph: '⏻',     group: 'auth' },
 ];
 
 // Root-level palette tiles — rendered as standalone draggable buttons in the
@@ -4165,7 +4171,6 @@ const PALETTE_ITEMS = [
 // _ModalPaletteTile below.)
 const ROOT_PALETTE_ITEMS = [
   { widgetType: 'aiPanel',        label: 'AI Panel',  glyph: '✧' },
-  { widgetType: 'login',          label: 'Login',     glyph: '⚿' },
 ];
 
 // A single group's palette button: shows the group label in the strip and
@@ -4593,6 +4598,8 @@ function buildEmptyComponent(widgetType) {
       title: null, prompt: '', code: null, mode: 'live', image_url: null };
     case 'login': return { id, kind: 'login',
       heading: 'Sign in', buttonLabel: '', showForgot: true };
+    case 'logout': return { id, kind: 'logout',
+      label: '', showUser: true };
     case 'input': return { id, kind: 'input', mode: 'plain',
       source: null, field: '', placeholder: '', readOnly: false,
       optionsSource: null, optionsLabelField: '', optionsStatic: [] };
@@ -4615,7 +4622,7 @@ const KIND_LABELS = {
   tabs: 'TABS', table: 'TABLE', cardGrid: 'CARD GRID', kanban: 'KANBAN', form: 'FORM',
   detail: 'DETAIL', kpi: 'KPI', chart: 'CHART', filterBar: 'FILTERS',
   richTextEditor: 'RICH TEXT', aiPanel: 'AI PANEL', input: 'INPUT', iconButton: 'ICON BTN',
-  checkbox: 'CHECKBOX', button: 'BUTTON', login: 'LOGIN',
+  checkbox: 'CHECKBOX', button: 'BUTTON', login: 'LOGIN', logout: 'LOGOUT',
 };
 
 const SKETCH_COLOR = 'var(--brand-text-secondary)';
@@ -11280,6 +11287,50 @@ function _LoginSettingsButton({ comp, onUpdateProp, positionRight, openRef, hide
   );
 }
 
+// Logout widget settings — display text only; the sign-out behavior is
+// fixed runtime logic, not authorable.
+function _LogoutSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  const inputStyle = { padding: '6px 8px', fontSize: 12, width: '100%',
+                       border: '1px solid var(--brand-border)', borderRadius: 4,
+                       background: 'var(--brand-bg)', color: 'var(--brand-text)' };
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="Logout settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={300}
+                 chrome={{ comp, onUpdateProp, done: true }}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Button label</_SettingsSectionLabel>
+            <input
+              value={comp.label || ''}
+              onChange={(e) => onUpdateProp('label', e.target.value)}
+              placeholder="Sign out"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={inputStyle} />
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8,
+                             marginTop: 12, fontSize: 12, cursor: 'pointer',
+                             color: 'var(--brand-text)' }}
+                   onMouseDown={(ev) => ev.stopPropagation()}>
+              <input type="checkbox"
+                checked={comp.showUser !== false}
+                onChange={(e) => onUpdateProp('showUser', e.target.checked)} />
+              Show “Signed in as …”
+            </label>
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // Rich Text Editor widget settings — data source, field (filtered to text/jsonb),
 // toolbar feature checkboxes, placeholder, background fill.
 //
@@ -13055,7 +13106,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   // Phase 3.5). Until then, the kinds listed here are immune to drift.
   const _UNIFIED_LEAVES = new Set([
     'iconButton', 'image', 'divider', 'verticalLine',
-    'checkbox', 'kpi', 'chart', 'aiPanel', 'login',
+    'checkbox', 'kpi', 'chart', 'aiPanel', 'login', 'logout',
   ]);
   // filterBar is intentionally NOT unified: its only field-authoring UI is the
   // inline "+ filter" chips in MockFilterBar. The runtime FilterBarCell renders
@@ -13252,6 +13303,12 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
       )}
       {comp.kind === 'login' && (
         <_LoginSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
+          openRef={settingsOpenRef} hideGear={true} />
+      )}
+      {comp.kind === 'logout' && (
+        <_LogoutSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
           openRef={settingsOpenRef} hideGear={true} />
@@ -18777,6 +18834,14 @@ function App() {
         if (/^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href)) {
           window.open(href, '_blank', 'noopener');
         }
+        return;
+      }
+
+      // Logout component on a built internal page — the cookie is already
+      // cleared; reload so the SPA lands on its sign-in screen. (Canvas /
+      // Live preview render logout inert, so this only fires for real use.)
+      if (e.data.type === 'conjure:logout-complete') {
+        window.location.reload();
         return;
       }
 

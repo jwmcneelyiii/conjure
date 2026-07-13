@@ -24,6 +24,25 @@
   <script src="/static/style_presets.js"></script>
   <script>
     (async function() {
+      // 0. Idle sign-out notice — set just before the idle-timeout reload
+      // (see the idle timer below). Shown once on whatever page loads next,
+      // typically the portal front door.
+      try {
+        if (sessionStorage.getItem('cj-idle-signout')) {
+          sessionStorage.removeItem('cj-idle-signout');
+          const n = document.createElement('div');
+          n.textContent = 'You were signed out due to inactivity.';
+          n.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:99;' +
+            'background:#1e293b;color:#f1f5f9;border:1px solid #334155;border-radius:8px;' +
+            'padding:10px 18px;font-family:system-ui;font-size:13px;' +
+            'box-shadow:0 4px 12px rgba(0,0,0,0.4);cursor:pointer;';
+          n.title = 'Dismiss';
+          n.onclick = function () { n.remove(); };
+          document.body.appendChild(n);
+          setTimeout(function () { n.remove(); }, 12000);
+        }
+      } catch {}
+
       // 1. Fetch branding
       let b = {};
       try {
@@ -334,6 +353,19 @@ window.Conjure = window.Conjure || {};
     e.preventDefault();
     window.Conjure.router.go(trigger.getAttribute('data-conjure-route'));
   });
+  // Idle-timeout support: interaction happens inside this sandboxed frame,
+  // so the parent can't observe it directly. Report activity via throttled
+  // pings; the parent runs the portal's inactivity timer.
+  var lastPing = 0;
+  function reportActivity() {
+    var now = Date.now();
+    if (now - lastPing < 15000) return;
+    lastPing = now;
+    try { window.parent.postMessage({ type: 'conjure:activity' }, '*'); } catch(e){}
+  }
+  ['pointerdown', 'keydown', 'wheel', 'touchstart', 'mousemove'].forEach(function(ev) {
+    window.addEventListener(ev, reportActivity, { passive: true, capture: true });
+  });
 })();
 <\/script>
 `;
@@ -507,6 +539,24 @@ window.Conjure = window.Conjure || {};
 
       // 6. postMessage fetch bridge + hashchange listener.
       const frameEl = document.getElementById('frame');
+
+      // Portal idle timeout — the serve gate includes portal_idle_minutes
+      // on authorized portal views. Reset on iframe activity pings; on
+      // expiry do a REAL logout (cookie dies) and reload, which bounces
+      // the now-anonymous visitor to the front door with ?next= back here.
+      const idleMs = (typeof page.portal_idle_minutes === 'number' && page.portal_idle_minutes > 0)
+        ? page.portal_idle_minutes * 60000 : 0;
+      let idleTimer = null;
+      function resetIdleTimer() {
+        if (!idleMs) return;
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(async function () {
+          try { await fetch('/conjure/logout', { method: 'POST' }); } catch {}
+          try { sessionStorage.setItem('cj-idle-signout', '1'); } catch {}
+          window.location.reload();
+        }, idleMs);
+      }
+      resetIdleTimer();
       window.addEventListener('message', function(e) {
         if (!e.data) return;
 
@@ -542,6 +592,22 @@ window.Conjure = window.Conjure || {};
           }).catch((err) => {
             e.source.postMessage({ type: 'conjure-fetch-res', id, error: String(err) }, '*');
           });
+          return;
+        }
+
+        // Iframe activity ping (throttled) — feeds the idle timer above.
+        if (e.data.type === 'conjure:activity') {
+          if (e.source !== frameEl.contentWindow) return;
+          resetIdleTimer();
+          return;
+        }
+
+        // Logout component finished (cookie is cleared). Reload: the serve
+        // gate sends the now-anonymous visitor to the front door with
+        // ?next= pointing back to this page.
+        if (e.data.type === 'conjure:logout-complete') {
+          if (e.source !== frameEl.contentWindow) return;
+          window.location.reload();
           return;
         }
 

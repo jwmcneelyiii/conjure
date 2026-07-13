@@ -6590,9 +6590,12 @@ async def get_public_page(
         from src.data.permissions import get_user_roles
         viewer_role_ids = {str(r["id"]) for r in await get_user_roles(user_id) if r.get("id")}
 
+    portal_idle_minutes = None
     if page["portal_id"]:
+        # SELECT * + dict().get so pre-042 tenant DBs (no idle_minutes
+        # column) keep serving.
         portal = await pool.fetchrow(
-            "SELECT id, name, login_page_id FROM portals WHERE id = $1", page["portal_id"]
+            "SELECT * FROM portals WHERE id = $1", page["portal_id"]
         )
         portal_name = portal["name"] if portal else None
         login_path = None
@@ -6616,11 +6619,17 @@ async def get_public_page(
                 "reason": "no_access",
                 "portal_name": portal_name,
             })
+        # Authorized portal view — hand the shell this portal's inactivity
+        # timeout (minutes; None/0 = no timeout) so it can run the idle
+        # sign-out timer.
+        portal_idle_minutes = dict(portal).get("idle_minutes") or None
     elif str(page["target_role_id"] or "") != str(public_role["id"]):
         # Non-portal web pages must be Public-targeted (pre-portal invariant).
         raise HTTPException(status_code=404, detail="Page not found")
 
     result = dict(page)
+    if portal_idle_minutes:
+        result["portal_idle_minutes"] = portal_idle_minutes
     # If a published version is pinned, serve that version's code (and its
     # frozen style preset) instead of latest.
     if page["published_version_id"]:

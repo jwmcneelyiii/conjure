@@ -3194,32 +3194,56 @@ function PortalsPanel() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newPortal)
     });
+    if (!res.ok) {
+      // Stay on the form — a silent failure here used to select a garbage
+      // row and read as "nothing happened".
+      const err = await res.json().catch(() => ({}));
+      showToast('Create failed: ' + (typeof err.detail === 'string' ? err.detail : res.status), 'error');
+      return;
+    }
     const created = await res.json();
     setCreating(false);
     setNewPortal({ name: '' });
     setCreatedHint(created);
     setSelected(created);
+    showToast(`Portal "${created.name}" created`, 'success');
     await load();
   }
 
   async function handleSave() {
-    await adminFetch(`${API}/admin/portals/${selected.id}`, {
+    const res = await adminFetch(`${API}/admin/portals/${selected.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: selected.name,
         login_page_id: selected.login_page_id || '',
         home_page_id: selected.home_page_id || '',
+        idle_minutes: selected.idle_minutes ? parseInt(selected.idle_minutes, 10) : 0,
       })
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      showToast('Save failed: ' + (typeof err.detail === 'string' ? err.detail : res.status), 'error');
+      return;
+    }
+    // Adopt the server's enriched row (front-door title/path may have been
+    // normalized — e.g. an in-portal page lifted public on assignment).
+    const saved = await res.json();
+    setSelected(saved);
+    showToast('Portal saved', 'success');
     await load();
   }
 
   async function handleDelete(portal) {
     const n = portal.page_count || 0;
     if (!confirm('Delete portal "' + portal.name + '"? ' + n + ' page(s) are in this portal and will become inaccessible to visitors until reassigned.')) return;
-    await adminFetch(`${API}/admin/portals/${portal.id}`, { method: 'DELETE' });
+    const res = await adminFetch(`${API}/admin/portals/${portal.id}`, { method: 'DELETE' });
+    if (!res.ok) {
+      showToast('Delete failed: ' + res.status, 'error');
+      return;
+    }
     if (selected?.id === portal.id) setSelected(null);
+    showToast(`Portal "${portal.name}" deleted`, 'success');
     await load();
   }
 
@@ -3343,6 +3367,22 @@ function PortalsPanel() {
                       Page Settings, then pick a landing page here.
                     </div>
                   )}
+                </label>
+
+                <label className="block mt-3">
+                  <div className="text-sm font-medium text-slate-300">Sign out after inactivity</div>
+                  <div className="text-xs text-slate-400">
+                    Visitors idle on this portal's pages longer than this are signed out
+                    and returned to the sign-in page. Active use never times out.
+                  </div>
+                  <select value={selected.idle_minutes || ''}
+                    onChange={e => setSelected({ ...selected, idle_minutes: e.target.value })}
+                    className="w-full mt-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+                    <option value="">Never</option>
+                    <option value="15">15 minutes</option>
+                    <option value="30">30 minutes</option>
+                    <option value="60">1 hour</option>
+                  </select>
                 </label>
 
                 <div style={{ marginTop: 4 }}>

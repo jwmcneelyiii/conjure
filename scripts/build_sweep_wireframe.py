@@ -179,6 +179,10 @@ def build(conn: str, table: str, tf: str, cf: str, ef: str) -> dict:
                 {"id": "swp-nav-btn", "kind": "button", "label": "Nav Page",
                  "action": [{"type": "navigate", "to": "/component-sweep"}],
                  "gridLayout": gl(10, 1, 4, 1)},
+                # logout (portal sign-out primitive): inert on canvas/Live,
+                # real POST /conjure/logout + parent reload on built pages.
+                {"id": "swp-logout", "kind": "logout",
+                 "gridLayout": gl(10, 3, 10, 2)},
             ],
         }],
         "modals": [modal],
