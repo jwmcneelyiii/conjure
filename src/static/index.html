@@ -474,6 +474,12 @@ function LoginScreen({ onLogin }) {
   const [mfaCode, setMfaCode]   = useState('');
   const [forgotMode, setForgotMode] = useState(false);
   const [forgotMsg, setForgotMsg]   = useState('');
+  // Enabled SSO providers — one "Log in with <name>" button each. null
+  // while loading (render nothing, no layout jump); [] = no SSO at all.
+  const [ssoProviders, setSsoProviders] = useState(null);
+  useEffect(() => {
+    fetch('/sso/providers?surface=internal').then(r => r.ok ? r.json() : []).then(setSsoProviders).catch(() => setSsoProviders([]));
+  }, []);
   // Show a banner when the user lands here because their session was
   // revoked (password changed on another tab, admin force-logout,
   // token expired, etc.). Read once on mount and clear so a manual
@@ -674,17 +680,24 @@ function LoginScreen({ onLogin }) {
             >
               {loading ? 'Signing in…' : 'Sign in'}
             </button>
-            <div className="flex items-center gap-3 mt-4">
-              <div className="flex-1 h-px bg-slate-600" />
-              <span className="text-xs text-slate-500">or</span>
-              <div className="flex-1 h-px bg-slate-600" />
-            </div>
-            <a href="/sso/login"
-              className="block w-full text-center bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium
-                         py-2 rounded-lg transition-colors mt-4 text-sm no-underline"
-            >
-              Sign in with SSO
-            </a>
+            {ssoProviders && ssoProviders.length > 0 && (
+              <>
+                <div className="flex items-center gap-3 mt-4">
+                  <div className="flex-1 h-px bg-slate-600" />
+                  <span className="text-xs text-slate-500">or</span>
+                  <div className="flex-1 h-px bg-slate-600" />
+                </div>
+                {ssoProviders.map(p => (
+                  <a key={p.id || 'legacy'}
+                    href={p.id ? `/sso/login?provider=${p.id}` : '/sso/login'}
+                    className="block w-full text-center bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium
+                               py-2 rounded-lg transition-colors mt-4 text-sm no-underline"
+                  >
+                    {p.id ? `Log in with ${p.name}` : 'Sign in with SSO'}
+                  </a>
+                ))}
+              </>
+            )}
           </form>
         )}
       </div>
@@ -4161,6 +4174,7 @@ const PALETTE_ITEMS = [
   // Auth — portal primitives. Both render inert on the canvas / live
   // preview (real behavior only on built pages).
   { widgetType: 'login',          label: 'Login',     glyph: '⚿',     group: 'auth' },
+  { widgetType: 'sso',            label: 'SSO',       glyph: '⇶',     group: 'auth' },
   { widgetType: 'logout',         label: 'Logout',    glyph: '⏻',     group: 'auth' },
 ];
 
@@ -4600,6 +4614,8 @@ function buildEmptyComponent(widgetType) {
       heading: 'Sign in', buttonLabel: '', showForgot: true };
     case 'logout': return { id, kind: 'logout',
       label: '', showUser: true };
+    case 'sso': return { id, kind: 'sso',
+      providerId: '', label: '' };
     case 'input': return { id, kind: 'input', mode: 'plain',
       source: null, field: '', placeholder: '', readOnly: false,
       optionsSource: null, optionsLabelField: '', optionsStatic: [] };
@@ -4622,7 +4638,7 @@ const KIND_LABELS = {
   tabs: 'TABS', table: 'TABLE', cardGrid: 'CARD GRID', kanban: 'KANBAN', form: 'FORM',
   detail: 'DETAIL', kpi: 'KPI', chart: 'CHART', filterBar: 'FILTERS',
   richTextEditor: 'RICH TEXT', aiPanel: 'AI PANEL', input: 'INPUT', iconButton: 'ICON BTN',
-  checkbox: 'CHECKBOX', button: 'BUTTON', login: 'LOGIN', logout: 'LOGOUT',
+  checkbox: 'CHECKBOX', button: 'BUTTON', login: 'LOGIN', logout: 'LOGOUT', sso: 'SSO',
 };
 
 const SKETCH_COLOR = 'var(--brand-text-secondary)';
@@ -11287,6 +11303,76 @@ function _LoginSettingsButton({ comp, onUpdateProp, positionRight, openRef, hide
   );
 }
 
+// SSO widget settings — pick which named IdP this button starts, plus an
+// optional label override. The federated flow itself is fixed runtime logic.
+function _SsoSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
+  const [anchor, setAnchor] = useState(null);
+  const [providers, setProviders] = useState(null);
+  if (openRef) openRef.current = (a) => setAnchor(a);
+  useEffect(() => {
+    if (anchor && providers === null) {
+      fetch('/sso/providers?surface=all')
+        .then(r => r.ok ? r.json() : [])
+        .then(list => setProviders((list || []).filter(p => p.id)))
+        .catch(() => setProviders([]));
+    }
+  }, [anchor, providers]);
+  const inputStyle = { padding: '6px 8px', fontSize: 12, width: '100%',
+                       border: '1px solid var(--brand-border)', borderRadius: 4,
+                       background: 'var(--brand-bg)', color: 'var(--brand-text)' };
+  const current = comp.providerId || '';
+  const known = (providers || []).some(p => p.id === current);
+  return (
+    <>
+      {!hideGear && (
+        <_SettingsGearButton title="SSO settings" positionRight={positionRight}
+                              onOpen={(a) => setAnchor(anchor ? null : a)}
+          notesActive={!!(comp.notes && String(comp.notes).trim())} />
+      )}
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={300}
+                 chrome={{ comp, onUpdateProp, done: true }}>
+          <div style={{ padding: 12, width: '100%', maxWidth: '90vw' }}>
+            <_SettingsSectionLabel>Identity provider</_SettingsSectionLabel>
+            <select value={current}
+              onChange={(e) => onUpdateProp('providerId', e.target.value)}
+              onMouseDown={(ev) => ev.stopPropagation()}
+              style={inputStyle}>
+              <option value="" disabled>— choose a provider —</option>
+              {(providers || []).map(p => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+              {current && providers !== null && !known && (
+                <option value={current}>(missing provider)</option>
+              )}
+            </select>
+            <div style={{ fontSize: 11, marginTop: 6,
+                          color: (current && (known || providers === null)) ? 'var(--brand-text-secondary)' : '#f59e0b' }}>
+              {!current
+                ? 'No provider chosen — the button will show "SSO unavailable".'
+                : (providers !== null && !known)
+                  ? 'This provider was deleted or disabled — the button is dead until re-pointed.'
+                  : 'Providers are managed in Admin → SSO.'}
+            </div>
+
+            <_SettingsSectionLabel>Button label</_SettingsSectionLabel>
+            <input
+              value={comp.label || ''}
+              onChange={(e) => onUpdateProp('label', e.target.value)}
+              placeholder='Log in with {provider name}'
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => ev.stopPropagation()}
+              style={inputStyle} />
+            <div style={{ fontSize: 11, marginTop: 6, color: 'var(--brand-text-secondary)' }}>
+              Leave empty to follow the provider's name automatically.
+            </div>
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 // Logout widget settings — display text only; the sign-out behavior is
 // fixed runtime logic, not authorable.
 function _LogoutSettingsButton({ comp, onUpdateProp, positionRight, openRef, hideGear }) {
@@ -13106,7 +13192,7 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
   // Phase 3.5). Until then, the kinds listed here are immune to drift.
   const _UNIFIED_LEAVES = new Set([
     'iconButton', 'image', 'divider', 'verticalLine',
-    'checkbox', 'kpi', 'chart', 'aiPanel', 'login', 'logout',
+    'checkbox', 'kpi', 'chart', 'aiPanel', 'login', 'logout', 'sso',
   ]);
   // filterBar is intentionally NOT unified: its only field-authoring UI is the
   // inline "+ filter" chips in MockFilterBar. The runtime FilterBarCell renders
@@ -13303,6 +13389,12 @@ function ComponentCard({ comp, sectionId, isSelected: isSelectedProp, isDragging
       )}
       {comp.kind === 'login' && (
         <_LoginSettingsButton comp={comp}
+          onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
+          positionRight={8}
+          openRef={settingsOpenRef} hideGear={true} />
+      )}
+      {comp.kind === 'sso' && (
+        <_SsoSettingsButton comp={comp}
           onUpdateProp={(slot, value) => onUpdateProp(comp.id, slot, value)}
           positionRight={8}
           openRef={settingsOpenRef} hideGear={true} />

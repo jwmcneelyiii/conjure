@@ -1067,6 +1067,37 @@ class LogoutComponent(BaseModel):
     showUser: Optional[bool] = None  # show "Signed in as <username>"; default True
 
 
+class SsoComponent(BaseModel):
+    """Fixed, built-in federated sign-in button ("Log in with <provider>").
+    Bindingless. providerId references a named sso_providers row; on a built
+    page a click asks the parent shell (postMessage) to do the top-level
+    redirect to /sso/login?provider=… — the sandboxed iframe can't navigate
+    the browser itself. The return leg comes back with a single-use
+    auth_code the shell exchanges for the session cookie. The runtime
+    resolves the provider's current name from the public /sso/providers
+    list, so renaming a provider in admin updates every button that didn't
+    override its label; a deleted/disabled provider renders a visibly dead
+    "unavailable" button instead of vanishing.
+
+    Canvas / live preview render it deliberately inert (a live click would
+    SSO the BUILDER somewhere mid-design). Like login/logout, NOT in the AI
+    vocabulary in v1 — authors place it by hand (palette group "Auth")."""
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    kind: Literal['sso'] = 'sso'
+    notes: str = ''
+    gridLayout: GridLayout = Field(default_factory=GridLayout)
+    # DEPRECATED overrides — inert; see "Responsive layouts" in module docstring.
+    tabletGridLayout: Optional[GridLayout] = None
+    mobileGridLayout: Optional[GridLayout] = None
+    hiddenOnTablet: bool = False
+    hiddenOnMobile: bool = False
+    padding: int = 0
+    background: Optional[str] = None
+    providerId: Optional[str] = None  # sso_providers row id; unset = unconfigured
+    label: Optional[str] = None       # renderer defaults to "Log in with <name>"
+
+
 # ── Page-context actions ────────────────────────────────────────────────────
 
 class ButtonNavigateAction(BaseModel):
@@ -1309,7 +1340,7 @@ Component = Annotated[
         TableComponent, CardGridComponent, KanbanComponent,
         DetailComponent, KpiComponent, ChartComponent,
         FilterBarComponent, RichTextEditorComponent, AIPanelComponent,
-        LoginComponent, LogoutComponent,
+        LoginComponent, LogoutComponent, SsoComponent,
         InputComponent, IconButtonComponent, CheckboxComponent,
         ButtonComponent,
     ],
@@ -1796,7 +1827,7 @@ def validate_wireframe_doc(
 
         kind = comp.kind
 
-        if kind in ('divider', 'verticalLine', 'aiPanel', 'login', 'logout'):
+        if kind in ('divider', 'verticalLine', 'aiPanel', 'login', 'logout', 'sso'):
             # Truly source-less kinds with no data references in their text.
             return
 

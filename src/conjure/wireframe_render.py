@@ -66,6 +66,7 @@ COVERED_KINDS: set[str] = {
     # sign-out button (2026-07-13).
     'login',
     'logout',
+    'sso',
     # 'modal' is included via the modals array, not the layout — the
     # used_kinds walker handles it specially.
     'modal',
@@ -483,6 +484,7 @@ def _brand_default_bg(kind: str) -> str:
         # button, same treatment.
         'login',
         'logout',
+        'sso',
     }
     if kind in transparent_kinds:
         return "'transparent'"
@@ -3413,6 +3415,67 @@ def _emit_logout(comp: dict, ctx: RenderContext) -> str:
     return f"React.createElement({name}, null)"
 
 
+def _emit_sso(comp: dict, ctx: RenderContext) -> str:
+    """Fixed built-in federated sign-in button. Bindingless. Resolves the
+    provider's CURRENT name from the public /sso/providers list at mount
+    (renames in admin propagate without a rebuild; a deleted/disabled
+    provider renders a visibly dead "unavailable" button). Click posts
+    'conjure:sso-start' to the parent shell, which does the top-level
+    redirect to /sso/login?provider=…&return_to=<?next or portal home or
+    here> — the sandboxed iframe can't navigate the browser itself.
+
+    Canvas / live preview counterpart (renderSso in wireframe_render.js) is
+    pixel-identical but deliberately inert.
+    """
+    provider_id = comp.get('providerId') or ''
+    label = comp.get('label') or ''
+
+    body = f"""  var pvSt = React.useState(null); var provider = pvSt[0]; var setProvider = pvSt[1];
+  var ldSt = React.useState(true); var loading = ldSt[0]; var setLoading = ldSt[1];
+  React.useEffect(function () {{
+    var alive = true;
+    if (!{_js(provider_id)}) {{ setLoading(false); return undefined; }}
+    fetch('/sso/providers?surface=all').then(function (res) {{
+      return res.ok ? res.json() : [];
+    }}).then(function (list) {{
+      if (!alive) return;
+      var hit = null;
+      (list || []).forEach(function (p) {{ if (p && p.id === {_js(provider_id)}) hit = p; }});
+      setProvider(hit);
+      setLoading(false);
+    }}).catch(function () {{ if (alive) setLoading(false); }});
+    return function () {{ alive = false; }};
+  }}, []);
+  var available = !!provider;
+  var text = {_js(label)} || (provider ? ('Log in with ' + (provider.name || 'SSO'))
+    : (loading ? '…' : 'SSO unavailable'));
+  var start = function () {{
+    if (!available) return;
+    window.parent.postMessage({{ type: 'conjure:sso-start', provider: {_js(provider_id)} }}, '*');
+  }};
+  var btnStyle = {{
+    padding: '8px 16px', width: '100%',
+    border: 'var(--cj-btn-border, 1.5px solid transparent)',
+    background: 'var(--cj-btn-bg, var(--brand-primary))',
+    color: 'var(--cj-btn-text, var(--brand-text-on-primary, #fff))',
+    borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
+    cursor: available ? 'pointer' : 'default', opacity: available ? 1 : 0.5,
+    fontSize: 13, fontWeight: 600, fontFamily: 'inherit', whiteSpace: 'nowrap',
+    overflow: 'hidden', textOverflow: 'ellipsis'
+  }};
+  var inner = React.createElement('div', {{ style: {{
+    height: '100%', boxSizing: 'border-box', overflow: 'hidden',
+    display: 'flex', alignItems: 'center'
+  }} }},
+    React.createElement('button', {{ className: 'cj-btn', type: 'button',
+      onClick: start, disabled: !available, style: btnStyle }}, text)
+  );
+  return {_wrap_cell(comp, 'inner')};"""
+
+    name = ctx.register_helper(comp['id'], 'sso', body)
+    return f"React.createElement({name}, null)"
+
+
 # ── tabs ────────────────────────────────────────────────────────────────────
 
 
@@ -4947,6 +5010,7 @@ _DISPATCH = {
     'aiPanel': _emit_aipanel,
     'login': _emit_login,
     'logout': _emit_logout,
+    'sso': _emit_sso,
     'tabs': _emit_tabs,
     'kpi': _emit_kpi,
     'chart': _emit_chart,

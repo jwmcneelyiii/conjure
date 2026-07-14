@@ -1342,6 +1342,140 @@ async def get_portal_login_page_options():
     ]
 
 
+# ── SSO providers (multi-IdP SAML config, Admin → SSO) ─────────────────────
+#
+# Named IdPs in the sso_providers table (migration 043). Each provider gets
+# its own ACS endpoint (/sso/acs/<id>) and its own "Log in with <name>"
+# button; the legacy tenant_settings.saml_* single-IdP config keeps working
+# through the un-parameterized /sso/login and /sso/acs paths.
+
+class CreateSSOProviderRequest(BaseModel):
+    name: str
+
+
+class UpdateSSOProviderRequest(BaseModel):
+    # Tri-state strings: None = leave unchanged, '' = clear to NULL.
+    name: Optional[str] = None
+    idp_entity_id: Optional[str] = None
+    idp_sso_url: Optional[str] = None
+    idp_cert: Optional[str] = None
+    sp_entity_id: Optional[str] = None
+    default_role_id: Optional[str] = None
+    # Tri-state bools: None = leave unchanged.
+    enabled: Optional[bool] = None
+    show_on_internal: Optional[bool] = None
+    show_on_admin: Optional[bool] = None
+    auto_provision: Optional[bool] = None
+
+
+@router.get("/sso-providers")
+async def get_sso_providers():
+    import asyncpg
+    pool = await get_conjure_pool()
+    try:
+        rows = await pool.fetch("SELECT * FROM sso_providers ORDER BY name")
+    except asyncpg.exceptions.UndefinedTableError:
+        return []  # migration 043 not applied yet (same guard as /admin/portals)
+    return [dict(r) for r in rows]
+
+
+@router.post("/sso-providers")
+async def create_sso_provider(body: CreateSSOProviderRequest):
+    name = (body.name or '').strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Provider name is required")
+    pool = await get_conjure_pool()
+    row = await pool.fetchrow(
+        "INSERT INTO sso_providers (name) VALUES ($1) RETURNING *", name
+    )
+    return dict(row)
+
+
+@router.put("/sso-providers/{provider_id}")
+async def update_sso_provider(provider_id: str, body: UpdateSSOProviderRequest):
+    pool = await get_conjure_pool()
+    existing = await pool.fetchrow(
+        "SELECT * FROM sso_providers WHERE id = $1", provider_id
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Provider not found")
+
+    def _text(field: str):
+        """Tri-state text: None = keep, '' = clear, else new value."""
+        val = getattr(body, field)
+        if val is None:
+            return existing[field]
+        return val.strip() or None
+
+    # Strip BEGIN/END markers and whitespace from cert if present — common admin mistake
+    cert = body.idp_cert
+    if cert:
+        cert = cert.strip()
+        if "BEGIN CERTIFICATE" in cert:
+            lines = [l.strip() for l in cert.splitlines() if l.strip() and "CERTIFICATE" not in l]
+            cert = "".join(lines)
+    new_cert = existing["idp_cert"] if body.idp_cert is None else (cert or None)
+
+    new_role_id = existing["default_role_id"]
+    if body.default_role_id is not None:
+        if body.default_role_id == "":
+            new_role_id = None  # explicit clear
+        else:
+            ok = await pool.fetchval(
+                "SELECT 1 FROM roles WHERE id = $1", body.default_role_id
+            )
+            if not ok:
+                raise HTTPException(
+                    status_code=400,
+                    detail="default_role_id must reference an existing role",
+                )
+            new_role_id = body.default_role_id
+
+    def _flag(field: str):
+        """Tri-state bool: None = keep."""
+        val = getattr(body, field)
+        return existing[field] if val is None else val
+
+    row = await pool.fetchrow(
+        """UPDATE sso_providers
+           SET name             = $1,
+               idp_entity_id    = $2,
+               idp_sso_url      = $3,
+               idp_cert         = $4,
+               sp_entity_id     = $5,
+               enabled          = $6,
+               show_on_internal = $7,
+               show_on_admin    = $8,
+               auto_provision   = $9,
+               default_role_id  = $10
+           WHERE id = $11
+           RETURNING *""",
+        _text("name"),
+        _text("idp_entity_id"),
+        _text("idp_sso_url"),
+        new_cert,
+        _text("sp_entity_id"),
+        _flag("enabled"),
+        _flag("show_on_internal"),
+        _flag("show_on_admin"),
+        _flag("auto_provision"),
+        new_role_id,
+        existing["id"],
+    )
+    return dict(row)
+
+
+@router.delete("/sso-providers/{provider_id}")
+async def delete_sso_provider(provider_id: str):
+    pool = await get_conjure_pool()
+    deleted = await pool.fetchval(
+        "DELETE FROM sso_providers WHERE id = $1 RETURNING id", provider_id
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    return {"status": "ok"}
+
+
 # ── Media Library ─────────────────────────────────────────────────────────────
 
 @router.get("/media")

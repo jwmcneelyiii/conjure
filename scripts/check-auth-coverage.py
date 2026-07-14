@@ -49,7 +49,10 @@ PUBLIC_ALLOWLIST = {
     ("POST", "/sso/exchange"),
     ("GET",  "/sso/login"),
     ("POST", "/sso/acs"),
+    ("POST", "/sso/acs/{provider_id}"),  # per-IdP ACS; assertion validated against that provider's cert
     ("GET",  "/sso/metadata"),
+    ("GET",  "/sso/metadata/{provider_id}"),
+    ("GET",  "/sso/providers"),          # public catalog: enabled provider names for sign-in buttons
     ("POST", "/email/webhooks/ses"),       # gated by SES_CONFIGURATION_SET + URL allowlist
     ("POST", "/webhooks/{module}/{name}"), # each handler verifies its own provider signature
     ("POST", "/deploy"),                   # GitHub HMAC + DEPLOY_SECRET

@@ -62,7 +62,7 @@
     // Mirrors _brand_default_bg in wireframe_render.py.
     var TRANSPARENT_BG_KINDS = new Set([
       'text', 'button', 'iconButton', 'image', 'divider', 'verticalLine',
-      'aiPanel', 'tabs', 'bottomTabs', 'login', 'logout',
+      'aiPanel', 'tabs', 'bottomTabs', 'login', 'logout', 'sso',
     ]);
 
     // Data-bearing widgets route their DEFAULT fill through --cj-widget-bg
@@ -2810,7 +2810,7 @@
       var inert = function (e) {
         e.preventDefault();
         if (window.Conjure && window.Conjure.toast) {
-          window.Conjure.toast('Login form is live on the published page');
+          window.Conjure.toast('Would sign in when live — the form works on the published page');
         }
       };
 
@@ -2908,7 +2908,7 @@
       var inert = function (e) {
         e.preventDefault();
         if (window.Conjure && window.Conjure.toast) {
-          window.Conjure.toast('Sign-out is live on the published page');
+          window.Conjure.toast('Would sign out when live — the button works on the published page');
         }
       };
 
@@ -2942,6 +2942,47 @@
           style: btnStyle,
         }, label),
       ]);
+
+      return wrapCell(comp, inner);
+    }
+
+    // ── sso ──────────────────────────────────────────────────────────────
+    //
+    // Fixed built-in federated sign-in button. Canvas / live preview is
+    // deliberately inert (a live click would SSO the BUILDER somewhere
+    // mid-design) and shows a static label — the BUILT page resolves the
+    // provider's current display name at mount and posts conjure:sso-start
+    // to the parent shell (see _emit_sso in wireframe_render.py).
+
+    function renderSso(comp, ctx) {
+      var label = comp.label || 'Log in with SSO';
+
+      var inert = function (e) {
+        e.preventDefault();
+        if (window.Conjure && window.Conjure.toast) {
+          window.Conjure.toast('Would start SSO sign-in when live');
+        }
+      };
+
+      var btnStyle = {
+        padding: '8px 16px', width: '100%',
+        border: 'var(--cj-btn-border, 1.5px solid transparent)',
+        background: 'var(--cj-btn-bg, var(--brand-primary))',
+        color: 'var(--cj-btn-text, var(--brand-text-on-primary, #fff))',
+        borderRadius: 'var(--cj-btn-radius, var(--brand-radius, 6px))',
+        cursor: ctx.canvasMode ? 'default' : 'pointer',
+        fontSize: 13, fontWeight: 600, fontFamily: 'inherit',
+        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      };
+
+      var inner = h('div', {
+        style: {
+          height: '100%', boxSizing: 'border-box', overflow: 'hidden',
+          display: 'flex', alignItems: 'center',
+        },
+      }, h('button', {
+        className: 'cj-btn', type: 'button', onClick: inert, style: btnStyle,
+      }, label));
 
       return wrapCell(comp, inner);
     }
@@ -4738,6 +4779,7 @@
       aiPanel:        renderAiPanel,
       login:          renderLogin,
       logout:         renderLogout,
+      sso:            renderSso,
       filterBar:      renderFilterBar,
       cardGrid:       renderCardGrid,
       kanban:         renderKanban,

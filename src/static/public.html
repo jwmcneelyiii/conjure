@@ -43,6 +43,26 @@
         }
       } catch {}
 
+      // 0b. SSO landing — the ACS redirected back with a single-use
+      // ?auth_code=. Exchange it for the session cookie BEFORE fetching
+      // the page (the serve gate must see the cookie), then scrub the
+      // code from the URL, keeping any other params (?next=).
+      try {
+        const _boot = new URLSearchParams(window.location.search);
+        const authCode = _boot.get('auth_code');
+        if (authCode) {
+          try {
+            await fetch('/sso/exchange', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ auth_code: authCode }),
+            });
+          } catch {}
+          _boot.delete('auth_code');
+          const qs = _boot.toString();
+          history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+        }
+      } catch {}
+
       // 1. Fetch branding
       let b = {};
       try {
@@ -569,7 +589,10 @@ window.Conjure = window.Conjure || {};
           const { id, url, init } = e.data;
           const ok = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && (
             url.startsWith('/conjure/') || url.startsWith('/data/') ||
-            url.startsWith('/media/') || url.startsWith('/branding')
+            url.startsWith('/media/') || url.startsWith('/branding') ||
+            // read-only public catalog — the SSO component resolves its
+            // provider's current display name at mount
+            url.startsWith('/sso/providers')
           );
           if (!ok) {
             e.source.postMessage({ type: 'conjure-fetch-res', id, error: 'Path not allowed' }, '*');
@@ -599,6 +622,21 @@ window.Conjure = window.Conjure || {};
         if (e.data.type === 'conjure:activity') {
           if (e.source !== frameEl.contentWindow) return;
           resetIdleTimer();
+          return;
+        }
+
+        // SSO component clicked — the sandboxed iframe can't do a top-level
+        // redirect, so it asks us. Return leg: back to where the visitor
+        // was headed (?next), else this portal's landing page, else here.
+        // The ACS only honors same-origin relative paths.
+        if (e.data.type === 'conjure:sso-start') {
+          if (e.source !== frameEl.contentWindow) return;
+          const pid = String(e.data.provider || '');
+          if (!pid) return;
+          const ret = nextParam || portalHomePath
+            || (window.location.pathname + (window.location.hash || ''));
+          window.location.href = '/sso/login?provider=' + encodeURIComponent(pid) +
+            '&return_to=' + encodeURIComponent(ret);
           return;
         }
 

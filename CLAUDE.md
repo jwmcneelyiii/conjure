@@ -50,7 +50,8 @@ If you're adding a route to this list, justify it in the PR description.
 |---|---|
 | `POST /conjure/login` | Issues the token; can't require one. |
 | `POST /sso/exchange` | Trades a single-use code for a token. |
-| `GET  /sso/login`, `POST /sso/acs`, `GET /sso/metadata` | SAML round-trip. |
+| `GET  /sso/login`, `POST /sso/acs(/{provider_id})`, `GET /sso/metadata(/{provider_id})` | SAML round-trip; per-provider ACS validates against that IdP's cert. |
+| `GET  /sso/providers` | Public catalog of enabled SSO provider names for sign-in buttons. |
 | `GET  /conjure/public-home`, `/public-page`, `/public-pages` | Serve public web pages. |
 | `GET  /conjure/build-options`, `/roles` | Static catalog reads. |
 | `GET  /branding`, `/branding/logo`, `/branding/icon` | Public branding. |

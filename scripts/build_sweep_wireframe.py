@@ -183,6 +183,12 @@ def build(conn: str, table: str, tf: str, cf: str, ef: str) -> dict:
                 # real POST /conjure/logout + parent reload on built pages.
                 {"id": "swp-logout", "kind": "logout",
                  "gridLayout": gl(10, 3, 10, 2)},
+                # sso with a provider id that exists in no DB — asserts the
+                # fail-visible path: a disabled "SSO unavailable" button,
+                # never a blank hole or a crash.
+                {"id": "swp-sso", "kind": "sso",
+                 "providerId": "00000000-0000-0000-0000-000000000000",
+                 "gridLayout": gl(10, 6, 10, 2)},
             ],
         }],
         "modals": [modal],
