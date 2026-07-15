@@ -3308,8 +3308,10 @@ def _emit_login(comp: dict, ctx: RenderContext) -> str:
   }} else if (stage === 'mfa') {{
     stageEl = React.createElement('form', {{ onSubmit: submitMfa, style: formStyle }},
       headingEl,
-      noteEl('Enter the 6-digit code from your authenticator app.'),
-      React.createElement('input', {{ className: 'cj-input', type: 'text', inputMode: 'numeric', maxLength: 6, placeholder: '123456', autoComplete: 'one-time-code', value: mfaCode, onChange: function (e) {{ setMfaCode(e.target.value); }}, onKeyDown: enterKey(submitMfa), style: inputStyle }}),
+      noteEl('Enter the 6-digit code from your authenticator app, or a backup code.'),
+      // No maxLength / numeric keyboard hint: the same field accepts the
+      // longer alphanumeric BACKUP codes (server verifies either kind).
+      React.createElement('input', {{ className: 'cj-input', type: 'text', placeholder: '123456', autoComplete: 'one-time-code', value: mfaCode, onChange: function (e) {{ setMfaCode(e.target.value); }}, onKeyDown: enterKey(submitMfa), style: inputStyle }}),
       errorEl,
       React.createElement('button', {{ className: 'cj-btn', type: 'button', onClick: submitMfa, disabled: busy, style: btnStyle }}, 'Verify'),
       React.createElement('a', {{ href: '#', onClick: startOver, style: linkStyle }}, 'Start over')

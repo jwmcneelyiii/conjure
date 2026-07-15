@@ -15338,8 +15338,8 @@ function _ModalSettingsButton({ modal, onUpdateProp, onUpdateProps, viewport = '
                  chrome={{ comp: modal, onUpdateProp, done: true }}>
           <div style={{ padding: 12 }}>
             <_SettingsSectionLabel>{gridLabel}</_SettingsSectionLabel>
-            {breakpointIntInput(fields.c, 'Columns', 1, 24)}
-            {breakpointIntInput(fields.r, 'Rows', 1, 24)}
+            {breakpointIntInput(fields.c, 'Columns', 1, window.CONJURE_GRID.modal_max_cols || 24)}
+            {breakpointIntInput(fields.r, 'Rows', 1, window.CONJURE_GRID.modal_max_rows || 24)}
 
             <_SettingsSectionLabel>Chrome</_SettingsSectionLabel>
             {checkbox('showCloseX', 'Show close × button')}

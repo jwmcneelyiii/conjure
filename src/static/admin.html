@@ -3447,6 +3447,7 @@ function SSOProvidersPanel() {
   const [creating, setCreating] = useState(false);
   const [newProvider, setNewProvider] = useState({ name: '' });
   const [roles, setRoles] = useState([]);
+  const [showSsoHelp, setShowSsoHelp] = useState(false);
 
   async function load() {
     const res = await adminFetch(`${API}/admin/sso-providers`);
@@ -3573,6 +3574,7 @@ function SSOProvidersPanel() {
 
       {/* Detail / Edit */}
       <div style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
+        {showSsoHelp && <SsoHelpModal onClose={() => setShowSsoHelp(false)} />}
         {creating ? (
           <div>
             <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Provider</div>
@@ -3605,7 +3607,8 @@ function SSOProvidersPanel() {
                 Delete
               </button>
             </div>
-            <div style={{ ...panelStyle, maxWidth: 560 }}>
+            <div style={{ display: 'flex', gap: 24, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+            <div style={{ ...panelStyle, maxWidth: 560, flex: '0 1 560px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <label style={{ fontSize: 12, color: 'var(--brand-text-secondary)' }}>Name
                   <div style={hintStyle}>
@@ -3724,6 +3727,57 @@ function SSOProvidersPanel() {
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Setup guide — condensed checklist with THIS provider's real
+                values; the gotchas here are the ones that actually bite
+                (attribute mappings, user assignment, ACS migration). */}
+            <div style={{ ...panelStyle, flex: '1 1 340px', maxWidth: 520, fontSize: 12,
+                          color: 'var(--brand-text)', lineHeight: 1.55 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <div style={{ fontSize: 14, fontWeight: 700 }}>How to set this up</div>
+                <button onClick={() => setShowSsoHelp(true)}
+                  className="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-2.5 py-1 rounded-lg transition-colors">
+                  Full guide
+                </button>
+              </div>
+
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>In the identity provider</div>
+              <ol style={{ paddingLeft: 18, margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <li>Create a <b>SAML 2.0 application</b> (AWS: IAM Identity Center → Applications →
+                  Add → "custom SAML 2.0 application").</li>
+                <li>Give it the two values from <b>Setup info</b> on the left: the <b>ACS URL</b>, and the
+                  SP entity ID <code style={{ fontFamily: 'monospace', fontSize: 11, background: 'var(--brand-bg)', padding: '1px 4px', borderRadius: 3 }}>{selected.sp_entity_id || 'conjure'}</code>{' '}
+                  as the "Application SAML audience".</li>
+                <li><b>Map attributes</b> — easy to miss, and skipping it fails with "Resource not found":
+                  <code style={{ fontFamily: 'monospace', fontSize: 11, background: 'var(--brand-bg)', padding: '1px 4px', borderRadius: 3 }}>Subject</code> = {'${user:email}'} (format emailAddress)
+                  and <code style={{ fontFamily: 'monospace', fontSize: 11, background: 'var(--brand-bg)', padding: '1px 4px', borderRadius: 3 }}>email</code> = {'${user:email}'}.</li>
+                <li><b>Assign users</b> (or a group) to the application, each with a primary email set.
+                  Unassigned users authenticate fine, then get "No access".</li>
+                <li>Copy the IdP's three values into the form on the left: <b>issuer</b> (entity ID),
+                  <b> sign-in URL</b>, and the <b>x509 certificate</b> (paste the whole file — markers
+                  are stripped).</li>
+              </ol>
+
+              <div style={{ fontWeight: 600, margin: '12px 0 4px' }}>In Conjure</div>
+              <ol style={{ paddingLeft: 18, margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <li>Save, keep <b>Enabled</b> on, and pick which sign-in screens show the button
+                  under Visibility.</li>
+                <li>Set the <b>provisioning policy</b>: who gets an account on first sign-in, and with
+                  which role (grant that role its data permissions under Connections).</li>
+                <li>For portals: drop an <b>SSO component</b> (Auth group) on the portal's front-door
+                  page and point it at this provider.</li>
+                <li><b>Verify honestly</b>: a successful round-trip writes an <code style={{ fontFamily: 'monospace', fontSize: 11, background: 'var(--brand-bg)', padding: '1px 4px', borderRadius: 3 }}>sso_login</code> row
+                  under Usage. A page merely looking signed-in can be an old session.</li>
+              </ol>
+
+              <div style={{ marginTop: 12, padding: 10, background: 'var(--brand-bg)',
+                            border: '1px solid var(--brand-warning, #b8860b)', borderRadius: 'var(--brand-radius)' }}>
+                <b>Migrating an existing IdP app to this provider?</b> Update the app's ACS URL to the
+                one in Setup info — requests declaring this provider's ACS won't match an app still
+                registered with the old <code style={{ fontFamily: 'monospace', fontSize: 11 }}>/sso/acs</code> value.
+              </div>
+            </div>
             </div>
           </div>
         ) : (

@@ -28,10 +28,14 @@ PAGE_ROWS = 24
 MAX_COLS = 24
 MAX_ROWS = 200
 
-# Modal — fixed inner grid. This is the human default; a human may resize a
-# modal post-hoc, the AI may not (so grid SIZE is as unsayable as POSITION).
+# Modal — inner grid DEFAULT (what a freshly-placed modal starts with) and the
+# per-axis bounds. The modal-settings popover in the canvas lets a human set
+# the grid anywhere in 1..MODAL_MAX_* — so the AI (layout intent) gets exactly
+# the same range, no more (feedback_ai_grid_is_human_grid).
 MODAL_COLS = 12
 MODAL_ROWS = 12
+MODAL_MAX_COLS = 24
+MODAL_MAX_ROWS = 24
 MODAL_PREVIEW_W = 1000
 MODAL_PREVIEW_H = 640
 
@@ -88,6 +92,8 @@ def as_dict() -> dict:
         "max_rows": MAX_ROWS,
         "modal_cols": MODAL_COLS,
         "modal_rows": MODAL_ROWS,
+        "modal_max_cols": MODAL_MAX_COLS,
+        "modal_max_rows": MODAL_MAX_ROWS,
         "modal_preview_w": MODAL_PREVIEW_W,
         "modal_preview_h": MODAL_PREVIEW_H,
         "table_cols": TABLE_COLS,

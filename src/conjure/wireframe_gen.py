@@ -294,9 +294,17 @@ class _GenModal(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str
     title: Optional[str] = None
-    # No gridCols/gridRows: a modal is a FIXED grid (grid_spec.MODAL_COLS ×
-    # MODAL_ROWS). The AI fills the cells a human modal gets; it can't resize it.
-    rows: list[_GenRow] = Field(default_factory=list, description="Modal content as rows/cells, placed on the modal's fixed grid. Design to fit; you cannot make the modal bigger.")
+    # gridCols/gridRows mirror the canvas's modal-settings popover, where a
+    # human sizes a modal's inner grid 1..MODAL_MAX_* per axis — the AI gets
+    # exactly that range (feedback_ai_grid_is_human_grid). Pixel size
+    # (previewWidth/Height) and position stay unsayable.
+    gridCols: Optional[int] = Field(
+        default=None, ge=1, le=grid_spec.MODAL_MAX_COLS,
+        description="Inner grid columns (default 12, max 24).")
+    gridRows: Optional[int] = Field(
+        default=None, ge=1, le=grid_spec.MODAL_MAX_ROWS,
+        description="Inner grid rows (default 12, max 24). Size the grid to hold the modal's content — a dense edit form needs more than the default.")
+    rows: list[_GenRow] = Field(default_factory=list, description="Modal content as rows/cells, placed on the modal's gridCols × gridRows grid.")
 
 
 class _GenIntentDoc(BaseModel):
@@ -483,7 +491,10 @@ container's own inner area. You never give inner coordinates.
 - TABS — set `tabs: [{ label, rows: Row[] }]`. Each tab's `rows` are its
   content.
 - MODAL — declared in `modals: [{ id, title?, gridCols?, gridRows?, rows }]`.
-  Its `rows` fill its gridCols × gridRows grid (default 12 × 12).
+  Its `rows` fill its gridCols × gridRows grid — default 12 × 12, sizable up
+  to 24 × 24 (the same range a human gets in modal settings). SIZE THE GRID
+  TO THE CONTENT: a dense edit form (several fields, a comment list, a
+  button row) should set gridRows well above the default rather than cram.
 
 Inner cells follow the SAME rule as the page: a component cell needs an
 explicit `rowSpan`; width is relative `weight`. If you pack more height into a
@@ -649,7 +660,8 @@ MODALS
   `WireframeDoc.modals` with a unique id; buttons trigger it via
   `openModal` or `rowOpenModal` actions targeting that id. Set the modal's
   `rows` (rows/cells intent); they fill its gridCols × gridRows grid
-  (default 12 × 12). Don't speculate modals that the request doesn't need.
+  (default 12 × 12, max 24 × 24 — set gridRows to fit the content instead
+  of cramming). Don't speculate modals that the request doesn't need.
 
 ACTIONS
 - Buttons / IconButtons in a Table column `cell` use row-context actions
@@ -1012,11 +1024,17 @@ async def generate_wireframe_from_prose(
     retried = False
     if error_text is not None:
         retried = True
+        # Include the failed intent verbatim: without it "keep everything
+        # else as-is" is meaningless (the model can't see its first attempt)
+        # and the retry regenerates from scratch — often repeating the same
+        # mistake (observed with the kanban-wireframe modal overflow).
         retry_text = (
             f"{user_message_text}\n\n"
-            "The previous attempt could not be used for these reasons. Emit new "
-            "layout intent that fixes them — keep everything else as-is:\n"
-            f"{error_text}"
+            "Your previous attempt (below) could not be used, for the reasons "
+            "listed after it. Emit corrected layout intent: fix ONLY what the "
+            "errors name and keep everything else as-is.\n\n"
+            f"PREVIOUS ATTEMPT (layout intent JSON):\n{json.dumps(intent)}\n\n"
+            f"ERRORS:\n{error_text}"
         )
         retry_content = _build_user_content(retry_text, image)
         msg2 = await claude_client.messages.create(

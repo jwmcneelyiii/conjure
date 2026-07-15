@@ -80,6 +80,8 @@ from .grid_spec import (
     PAGE_ROWS,
     MODAL_COLS,
     MODAL_ROWS,
+    MODAL_MAX_COLS,
+    MODAL_MAX_ROWS,
     TABLE_COLS,
     MAX_ROWS,
 )
@@ -146,11 +148,15 @@ class IntentSection(BaseModel):
 
 class IntentModal(BaseModel):
     """A page-scoped modal surface. Its inner content is intent, placed on the
-    modal's FIXED grid (grid_spec.MODAL_COLS × MODAL_ROWS). The AI does not set
-    the modal's size — it gets the same cells a freshly-placed human modal gets."""
+    modal's grid. The grid defaults to grid_spec.MODAL_COLS × MODAL_ROWS and
+    may be sized via gridCols/gridRows within 1..MODAL_MAX_* per axis — the
+    SAME range the canvas's modal-settings popover offers a human, no more
+    (feedback_ai_grid_is_human_grid). Position/pixel size stay unsayable."""
     model_config = ConfigDict(extra='forbid')
     id: Optional[str] = None
     title: Optional[str] = None
+    gridCols: Optional[int] = Field(default=None, ge=1, le=MODAL_MAX_COLS)
+    gridRows: Optional[int] = Field(default=None, ge=1, le=MODAL_MAX_ROWS)
     rows: list[IntentRow] = []
 
 
@@ -216,8 +222,9 @@ def _place(component: dict, col: int, row: int, col_span: int, row_span: int,
         raise LayoutError(f'internal: column overflow at col={col} colSpan={col_span}')
     if row + row_span - 1 > row_bound:
         raise LayoutError(
-            f'layout exceeds its {row_bound}-row grid (component at row={row}, '
-            f'rowSpan={row_span}) — too much vertical content; reduce heights'
+            f'layout exceeds its {row_bound}-row grid (component '
+            f'{component.get("id", "?")!r} at row={row}, rowSpan={row_span}) '
+            f'— too much vertical content; reduce heights'
         )
     out = dict(component)
     for k in ('gridLayout', 'tabletGridLayout', 'mobileGridLayout'):
@@ -259,7 +266,10 @@ def _compile_table_inner(placed: dict) -> None:
         # apply. A bound table with no explicit columns still renders.
         placed.setdefault('rowTemplate', {'cols': TABLE_COLS, 'rows': 1, 'components': []})
         return
-    widths = _distribute([c.get('weight', 1) for c in columns], TABLE_COLS)
+    try:
+        widths = _distribute([c.get('weight', 1) for c in columns], TABLE_COLS)
+    except LayoutError as e:
+        raise LayoutError(f'in table {placed.get("id", "?")!r} columns: {e}') from e
     header_components: list[dict] = []
     row_components: list[dict] = []
     col = 1
@@ -280,7 +290,13 @@ def _compile_detail_inner(placed: dict, inner_cols: int, inner_rows: int) -> Non
     """Compile `rows` against the detail's inner grid (colSpan × rowSpan from its
     outer placement) into layout.components."""
     rows = _as_rows(placed.pop('rows', None))
-    sub, h = _layout_rows(rows, 1, inner_cols, 1, inner_rows)
+    try:
+        sub, h = _layout_rows(rows, 1, inner_cols, 1, inner_rows)
+    except LayoutError as e:
+        raise LayoutError(
+            f'in detail {placed.get("id", "?")!r} (inner grid '
+            f'{inner_cols}×{inner_rows} from its own colSpan×rowSpan): {e}'
+        ) from e
     placed['layout'] = {'components': sub}
 
 
@@ -292,7 +308,14 @@ def _compile_tabs_inner(placed: dict, inner_cols: int, outer_row_span: int) -> N
     out_tabs: list[dict] = []
     for i, t in enumerate(tabs):
         rows = _as_rows(t.get('rows'))
-        sub, h = _layout_rows(rows, 1, inner_cols, 1, inner_rows)
+        try:
+            sub, h = _layout_rows(rows, 1, inner_cols, 1, inner_rows)
+        except LayoutError as e:
+            raise LayoutError(
+                f'in tabs {placed.get("id", "?")!r}, tab '
+                f'{t.get("label", i + 1)!r} (inner grid {inner_cols}×'
+                f'{inner_rows} from the tabs\' colSpan×rowSpan-1): {e}'
+            ) from e
         out_tabs.append({
             'id': t.get('id') or f'tab-{i + 1}',
             'label': t.get('label', f'Tab {i + 1}'),
@@ -302,14 +325,25 @@ def _compile_tabs_inner(placed: dict, inner_cols: int, outer_row_span: int) -> N
 
 
 def _compile_modal(m: IntentModal, index: int) -> dict:
-    """Compile a modal's rows against the FIXED modal grid. The AI cannot resize
-    it; content that doesn't fit MODAL_ROWS is rejected (LayoutError) and retried."""
-    sub, h = _layout_rows(m.rows, 1, MODAL_COLS, 1, MODAL_ROWS)
+    """Compile a modal's rows against its grid — authored gridCols/gridRows
+    (schema-clamped to the human popover's 1..MODAL_MAX_* range) or the
+    MODAL_COLS × MODAL_ROWS default. Content that doesn't fit is rejected
+    (LayoutError, named with the modal) and retried."""
+    mid = m.id or f'modal-{index + 1}'
+    grid_cols = m.gridCols or MODAL_COLS
+    grid_rows = m.gridRows or MODAL_ROWS
+    try:
+        sub, h = _layout_rows(m.rows, 1, grid_cols, 1, grid_rows)
+    except LayoutError as e:
+        raise LayoutError(
+            f'in modal {mid!r} ({grid_cols}×{grid_rows}, sizable up to '
+            f'{MODAL_MAX_COLS}×{MODAL_MAX_ROWS} via gridCols/gridRows): {e}'
+        ) from e
     modal: dict = {
-        'id': m.id or f'modal-{index + 1}',
+        'id': mid,
         'kind': 'modal',
-        'gridCols': MODAL_COLS,
-        'gridRows': MODAL_ROWS,
+        'gridCols': grid_cols,
+        'gridRows': grid_rows,
         'components': sub,
     }
     if m.title is not None:
@@ -388,9 +422,15 @@ def compile_intent(intent, *, page_cols: int = COLS, page_rows: int = PAGE_ROWS)
         # a scrollable one — and every device grid, which is passed page_rows =
         # MAX_ROWS — grows with content.
         bound = MAX_ROWS if s.scrollable else page_rows
-        placements, _ = _layout_rows(s.rows, 1, page_cols, 1, bound)
+        sid = s.id or f'sec-{len(layout) + 1}'
+        try:
+            placements, _ = _layout_rows(s.rows, 1, page_cols, 1, bound)
+        except LayoutError as e:
+            raise LayoutError(
+                f'in section {sid!r} ({page_cols}×{bound} page grid): {e}'
+            ) from e
         section: dict = {
-            'id': s.id or f'sec-{len(layout) + 1}',
+            'id': sid,
             'kind': 'section',
             'components': placements,
         }
@@ -491,5 +531,9 @@ def assert_legal_layout(wf: dict, *, page_cols: int = COLS,
         _assert_grid(section.get('components', []), page_cols, rows_bound,
                      f"section {section.get('id')}")
     for modal in wf.get('modals', []):
-        _assert_grid(modal.get('components', []), MODAL_COLS, MODAL_ROWS,
+        # A modal's grid is its own (human- or AI-sized within the popover
+        # range); validate against it, same as the binding validator does.
+        _assert_grid(modal.get('components', []),
+                     modal.get('gridCols') or MODAL_COLS,
+                     modal.get('gridRows') or MODAL_ROWS,
                      f"modal {modal.get('id')}")

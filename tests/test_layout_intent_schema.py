@@ -47,12 +47,34 @@ def test_tool_schema_exposes_intent_container_keys():
     assert "layout" not in keys       # detail's pre-placed layout
 
 
-def test_tool_schema_has_no_grid_size_fields():
-    # Grid SIZE is as unsayable as grid POSITION — the AI cannot resize any
-    # surface. A modal's dimensions never appear in its menu.
+def test_tool_schema_grid_size_matches_human_range():
+    # Pixel size stays unsayable, but a modal's GRID is human-sizable (the
+    # modal-settings popover offers 1–24 per axis) — so the AI gets gridCols/
+    # gridRows with exactly that range, no more (feedback_ai_grid_is_human_grid).
     keys = _all_keys(INTENT_TOOL["input_schema"])
-    for forbidden in ("gridCols", "gridRows", "previewWidth", "previewHeight"):
-        assert forbidden not in keys, f"{forbidden} would let the AI resize a surface"
+    for forbidden in ("previewWidth", "previewHeight"):
+        assert forbidden not in keys, f"{forbidden} would let the AI pixel-size a surface"
+    assert {"gridCols", "gridRows"} <= keys
+    modal_props = INTENT_TOOL["input_schema"]["$defs"]["_GenModal"]["properties"]
+    for axis in ("gridCols", "gridRows"):
+        bounds = modal_props[axis]
+        assert any(v == 24 for v in _leaf_values(bounds, "maximum")), \
+            f"{axis} must be capped at the human popover's max (24)"
+        assert any(v == 1 for v in _leaf_values(bounds, "minimum"))
+
+
+def _leaf_values(node, key):
+    """All values of `key` anywhere in a schema fragment (handles anyOf)."""
+    out = []
+    if isinstance(node, dict):
+        if key in node:
+            out.append(node[key])
+        for v in node.values():
+            out.extend(_leaf_values(v, key))
+    elif isinstance(node, list):
+        for v in node:
+            out.extend(_leaf_values(v, key))
+    return out
 
 
 # A realistic page: heading, a bound table with two columns, and an edit modal —

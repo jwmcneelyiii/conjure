@@ -373,24 +373,40 @@ def test_inner_grid_overflow_raises():
         })
 
 
-def test_modal_cannot_be_inflated_overflow_rejected():
-    # The AI gets the fixed 12-row modal. Content taller than that is refused —
-    # it can't resize the modal the way the 27-row regression did.
+def test_modal_overflow_rejected_and_error_names_the_modal():
+    # Content taller than the modal's grid (default 12 rows here) is refused,
+    # and the error says WHICH surface overflowed so the gen retry can fix the
+    # right thing instead of guessing.
     rows = [{"cells": [_txt(f"f{i}", rowSpan=2)]} for i in range(7)]  # 14 > 12
-    with pytest.raises(LayoutError):
+    with pytest.raises(LayoutError, match=r"in modal 'big'"):
         compile_intent({
             "sections": [{"rows": [{"cells": [_txt("a", rowSpan=2)]}]}],
             "modals": [{"id": "big", "title": "Too Tall", "rows": rows}],
         })
 
 
-def test_modal_dimensions_are_not_author_settable():
-    # Even if a payload smuggles gridCols/gridRows, the intent schema refuses it
-    # (extra='forbid') — grid SIZE is unsayable.
+def test_modal_grid_is_sizable_within_the_human_range():
+    # The modal-settings popover lets a human size the grid 1–24 per axis, so
+    # the same intent is sayable by the AI: 14 rows of content fit a
+    # gridRows=14 modal (the identical content overflows the 12-row default —
+    # see test_modal_overflow_rejected_and_error_names_the_modal).
+    rows = [{"cells": [_txt(f"f{i}", rowSpan=2)]} for i in range(7)]  # 14 rows
+    wf = compile_intent({
+        "sections": [{"rows": [{"cells": [_txt("a", rowSpan=2)]}]}],
+        "modals": [{"id": "big", "title": "Tall But Sized", "gridRows": 14,
+                    "rows": rows}],
+    })
+    modal = wf["modals"][0]
+    assert modal["gridCols"] == 12 and modal["gridRows"] == 14
+    assert_legal_layout(wf)
+
+
+def test_modal_grid_beyond_human_range_is_rejected():
+    # Beyond the popover's 1–24 clamp stays unsayable (schema ge/le bounds).
     with pytest.raises(Exception):
         compile_intent({
             "sections": [{"rows": [{"cells": [_txt("a", rowSpan=2)]}]}],
-            "modals": [{"id": "m", "gridCols": 24, "gridRows": 40,
+            "modals": [{"id": "m", "gridCols": 25, "gridRows": 40,
                         "rows": [{"cells": [_txt("x", rowSpan=2)]}]}],
         })
 
